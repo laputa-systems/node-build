@@ -1,9 +1,41 @@
+import signal
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 from buildsys import ratchets
 
 
 class RatchetTest(unittest.TestCase):
+    def test_runner_stops_descendants_on_timeout_and_interruption(self):
+        worker = """import os, signal, subprocess, sys
+child = subprocess.Popen([sys.executable, '-c', 'import signal; print("ready", flush=True); signal.pause()'], stdout=subprocess.PIPE, text=True)
+child.stdout.readline()
+if sys.argv[1] != 'timeout':
+    os.kill(os.getppid(), getattr(signal, sys.argv[1]))
+signal.pause()
+"""
+        driver = """import subprocess, sys
+from pathlib import Path
+from buildsys.ratchets import _run_suite_command
+try:
+    _run_suite_command([sys.executable, '-c', sys.argv[1], sys.argv[2]], Path.cwd(), 1)
+except (KeyboardInterrupt, subprocess.TimeoutExpired):
+    print('cleaned')
+"""
+        root = Path(__file__).resolve().parents[1]
+        for mode in ("timeout", "SIGINT", "SIGTERM"):
+            with self.subTest(mode=mode):
+                result = subprocess.run([sys.executable, "-c", driver, worker, mode], cwd=root,
+                                        capture_output=True, text=True, timeout=6, check=False)
+                if mode != "timeout":
+                    self.assertEqual(result.returncode, -getattr(signal, mode), result.stderr)
+                    self.assertIn("interrupted", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), "cleaned")
+
     def test_nm_counts_only_requested_global_symbol_kind(self):
         output = "                 U _EVP_EncryptInit\n00000000 T _EVP_DigestInit\n00000000 t _private\n"
         prefix = "_" if ratchets.sys.platform != "darwin" else ""

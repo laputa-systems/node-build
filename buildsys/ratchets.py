@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -59,6 +61,47 @@ def parse_tap(text: str) -> set[str]:
     return {name for status, _, name in results if status == "not ok"}
 
 
+class _Termination(BaseException):
+    def __init__(self, signum: int) -> None:
+        self.signum = signum
+
+
+def _run_suite_command(command: list[str], source: Path, timeout: float) -> subprocess.CompletedProcess[str]:
+    def interrupt(signum: int, _frame: object) -> None:
+        raise _Termination(signum)
+
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+    previous = {signum: signal.getsignal(signum) for signum in signals
+                if signal.getsignal(signum) != signal.SIG_IGN}
+    for signum in previous:
+        signal.signal(signum, interrupt)
+    termination = None
+    try:
+        with subprocess.Popen(command, cwd=source, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, start_new_session=True) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except BaseException:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.communicate()
+                raise
+            return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    except _Termination as error:
+        termination = error.signum
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+    if termination is not None:
+        print("Node test suite interrupted; rerun to retry.", file=sys.stderr)
+        signal.signal(termination, signal.SIG_DFL)
+        signal.raise_signal(termination)
+        raise _Termination(termination)
+    raise RuntimeError("unreachable")
+
+
 def node_suite(source: Path) -> set[str]:
     try:
         binary = node.built_node(source)
@@ -68,7 +111,7 @@ def node_suite(source: Path) -> set[str]:
                "--no-store-unexpected-output", "--flaky-tests", "run", "-j", "2",
                "(parallel|sequential|async-hooks|wpt)/test-(crypto|webcrypto|tls|https)*"]
     try:
-        result = subprocess.run(command, cwd=source, capture_output=True, text=True, timeout=7200, check=False)
+        result = _run_suite_command(command, source, timeout=7200)
     except (OSError, subprocess.SubprocessError) as error:
         raise RatchetError(f"Node test runner failed: {error}") from error
     failures = parse_tap(result.stdout + "\n" + result.stderr)
