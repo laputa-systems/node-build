@@ -50,8 +50,9 @@ Acceptance shorthand: **MT** is `make test`; **NB** is `make build verify TARGET
   and certificate used by `test-tls-reduced-SECLEVEL-in-cipher.js`; those are
   outside the provider range too. These are open compatibility gaps; no EVP
   fallback is allowed. Owned RSA PEM, DER and JWK imports, projection, signatures and
-  OAEP are routed through the candidate; restricted RSA-PSS key containers and
-  independently specified PSS MGF1 parameters remain unsupported. Unsupported
+  OAEP are routed through the candidate; restricted RSA-PSS key containers,
+  independently specified PSS MGF1 parameters, and raw or non-PKCS#1
+  signature-recovery paddings remain unsupported. Unsupported
   encrypted key containers and STORE imports are rejected before any EVP key
   fallback; STORE rejection affects all key algorithms. Encrypted PKCS#8
   currently supports the owned PBES2 subset, with PBE dependency review and
