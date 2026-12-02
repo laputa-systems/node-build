@@ -1,0 +1,267 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -41,9 +41,6 @@
+ 
+ class SecureContext final : public BaseObject {
+  public:
+-  using GetSessionCb = SSL_SESSION* (*)(SSL*, const unsigned char*, int, int*);
+-  using NewSessionCb = int (*)(SSL*, SSL_SESSION*);
+-
+   ~SecureContext() override;
+ 
+   static bool HasInstance(Environment* env, const v8::Local<v8::Value>& value);
+@@ -102,8 +99,6 @@
+ 
+   ncrypto::SSLPointer CreateSSL();
+ 
+-  void SetGetSessionCallback(GetSessionCb cb);
+-  void SetNewSessionCallback(NewSessionCb cb);
+ 
+   inline const ncrypto::X509Pointer& issuer() const { return issuer_; }
+   inline const ncrypto::X509Pointer& cert() const { return cert_; }
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1969,14 +1969,6 @@
+   return SSLPointer(SSL_new(ctx_.get()));
+ }
+ 
+-void SecureContext::SetNewSessionCallback(NewSessionCb cb) {
+-  SSL_CTX_sess_set_new_cb(ctx_.get(), cb);
+-}
+-
+-void SecureContext::SetGetSessionCallback(GetSessionCb cb) {
+-  SSL_CTX_sess_set_get_cb(ctx_.get(), cb);
+-}
+-
+ std::shared_ptr<node_rustls::ServerContext> SecureContext::FindRustlsServerContext(
+     const node_rustls::ServerContextCacheKey& key) const {
+   if (rustls_server_cache_key_ && *rustls_server_cache_key_ == key)
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -66,27 +66,16 @@
+   ~TLSWrap() override;
+ 
+   inline bool is_waiting_cert_cb() const { return cert_cb_ != nullptr; }
+-  inline bool has_session_callbacks() const { return flags_.session_callbacks; }
+   // We need to suspend the ClientHello only for server session id
+   // callbacks, and only on the first pass.
+   inline bool should_suspend_for_client_hello() const {
+     return is_server() && flags_.session_callbacks && !flags_.hello_answered;
+   }
+-  inline void set_awaiting_new_session(bool on = true) {
+-    flags_.awaiting_new_session = on;
+-  }
+   inline void enable_session_callbacks() { flags_.session_callbacks = true; }
+-  inline bool is_resumption_disabled() const {
+-    return flags_.resumption_disabled;
+-  }
+   bool BindSessionsToServerName(std::string_view servername);
+   bool PinServerName(std::string_view servername);
+   inline bool is_server() const { return kind_ == Kind::kServer; }
+   inline bool is_client() const { return kind_ == Kind::kClient; }
+-  inline bool is_awaiting_new_session() const {
+-    return flags_.awaiting_new_session;
+-  }
+-
+   // Implement StreamBase:
+   bool IsAlive() override;
+   bool IsClosing() override;
+@@ -109,11 +98,6 @@
+   const char* Error() const override;
+   // Reset error_ string to empty. Not related to "clear text".
+   void ClearError() override;
+-
+-  SSL_SESSION* ReleaseSession();
+-
+-  // Called by the done() callback of the 'newSession' event.
+-  void NewSessionDoneCb();
+ 
+   // Schedules 'onclienthello'; returns false to suspend the handshake until
+   // clientHelloDone(). The emit itself must not run on the library's stack.
+@@ -261,7 +245,6 @@
+ 
+   Environment* const env_;
+   Kind kind_;
+-  ncrypto::SSLSessionPointer next_sess_;
+   ncrypto::SSLPointer ssl_;
+   std::unique_ptr<node_rustls::ClientContext> rustls_context_;
+   std::shared_ptr<node_rustls::ServerContext> rustls_server_context_;
+@@ -301,8 +284,6 @@
+   // is set to true, so it's likely redundant.
+   struct Flags {
+     bool session_callbacks : 1;
+-    bool awaiting_new_session : 1;
+-    bool resumption_disabled : 1;
+     // 'onclienthello' has been emitted for this connection.
+     bool hello_emitted : 1;
+     // JS has answered it by calling clientHelloDone().
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -93,17 +93,6 @@
+   args.GetReturnValue().Set(ERR_peek_error() != 0);
+ }
+ 
+-SSL_SESSION* GetSessionCallback(
+-    SSL* s,
+-    const unsigned char* key,
+-    int len,
+-    int* copy) {
+-  TLSWrap* w = static_cast<TLSWrap*>(SSL_get_app_data(s));
+-  *copy = 0;
+-  if (w->is_resumption_disabled()) return nullptr;
+-  return w->ReleaseSession();
+-}
+-
+ // The TLS library invokes this before version negotiation and before session
+ // or ticket resumption, which makes async session lookup possible. If required
+ // the handshake is suspended here and resumed once JS has answered.
+@@ -131,56 +120,6 @@
+              session_id.data(), session_id.size(), hello.has_session_ticket())
+              ? ClientHelloResult::kContinue
+              : ClientHelloResult::kRetry;
+-}
+-
+-int NewSessionCallback(SSL* s, SSL_SESSION* sess) {
+-  TLSWrap* w = static_cast<TLSWrap*>(SSL_get_app_data(s));
+-  Environment* env = w->env();
+-  HandleScope handle_scope(env->isolate());
+-  Context::Scope context_scope(env->context());
+-
+-  if (!w->has_session_callbacks()) [[unlikely]]
+-    return 0;
+-
+-  // Check if session is small enough to be stored
+-  int size = i2d_SSL_SESSION(sess, nullptr);
+-  if (size > SecureContext::kMaxSessionSize) [[unlikely]]
+-    return 0;
+-
+-  // Serialize session
+-  Local<Object> session = Buffer::New(env, size).FromMaybe(Local<Object>());
+-  if (session.IsEmpty()) [[unlikely]]
+-    return 0;
+-
+-  unsigned char* session_data =
+-      reinterpret_cast<unsigned char*>(Buffer::Data(session));
+-
+-  CHECK_EQ(i2d_SSL_SESSION(sess, &session_data), size);
+-
+-  unsigned int session_id_length;
+-  const unsigned char* session_id_data =
+-      SSL_SESSION_get_id(sess, &session_id_length);
+-
+-  Local<Object> session_id = Buffer::Copy(
+-      env,
+-      reinterpret_cast<const char*>(session_id_data),
+-      session_id_length).FromMaybe(Local<Object>());
+-  if (session_id.IsEmpty()) [[unlikely]]
+-    return 0;
+-
+-  Local<Value> argv[] = {
+-    session_id,
+-    session
+-  };
+-
+-  // On servers, we pause the handshake until callback of 'newSession', which
+-  // calls NewSessionDoneCb(). On clients, there is no callback to wait for.
+-  if (w->is_server())
+-    w->set_awaiting_new_session(true);
+-
+-  w->MakeCallback(env->onnewsession_string(), arraysize(argv), argv);
+-
+-  return 0;
+ }
+ 
+ inline bool Set(
+@@ -322,8 +261,6 @@
+   CHECK(ssl_);
+ 
+   SetClientHelloCallback<EarlyClientHelloCallback>(sc_->ctx().get());
+-  sc_->SetGetSessionCallback(GetSessionCallback);
+-  sc_->SetNewSessionCallback(NewSessionCallback);
+ 
+   StreamBase::AttachToObject(GetObject());
+   stream->PushStreamListener(this);
+@@ -336,10 +273,6 @@
+ 
+ TLSWrap::~TLSWrap() {
+   Destroy();
+-}
+-
+-SSL_SESSION* TLSWrap::ReleaseSession() {
+-  return next_sess_.release();
+ }
+ 
+ void TLSWrap::InvokeQueued(int status, const char* error_str) {
+@@ -352,11 +285,6 @@
+     WriteWrap* w = WriteWrap::FromObject(current_write);
+     w->Done(status, error_str);
+   }
+-}
+-
+-void TLSWrap::NewSessionDoneCb() {
+-  Debug(this, "New session callback done");
+-  Cycle();
+ }
+ 
+ // N.b. TLS1.3 ClientHellos carry a fake legacy_session_id (middlebox compat),
+@@ -908,12 +836,6 @@
+     return;
+   }
+ 
+-  // Wait for `newSession` callback to be invoked
+-  if (is_awaiting_new_session()) {
+-    Debug(this, "Returning from EncOut(), awaiting new session");
+-    return;
+-  }
+-
+   if (flags_.has_active_write_issued_by_prev_listener) [[unlikely]] {
+     Debug(this,
+           "Returning from EncOut(), "
+@@ -1261,9 +1183,7 @@
+ void TLSWrap::FlushPendingShutdown() {
+   if (!pending_shutdown_ || !ssl_) return;
+ 
+-  const bool can_send_close_notify =
+-      flags_.established && !is_awaiting_new_session();
+-  if (!can_send_close_notify) {
++  if (!flags_.established) {
+     Debug(this, "Holding deferred shutdown, cannot send close_notify yet");
+     return;
+   }
+@@ -1457,7 +1377,6 @@
+   if (sc_->session_id_context().empty()) {
+     if (SSL_get_verify_mode(ssl_.get()) & SSL_VERIFY_PEER) {
+       SSL_set_options(ssl_.get(), SSL_OP_NO_TICKET);
+-      flags_.resumption_disabled = true;
+     }
+     return true;
+   }
+@@ -1885,16 +1804,8 @@
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+ 
+-  // TODO(@sam-github) check arg length and types in js, and CHECK in c++
+-  if (args.Length() >= 1 && Buffer::HasInstance(args[0])) {
+-    ArrayBufferViewContents<unsigned char> sbuf(args[0]);
+-
+-    const unsigned char* p = sbuf.data();
+-    SSL_SESSION* sess = d2i_SSL_SESSION(nullptr, &p, sbuf.length());
+-
+-    // Setup next session and move hello to the BIO buffer
+-    w->next_sess_.reset(sess);
+-  }
++  if (args.Length() >= 1 && Buffer::HasInstance(args[0]))
++    THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS server session callbacks are not supported");
+ }
+ 
+ void TLSWrap::GetSharedSigalgs(const FunctionCallbackInfo<Value>& args) {
+@@ -2071,8 +1982,7 @@
+ void TLSWrap::NewSessionDone(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  w->flags_.awaiting_new_session = false;
+-  w->NewSessionDoneCb();
++  w->Cycle();
+ }
+ 
+ void TLSWrap::SetOCSPResponse(const FunctionCallbackInfo<Value>& args) {

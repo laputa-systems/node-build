@@ -76,6 +76,10 @@ only system libraries (`/usr/lib/`, `/System/Library/`); the Linux binary
 needs only the musl libc shared library. The Linux product gate rejects other
 dynamic dependencies for `bin/node`.
 
+Rustls handles server ticket resumption. A server with a `newSession` or
+`resumeSession` listener raises `ERR_CRYPTO_OPERATION_FAILED` when it
+accepts a connection. External OpenSSL session caches cannot be imported.
+
 ## Unsupported
 
 Intel macOS, macOS below 26, Linux without musl, static
