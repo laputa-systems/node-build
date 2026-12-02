@@ -96,7 +96,9 @@ def apply_hunks(lines: list[str], hunks: tuple[Hunk, ...], *, reverse: bool) -> 
         )
         positions = [index for index in range(cursor, len(result) - len(before) + 1)
                      if tuple(result[index:index + len(before)]) == before]
-        if len(positions) != 1:
+        if len(positions) > 1:
+            raise PatchError("ambiguous hunk context")
+        if not positions:
             return None
         position = positions[0]
         result[position:position + len(before)] = after
@@ -163,6 +165,33 @@ def _apply_series(repo_root: Path, source: Path) -> str:
             raise PatchError(f"Node overlay upstream hash mismatch: {relative}")
         if current != replacement:
             pending.append((target, replacement))
+    series = [(patch, parse_patch(patch.read_text(encoding="utf-8"))) for patch in patches]
+    originals: dict[Path, list[str]] = {}
+    for _, files in series:
+        for file_patch in files:
+            target = source / file_patch.path
+            if not target.is_file():
+                raise PatchError(f"patch target missing: {target}")
+            if target not in originals:
+                originals[target] = split_lines(target.read_text(encoding="utf-8"))
+
+    def simulate(reverse: bool) -> dict[Path, list[str]] | None:
+        state = {path: list(lines) for path, lines in originals.items()}
+        for _, files in reversed(series) if reverse else series:
+            for file_patch in reversed(files) if reverse else files:
+                target = source / file_patch.path
+                patched = apply_hunks(state[target], file_patch.hunks, reverse=reverse)
+                if patched is None:
+                    return None
+                state[target] = patched
+        return state
+
+    forward = simulate(False)
+    if forward is None and simulate(True) is None:
+        raise PatchError("Node patch series does not apply exactly; use a clean build")
     for target, replacement in pending:
         target.write_bytes(replacement)
-    return "; ".join(apply_patch(source, patch) for patch in patches)
+    if forward is not None:
+        for target, lines in forward.items():
+            target.write_text("".join(lines), encoding="utf-8")
+    return f"Node patch series: {'applied' if forward is not None else 'already applied'}"

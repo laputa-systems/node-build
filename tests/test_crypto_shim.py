@@ -227,7 +227,8 @@ class PatchApplicationTest(unittest.TestCase):
         hunk = node_patches.Hunk(1, 1, ("old\n",), ("new\n",))
         self.assertEqual(node_patches.apply_hunks(["extra\n", "old\n"], (hunk,), reverse=False),
                          ["extra\n", "new\n"])
-        self.assertIsNone(node_patches.apply_hunks(["old\n", "old\n"], (hunk,), reverse=False))
+        with self.assertRaisesRegex(node_patches.PatchError, "ambiguous"):
+            node_patches.apply_hunks(["old\n", "old\n"], (hunk,), reverse=False)
 
     def test_overlay_requires_pinned_upstream_and_cannot_overlap_patch(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
@@ -254,6 +255,24 @@ class PatchApplicationTest(unittest.TestCase):
             node_patches._apply_series(repo, source)
             self.assertEqual((source / "three.c").read_text(encoding="utf-8"), "owned\n")
             node_patches._apply_series(repo, source)
+
+    def test_series_reapplication_checks_the_composed_result(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            source = root / "source"
+            source.mkdir()
+            (source / "one.c").write_text("a\n", encoding="utf-8")
+            patches = root / "patches/node"
+            patches.mkdir(parents=True)
+            for number, old, new in ((1, "a", "b"), (2, "b", "c")):
+                (patches / f"{number:04}-change.patch").write_text(
+                    f"--- a/one.c\n+++ b/one.c\n@@ -1 +1 @@\n-{old}\n+{new}\n", encoding="utf-8")
+            self.assertTrue(node_patches._apply_series(root, source).endswith("applied"))
+            self.assertEqual((source / "one.c").read_text(encoding="utf-8"), "c\n")
+            self.assertTrue(node_patches._apply_series(root, source).endswith("already applied"))
+            (source / "one.c").write_text("a\na\nc\n", encoding="utf-8")
+            with self.assertRaisesRegex(node_patches.PatchError, "ambiguous"):
+                node_patches._apply_series(root, source)
 
     def test_malformed_patches_are_rejected(self):
         for label, text in (
