@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <deque>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -21,8 +22,19 @@ struct Error {
   bool certificate_error = false;
 };
 
+enum class ServerVerification {
+  // A server certificate that fails chain or name verification aborts the
+  // handshake.
+  kEnforce,
+  // The handshake continues past chain and name failures; the caller reads
+  // ClientSession::ServerCertVerdict() and decides. The server's handshake
+  // signature is still verified, and sessions are never resumed.
+  kRecord,
+};
+
 struct ClientContextOptions {
   std::string_view trusted_roots_pem;
+  ServerVerification server_verification = ServerVerification::kEnforce;
 };
 
 class ClientContext {
@@ -34,10 +46,15 @@ class ClientContext {
   ClientContext& operator=(const ClientContext&) = delete;
 
   const rustls_client_config* config() const { return config_; }
+  ServerVerification server_verification() const {
+    return server_verification_;
+  }
 
  private:
-  explicit ClientContext(const rustls_client_config* config);
+  ClientContext(const rustls_client_config* config,
+                ServerVerification server_verification);
   const rustls_client_config* config_;
+  ServerVerification server_verification_;
 };
 
 struct ClientSessionOptions {
@@ -46,6 +63,13 @@ struct ClientSessionOptions {
 };
 
 enum class ReadResult { kData, kWantRead, kClosed, kTruncated, kError };
+
+struct CertificateVerdict {
+  // Unset when the chain verified against the trusted roots.
+  std::optional<Error> chain_error;
+  // Unset when the end-entity certificate is valid for the server name.
+  std::optional<Error> name_error;
+};
 
 class ClientSession {
  public:
@@ -78,11 +102,17 @@ class ClientSession {
   uint16_t ProtocolVersion() const;
   std::string CipherSuiteName() const;
   std::string AlpnProtocol() const;
+  // Unset until the handshake completes.
+  std::optional<CertificateVerdict> ServerCertVerdict() const;
+  // DER certificates presented by the server, end entity first. Views stay
+  // valid until the next call that feeds, writes, reads, or closes.
+  std::vector<std::span<const uint8_t>> PeerCertificates() const;
 
   const Error* error() const { return failed_ ? &error_ : nullptr; }
 
  private:
-  explicit ClientSession(rustls_connection* connection);
+  ClientSession(rustls_connection* connection,
+                ServerVerification server_verification);
 
   bool Pump();
   bool Process();
@@ -90,6 +120,7 @@ class ClientSession {
   void Fail(uint32_t code);
 
   rustls_connection* connection_;
+  ServerVerification server_verification_;
   std::vector<uint8_t> incoming_;
   std::deque<std::vector<uint8_t>> outgoing_;
   size_t outgoing_offset_ = 0;

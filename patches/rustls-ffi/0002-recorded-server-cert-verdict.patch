@@ -1,0 +1,430 @@
+diff --git a/src/client.rs b/src/client.rs
+index afd801e..3168c8d 100644
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -3,7 +3,9 @@ use std::sync::Arc;
+ 
+ use libc::{c_char, size_t};
+ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+-use rustls::client::{EchConfig, EchGreaseConfig, EchMode, ResolvesClientCert, TicketRequest};
++use rustls::client::{
++    EchConfig, EchGreaseConfig, EchMode, ResolvesClientCert, Resumption, TicketRequest,
++};
+ use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
+ use rustls::pki_types::{CertificateDer, EchConfigListBytes, ServerName, UnixTime};
+ use rustls::{
+@@ -25,6 +27,7 @@ use crate::panic::ffi_panic_boundary;
+ use crate::rslice::NulByte;
+ use crate::rslice::{rustls_slice_bytes, rustls_slice_slice_bytes, rustls_str};
+ use crate::userdata::userdata_get;
++use crate::verdict::RecordingServerCertVerifier;
+ use crate::verifier::rustls_server_cert_verifier;
+ 
+ /// A client config being constructed.
+@@ -62,6 +65,7 @@ pub(crate) struct ClientConfigBuilder {
+     key_log: Option<Arc<dyn KeyLog>>,
+     ech_mode: Option<EchMode>,
+     send_ticket_request: Option<TicketRequest>,
++    record_server_cert_verdict: bool,
+ }
+ 
+ impl Default for ClientConfigBuilder {
+@@ -82,6 +86,7 @@ impl Default for ClientConfigBuilder {
+             key_log: None,
+             ech_mode: None,
+             send_ticket_request: None,
++            record_server_cert_verdict: false,
+         }
+     }
+ }
+@@ -371,6 +376,39 @@ impl rustls_client_config_builder {
+         }
+     }
+ 
++    /// Record the server certificate verdict on each connection instead of failing
++    /// the handshake when the server certificate does not verify.
++    ///
++    /// When enabled, the configured verifier still runs on every handshake, and the
++    /// server name is also checked against the end-entity certificate on its own, so a
++    /// certificate that fails both checks reports both failures. A chain or name failure
++    /// is recorded on the connection, readable with
++    /// `rustls_connection_get_server_cert_verdict`, and the handshake continues. The
++    /// server's handshake signature (CertificateVerify, or ServerKeyExchange in TLS 1.2)
++    /// is always verified against the presented end-entity certificate, and a failure
++    /// still aborts the handshake.
++    ///
++    /// A server-name error from the configured verifier counts as a verified chain.
++    /// Verifiers built with `rustls_web_pki_server_cert_verifier_builder_build` check the
++    /// chain before the name, so this holds for them.
++    ///
++    /// Configs built with recording enabled never resume sessions, so every handshake
++    /// runs the verifier and records a verdict.
++    ///
++    /// The caller must read the verdict after the handshake and reject the connection
++    /// when it does not accept the reported failures; the handshake alone no longer
++    /// authenticates the server.
++    #[no_mangle]
++    pub extern "C" fn rustls_client_config_builder_set_record_server_cert_verdict(
++        builder: *mut rustls_client_config_builder,
++        record: bool,
++    ) {
++        ffi_panic_boundary! {
++            let builder = try_mut_from_ptr!(builder);
++            builder.record_server_cert_verdict = record;
++        }
++    }
++
+     /// Provide the configuration a list of certificates where the connection
+     /// will select the first one that is compatible with the server's signature
+     /// verification capabilities.
+@@ -591,6 +629,7 @@ impl rustls_client_config_builder {
+         ffi_panic_boundary! {
+             let builder = try_box_from_ptr!(builder);
+             let config_out = try_ref_from_ptr_ptr!(config_out);
++            let record_server_cert_verdict = builder.record_server_cert_verdict;
+ 
+             let provider = match builder.provider {
+                 Some(provider) => provider,
+@@ -601,6 +640,11 @@ impl rustls_client_config_builder {
+                 Some(v) => v,
+                 None => return rustls_result::NoServerCertVerifier,
+             };
++            let verifier: Arc<dyn ServerCertVerifier> = if record_server_cert_verdict {
++                Arc::new(RecordingServerCertVerifier::new(verifier))
++            } else {
++                verifier
++            };
+ 
+             let config = ClientConfig::builder_with_provider(provider);
+ 
+@@ -638,6 +682,9 @@ impl rustls_client_config_builder {
+             config.check_selected_alpn = builder.check_selected_alpn;
+             config.enable_sni = builder.enable_sni;
+             config.send_ticket_request = builder.send_ticket_request;
++            if record_server_cert_verdict {
++                config.resumption = Resumption::disabled();
++            }
+ 
+             if let Some(key_log) = builder.key_log {
+                 config.key_log = key_log;
+diff --git a/src/connection.rs b/src/connection.rs
+index 77690a2..bf6a11c 100644
+--- a/src/connection.rs
++++ b/src/connection.rs
+@@ -22,11 +22,13 @@ use crate::log::{ensure_log_registered, rustls_log_callback};
+ use crate::panic::ffi_panic_boundary;
+ use crate::rslice::rustls_str;
+ use crate::userdata::userdata_push;
++use crate::verdict::{ServerCertVerdict, VerdictScope};
+ 
+ pub(crate) struct Connection {
+     conn: rustls::Connection,
+     userdata: *mut c_void,
+     log_callback: rustls_log_callback,
++    server_cert_verdict: Option<ServerCertVerdict>,
+ }
+ 
+ impl Connection {
+@@ -35,6 +37,7 @@ impl Connection {
+             conn: conn.into(),
+             userdata: null_mut(),
+             log_callback: None,
++            server_cert_verdict: None,
+         }
+     }
+ 
+@@ -43,6 +46,7 @@ impl Connection {
+             conn: conn.into(),
+             userdata: null_mut(),
+             log_callback: None,
++            server_cert_verdict: None,
+         }
+     }
+ 
+@@ -271,10 +275,14 @@ impl rustls_connection {
+                 Ok(g) => g,
+                 Err(_) => return rustls_result::Panic,
+             };
++            let verdict_scope = VerdictScope::enter();
+             let result = match conn.process_new_packets() {
+                 Ok(_) => rustls_result::Ok,
+                 Err(e) => map_error(e),
+             };
++            if let Some(verdict) = verdict_scope.finish() {
++                conn.server_cert_verdict = Some(verdict);
++            }
+             match guard.try_drop() {
+                 Ok(()) => result,
+                 Err(_) => rustls_result::Panic,
+@@ -406,6 +414,47 @@ impl rustls_connection {
+         }
+     }
+ 
++    /// Get the server certificate verdict recorded during the handshake of a client
++    /// connection whose config was built with
++    /// `rustls_client_config_builder_set_record_server_cert_verdict` enabled.
++    ///
++    /// On `RUSTLS_RESULT_OK`, `chain_out` receives `RUSTLS_RESULT_OK` if the server's
++    /// certificate chain verified against the trust anchors of the config's verifier,
++    /// otherwise the certificate error (for example `RUSTLS_RESULT_CERT_UNKNOWN_ISSUER`).
++    /// `name_out` receives `RUSTLS_RESULT_OK` if the end-entity certificate is valid for
++    /// the server name given at connection creation, otherwise the certificate error
++    /// (for example `RUSTLS_RESULT_CERT_NOT_VALID_FOR_NAME`). Both checks run on every
++    /// handshake, so each output is meaningful when the other reports a failure.
++    ///
++    /// Returns `RUSTLS_RESULT_NOT_FOUND` and leaves both outputs unchanged when no verdict
++    /// has been recorded: the handshake has not reached server certificate verification,
++    /// the connection is a server connection, or its config does not record verdicts.
++    #[no_mangle]
++    pub extern "C" fn rustls_connection_get_server_cert_verdict(
++        conn: *const rustls_connection,
++        chain_out: *mut rustls_result,
++        name_out: *mut rustls_result,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let conn = try_ref_from_ptr!(conn);
++            let (Some(chain_out), Some(name_out)) =
++                (NonNull::new(chain_out), NonNull::new(name_out))
++            else {
++                return rustls_result::NullParameter;
++            };
++            let Some(verdict) = conn.server_cert_verdict else {
++                return rustls_result::NotFound;
++            };
++            // SAFETY: both pointers are non-null, and the caller provides writable
++            // `rustls_result` storage behind them as this function's contract requires.
++            unsafe {
++                chain_out.write(verdict.chain);
++                name_out.write(verdict.name);
++            }
++            rustls_result::Ok
++        }
++    }
++
+     /// Get the ALPN protocol that was negotiated, if any. Stores a pointer to a
+     /// borrowed buffer of bytes, and that buffer's length, in the output parameters.
+     /// If the connection is still handshaking, or no ALPN protocol was negotiated,
+diff --git a/src/lib.rs b/src/lib.rs
+index 5b2efb4..08d9d24 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -30,6 +30,7 @@ pub mod rslice;
+ pub mod server;
+ pub mod session;
+ mod userdata;
++mod verdict;
+ pub mod verifier;
+ pub mod version;
+ 
+diff --git a/src/rustls.h b/src/rustls.h
+index 6e68067..aa46307 100644
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -1604,6 +1604,33 @@ rustls_result rustls_client_config_builder_set_send_ticket_request(struct rustls
+ void rustls_client_config_builder_set_enable_sni(struct rustls_client_config_builder *config,
+                                                  bool enable);
+ 
++/**
++ * Record the server certificate verdict on each connection instead of failing
++ * the handshake when the server certificate does not verify.
++ *
++ * When enabled, the configured verifier still runs on every handshake, and the
++ * server name is also checked against the end-entity certificate on its own, so a
++ * certificate that fails both checks reports both failures. A chain or name failure
++ * is recorded on the connection, readable with
++ * `rustls_connection_get_server_cert_verdict`, and the handshake continues. The
++ * server's handshake signature (CertificateVerify, or ServerKeyExchange in TLS 1.2)
++ * is always verified against the presented end-entity certificate, and a failure
++ * still aborts the handshake.
++ *
++ * A server-name error from the configured verifier counts as a verified chain.
++ * Verifiers built with `rustls_web_pki_server_cert_verifier_builder_build` check the
++ * chain before the name, so this holds for them.
++ *
++ * Configs built with recording enabled never resume sessions, so every handshake
++ * runs the verifier and records a verdict.
++ *
++ * The caller must read the verdict after the handshake and reject the connection
++ * when it does not accept the reported failures; the handshake alone no longer
++ * authenticates the server.
++ */
++void rustls_client_config_builder_set_record_server_cert_verdict(struct rustls_client_config_builder *builder,
++                                                                 bool record);
++
+ /**
+  * Provide the configuration a list of certificates where the connection
+  * will select the first one that is compatible with the server's signature
+@@ -2004,6 +2031,27 @@ rustls_result rustls_connection_refresh_traffic_keys(struct rustls_connection *c
+ const struct rustls_certificate *rustls_connection_get_peer_certificate(const struct rustls_connection *conn,
+                                                                         size_t i);
+ 
++/**
++ * Get the server certificate verdict recorded during the handshake of a client
++ * connection whose config was built with
++ * `rustls_client_config_builder_set_record_server_cert_verdict` enabled.
++ *
++ * On `RUSTLS_RESULT_OK`, `chain_out` receives `RUSTLS_RESULT_OK` if the server's
++ * certificate chain verified against the trust anchors of the config's verifier,
++ * otherwise the certificate error (for example `RUSTLS_RESULT_CERT_UNKNOWN_ISSUER`).
++ * `name_out` receives `RUSTLS_RESULT_OK` if the end-entity certificate is valid for
++ * the server name given at connection creation, otherwise the certificate error
++ * (for example `RUSTLS_RESULT_CERT_NOT_VALID_FOR_NAME`). Both checks run on every
++ * handshake, so each output is meaningful when the other reports a failure.
++ *
++ * Returns `RUSTLS_RESULT_NOT_FOUND` and leaves both outputs unchanged when no verdict
++ * has been recorded: the handshake has not reached server certificate verification,
++ * the connection is a server connection, or its config does not record verdicts.
++ */
++rustls_result rustls_connection_get_server_cert_verdict(const struct rustls_connection *conn,
++                                                        rustls_result *chain_out,
++                                                        rustls_result *name_out);
++
+ /**
+  * Get the ALPN protocol that was negotiated, if any. Stores a pointer to a
+  * borrowed buffer of bytes, and that buffer's length, in the output parameters.
+diff --git a/src/verdict.rs b/src/verdict.rs
+new file mode 100644
+index 0000000..ab58252
+--- /dev/null
++++ b/src/verdict.rs
+@@ -0,0 +1,140 @@
++use std::cell::RefCell;
++use std::sync::Arc;
++
++use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
++use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
++use rustls::server::ParsedCertificate;
++use rustls::{CertificateError, DigitallySignedStruct, DistinguishedName, Error, SignatureScheme};
++
++use crate::error::{self, rustls_result};
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct ServerCertVerdict {
++    pub(crate) chain: rustls_result,
++    pub(crate) name: rustls_result,
++}
++
++thread_local! {
++    static PENDING_VERDICTS: RefCell<Vec<Option<ServerCertVerdict>>> =
++        const { RefCell::new(Vec::new()) };
++}
++
++pub(crate) struct VerdictScope {
++    depth: usize,
++}
++
++impl VerdictScope {
++    pub(crate) fn enter() -> Self {
++        let depth = PENDING_VERDICTS.with_borrow_mut(|frames| {
++            frames.push(None);
++            frames.len()
++        });
++        VerdictScope { depth }
++    }
++
++    pub(crate) fn finish(self) -> Option<ServerCertVerdict> {
++        PENDING_VERDICTS.with_borrow_mut(|frames| {
++            frames.get_mut(self.depth - 1).and_then(Option::take)
++        })
++    }
++}
++
++impl Drop for VerdictScope {
++    fn drop(&mut self) {
++        PENDING_VERDICTS.with_borrow_mut(|frames| frames.truncate(self.depth - 1));
++    }
++}
++
++fn record(verdict: ServerCertVerdict) -> bool {
++    PENDING_VERDICTS.with_borrow_mut(|frames| match frames.last_mut() {
++        Some(frame) => {
++            *frame = Some(verdict);
++            true
++        }
++        None => false,
++    })
++}
++
++fn result_code(result: &Result<(), Error>) -> rustls_result {
++    match result {
++        Ok(()) => rustls_result::Ok,
++        Err(failure) => error::map_error(failure.clone()),
++    }
++}
++
++#[derive(Debug)]
++pub(crate) struct RecordingServerCertVerifier {
++    inner: Arc<dyn ServerCertVerifier>,
++}
++
++impl RecordingServerCertVerifier {
++    pub(crate) fn new(inner: Arc<dyn ServerCertVerifier>) -> Self {
++        Self { inner }
++    }
++}
++
++impl ServerCertVerifier for RecordingServerCertVerifier {
++    fn verify_server_cert(
++        &self,
++        end_entity: &CertificateDer<'_>,
++        intermediates: &[CertificateDer<'_>],
++        server_name: &ServerName<'_>,
++        ocsp_response: &[u8],
++        now: UnixTime,
++    ) -> Result<ServerCertVerified, Error> {
++        let name = ParsedCertificate::try_from(end_entity)
++            .and_then(|cert| rustls::client::verify_server_name(&cert, server_name));
++        let chain = match self.inner.verify_server_cert(
++            end_entity,
++            intermediates,
++            server_name,
++            ocsp_response,
++            now,
++        ) {
++            Ok(_) => Ok(()),
++            Err(Error::InvalidCertificate(
++                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
++            )) => Ok(()),
++            Err(error) => Err(error),
++        };
++        let verdict = ServerCertVerdict {
++            chain: result_code(&chain),
++            name: result_code(&name),
++        };
++        if record(verdict) {
++            Ok(ServerCertVerified::assertion())
++        } else {
++            chain.and(name).map(|()| ServerCertVerified::assertion())
++        }
++    }
++
++    fn verify_tls12_signature(
++        &self,
++        message: &[u8],
++        cert: &CertificateDer<'_>,
++        dss: &DigitallySignedStruct,
++    ) -> Result<HandshakeSignatureValid, Error> {
++        self.inner.verify_tls12_signature(message, cert, dss)
++    }
++
++    fn verify_tls13_signature(
++        &self,
++        message: &[u8],
++        cert: &CertificateDer<'_>,
++        dss: &DigitallySignedStruct,
++    ) -> Result<HandshakeSignatureValid, Error> {
++        self.inner.verify_tls13_signature(message, cert, dss)
++    }
++
++    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
++        self.inner.supported_verify_schemes()
++    }
++
++    fn requires_raw_public_keys(&self) -> bool {
++        self.inner.requires_raw_public_keys()
++    }
++
++    fn root_hint_subjects(&self) -> Option<&[DistinguishedName]> {
++        self.inner.root_hint_subjects()
++    }
++}

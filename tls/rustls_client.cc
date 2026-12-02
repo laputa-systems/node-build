@@ -1,6 +1,7 @@
 #include "rustls_client.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 #include "rustls_ffi.h"
@@ -16,11 +17,18 @@ std::string ErrorText(uint32_t code) {
   return std::string(buffer, length);
 }
 
+Error MakeError(uint32_t code) {
+  return Error{code, ErrorText(code), rustls_result_is_cert_error(code)};
+}
+
 void SetError(Error* error, uint32_t code) {
   if (error == nullptr) return;
-  error->code = code;
-  error->message = ErrorText(code);
-  error->certificate_error = rustls_result_is_cert_error(code);
+  *error = MakeError(code);
+}
+
+std::optional<Error> CheckError(uint32_t code) {
+  if (code == RUSTLS_RESULT_OK) return std::nullopt;
+  return MakeError(code);
 }
 
 struct Cursor {
@@ -58,8 +66,9 @@ rustls_io_result AppendChunk(void* userdata,
 
 }  // namespace
 
-ClientContext::ClientContext(const rustls_client_config* config)
-    : config_(config) {}
+ClientContext::ClientContext(const rustls_client_config* config,
+                             ServerVerification server_verification)
+    : config_(config), server_verification_(server_verification) {}
 
 ClientContext::~ClientContext() { rustls_client_config_free(config_); }
 
@@ -96,17 +105,21 @@ std::unique_ptr<ClientContext> ClientContext::Create(
   rustls_client_config_builder* builder = rustls_client_config_builder_new();
   rustls_client_config_builder_set_server_verifier(builder, verifier);
   rustls_server_cert_verifier_free(verifier);
+  rustls_client_config_builder_set_record_server_cert_verdict(
+      builder, options.server_verification == ServerVerification::kRecord);
   const rustls_client_config* config = nullptr;
   result = rustls_client_config_builder_build(builder, &config);
   if (result != RUSTLS_RESULT_OK) {
     SetError(error, result);
     return nullptr;
   }
-  return std::unique_ptr<ClientContext>(new ClientContext(config));
+  return std::unique_ptr<ClientContext>(
+      new ClientContext(config, options.server_verification));
 }
 
-ClientSession::ClientSession(rustls_connection* connection)
-    : connection_(connection) {}
+ClientSession::ClientSession(rustls_connection* connection,
+                             ServerVerification server_verification)
+    : connection_(connection), server_verification_(server_verification) {}
 
 ClientSession::~ClientSession() { rustls_connection_free(connection_); }
 
@@ -140,7 +153,8 @@ std::unique_ptr<ClientSession> ClientSession::Create(
     SetError(error, result);
     return nullptr;
   }
-  std::unique_ptr<ClientSession> session(new ClientSession(connection));
+  std::unique_ptr<ClientSession> session(
+      new ClientSession(connection, context.server_verification()));
   session->DrainEncrypted();
   return session;
 }
@@ -326,12 +340,42 @@ std::string ClientSession::AlpnProtocol() const {
   return std::string(reinterpret_cast<const char*>(protocol), length);
 }
 
+std::optional<CertificateVerdict> ClientSession::ServerCertVerdict() const {
+  if (!handshake_done_) return std::nullopt;
+  if (server_verification_ == ServerVerification::kEnforce)
+    return CertificateVerdict{};
+  rustls_result chain = RUSTLS_RESULT_OK;
+  rustls_result name = RUSTLS_RESULT_OK;
+  rustls_result result =
+      rustls_connection_get_server_cert_verdict(connection_, &chain, &name);
+  if (result != RUSTLS_RESULT_OK) {
+    chain = result;
+    name = result;
+  }
+  return CertificateVerdict{CheckError(chain), CheckError(name)};
+}
+
+std::vector<std::span<const uint8_t>> ClientSession::PeerCertificates() const {
+  std::vector<std::span<const uint8_t>> chain;
+  for (size_t i = 0;; i++) {
+    const rustls_certificate* certificate =
+        rustls_connection_get_peer_certificate(connection_, i);
+    if (certificate == nullptr) break;
+    const uint8_t* der = nullptr;
+    size_t length = 0;
+    if (rustls_certificate_get_der(certificate, &der, &length) !=
+        RUSTLS_RESULT_OK) {
+      std::abort();
+    }
+    chain.emplace_back(der, length);
+  }
+  return chain;
+}
+
 void ClientSession::Fail(uint32_t code) {
   if (failed_) return;
   failed_ = true;
-  error_.code = code;
-  error_.message = ErrorText(code);
-  error_.certificate_error = rustls_result_is_cert_error(code);
+  error_ = MakeError(code);
 }
 
 }  // namespace node_rustls

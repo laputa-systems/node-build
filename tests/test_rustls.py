@@ -1,3 +1,5 @@
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -25,27 +27,58 @@ class LockEntryTest(unittest.TestCase):
         self.assertGreater(entry.size, 0)
 
 
+def scratch_dir() -> Path:
+    scratch = REPO_ROOT / ".work" / "tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    return scratch
+
+
 class ProviderPatchTest(unittest.TestCase):
-    def test_patch_applies_to_pinned_source(self):
+    def test_patch_series_applies_to_pinned_source(self):
         entry = locks.load_sources(REPO_ROOT / "sources.lock.json").get("rustls-ffi-source")
         assert entry is not None
         archive = rustls.cached_source(REPO_ROOT, entry)
         self.assertTrue(archive.is_file(), "run build.py fetch first")
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp) / "source"
-            project.mkdir()
+        with tempfile.TemporaryDirectory(dir=scratch_dir()) as tmp:
+            extracted = Path(tmp) / "source"
+            extracted.mkdir()
             with tarfile.open(archive, "r:gz") as tar:
-                tar.extractall(project, filter="data")
-            (project / "probe").mkdir(exist_ok=True)
-            import subprocess
+                tar.extractall(extracted, filter="data")
+            (project,) = [path for path in extracted.iterdir() if path.is_dir()]
+            for patch in rustls.patch_paths(REPO_ROOT):
+                completed = subprocess.run(
+                    ["patch", "--batch", "-p1", "-i", str(patch)],
+                    cwd=project, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(completed.returncode, 0,
+                                 f"{patch.name}:\n{completed.stdout}{completed.stderr}")
 
-            completed = subprocess.run(
-                ["patch", "--batch", "-p1", "--dry-run", "-i",
-                 str(rustls.patch_path(REPO_ROOT))],
-                cwd=next(iter([p for p in project.iterdir() if p.is_dir()])),
-                capture_output=True, text=True, check=False,
-            )
-            self.assertEqual(completed.returncode, 0, completed.stderr)
+
+class FingerprintTest(unittest.TestCase):
+    def test_every_patch_changes_the_fingerprint(self):
+        entry = locks.load_sources(REPO_ROOT / "sources.lock.json").get("rustls-ffi-source")
+        assert entry is not None
+        with tempfile.TemporaryDirectory(dir=scratch_dir()) as tmp:
+            root = Path(tmp)
+            rustls.patch_dir(root).mkdir(parents=True)
+            for patch in rustls.patch_paths(REPO_ROOT):
+                shutil.copyfile(patch, rustls.patch_dir(root) / patch.name)
+            baseline = rustls.fingerprint(root, entry)
+            self.assertEqual(baseline, rustls.fingerprint(REPO_ROOT, entry))
+            for patch in rustls.patch_paths(root):
+                with self.subTest(patch=patch.name):
+                    original = patch.read_bytes()
+                    patch.write_bytes(original + b"\n")
+                    self.assertNotEqual(rustls.fingerprint(root, entry), baseline)
+                    patch.write_bytes(original)
+
+    def test_missing_patches_fail(self):
+        entry = locks.load_sources(REPO_ROOT / "sources.lock.json").get("rustls-ffi-source")
+        assert entry is not None
+        with tempfile.TemporaryDirectory(dir=scratch_dir()) as tmp:
+            rustls.patch_dir(Path(tmp)).mkdir(parents=True)
+            with self.assertRaises(rustls.RustlsError):
+                rustls.fingerprint(Path(tmp), entry)
 
 
 class SymbolGateTest(unittest.TestCase):

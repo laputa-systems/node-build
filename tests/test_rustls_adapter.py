@@ -13,7 +13,9 @@ from buildsys import rustls_adapter
 PAYLOAD_SIZE = 100000
 TLS13 = "0x0304"
 CERT_UNKNOWN_ISSUER = "7126"
+CERT_BAD_SIGNATURE = "7127"
 CERT_NOT_VALID_FOR_NAME = "7128"
+VERIFIED = "ok"
 ALERT_CODES = range(7200, 7235)
 RUSTLS_PLAINTEXT_LIMIT = 16 * 1024
 
@@ -30,24 +32,37 @@ class LoopbackTest(unittest.TestCase):
 
     def run_case(self, *, roots: str, chain: str, key: str, server_name: str,
                  alpn: str | None = None,
-                 server_close: Literal["notify", "abrupt"] = "notify") -> dict[str, str]:
+                 server_close: Literal["notify", "abrupt"] = "notify",
+                 verify: Literal["enforce", "record"] = "enforce",
+                 connections: int = 1) -> dict[str, str]:
         fixtures = rustls_adapter.fixtures_dir(REPO_ROOT)
         return rustls_adapter.run_loopback(
             self.binary, ca=fixtures / roots, cert=fixtures / chain, key=fixtures / key,
             server_name=server_name, alpn=alpn, server_close=server_close,
+            verify=verify, connections=connections,
         )
 
-    def assert_echoed(self, report: dict[str, str]) -> None:
-        self.assertNotIn("client.error", report, report)
-        self.assertEqual(report["client.handshake"], "complete", report)
-        self.assertEqual(report["client.protocol"], TLS13, report)
-        self.assertEqual(report["client.early_accepted"], str(PAYLOAD_SIZE // 2), report)
-        self.assertGreater(int(report["client.largest_feed"]), 2 * RUSTLS_PLAINTEXT_LIMIT, report)
-        self.assertEqual(report["client.received"], str(PAYLOAD_SIZE), report)
-        self.assertEqual(report["client.echo"], "match", report)
-        self.assertEqual(report["client.close"], "clean", report)
-        self.assertEqual(report["server.received"], str(PAYLOAD_SIZE), report)
-        self.assertEqual(report["server.close_notify"], "1", report)
+    def assert_echoed(self, report: dict[str, str], connection: int = 1) -> None:
+        suffix = "" if connection == 1 else str(connection)
+        client, server = f"client{suffix}.", f"server{suffix}."
+        self.assertNotIn(client + "error", report, report)
+        self.assertEqual(report[client + "handshake"], "complete", report)
+        self.assertEqual(report[client + "protocol"], TLS13, report)
+        self.assertEqual(report[client + "early_accepted"], str(PAYLOAD_SIZE // 2), report)
+        self.assertGreater(int(report[client + "largest_feed"]), 2 * RUSTLS_PLAINTEXT_LIMIT,
+                           report)
+        self.assertEqual(report[client + "received"], str(PAYLOAD_SIZE), report)
+        self.assertEqual(report[client + "echo"], "match", report)
+        self.assertEqual(report[client + "close"], "clean", report)
+        self.assertEqual(report[server + "received"], str(PAYLOAD_SIZE), report)
+        self.assertEqual(report[server + "close_notify"], "1", report)
+
+    def assert_verdict(self, report: dict[str, str], *, chain: str, name: str,
+                       connection: int = 1) -> None:
+        client = "client." if connection == 1 else f"client{connection}."
+        self.assertEqual(report[client + "verdict_chain"], chain, report)
+        self.assertEqual(report[client + "verdict_name"], name, report)
+        self.assertEqual(report[client + "peer_chain"], "match", report)
 
     def assert_rejected(self, report: dict[str, str], code: str) -> None:
         self.assertEqual(report["client.handshake"], "failed", report)
@@ -57,12 +72,15 @@ class LoopbackTest(unittest.TestCase):
         self.assertEqual(report["client.received"], "0", report)
         self.assertEqual(report["server.received"], "0", report)
         self.assertIn(int(report["server.error_code"]), ALERT_CODES, report)
+        self.assertEqual(report["client.verdict_chain"], "unavailable", report)
+        self.assertEqual(report["client.verdict_name"], "unavailable", report)
 
     def test_trusted_server_handshake_and_echo(self):
         report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
                                server_name="localhost", alpn="http/1.1")
         self.assert_echoed(report)
         self.assertEqual(report["client.alpn"], "http/1.1", report)
+        self.assert_verdict(report, chain=VERIFIED, name=VERIFIED)
 
     def test_untrusted_issuer_is_rejected(self):
         report = self.run_case(roots="ca.pem", chain="rogue-server.pem",
@@ -89,6 +107,44 @@ class LoopbackTest(unittest.TestCase):
         report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
                                server_name="wrong.test")
         self.assert_rejected(report, CERT_NOT_VALID_FOR_NAME)
+
+    def test_record_mode_completes_untrusted_issuer_and_reports_chain(self):
+        report = self.run_case(roots="ca.pem", chain="rogue-server.pem",
+                               key="rogue-server-key.pem", server_name="localhost",
+                               verify="record")
+        self.assert_echoed(report)
+        self.assert_verdict(report, chain=CERT_UNKNOWN_ISSUER, name=VERIFIED)
+
+    def test_record_mode_completes_hostname_mismatch_and_reports_name(self):
+        report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                               server_name="wrong.test", verify="record")
+        self.assert_echoed(report)
+        self.assert_verdict(report, chain=VERIFIED, name=CERT_NOT_VALID_FOR_NAME)
+
+    def test_record_mode_reports_chain_and_name_failures_together(self):
+        report = self.run_case(roots="ca.pem", chain="rogue-server.pem",
+                               key="rogue-server-key.pem", server_name="wrong.test",
+                               verify="record")
+        self.assert_echoed(report)
+        self.assert_verdict(report, chain=CERT_UNKNOWN_ISSUER, name=CERT_NOT_VALID_FOR_NAME)
+
+    def test_record_mode_verifies_every_handshake_of_a_shared_context(self):
+        report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                               server_name="localhost", verify="record", connections=2)
+        for connection in (1, 2):
+            with self.subTest(connection=connection):
+                self.assert_echoed(report, connection)
+                self.assert_verdict(report, chain=VERIFIED, name=VERIFIED,
+                                    connection=connection)
+
+    def test_server_without_its_certificate_key_fails_in_both_modes(self):
+        for verify in ("enforce", "record"):
+            with self.subTest(verify=verify):
+                report = self.run_case(roots="ca.pem", chain="server.pem",
+                                       key="rogue-server-key.pem", server_name="localhost",
+                                       verify=verify)
+                self.assert_rejected(report, CERT_BAD_SIGNATURE)
+                self.assertEqual(report["client.peer_chain"], "absent", report)
 
 
 class HarnessTest(unittest.TestCase):

@@ -1,9 +1,10 @@
 """rustls-ffi static library for the TLS port (Graviola provider).
 
 Phase 1 of rust-shim/TLS-SCOPE.md: vendor the pinned source, apply the
-Graviola provider patch, build offline with the pinned toolchain, and
-enforce the dependency-closure and symbol gates. The produced archive is
-consumed by the Node TLS port; nothing links it yet.
+patches in patches/rustls-ffi in order (Graviola provider, recorded server
+certificate verdict), build offline with the pinned toolchain, and enforce
+the dependency-closure and symbol gates. The produced archive is consumed by
+the Node TLS port; nothing links it yet.
 """
 
 from __future__ import annotations
@@ -50,18 +51,23 @@ def record_path(repo_root: Path) -> Path:
     return work_dir(repo_root) / "record.json"
 
 
-def patch_path(repo_root: Path) -> Path:
-    return repo_root / "patches" / "rustls-ffi" / "0001-graviola-provider.patch"
+def patch_dir(repo_root: Path) -> Path:
+    return repo_root / "patches" / "rustls-ffi"
+
+
+def patch_paths(repo_root: Path) -> list[Path]:
+    """Patches in application order (numbered file names)."""
+    patches = sorted(patch_dir(repo_root).glob("*.patch"))
+    if not patches:
+        raise RustlsError(f"no rustls-ffi patches in {patch_dir(repo_root)}")
+    return patches
 
 
 def fingerprint(repo_root: Path, entry: locks.Input) -> str:
-    patch = patch_path(repo_root)
-    if not patch.is_file():
-        raise RustlsError(f"missing provider patch: {patch}")
     digest = hashing.sha256_file
     material = "|".join((
         entry.sha256,
-        digest(patch),
+        *(f"{patch.name}:{digest(patch)}" for patch in patch_paths(repo_root)),
         TOOLCHAIN,
         ",".join(FEATURES),
         "1",
@@ -123,8 +129,9 @@ def prepare_source(repo_root: Path, archive: Path) -> Path:
     if len(entries) != 1:
         raise RustlsError(f"expected one source directory, found {len(entries)}")
     project = entries[0]
-    _run(["patch", "--batch", "-p1", "-i", str(patch_path(repo_root))],
-         project, dict(os.environ), "provider patch")
+    for patch in patch_paths(repo_root):
+        _run(["patch", "--batch", "-p1", "-i", str(patch)],
+             project, dict(os.environ), f"patch {patch.name}")
     return project
 
 

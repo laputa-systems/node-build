@@ -38,7 +38,10 @@ struct Arguments {
   std::string server_name;
   std::string alpn;
   size_t payload_size = 100000;
+  size_t connections = 1;
   bool abrupt_close = false;
+  node_rustls::ServerVerification verification =
+      node_rustls::ServerVerification::kEnforce;
 };
 
 struct ServerReport {
@@ -60,6 +63,8 @@ struct ClientReport {
   std::string alpn;
   std::vector<uint8_t> received;
   std::string close = "none";
+  std::optional<node_rustls::CertificateVerdict> verdict;
+  std::vector<std::vector<uint8_t>> peer_certificates;
   std::optional<node_rustls::Error> error;
   std::string socket_error;
   std::string harness_error;
@@ -104,15 +109,25 @@ Arguments ParseArguments(int argc, char** argv) {
       arguments.abrupt_close = value == "abrupt";
     } else if (flag == "--payload-size") {
       arguments.payload_size = std::strtoul(value.c_str(), nullptr, 10);
+    } else if (flag == "--connections") {
+      arguments.connections = std::strtoul(value.c_str(), nullptr, 10);
+    } else if (flag == "--verify") {
+      if (value != "enforce" && value != "record")
+        Die("--verify takes enforce or record");
+      arguments.verification = value == "record"
+                                   ? node_rustls::ServerVerification::kRecord
+                                   : node_rustls::ServerVerification::kEnforce;
     } else {
       Die("unknown flag " + flag);
     }
   }
   if (arguments.ca.empty() || arguments.cert.empty() || arguments.key.empty() ||
-      arguments.server_name.empty() || arguments.payload_size < 2) {
+      arguments.server_name.empty() || arguments.payload_size < 2 ||
+      arguments.connections < 1) {
     Die("usage: loopback --ca PEM --cert PEM --key PEM --server-name NAME "
         "[--alpn PROTOCOL] [--server-close notify|abrupt] "
-        "[--payload-size N>=2]");
+        "[--verify enforce|record] [--payload-size N>=2] "
+        "[--connections N>=1]");
   }
   return arguments;
 }
@@ -157,7 +172,9 @@ bool FlushServer(rustls_connection* connection, int fd, ServerReport* report) {
   return true;
 }
 
-const rustls_server_config* BuildServerConfig(const Arguments& arguments) {
+const rustls_server_config* BuildServerConfig(
+    const Arguments& arguments,
+    std::vector<std::vector<uint8_t>>* presented_chain) {
   std::string chain = ReadFile(arguments.cert);
   std::string key = ReadFile(arguments.key);
   const rustls_certified_key* certified_key = nullptr;
@@ -167,6 +184,17 @@ const rustls_server_config* BuildServerConfig(const Arguments& arguments) {
       &certified_key);
   if (result != RUSTLS_RESULT_OK)
     Die("server certified key: " + RustlsErrorText(result));
+  for (size_t i = 0;; i++) {
+    const rustls_certificate* certificate =
+        rustls_certified_key_get_certificate(certified_key, i);
+    if (certificate == nullptr) break;
+    const uint8_t* der = nullptr;
+    size_t length = 0;
+    result = rustls_certificate_get_der(certificate, &der, &length);
+    if (result != RUSTLS_RESULT_OK)
+      Die("server certificate der: " + RustlsErrorText(result));
+    presented_chain->emplace_back(der, der + length);
+  }
   rustls_server_config_builder* builder = rustls_server_config_builder_new();
   result = rustls_server_config_builder_set_certified_keys(
       builder, &certified_key, 1);
@@ -325,22 +353,16 @@ std::vector<uint8_t> Payload(size_t size) {
 }
 
 void RunClient(int fd,
+               const node_rustls::ClientContext& context,
                const Arguments& arguments,
                const std::vector<uint8_t>& payload,
                ClientReport* report) {
   node_rustls::Error error;
-  std::string roots = ReadFile(arguments.ca);
-  std::unique_ptr<node_rustls::ClientContext> context =
-      node_rustls::ClientContext::Create({roots}, &error);
-  if (!context) {
-    report->error = error;
-    return;
-  }
   node_rustls::ClientSessionOptions options;
   options.server_name = arguments.server_name;
   if (!arguments.alpn.empty()) options.alpn_protocols.push_back(arguments.alpn);
   std::unique_ptr<node_rustls::ClientSession> session =
-      node_rustls::ClientSession::Create(*context, options, &error);
+      node_rustls::ClientSession::Create(context, options, &error);
   if (!session) {
     report->error = error;
     return;
@@ -445,6 +467,10 @@ void RunClient(int fd,
   report->protocol = session->ProtocolVersion();
   report->cipher = session->CipherSuiteName();
   report->alpn = session->AlpnProtocol();
+  report->verdict = session->ServerCertVerdict();
+  for (std::span<const uint8_t> certificate : session->PeerCertificates())
+    report->peer_certificates.emplace_back(certificate.begin(),
+                                           certificate.end());
 }
 
 int Listen(uint16_t* port) {
@@ -485,61 +511,114 @@ std::string OneLine(const std::string& text) {
   return out;
 }
 
+std::string CheckText(const std::optional<node_rustls::Error>& error) {
+  return error ? std::to_string(error->code) : "ok";
+}
+
+void WriteReport(std::ostringstream& out,
+                 const std::string& client_prefix,
+                 const std::string& server_prefix,
+                 const ClientReport& client,
+                 const ServerReport& server,
+                 const std::vector<uint8_t>& payload,
+                 const std::vector<std::vector<uint8_t>>& presented_chain) {
+  out << client_prefix << "handshake="
+      << (client.handshake_complete ? "complete" : "failed") << "\n";
+  char protocol[8];
+  std::snprintf(protocol, sizeof(protocol), "0x%04x", client.protocol);
+  out << client_prefix << "protocol=" << protocol << "\n";
+  out << client_prefix << "cipher=" << client.cipher << "\n";
+  out << client_prefix << "alpn=" << client.alpn << "\n";
+  out << client_prefix << "early_accepted=" << client.early_accepted << "\n";
+  out << client_prefix << "largest_feed=" << client.largest_feed << "\n";
+  out << client_prefix << "received=" << client.received.size() << "\n";
+  out << client_prefix << "echo="
+      << (client.received == payload ? "match" : "mismatch") << "\n";
+  out << client_prefix << "close=" << client.close << "\n";
+  out << client_prefix << "verdict_chain="
+      << (client.verdict ? CheckText(client.verdict->chain_error)
+                         : "unavailable")
+      << "\n";
+  out << client_prefix << "verdict_name="
+      << (client.verdict ? CheckText(client.verdict->name_error)
+                         : "unavailable")
+      << "\n";
+  out << client_prefix << "peer_chain="
+      << (client.peer_certificates.empty()
+              ? "absent"
+              : client.peer_certificates == presented_chain ? "match"
+                                                             : "mismatch")
+      << "\n";
+  if (client.error) {
+    out << client_prefix << "error_code=" << client.error->code << "\n";
+    out << client_prefix << "error_cert="
+        << (client.error->certificate_error ? 1 : 0) << "\n";
+    out << client_prefix << "error=" << OneLine(client.error->message) << "\n";
+  }
+  if (!client.socket_error.empty())
+    out << client_prefix << "socket_error=" << OneLine(client.socket_error)
+        << "\n";
+  out << server_prefix << "handshake="
+      << (server.handshake_complete ? "complete" : "failed") << "\n";
+  out << server_prefix << "received=" << server.received << "\n";
+  out << server_prefix << "close_notify=" << (server.close_notify ? 1 : 0)
+      << "\n";
+  out << server_prefix << "peer_eof=" << (server.peer_eof ? 1 : 0) << "\n";
+  if (server.error_code != 0)
+    out << server_prefix << "error_code=" << server.error_code << "\n";
+  if (!server.error.empty())
+    out << server_prefix << "error=" << OneLine(server.error) << "\n";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (std::signal(SIGPIPE, SIG_IGN) == SIG_ERR) Die("cannot ignore SIGPIPE");
   Arguments arguments = ParseArguments(argc, argv);
-  const rustls_server_config* server_config = BuildServerConfig(arguments);
+  std::vector<std::vector<uint8_t>> presented_chain;
+  const rustls_server_config* server_config =
+      BuildServerConfig(arguments, &presented_chain);
   std::vector<uint8_t> payload = Payload(arguments.payload_size);
+
+  node_rustls::Error context_error;
+  std::string roots = ReadFile(arguments.ca);
+  std::unique_ptr<node_rustls::ClientContext> context =
+      node_rustls::ClientContext::Create({roots, arguments.verification},
+                                         &context_error);
 
   uint16_t port = 0;
   int listen_fd = Listen(&port);
-  ServerReport server;
-  std::thread server_thread(Serve, listen_fd, server_config, &arguments,
-                            &server);
-  int fd = Connect(port);
-  ClientReport client;
-  RunClient(fd, arguments, payload, &client);
-  close(fd);
+  std::vector<ServerReport> servers(arguments.connections);
+  std::vector<ClientReport> clients(arguments.connections);
+  std::thread server_thread([&] {
+    for (ServerReport& server : servers)
+      Serve(listen_fd, server_config, &arguments, &server);
+  });
+  for (ClientReport& client : clients) {
+    int fd = Connect(port);
+    if (context) {
+      RunClient(fd, *context, arguments, payload, &client);
+    } else {
+      client.error = context_error;
+    }
+    close(fd);
+  }
   server_thread.join();
   close(listen_fd);
+  context.reset();
   rustls_server_config_free(server_config);
 
   std::ostringstream out;
-  out << "client.handshake=" << (client.handshake_complete ? "complete" : "failed")
-      << "\n";
-  char protocol[8];
-  std::snprintf(protocol, sizeof(protocol), "0x%04x", client.protocol);
-  out << "client.protocol=" << protocol << "\n";
-  out << "client.cipher=" << client.cipher << "\n";
-  out << "client.alpn=" << client.alpn << "\n";
-  out << "client.early_accepted=" << client.early_accepted << "\n";
-  out << "client.largest_feed=" << client.largest_feed << "\n";
-  out << "client.received=" << client.received.size() << "\n";
-  out << "client.echo=" << (client.received == payload ? "match" : "mismatch")
-      << "\n";
-  out << "client.close=" << client.close << "\n";
-  if (client.error) {
-    out << "client.error_code=" << client.error->code << "\n";
-    out << "client.error_cert=" << (client.error->certificate_error ? 1 : 0)
-        << "\n";
-    out << "client.error=" << OneLine(client.error->message) << "\n";
+  for (size_t i = 0; i < clients.size(); i++) {
+    std::string suffix = i == 0 ? "" : std::to_string(i + 1);
+    WriteReport(out, "client" + suffix + ".", "server" + suffix + ".",
+                clients[i], servers[i], payload, presented_chain);
   }
-  if (!client.socket_error.empty())
-    out << "client.socket_error=" << OneLine(client.socket_error) << "\n";
-  out << "server.handshake="
-      << (server.handshake_complete ? "complete" : "failed") << "\n";
-  out << "server.received=" << server.received << "\n";
-  out << "server.close_notify=" << (server.close_notify ? 1 : 0) << "\n";
-  out << "server.peer_eof=" << (server.peer_eof ? 1 : 0) << "\n";
-  if (server.error_code != 0)
-    out << "server.error_code=" << server.error_code << "\n";
-  if (!server.error.empty())
-    out << "server.error=" << OneLine(server.error) << "\n";
   std::fputs(out.str().c_str(), stdout);
 
-  if (!client.harness_error.empty()) Die(client.harness_error);
-  if (!server.harness_error.empty()) Die(server.harness_error);
+  for (const ClientReport& client : clients)
+    if (!client.harness_error.empty()) Die(client.harness_error);
+  for (const ServerReport& server : servers)
+    if (!server.harness_error.empty()) Die(server.harness_error);
   return 0;
 }

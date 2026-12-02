@@ -2,7 +2,9 @@
 
 Compiles tls/rustls_client.cc with the tests/tls/loopback.cc driver against
 the vendored librustls_ffi.a, then runs the driver: an in-process rustls-ffi
-server on 127.0.0.1 and the adapter as client, reporting key=value lines.
+server on 127.0.0.1 and the adapter as client over one or more sequential
+connections sharing a client context, reporting key=value lines (keys for
+connection N > 1 carry an N suffix on their client/server prefix).
 """
 
 from __future__ import annotations
@@ -102,9 +104,12 @@ def parse_report(text: str) -> dict[str, str]:
 
 def run_loopback(binary: Path, *, ca: Path, cert: Path, key: Path, server_name: str,
                  alpn: str | None = None,
-                 server_close: Literal["notify", "abrupt"] = "notify") -> dict[str, str]:
+                 server_close: Literal["notify", "abrupt"] = "notify",
+                 verify: Literal["enforce", "record"] = "enforce",
+                 connections: int = 1) -> dict[str, str]:
     command = [str(binary), "--ca", str(ca), "--cert", str(cert), "--key", str(key),
-               "--server-name", server_name, "--server-close", server_close]
+               "--server-name", server_name, "--server-close", server_close,
+               "--verify", verify, "--connections", str(connections)]
     if alpn is not None:
         command += ["--alpn", alpn]
     try:
