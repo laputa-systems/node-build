@@ -89,6 +89,10 @@ int g_sha3_512_init(GSha3_512Ctx* ctx);
 int g_sha3_512_update(GSha3_512Ctx* ctx, const uint8_t* data, size_t len);
 int g_sha3_512_final(GSha3_512Ctx* ctx, uint8_t out[64]);
 
+int g_pbkdf2(int prf, const uint8_t* pass, size_t pass_len, const uint8_t* salt, size_t salt_len, uint32_t iterations, uint8_t* out, size_t out_len);
+int g_scrypt(const uint8_t* pass, size_t pass_len, const uint8_t* salt, size_t salt_len, uint64_t n, uint64_t r, uint64_t p, uint64_t maxmem, uint8_t* out, size_t out_len);
+int g_hkdf(int hash, const uint8_t* ikm, size_t ikm_len, const uint8_t* salt, size_t salt_len, const uint8_t* info, size_t info_len, uint8_t* out, size_t out_len);
+
 int g_hmac_sha512_init(GHmac512Ctx* ctx, const uint8_t* key, size_t key_len);
 int g_hmac_sha512_update(GHmac512Ctx* ctx, const uint8_t* data, size_t len);
 int g_hmac_sha512_clone(GHmac512Ctx* dst, const GHmac512Ctx* src);

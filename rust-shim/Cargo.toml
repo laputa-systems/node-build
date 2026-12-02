@@ -8,3 +8,8 @@ crate-type = ["staticlib"]
 
 [dependencies]
 graviola = { path = "/Users/josh/repos/laputa-systems/graviola/graviola" }
+hkdf = "0.12"
+hmac = "0.12"
+pbkdf2 = "0.12"
+scrypt = "0.11"
+sha2 = "0.10"

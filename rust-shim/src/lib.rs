@@ -880,3 +880,141 @@ pub extern "C" fn g_sha3_512_final(ctx: *mut GSha3_512Ctx, out64: *mut u8) -> i3
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out64, 64) };
     1
 }
+
+// --- KDFs (one-shot; RustCrypto per the adopted policy) ---------------------
+// PBKDF2/scrypt/HKDF have no Graviola provider. The RustCrypto crates are
+// vetted upstream implementations also used by python-build's backend.
+// All entry points fail closed (return 0) on any invalid input; the C++
+// side maps that to Node's existing error paths.
+
+use hkdf::Hkdf;
+use pbkdf2::pbkdf2_hmac;
+use scrypt::{Params as ScryptParams, scrypt as scrypt_kdf};
+use sha2::{Sha256 as RSha256, Sha384 as RSha384, Sha512 as RSha512};
+
+fn bytes_or_empty<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
+    if len == 0 {
+        return Some(&[]);
+    }
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: non-null with len readable bytes per caller contract.
+    Some(unsafe { core::slice::from_raw_parts(ptr, len) })
+}
+
+/// PBKDF2-HMAC-SHA-2. `prf`: 1 = SHA-256, 2 = SHA-384, 3 = SHA-512.
+#[no_mangle]
+pub extern "C" fn g_pbkdf2(
+    prf: i32,
+    pass: *const u8,
+    pass_len: usize,
+    salt: *const u8,
+    salt_len: usize,
+    iterations: u32,
+    out: *mut u8,
+    out_len: usize,
+) -> i32 {
+    let (Some(password), Some(salt)) = (bytes_or_empty(pass, pass_len), bytes_or_empty(salt, salt_len)) else {
+        return 0;
+    };
+    if out.is_null() || out_len == 0 || iterations == 0 {
+        return 0;
+    }
+    // SAFETY: out writable for out_len bytes per caller contract.
+    let out_buf = unsafe { core::slice::from_raw_parts_mut(out, out_len) };
+    match prf {
+        1 => pbkdf2_hmac::<RSha256>(password, salt, iterations, out_buf),
+        2 => pbkdf2_hmac::<RSha384>(password, salt, iterations, out_buf),
+        3 => pbkdf2_hmac::<RSha512>(password, salt, iterations, out_buf),
+        _ => return 0,
+    }
+    mark("pbkdf2");
+    1
+}
+
+/// scrypt. The C++ caller pre-checks the RFC 7914 memory bound
+/// (128·N·r·p ≤ maxmem) so the unconditional RustCrypto allocation below
+/// cannot OOM on hostile parameters; this is re-checked here defensively.
+#[no_mangle]
+pub extern "C" fn g_scrypt(
+    pass: *const u8,
+    pass_len: usize,
+    salt: *const u8,
+    salt_len: usize,
+    n: u64,
+    r: u64,
+    p: u64,
+    maxmem: u64,
+    out: *mut u8,
+    out_len: usize,
+) -> i32 {
+    let (Some(password), Some(salt)) = (bytes_or_empty(pass, pass_len), bytes_or_empty(salt, salt_len)) else {
+        return 0;
+    };
+    if out.is_null() || out_len == 0 {
+        return 0;
+    }
+    // N must be an exact power of two fitting the u8 log factor.
+    if n < 2 || (n & (n - 1)) != 0 || n > (1 << 63) {
+        return 0;
+    }
+    if r == 0 || p == 0 || r > u32::MAX as u64 || p > u32::MAX as u64 {
+        return 0;
+    }
+    let log_n = 63 - n.leading_zeros() as u8;
+    let need = (n as u128) * (r as u128) * (p as u128) * 128;
+    if need > maxmem as u128 {
+        return 0;
+    }
+    let params = match ScryptParams::new(log_n, r as u32, p as u32, out_len) {
+        Ok(params) => params,
+        Err(_) => return 0,
+    };
+    // SAFETY: out writable for out_len bytes per caller contract.
+    let out_buf = unsafe { core::slice::from_raw_parts_mut(out, out_len) };
+    if scrypt_kdf(password, salt, &params, out_buf).is_err() {
+        return 0;
+    }
+    mark("scrypt");
+    1
+}
+
+/// HKDF extract-and-expand. `hash`: 1 = SHA-256, 2 = SHA-384, 3 = SHA-512.
+#[no_mangle]
+pub extern "C" fn g_hkdf(
+    hash: i32,
+    ikm: *const u8,
+    ikm_len: usize,
+    salt: *const u8,
+    salt_len: usize,
+    info: *const u8,
+    info_len: usize,
+    out: *mut u8,
+    out_len: usize,
+) -> i32 {
+    let (Some(ikm), Some(salt), Some(info)) = (
+        bytes_or_empty(ikm, ikm_len),
+        bytes_or_empty(salt, salt_len),
+        bytes_or_empty(info, info_len),
+    ) else {
+        return 0;
+    };
+    if out.is_null() || out_len == 0 {
+        return 0;
+    }
+    // SAFETY: out writable for out_len bytes per caller contract.
+    let out_buf = unsafe { core::slice::from_raw_parts_mut(out, out_len) };
+    let salt_opt = if salt.is_empty() { None } else { Some(salt) };
+    let ok = match hash {
+        1 => Hkdf::<RSha256>::new(salt_opt, ikm).expand(info, out_buf).is_ok(),
+        2 => Hkdf::<RSha384>::new(salt_opt, ikm).expand(info, out_buf).is_ok(),
+        3 => Hkdf::<RSha512>::new(salt_opt, ikm).expand(info, out_buf).is_ok(),
+        _ => false,
+    };
+    if !ok {
+        return 0;
+    }
+    mark("hkdf");
+    1
+}

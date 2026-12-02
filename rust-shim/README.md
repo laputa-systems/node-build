@@ -12,11 +12,13 @@ Unserved shapes fail closed instead of falling through to OpenSSL.
   the local `laputa-systems/graviola` fork. Never vendored; spike only.
 - `src/lib.rs` — per-algorithm families (`g_sha{256,384,512}_*`,
   `g_sha3_{256,512}_*`, `g_hmac_sha{256,384,512}_*`, `g_aesgcm_*`,
-  `g_random_fill`) over opaque contexts (compile-time size/align asserts;
-  the asserts caught SHA-3's 200-byte sponge needing 512-byte slots).
-  `GRAVIOLA_SHIM_MARKER` env names a file that records every served init
-  (proof of service). SHA-3 contexts are not `Clone`, so `hash.copy()`
-  fails closed for them by design.
+  `g_random_fill`, `g_pbkdf2`, `g_scrypt`, `g_hkdf`) over opaque contexts
+  (compile-time size/align asserts; the asserts caught SHA-3's 200-byte
+  sponge needing 512-byte slots). `GRAVIOLA_SHIM_MARKER` env names a file
+  that records every served init (proof of service). SHA-3 contexts are not
+  `Clone`, so `hash.copy()` fails closed for them by design. KDFs use
+  RustCrypto (`pbkdf2`/`scrypt`/`hkdf` 0.12/0.11/0.12, locked) since
+  Graviola ships no KDFs.
 - `include/graviola_shim.h` — C header consumed via recipe cflags.
 - `graviola-divert.patch` — all C++ diverts, applied by hand to the
   extracted source (`build/src` is ignored):
