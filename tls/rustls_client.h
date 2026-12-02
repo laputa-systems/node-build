@@ -22,6 +22,8 @@ struct Error {
   bool certificate_error = false;
 };
 
+Error ErrorFromRustls(uint32_t code);
+
 enum class ServerVerification {
   // A server certificate that fails chain or name verification aborts the
   // handshake.

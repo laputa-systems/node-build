@@ -19,18 +19,14 @@ std::string ErrorText(uint32_t code) {
   return std::string(buffer, length);
 }
 
-Error MakeError(uint32_t code) {
-  return Error{code, ErrorText(code), rustls_result_is_cert_error(code)};
-}
-
 void SetError(Error* error, uint32_t code) {
   if (error == nullptr) return;
-  *error = MakeError(code);
+  *error = ErrorFromRustls(code);
 }
 
 std::optional<Error> CheckError(uint32_t code) {
   if (code == RUSTLS_RESULT_OK) return std::nullopt;
-  return MakeError(code);
+  return ErrorFromRustls(code);
 }
 
 uint32_t RejectUntrustedRoot(void*, const rustls_verify_server_cert_params*) {
@@ -71,6 +67,10 @@ rustls_io_result AppendChunk(void* userdata,
 }
 
 }  // namespace
+
+Error ErrorFromRustls(uint32_t code) {
+  return Error{code, ErrorText(code), rustls_result_is_cert_error(code)};
+}
 
 ClientContext::ClientContext(const rustls_client_config* config,
                              ServerVerification server_verification)
@@ -443,7 +443,7 @@ std::vector<std::span<const uint8_t>> SessionCore::PeerCertificates() const {
 void SessionCore::Fail(uint32_t code) {
   if (failed_) return;
   failed_ = true;
-  error_ = MakeError(code);
+  error_ = ErrorFromRustls(code);
 }
 
 }  // namespace node_rustls
