@@ -1,0 +1,253 @@
+--- a/src/crypto/crypto_common.cc
++++ b/src/crypto/crypto_common.cc
+@@ -27,14 +27,11 @@
+ 
+ namespace node {
+ 
+-using ncrypto::ClearErrorOnReturn;
+ using ncrypto::EVPKeyPointer;
+ using ncrypto::KeyAlgorithm;
+ using ncrypto::SSLPointer;
+ using ncrypto::SSLSessionPointer;
+-using ncrypto::StackOfX509;
+ using ncrypto::X509Pointer;
+-using ncrypto::X509View;
+ using v8::ArrayBuffer;
+ using v8::BackingStoreInitializationMode;
+ using v8::DictionaryTemplate;
+@@ -85,95 +82,6 @@
+   }
+   return Undefined(env->isolate());
+ }
+-
+-namespace {
+-StackOfX509 CloneSSLCerts(X509Pointer&& cert,
+-                          const STACK_OF(X509)* const ssl_certs) {
+-  StackOfX509 peer_certs(sk_X509_new(nullptr));
+-  if (!peer_certs) return StackOfX509();
+-  if (cert && !sk_X509_push(peer_certs.get(), cert.release()))
+-    return StackOfX509();
+-  for (OPENSSL_SIZE_T i = 0; i < sk_X509_num(ssl_certs); i++) {
+-    X509Pointer cert(X509_dup(sk_X509_value(ssl_certs, i)));
+-    if (!cert || !sk_X509_push(peer_certs.get(), cert.get()))
+-      return StackOfX509();
+-    // `cert` is now managed by the stack.
+-    cert.release();
+-  }
+-  return peer_certs;
+-}
+-
+-MaybeLocal<Object> AddIssuerChainToObject(X509Pointer* cert,
+-                                          Local<Object> object,
+-                                          StackOfX509&& peer_certs,
+-                                          Environment* const env) {
+-  cert->reset(sk_X509_delete(peer_certs.get(), 0));
+-  for (;;) {
+-    OPENSSL_SIZE_T i;
+-    for (i = 0; i < sk_X509_num(peer_certs.get()); i++) {
+-      X509View ca(sk_X509_value(peer_certs.get(), i));
+-      if (!cert->view().isIssuedBy(ca)) continue;
+-
+-      Local<Value> ca_info;
+-      if (!X509Certificate::toObject(env, ca).ToLocal(&ca_info)) return {};
+-      CHECK(ca_info->IsObject());
+-      if (object
+-              ->Set(env->context(),
+-                    env->issuercert_string(),
+-                    ca_info.As<Object>())
+-              .IsNothing()) {
+-        return {};
+-      }
+-      object = ca_info.As<Object>();
+-
+-      // NOTE: Intentionally freeing cert that is not used anymore.
+-      // Delete cert and continue aggregating issuers.
+-      cert->reset(sk_X509_delete(peer_certs.get(), i));
+-      break;
+-    }
+-
+-    // Issuer not found, break out of the loop.
+-    if (i == sk_X509_num(peer_certs.get()))
+-      break;
+-  }
+-  return MaybeLocal<Object>(object);
+-}
+-
+-MaybeLocal<Object> GetLastIssuedCert(
+-    X509Pointer* cert,
+-    const SSLPointer& ssl,
+-    Local<Object> issuer_chain,
+-    Environment* const env) {
+-  Local<Value> ca_info;
+-  while (!cert->view().isIssuedBy(cert->view())) {
+-    auto ca = X509Pointer::IssuerFrom(ssl, cert->view());
+-    if (!ca) break;
+-
+-    if (!X509Certificate::toObject(env, ca.view()).ToLocal(&ca_info)) return {};
+-
+-    CHECK(ca_info->IsObject());
+-
+-    if (issuer_chain
+-            ->Set(
+-                env->context(), env->issuercert_string(), ca_info.As<Object>())
+-            .IsNothing()) {
+-      return {};
+-    }
+-    issuer_chain = ca_info.As<Object>();
+-
+-    // For self-signed certificates whose keyUsage field does not include
+-    // keyCertSign, X509_check_issued() will return false. Avoid going into an
+-    // infinite loop by checking if SSL_CTX_get_issuer() returned the same
+-    // certificate.
+-    if (cert->get() == ca.get()) break;
+-
+-    // Delete previous cert and continue aggregating issuers.
+-    *cert = std::move(ca);
+-  }
+-  return MaybeLocal<Object>(issuer_chain);
+-}
+-
+-}  // namespace
+ 
+ MaybeLocal<Object> GetEphemeralKey(Environment* env, const SSLPointer& ssl) {
+   CHECK(!ssl.isServer());
+@@ -256,66 +164,5 @@
+   return Buffer::New(env, ab, 0, ab->ByteLength()).FromMaybe(Local<Object>());
+ }
+ 
+-MaybeLocal<Value> GetPeerCert(
+-    Environment* env,
+-    const SSLPointer& ssl,
+-    bool abbreviated,
+-    bool is_server) {
+-  ClearErrorOnReturn clear_error_on_return;
+-
+-  // NOTE: This is because of the odd OpenSSL behavior. On client `cert_chain`
+-  // contains the `peer_certificate`, but on server it doesn't.
+-  X509Pointer cert(is_server ? X509Pointer::PeerFrom(ssl) : X509Pointer());
+-  STACK_OF(X509)* ssl_certs = SSL_get_peer_cert_chain(ssl.get());
+-  if (!cert && (ssl_certs == nullptr || sk_X509_num(ssl_certs) == 0))
+-    return Undefined(env->isolate());
+-
+-  // Short result requested.
+-  if (abbreviated) {
+-    if (cert) {
+-      return X509Certificate::toObject(env, cert.view());
+-    }
+-    return X509Certificate::toObject(env,
+-                                     X509View(sk_X509_value(ssl_certs, 0)));
+-  }
+-
+-  StackOfX509 peer_certs = CloneSSLCerts(std::move(cert), ssl_certs);
+-  if (peer_certs == nullptr)
+-    return Undefined(env->isolate());
+-
+-  // First and main certificate.
+-  Local<Value> result;
+-  X509View first_cert(sk_X509_value(peer_certs.get(), 0));
+-  CHECK(first_cert);
+-  if (!X509Certificate::toObject(env, first_cert).ToLocal(&result)) return {};
+-  CHECK(result->IsObject());
+-
+-  Local<Object> issuer_chain;
+-  MaybeLocal<Object> maybe_issuer_chain;
+-
+-  maybe_issuer_chain = AddIssuerChainToObject(
+-      &cert, result.As<Object>(), std::move(peer_certs), env);
+-  if (!maybe_issuer_chain.ToLocal(&issuer_chain)) return {};
+-
+-  maybe_issuer_chain =
+-      GetLastIssuedCert(
+-          &cert,
+-          ssl,
+-          issuer_chain,
+-          env);
+-
+-  issuer_chain.Clear();
+-  if (!maybe_issuer_chain.ToLocal(&issuer_chain)) return {};
+-
+-  // Last certificate should be self-signed.
+-  if (cert.view().isIssuedBy(cert.view()) &&
+-      issuer_chain->Set(env->context(), env->issuercert_string(), issuer_chain)
+-          .IsNothing()) {
+-    return {};
+-  }
+-
+-  return result;
+-}
+-
+ }  // namespace crypto
+ }  // namespace node
+--- a/src/crypto/crypto_common.h
++++ b/src/crypto/crypto_common.h
+@@ -27,11 +27,6 @@
+ v8::MaybeLocal<v8::Object> GetEphemeralKey(Environment* env,
+                                            const ncrypto::SSLPointer& ssl);
+ 
+-v8::MaybeLocal<v8::Value> GetPeerCert(Environment* env,
+-                                      const ncrypto::SSLPointer& ssl,
+-                                      bool abbreviated = false,
+-                                      bool is_server = false);
+-
+ v8::MaybeLocal<v8::Object> ECPointToBuffer(Environment* env,
+                                            const EC_GROUP* group,
+                                            const EC_POINT* point,
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -1377,23 +1377,12 @@
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+   Environment* env = w->env();
+ 
+-  bool abbreviated = args.Length() < 1 || !args[0]->IsTrue();
+-  if (w->rustls_session_) {
+-    if (!w->rustls_session_) return;
+-    Local<Value> value;
+-    if (RustlsPeerCertificate(env, w->rustls_session_->PeerCertificates(),
+-                              !abbreviated).ToLocal(&value))
+-      args.GetReturnValue().Set(value);
+-    return;
+-  }
+-
+-  Local<Value> ret;
+-  if (GetPeerCert(
+-          env,
+-          w->ssl_,
+-          abbreviated,
+-          w->is_server()).ToLocal(&ret))
+-    args.GetReturnValue().Set(ret);
++  if (!w->rustls_session_) return;
++  const bool detailed = args.Length() > 0 && args[0]->IsTrue();
++  Local<Value> value;
++  if (RustlsPeerCertificate(env, w->rustls_session_->PeerCertificates(), detailed)
++          .ToLocal(&value))
++    args.GetReturnValue().Set(value);
+ }
+ 
+ void TLSWrap::GetPeerX509Certificate(const FunctionCallbackInfo<Value>& args) {
+@@ -1401,21 +1390,11 @@
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+   Environment* env = w->env();
+ 
+-  if (w->rustls_session_) {
+-    Local<Object> value;
+-    if (RustlsPeerX509Certificate(env, w->rustls_session_->PeerCertificates())
+-            .ToLocal(&value))
+-      args.GetReturnValue().Set(value);
+-    return;
+-  }
+-
+-  X509Certificate::GetPeerCertificateFlag flag = w->is_server()
+-      ? X509Certificate::GetPeerCertificateFlag::SERVER
+-      : X509Certificate::GetPeerCertificateFlag::NONE;
+-
+-  Local<Value> ret;
+-  if (X509Certificate::GetPeerCert(env, w->ssl_, flag).ToLocal(&ret))
+-    args.GetReturnValue().Set(ret);
++  if (!w->rustls_session_) return;
++  Local<Object> value;
++  if (RustlsPeerX509Certificate(env, w->rustls_session_->PeerCertificates())
++          .ToLocal(&value))
++    args.GetReturnValue().Set(value);
+ }
+ 
+ void TLSWrap::HasPeerCertificate(const FunctionCallbackInfo<Value>& args) {
