@@ -6,6 +6,14 @@ const path = require('node:path');
 const fixture = fs.readFileSync(path.join(__dirname, '..', 'oaep-rsa-private.der'));
 const privateKey = crypto.createPrivateKey({ key: fixture, format: 'der', type: 'pkcs1' });
 const publicKey = crypto.createPublicKey(privateKey);
+const readTls = (name) => fs.readFileSync(path.join(__dirname, '..', 'tls', name));
+const clientCert = new crypto.X509Certificate(readTls('client.pem'));
+const clientKey = crypto.createPrivateKey(readTls('client-key.pem'));
+for (const cert of [clientCert, structuredClone(clientCert)]) {
+  assert.equal(cert.checkPrivateKey(clientKey), true);
+  assert.equal(cert.checkPrivateKey(privateKey), false);
+}
+assert.equal(new crypto.X509Certificate(readTls('server.pem')).checkPrivateKey(clientKey), false);
 const message = Buffer.from('owned RSA interoperability');
 const password = Buffer.from([0x70, 0, 0x77]);
 assert.equal(privateKey.asymmetricKeyType, 'rsa');

@@ -1,0 +1,18 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -1503,6 +1503,15 @@
+   if (const auto* owned = key->Data().GetEd25519()) {
+     args.GetReturnValue().Set(CheckEd25519PrivateKey(cert, owned));
+     return;
++  }
++  if (const auto* owned = key->Data().GetRsa()) {
++    OwnedCertificateField spki;
++    if (!ReadCertificateField(cert->owned(), GSHIM_X509_SPKI_DER, &spki))
++      return args.GetReturnValue().Set(false);
++    OwnedRsaKey public_key(
++        gshim_rsa_import_der(GSHIM_RSA_PUBLIC_SPKI, spki.data, spki.length));
++    return args.GetReturnValue().Set(
++        public_key && gshim_rsa_public_equals(owned, public_key.get()) == 1);
+   }
+   args.GetReturnValue().Set(
+       cert->view().checkPrivateKey(key->Data().GetAsymmetricKey()));
