@@ -1,0 +1,221 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -41,7 +41,6 @@
+ 
+ namespace node {
+ 
+-using ncrypto::BIOPointer;
+ using ncrypto::ClearErrorOnReturn;
+ using ncrypto::MarkPopErrorOnReturn;
+ using ncrypto::SSLPointer;
+@@ -1856,39 +1855,6 @@
+ }
+ 
+ // Check required capabilities were not excluded from the OpenSSL build:
+-// - OPENSSL_NO_SSL_TRACE excludes SSL_trace()
+-// - OPENSSL_NO_STDIO excludes BIO_new_fp()
+-// HAVE_SSL_TRACE is available on the internal tcp_wrap binding for the tests.
+-#if defined(OPENSSL_NO_SSL_TRACE) || defined(OPENSSL_NO_STDIO)
+-# define HAVE_SSL_TRACE 0
+-#else
+-# define HAVE_SSL_TRACE 1
+-#endif
+-
+-void TLSWrap::EnableTrace(const FunctionCallbackInfo<Value>& args) {
+-  TLSWrap* wrap;
+-  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+-  if (wrap->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS client trace is not supported");
+-
+-#if HAVE_SSL_TRACE
+-  if (wrap->ssl_) {
+-    wrap->bio_trace_ = BIOPointer::NewFp(stderr, BIO_NOCLOSE | BIO_FP_TEXT);
+-    SSL_set_msg_callback(wrap->ssl_.get(), [](int write_p, int version, int
+-          content_type, const void* buf, size_t len, SSL* ssl, void* arg)
+-        -> void {
+-        // BIO_write(), etc., called by SSL_trace, may error. The error should
+-        // be ignored, trace is a "best effort", and its usually because stderr
+-        // is a non-blocking pipe, and its buffer has overflowed. Leaving errors
+-        // on the stack that can get picked up by later SSL_ calls causes
+-        // unwanted failures in SSL_ calls, so keep the error stack unchanged.
+-        MarkPopErrorOnReturn mark_pop_error_on_return;
+-        SSL_trace(write_p,  version, content_type, buf, len, ssl, arg);
+-    });
+-    SSL_set_msg_callback_arg(wrap->ssl_.get(), wrap->bio_trace_.get());
+-  }
+-#endif
+-}
+-
+ void TLSWrap::DestroySSL(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* wrap;
+   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+@@ -2908,6 +2874,7 @@
+   SetMethodNoSideEffect(
+       context, target, "hasOpenSSLErrorForTesting", HasOpenSSLErrorForTesting);
+ 
++  constexpr int HAVE_SSL_TRACE = 0;
+   NODE_DEFINE_CONSTANT(target, HAVE_SSL_TRACE);
+ 
+   Local<FunctionTemplate> t = AsyncWrap::MakeLazilyInitializedJSTemplate(env);
+@@ -2936,7 +2903,6 @@
+   SetProtoMethod(isolate, t, "enableALPNCb", EnableALPNCb);
+   SetProtoMethod(isolate, t, "enableKeylogCallback", EnableKeylogCallback);
+   SetProtoMethod(isolate, t, "enableSessionCallbacks", EnableSessionCallbacks);
+-  SetProtoMethod(isolate, t, "enableTrace", EnableTrace);
+   SetProtoMethod(isolate, t, "getServername", GetServername);
+   SetProtoMethod(isolate, t, "loadSession", LoadSession);
+   SetProtoMethod(isolate, t, "newSessionDone", NewSessionDone);
+@@ -3011,7 +2977,6 @@
+   registry->Register(EnableALPNCb);
+   registry->Register(EnableKeylogCallback);
+   registry->Register(EnableSessionCallbacks);
+-  registry->Register(EnableTrace);
+   registry->Register(GetServername);
+   registry->Register(LoadSession);
+   registry->Register(NewSessionDone);
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -255,7 +255,6 @@
+       const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void EnableSessionCallbacks(
+       const v8::FunctionCallbackInfo<v8::Value>& args);
+-  static void EnableTrace(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void ExportKeyingMaterial(
+       const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void GetALPNNegotiatedProto(
+@@ -390,8 +389,6 @@
+   CertCb cert_cb_ = nullptr;
+   void* cert_cb_arg_ = nullptr;
+ 
+-  ncrypto::BIOPointer bio_trace_;
+-
+   std::vector<unsigned char> alpn_protos_;  // Accessed by SelectALPNCallback.
+ };
+ 
+--- a/lib/internal/tls/wrap.js
++++ b/lib/internal/tls/wrap.js
+@@ -63,6 +63,7 @@
+ const {
+   ConnResetException,
+   codes: {
++    ERR_CRYPTO_UNSUPPORTED_OPERATION,
+     ERR_INVALID_ARG_TYPE,
+     ERR_INVALID_ARG_VALUE,
+     ERR_MULTIPLE_CALLBACK,
+@@ -109,7 +110,6 @@
+ const kSecureContext = Symbol('secureContext');
+ const kSNICallback = Symbol('snicallback');
+ const kALPNCallback = Symbol('alpncallback');
+-const kEnableTrace = Symbol('enableTrace');
+ const kPskCallback = Symbol('pskcallback');
+ const kPskIdentityHint = Symbol('pskidentityhint');
+ const kPendingSession = Symbol('pendingSession');
+@@ -193,7 +193,6 @@
+   return session;
+ }
+ 
+-let tlsTracingWarned = false;
+ 
+ // Server side times how long a handshake is taking to protect against slow
+ // handshakes being used for DoS.
+@@ -625,25 +624,20 @@
+   tlsSocket.read(0);
+ }
+ 
++function validateTraceOption(value) {
++  if (value != null)
++    validateBoolean(value, 'options.enableTrace');
++  if (value ?? traceTls)
++    throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('TLS trace');
++}
++
+ /**
+  * Provides a wrap of socket stream to do encrypted communication.
+  */
+ 
+ function TLSSocket(socket, opts) {
+   const tlsOptions = { ...opts };
+-  let enableTrace = tlsOptions.enableTrace;
+-
+-  if (enableTrace == null) {
+-    enableTrace = traceTls;
+-
+-    if (enableTrace && !tlsTracingWarned) {
+-      tlsTracingWarned = true;
+-      process.emitWarning('Enabling --trace-tls can expose sensitive data in ' +
+-                          'the resulting log.');
+-    }
+-  } else {
+-    validateBoolean(enableTrace, 'options.enableTrace');
+-  }
++  validateTraceOption(tlsOptions.enableTrace);
+ 
+   if (tlsOptions.ALPNProtocols)
+     tls.convertALPNProtocols(tlsOptions.ALPNProtocols, tlsOptions);
+@@ -716,9 +710,6 @@
+ 
+   this._init(socket, wrap);
+ 
+-  if (enableTrace && this._handle)
+-    this._handle.enableTrace();
+-
+   if (wrapHasActiveWriteFromPrevOwner) {
+     // `wrap` is a streams.Writable in JS. This empty write will be queued
+     // and hence finish after all existing writes, which is the timing
+@@ -871,10 +862,6 @@
+   net.Socket.prototype[kReinitializeHandle].call(this, this.handle);
+   this._init();
+ 
+-  if (this._tlsOptions.enableTrace) {
+-    this._handle.enableTrace();
+-  }
+-
+   if (originalSession) {
+     this.setSession(originalSession);
+   }
+@@ -1314,6 +1301,12 @@
+   }
+ };
+ 
++TLSSocket.prototype.enableTrace = function enableTrace() {
++  if (this._handle)
++    throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('TLS trace');
++  return null;
++};
++
+ // Proxy TLSSocket handle methods
+ function makeSocketMethodProxy(name) {
+   return function socketMethodProxy(...args) {
+@@ -1332,7 +1325,6 @@
+   'getProtocol',
+   'getTLSTicket',
+   'isSessionReused',
+-  'enableTrace',
+ ].forEach((method) => {
+   TLSSocket.prototype[method] = makeSocketMethodProxy(method);
+ });
+@@ -1404,7 +1396,7 @@
+     ALPNProtocols: this.ALPNProtocols,
+     ALPNCallback: this.ALPNCallback,
+     SNICallback: this[kSNICallback] || SNICallback,
+-    enableTrace: this[kEnableTrace],
++    enableTrace: false,
+     pauseOnConnect: this.pauseOnConnect,
+     pskCallback: this[kPskCallback],
+     pskIdentityHint: this[kPskIdentityHint],
+@@ -1499,6 +1491,7 @@
+     throw new ERR_INVALID_ARG_TYPE('options', 'Object', options);
+   }
+ 
++  validateTraceOption(options.enableTrace);
+   this._contexts = [];
+   this.requestCert = options.requestCert === true;
+   this.rejectUnauthorized = options.rejectUnauthorized !== false;
+@@ -1544,8 +1537,6 @@
+   if (listener) {
+     this.on('secureConnection', listener);
+   }
+-
+-  this[kEnableTrace] = options.enableTrace;
+ }
+ 
+ ObjectSetPrototypeOf(Server.prototype, net.Server.prototype);

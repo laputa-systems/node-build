@@ -217,8 +217,9 @@ X509Certificate handles still use Node's existing X.509 conversion.
 The client refuses CRLs, auxiliary CA trust restrictions and OCSP requests
 until their rustls paths are implemented. Both rustls roles export TLS keying
 material. Both roles throw `ERR_CRYPTO_OPERATION_FAILED` from `getFinished()`
-and `getPeerFinished()`. Retired client session import/export, PSK, trace
-and renegotiation also report errors. Certificate chains returned to
+and `getPeerFinished()`. TLS trace requests throw `ERR_CRYPTO_UNSUPPORTED_OPERATION`
+from socket and server constructors or from a live socket’s `enableTrace()`.
+Retired client session import/export, PSK and renegotiation also report errors. Certificate chains returned to
 JavaScript currently contain the certificates sent by the peer; completing
 issuer chains from the trust store remains part of T5b.
 
