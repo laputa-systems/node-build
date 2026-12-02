@@ -66,9 +66,8 @@ void gshim_hmac_free(gshim_hmac* hmac);
 
 /*
  * One message per handle with a 12-byte nonce and a 16-byte tag. AAD must
- * precede data. Data is buffered and processed by gshim_aead_final, so
- * output appears only there; decryption releases no plaintext unless the
- * tag verifies.
+ * precede data. Encryption writes ciphertext during update; decryption
+ * buffers ciphertext and releases plaintext only after the tag verifies.
  */
 gshim_aead* gshim_aead_new(int alg,
                            int encrypt,
@@ -77,7 +76,8 @@ gshim_aead* gshim_aead_new(int alg,
                            const uint8_t* nonce,
                            size_t nonce_len);
 int gshim_aead_aad(gshim_aead* aead, const uint8_t* data, size_t len);
-int gshim_aead_update(gshim_aead* aead, const uint8_t* data, size_t len);
+int gshim_aead_update(gshim_aead* aead, const uint8_t* data, size_t len,
+                      uint8_t* out, size_t out_cap, size_t* out_len);
 size_t gshim_aead_pending(const gshim_aead* aead);
 /* Decryption only, before final. */
 int gshim_aead_set_tag(gshim_aead* aead, const uint8_t* tag, size_t tag_len);

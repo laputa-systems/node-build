@@ -85,6 +85,21 @@ function seal(algorithm, key, iv, aad, plain, options) {
   return Buffer.concat([body, cipher.getAuthTag()]);
 }
 
+function sealStream(algorithm, key, iv, aad, plain, options) {
+  const cipher = crypto.createCipheriv(algorithm, key, iv, options);
+  cipher.setAAD(aad);
+  const output = [];
+  for (let offset = 0; offset < plain.length; offset += 7) {
+    const chunk = plain.subarray(offset, offset + 7);
+    const encrypted = cipher.update(chunk);
+    if (encrypted.length !== chunk.length) throw new Error('encryption did not stream');
+    output.push(encrypted);
+  }
+  const final = cipher.final();
+  if (final.length !== 0) throw new Error('unexpected final ciphertext');
+  return Buffer.concat([...output, final, cipher.getAuthTag()]);
+}
+
 function open(algorithm, key, iv, aad, body, tag, options) {
   const decipher = crypto.createDecipheriv(algorithm, key, iv, options);
   decipher.setAAD(aad);
@@ -134,6 +149,10 @@ async function main() {
     return crypto.subtle.sign('HMAC', key, rfc4231Data);
   });
 
+  await run('aes-128-gcm-stream', () => sealStream('aes-128-gcm', gcmKey128, gcmIv, gcmAad, gcmPlain));
+  await run('aes-256-gcm-stream', () => sealStream('aes-256-gcm', gcmKey256, gcmIv, gcmAad, gcmPlain));
+  await run('chacha20-poly1305-stream', () => sealStream('chacha20-poly1305', chachaKey, chachaNonce,
+                                                        chachaAad, chachaPlain, { authTagLength: 16 }));
   await run('aes-128-gcm-encrypt', () => seal('aes-128-gcm', gcmKey128, gcmIv, gcmAad, gcmPlain));
   await run('aes-128-gcm-decrypt', () => open('aes-128-gcm', gcmKey128, gcmIv, gcmAad, gcm128Cipher, gcm128Tag));
   await run('aes-256-gcm-encrypt', () => seal('aes-256-gcm', gcmKey256, gcmIv, gcmAad, gcmPlain));

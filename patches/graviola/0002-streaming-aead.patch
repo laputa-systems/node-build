@@ -1,0 +1,314 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -174,8 +174,8 @@
+ 
+ /// Authenticated encryption.
+ pub mod aead {
+-    pub use super::mid::aes_gcm::AesGcm;
+-    pub use super::mid::chacha20poly1305::ChaCha20Poly1305;
++    pub use super::mid::aes_gcm::{AesGcm, AesGcmEncryptor};
++    pub use super::mid::chacha20poly1305::{ChaCha20Poly1305, ChaCha20Poly1305Encryptor};
+     pub use super::mid::xchacha20poly1305::XChaCha20Poly1305;
+ }
+ 
+--- a/src/low/aarch64/ghash.rs
++++ b/src/low/aarch64/ghash.rs
+@@ -64,6 +64,10 @@
+             table,
+             current: zero(),
+         }
++    }
++
++    pub(crate) fn from_bytes(table: &'a GhashTable, bytes: [u8; 16]) -> Self {
++        Self { table, current: from_u128(u128::from_be_bytes(bytes)) }
+     }
+ 
+     /// Input `bytes` to the computation.
+--- a/src/low/generic/blockwise.rs
++++ b/src/low/generic/blockwise.rs
+@@ -13,6 +13,11 @@
+             buffer: [0u8; N],
+             used: 0,
+         }
++    }
++
++    pub(crate) fn clear(&mut self) {
++        crate::low::zeroise(&mut self.buffer);
++        self.used = 0;
+     }
+ 
+     pub(crate) const fn used(&self) -> usize {
+--- a/src/low/generic/ghash.rs
++++ b/src/low/generic/ghash.rs
+@@ -21,6 +21,10 @@
+ impl<'a> Ghash<'a> {
+     pub(crate) fn new(table: &'a GhashTable) -> Self {
+         Self { table, current: 0 }
++    }
++
++    pub(crate) fn from_bytes(table: &'a GhashTable, bytes: [u8; 16]) -> Self {
++        Self { table, current: u128::from_be_bytes(bytes) }
+     }
+ 
+     /// Input `bytes` to the computation.
+--- a/src/low/generic/poly1305.rs
++++ b/src/low/generic/poly1305.rs
+@@ -87,6 +87,15 @@
+     fn process_block(&mut self, block: &[u64; 3]) {
+         add(&mut self.h, block);
+         mul(&mut self.h, &self.r);
++    }
++}
++
++impl Drop for Poly1305 {
++    fn drop(&mut self) {
++        crate::low::zeroise(&mut self.h);
++        crate::low::zeroise(&mut self.r);
++        crate::low::zeroise(&mut self.s);
++        self.bw.clear();
+     }
+ }
+ 
+--- a/src/low/x86_64/ghash.rs
++++ b/src/low/x86_64/ghash.rs
+@@ -190,6 +190,15 @@
+             table,
+             current: zero(),
+         }
++    }
++
++    pub(crate) fn from_bytes(table: &'a GhashTable, bytes: [u8; 16]) -> Self {
++        // SAFETY: this crate requires SSE2 and SSSE3, and bytes has 16 readable bytes.
++        let current = unsafe {
++            let input = _mm_loadu_si128(bytes.as_ptr().cast());
++            _mm_shuffle_epi8(input, BYTESWAP)
++        };
++        Self { table, current }
+     }
+ 
+     /// Input `bytes` to the computation.
+--- a/src/mid/aes_gcm.rs
++++ b/src/mid/aes_gcm.rs
+@@ -3,7 +3,7 @@
+ 
+ use crate::Error;
+ use crate::low::ghash::{Ghash, GhashTable};
+-use crate::low::{AesKey, Entry, aes_gcm, ct_equal};
++use crate::low::{AesKey, Entry, aes_gcm, ct_equal, zeroise};
+ 
+ /// An AES-GCM key.
+ ///
+@@ -39,6 +39,11 @@
+         Self { key, gh }
+     }
+ 
++    /// Start incremental encryption. The nonce must be unique for this key.
++    pub fn into_encryptor(self, nonce: &[u8; 12], aad: &[u8]) -> Result<AesGcmEncryptor, Error> {
++        AesGcmEncryptor::from_cipher(self, nonce, aad)
++    }
++
+     /// Encrypts the given message.
+     ///
+     /// On entry, `cipher_inout` contains the plaintext of the message.
+@@ -131,6 +136,107 @@
+         y0[..12].copy_from_slice(nonce);
+         y0[15] = 0x01;
+         y0
++    }
++}
++
++/// Incremental AES-GCM encryption of one message.
++pub struct AesGcmEncryptor {
++    cipher: AesGcm,
++    counter: [u8; 16],
++    mask: [u8; 16],
++    stream: [u8; 16],
++    stream_used: usize,
++    auth: [u8; 16],
++    pending: [u8; 16],
++    pending_len: usize,
++    aad_len: u64,
++    data_len: u64,
++}
++
++impl AesGcmEncryptor {
++    /// Start one message. The nonce must be unique for the key.
++    ///
++    /// Returns `WrongLength` for an unsupported key and `OutOfRange` for oversized AAD.
++    pub fn new(key: &[u8], nonce: &[u8; 12], aad: &[u8]) -> Result<Self, Error> {
++        if key.len() != 16 && key.len() != 32 { return Err(Error::WrongLength); }
++        Self::from_cipher(AesGcm::new(key), nonce, aad)
++    }
++
++    fn from_cipher(cipher: AesGcm, nonce: &[u8; 12], aad: &[u8]) -> Result<Self, Error> {
++        let aad_len = u64::try_from(aad.len()).map_err(|_| Error::OutOfRange)?;
++        if aad_len > u64::MAX / 8 { return Err(Error::OutOfRange); }
++        let _entry = Entry::new_secret();
++        let counter = cipher.nonce_to_y0(nonce);
++        let mut mask = counter;
++        cipher.key.encrypt_block(&mut mask);
++        let mut ghash = Ghash::new(&cipher.gh);
++        ghash.add(aad);
++        let auth = ghash.into_bytes();
++        Ok(Self { cipher, counter, mask, stream: [0; 16], stream_used: 16,
++                  auth, pending: [0; 16], pending_len: 0, aad_len, data_len: 0 })
++    }
++
++    /// Encrypt bytes in place. Returns `OutOfRange` before exceeding the GCM message limit.
++    pub fn update(&mut self, data: &mut [u8]) -> Result<(), Error> {
++        let len = u64::try_from(data.len()).map_err(|_| Error::OutOfRange)?;
++        let total = self.data_len.checked_add(len).ok_or(Error::OutOfRange)?;
++        if total > ((1u64 << 32) - 2) * 16 { return Err(Error::OutOfRange); }
++        let _entry = Entry::new_secret();
++        for byte in data.iter_mut() {
++            if self.stream_used == 16 {
++                let next = u32::from_be_bytes(self.counter[12..].try_into().unwrap()).wrapping_add(1);
++                self.counter[12..].copy_from_slice(&next.to_be_bytes());
++                self.stream = self.counter;
++                self.cipher.key.encrypt_block(&mut self.stream);
++                self.stream_used = 0;
++            }
++            *byte ^= self.stream[self.stream_used];
++            self.stream_used += 1;
++        }
++        let mut ghash = Ghash::from_bytes(&self.cipher.gh, self.auth);
++        let mut remaining: &[u8] = data;
++        if self.pending_len != 0 {
++            let take = (16 - self.pending_len).min(remaining.len());
++            self.pending[self.pending_len..self.pending_len + take].copy_from_slice(&remaining[..take]);
++            self.pending_len += take;
++            remaining = &remaining[take..];
++            if self.pending_len < 16 {
++                self.data_len = total;
++                return Ok(());
++            }
++            ghash.add(&self.pending);
++            self.pending_len = 0;
++        }
++        let whole = remaining.len() / 16 * 16;
++        ghash.add(&remaining[..whole]);
++        self.pending[..remaining.len() - whole].copy_from_slice(&remaining[whole..]);
++        self.pending_len = remaining.len() - whole;
++        self.auth = ghash.into_bytes();
++        self.data_len = total;
++        Ok(())
++    }
++
++    /// Finish the message and return its authentication tag.
++    pub fn finish(self) -> [u8; 16] {
++        let _entry = Entry::new_secret();
++        let mut ghash = Ghash::from_bytes(&self.cipher.gh, self.auth);
++        ghash.add(&self.pending[..self.pending_len]);
++        let mut lengths = [0u8; 16];
++        lengths[..8].copy_from_slice(&(self.aad_len * 8).to_be_bytes());
++        lengths[8..].copy_from_slice(&(self.data_len * 8).to_be_bytes());
++        ghash.add(&lengths);
++        let mut tag = ghash.into_bytes();
++        for (value, mask) in tag.iter_mut().zip(self.mask) { *value ^= mask; }
++        tag
++    }
++}
++
++impl Drop for AesGcmEncryptor {
++    fn drop(&mut self) {
++        zeroise(&mut self.stream);
++        zeroise(&mut self.auth);
++        zeroise(&mut self.pending);
++        zeroise(&mut self.mask);
+     }
+ }
+ 
+--- a/src/mid/chacha20poly1305.rs
++++ b/src/mid/chacha20poly1305.rs
+@@ -17,6 +17,11 @@
+     /// Create a new [`ChaCha20Poly1305`] from 32 bytes of key material.
+     pub fn new(key: [u8; 32]) -> Self {
+         Self { key }
++    }
++
++    /// Start incremental encryption. The nonce must be unique for this key.
++    pub fn into_encryptor(self, nonce: &[u8; 12], aad: &[u8]) -> Result<ChaCha20Poly1305Encryptor, Error> {
++        ChaCha20Poly1305Encryptor::new(self.key, nonce, aad)
+     }
+ 
+     /// Encrypt the given message.
+@@ -123,6 +128,79 @@
+ impl Drop for ChaCha20Poly1305 {
+     fn drop(&mut self) {
+         zeroise(&mut self.key);
++    }
++}
++
++/// Incremental ChaCha20-Poly1305 encryption of one message.
++pub struct ChaCha20Poly1305Encryptor {
++    key: [u8; 32],
++    nonce: [u8; 16],
++    stream: [u8; 128],
++    stream_used: usize,
++    poly: Option<Poly1305>,
++    aad_len: u64,
++    data_len: u64,
++}
++
++impl ChaCha20Poly1305Encryptor {
++    /// Start one message. The nonce must be unique for the key.
++    /// Returns `OutOfRange` if the AAD length cannot be represented.
++    pub fn new(key: [u8; 32], nonce: &[u8; 12], aad: &[u8]) -> Result<Self, Error> {
++        let aad_len = u64::try_from(aad.len()).map_err(|_| Error::OutOfRange)?;
++        let _entry = Entry::new_secret();
++        let mut full_nonce = [0u8; 16];
++        full_nonce[4..].copy_from_slice(nonce);
++        let mut chacha = ChaCha20::new(&key, &full_nonce);
++        let mut poly_key = [0u8; 32];
++        chacha.cipher(&mut poly_key);
++        let mut poly = Poly1305::new(&poly_key);
++        zeroise(&mut poly_key);
++        poly.add_bytes(aad);
++        let padding = (16 - aad.len() % 16) % 16;
++        poly.add_bytes(&[0u8; 16][..padding]);
++        full_nonce[..4].copy_from_slice(&1u32.to_le_bytes());
++        Ok(Self { key, nonce: full_nonce, stream: [0; 128], stream_used: 128,
++                  poly: Some(poly), aad_len, data_len: 0 })
++    }
++
++    /// Encrypt bytes in place. Returns `OutOfRange` before the counter wraps.
++    pub fn update(&mut self, data: &mut [u8]) -> Result<(), Error> {
++        let len = u64::try_from(data.len()).map_err(|_| Error::OutOfRange)?;
++        let total = self.data_len.checked_add(len).ok_or(Error::OutOfRange)?;
++        if total > ((1u64 << 32) - 1) * 64 { return Err(Error::OutOfRange); }
++        let _entry = Entry::new_secret();
++        for byte in data.iter_mut() {
++            if self.stream_used == 128 {
++                self.stream.fill(0);
++                ChaCha20::new(&self.key, &self.nonce).cipher(&mut self.stream);
++                let next = u32::from_le_bytes(self.nonce[..4].try_into().unwrap()).wrapping_add(2);
++                self.nonce[..4].copy_from_slice(&next.to_le_bytes());
++                self.stream_used = 0;
++            }
++            *byte ^= self.stream[self.stream_used];
++            self.stream_used += 1;
++        }
++        self.poly.as_mut().unwrap().add_bytes(data);
++        self.data_len = total;
++        Ok(())
++    }
++
++    /// Finish the message and return its authentication tag.
++    pub fn finish(mut self) -> [u8; 16] {
++        let _entry = Entry::new_secret();
++        let mut poly = self.poly.take().unwrap();
++        let padding = ((16 - self.data_len % 16) % 16) as usize;
++        poly.add_bytes(&[0u8; 16][..padding]);
++        poly.add_bytes(&self.aad_len.to_le_bytes());
++        poly.add_bytes(&self.data_len.to_le_bytes());
++        poly.finish()
++    }
++}
++
++impl Drop for ChaCha20Poly1305Encryptor {
++    fn drop(&mut self) {
++        zeroise(&mut self.key);
++        zeroise(&mut self.stream);
+     }
+ }
+ 

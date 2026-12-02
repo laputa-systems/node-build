@@ -1,0 +1,15 @@
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -6199,7 +6199,11 @@
+         static_cast<size_t>(INT_MAX) - static_cast<size_t>(getBlockSize());
+     const size_t pending = gshim_aead_pending(shim_.get());
+     if (pending > limit || in.len > limit - pending) return false;
+-    return gshim_aead_update(shim_.get(), in.data, in.len) == 1;
++    size_t written = 0;
++    if (gshim_aead_update(shim_.get(), in.data, in.len, out, in.len,
++                          &written) != 1) return false;
++    *out_len = static_cast<int>(written);
++    return true;
+   }
+   if (!finalize) {
+     return EVP_CipherUpdate(ctx_.get(), out, out_len, in.data, in.len) == 1;

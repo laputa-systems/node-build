@@ -46,9 +46,9 @@ internal hashing and randomness. The Linux targets do not link the shim.
 
 Behavior that differs from upstream:
 
-- AEAD `update()` returns an empty buffer; `final()` returns the whole
-  output. Decryption releases no plaintext until the tag verifies. One
-  message is limited to 2 GiB minus one byte.
+- AEAD decryption `update()` returns an empty buffer; `final()` returns the
+  plaintext only after the tag verifies. One decrypted message is limited to
+  2 GiB minus one byte.
 - Rejected scrypt parameters throw `ERR_CRYPTO_INVALID_SCRYPT_PARAMS` without
   OpenSSL's reason text. An allocation failure inside an accepted scrypt
   call aborts the process.
