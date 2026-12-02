@@ -1,0 +1,308 @@
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -66,14 +66,6 @@
+   ~TLSWrap() override;
+ 
+   inline bool is_waiting_cert_cb() const { return cert_cb_ != nullptr; }
+-  // We need to suspend the ClientHello only for server session id
+-  // callbacks, and only on the first pass.
+-  inline bool should_suspend_for_client_hello() const {
+-    return is_server() && flags_.session_callbacks && !flags_.hello_answered;
+-  }
+-  inline void enable_session_callbacks() { flags_.session_callbacks = true; }
+-  bool BindSessionsToServerName(std::string_view servername);
+-  bool PinServerName(std::string_view servername);
+   inline bool is_server() const { return kind_ == Kind::kServer; }
+   inline bool is_client() const { return kind_ == Kind::kClient; }
+   // Implement StreamBase:
+@@ -99,12 +91,6 @@
+   // Reset error_ string to empty. Not related to "clear text".
+   void ClearError() override;
+ 
+-  // Schedules 'onclienthello'; returns false to suspend the handshake until
+-  // clientHelloDone(). The emit itself must not run on the library's stack.
+-  bool OnEarlyClientHello(const unsigned char* session_id,
+-                          size_t session_id_len,
+-                          bool has_ticket);
+-
+   // Schedules 'oncertcb'. The handshake stays suspended until certCbDone().
+   void ScheduleCertCb(std::string servername, bool ocsp);
+ 
+@@ -140,8 +126,6 @@
+   }
+ 
+   void WaitForCertCb(CertCb cb, void* arg);
+-  void EmitClientHello(const std::vector<unsigned char>& session_id,
+-                       bool has_ticket);
+   void EmitCertCb(const std::string& servername, bool ocsp);
+ 
+   TLSWrap(Environment* env,
+@@ -285,11 +269,6 @@
+   // false and it is only set to true after established_
+   // is set to true, so it's likely redundant.
+   struct Flags {
+-    bool session_callbacks : 1;
+-    // 'onclienthello' has been emitted for this connection.
+-    bool hello_emitted : 1;
+-    // JS has answered it by calling clientHelloDone().
+-    bool hello_answered : 1;
+     bool in_dowrite : 1;
+     bool started : 1;
+     bool shutdown : 1;
+@@ -300,7 +279,6 @@
+     bool write_callback_scheduled : 1;
+     bool has_active_write_issued_by_prev_listener : 1;
+     bool alpn_callback_enabled : 1;
+-    bool servername_pinned : 1;
+   };
+   Flags flags_{};
+ 
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -30,7 +30,6 @@
+ #include <cstdio>
+ #include "async_wrap-inl.h"
+ #include "crypto/crypto_bio.h"
+-#include "crypto/crypto_client_hello.h"
+ #include "crypto/crypto_common.h"
+ #include "crypto/crypto_context.h"
+ #include "crypto/crypto_util.h"
+@@ -93,35 +92,6 @@
+   args.GetReturnValue().Set(ERR_peek_error() != 0);
+ }
+ 
+-// The TLS library invokes this before version negotiation and before session
+-// or ticket resumption, which makes async session lookup possible. If required
+-// the handshake is suspended here and resumed once JS has answered.
+-ClientHelloResult EarlyClientHelloCallback(const ClientHelloContext& hello) {
+-  TLSWrap* w = static_cast<TLSWrap*>(SSL_get_app_data(hello.ssl()));
+-
+-  auto servername = hello.servername();
+-  // If we can't parse the hello SNI, reject it explicitly:
+-  if (!servername.has_value()) {
+-    hello.set_alert(SSL_AD_DECODE_ERROR);
+-    return ClientHelloResult::kFail;
+-  }
+-
+-  if (!w->PinServerName(*servername)) {
+-    hello.set_alert(SSL_AD_ILLEGAL_PARAMETER);
+-    return ClientHelloResult::kFail;
+-  }
+-
+-  if (!w->should_suspend_for_client_hello()) {
+-    return ClientHelloResult::kContinue;
+-  }
+-
+-  auto session_id = hello.session_id();
+-  return w->OnEarlyClientHello(
+-             session_id.data(), session_id.size(), hello.has_session_ticket())
+-             ? ClientHelloResult::kContinue
+-             : ClientHelloResult::kRetry;
+-}
+-
+ inline bool Set(
+     Environment* env,
+     Local<Object> target,
+@@ -260,8 +230,6 @@
+   ssl_ = sc_->CreateSSL();
+   CHECK(ssl_);
+ 
+-  SetClientHelloCallback<EarlyClientHelloCallback>(sc_->ctx().get());
+-
+   StreamBase::AttachToObject(GetObject());
+   stream->PushStreamListener(this);
+ 
+@@ -287,61 +255,6 @@
+   }
+ }
+ 
+-// N.b. TLS1.3 ClientHellos carry a fake legacy_session_id (middlebox compat),
+-// and so emit spurious 'resumeSession'/'newSession' events here.
+-bool TLSWrap::OnEarlyClientHello(const unsigned char* session_id,
+-                                 size_t session_id_len,
+-                                 bool has_ticket) {
+-  if (!flags_.hello_emitted) {
+-    flags_.hello_emitted = true;
+-    Debug(this, "Scheduling onclienthello");
+-
+-    // The hello data is only valid inside the library callback, and JS must
+-    // not run while we are on its stack: a handler that synchronously wrote
+-    // to the socket would re-enter SSL mid-handshake. Copy what we need and
+-    // emit from a fresh stack instead.
+-    std::vector<unsigned char> id(session_id, session_id + session_id_len);
+-    BaseObjectPtr<TLSWrap> strong_ref{this};
+-    env()->SetImmediate(
+-        [this, strong_ref, id = std::move(id), has_ticket](Environment* env) {
+-          if (ssl_) EmitClientHello(id, has_ticket);
+-        });
+-  }
+-  return flags_.hello_answered;
+-}
+-
+-void TLSWrap::EmitClientHello(const std::vector<unsigned char>& session_id,
+-                              bool has_ticket) {
+-  Debug(this, "Emitting onclienthello");
+-  Environment* env = this->env();
+-  HandleScope handle_scope(env->isolate());
+-  Context::Scope context_scope(env->context());
+-
+-  Local<Object> hello_obj = Object::New(env->isolate());
+-  Local<Object> buf =
+-      Buffer::Copy(env,
+-                   reinterpret_cast<const char*>(session_id.data()),
+-                   session_id.size())
+-          .FromMaybe(Local<Object>());
+-
+-  if ((buf.IsEmpty() ||
+-       hello_obj->Set(env->context(), env->session_id_string(), buf)
+-           .IsNothing()) ||
+-      hello_obj
+-          ->Set(env->context(),
+-                env->tls_ticket_string(),
+-                Boolean::New(env->isolate(), has_ticket))
+-          .IsNothing()) {
+-    // An exception is pending, so don't re-enter SSL or JS to resume.
+-    return;
+-  }
+-
+-  Local<Value> argv[] = {hello_obj};
+-  MakeCallback(env->onclienthello_string(), arraysize(argv), argv);
+-}
+-
+-// As with the ClientHello, JS must not run on the library's stack: 'oncertcb'
+-// handlers synchronously call back into the handle to resume the handshake.
+ void TLSWrap::ScheduleCertCb(std::string servername, bool ocsp) {
+   Debug(this, "Scheduling oncertcb");
+   BaseObjectPtr<TLSWrap> strong_ref{this};
+@@ -583,16 +496,19 @@
+     ArrayBufferViewContents<uint8_t> response(ocsp_response_.Get(env()->isolate()));
+     ocsp_response.assign(reinterpret_cast<const char*>(response.data()), response.length());
+   }
++  std::optional<uint32_t> session_timeout;
++  if (!rustls_request_cert_ || !sc_->session_id_context().empty())
++    session_timeout = identity_owner->session_timeout_seconds();
+   node_rustls::ServerContextCacheKey cache_key{
+       identity->certificate_chain(), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+-      rustls_request_cert_, rustls_reject_unauthorized_, identity_owner->session_timeout_seconds(),
++      rustls_request_cert_, rustls_reject_unauthorized_, session_timeout,
+       identity_owner->prefer_server_cipher_order()};
+   rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+         {*identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
+-         client_auth, keylog, identity_owner->session_timeout_seconds(), ocsp_response,
++         client_auth, keylog, session_timeout, ocsp_response,
+          identity_owner->prefer_server_cipher_order()}, &error);
+     if (!rustls_server_context_) {
+       RustlsError(error);
+@@ -1215,8 +1131,6 @@
+   TLSWrap* wrap;
+   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+   if (wrap->is_server()) return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS server session callbacks are not supported");
+-  CHECK_NOT_NULL(wrap->ssl_);
+-  wrap->enable_session_callbacks();
+ }
+ 
+ void TLSWrap::EnableKeylogCallback(const FunctionCallbackInfo<Value>& args) {
+@@ -1345,61 +1259,6 @@
+ 
+   Utf8Value servername(args.GetIsolate(), args[0].As<String>());
+   wrap->servername_ = std::string(*servername, servername.length());
+-}
+-
+-// The connection's server name is fixed by its first ClientHello: later ones (a
+-// renegotiation, or the second of a HelloRetryRequest) must ask for exactly the
+-// same, as the connection's secure context was chosen for it.
+-bool TLSWrap::PinServerName(std::string_view servername) {
+-  if (flags_.servername_pinned) {
+-    if (servername == servername_) return true;
+-    Debug(this,
+-          "ClientHello asked for server name '%s', connection pinned to '%s'",
+-          servername,
+-          servername_);
+-    return false;
+-  }
+-  flags_.servername_pinned = true;
+-  servername_ = servername;
+-
+-  if (!servername.empty()) {
+-    HandleScope handle_scope(env()->isolate());
+-    Context::Scope context_scope(env()->context());
+-    if (!Set(env(), GetOwner(), env()->servername_string(), servername_)) {
+-      return false;
+-    }
+-  }
+-
+-  // Session resumption must only be allowed for sessions with exactly the same
+-  // SNI. We use the SNI to derive the session id context, so no handshake can
+-  // resume from a mismatched SNI value. Mismatches fall back to full
+-  // handshakes:
+-  return BindSessionsToServerName(servername);
+-}
+-
+-bool TLSWrap::BindSessionsToServerName(std::string_view servername) {
+-  // If we have no session id context and we need to verify peers, we reject
+-  // all resumption since we can't do so securely.
+-  if (sc_->session_id_context().empty()) {
+-    if (SSL_get_verify_mode(ssl_.get()) & SSL_VERIFY_PEER) {
+-      SSL_set_options(ssl_.get(), SSL_OP_NO_TICKET);
+-    }
+-    return true;
+-  }
+-
+-  // Server names can't contain NULs, so a NUL keeps the parts apart.
+-  std::string input = sc_->session_id_context();
+-  input += '\0';
+-  input += servername;
+-  // Hash this to guarantee the value fits in 32 bytes while keeping
+-  // values distinct:
+-  auto digest = ncrypto::hashDigest(
+-      {reinterpret_cast<const unsigned char*>(input.data()), input.size()},
+-      ncrypto::Digest::SHA256);
+-  return digest && SSL_set_session_id_context(
+-                       ssl_.get(),
+-                       static_cast<const unsigned char*>(digest.get()),
+-                       digest.size()) == 1;
+ }
+ 
+ int TLSWrap::SetCACerts(SecureContext* sc) {
+@@ -1993,7 +1852,6 @@
+ void TLSWrap::ClientHelloDone(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  w->flags_.hello_answered = true;
+   w->Cycle();
+ }
+ 
+--- a/node.gyp
++++ b/node.gyp
+@@ -394,7 +394,6 @@
+       'src/crypto/crypto_sig.cc',
+       'src/crypto/crypto_timing.cc',
+       'src/crypto/crypto_cipher.cc',
+-      'src/crypto/crypto_client_hello.cc',
+       'src/crypto/crypto_context.cc',
+       'src/crypto/crypto_tls_certificates.cc',
+       'src/crypto/crypto_ec.cc',
+@@ -431,7 +430,6 @@
+       'src/crypto/crypto_spkac.h',
+       'src/crypto/crypto_util.h',
+       'src/crypto/crypto_cipher.h',
+-      'src/crypto/crypto_client_hello.h',
+       'src/crypto/crypto_common.h',
+       'src/crypto/crypto_dsa.h',
+       'src/crypto/crypto_hash.h',
+@@ -988,6 +986,12 @@
+         [ 'node_use_lief=="true" and node_shared_lief=="true"', {
+           'defines': [ 'HAVE_LIEF=1' ],
+         }],
++        [ 'node_use_quic=="true" or node_use_dtls=="true"', {
++          'sources': [
++            'src/crypto/crypto_client_hello.cc',
++            'src/crypto/crypto_client_hello.h',
++          ],
++        }],
+         [ 'node_use_quic=="true"', {
+           'sources': [
+             '<@(node_quic_sources)',

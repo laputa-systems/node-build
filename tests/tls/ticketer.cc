@@ -58,8 +58,11 @@ bool Handshake(const rustls_client_config* cc, const rustls_server_config* sc) {
   }
   assert(!rustls_connection_is_handshaking(client) && !rustls_connection_is_handshaking(server));
   Transfer(server, client);
-  bool resumed = rustls_connection_handshake_kind(client) == RUSTLS_HANDSHAKE_KIND_RESUMED &&
-                 rustls_connection_handshake_kind(server) == RUSTLS_HANDSHAKE_KIND_RESUMED;
+  const auto kind = rustls_connection_handshake_kind(client);
+  assert(kind == rustls_connection_handshake_kind(server));
+  assert(kind == RUSTLS_HANDSHAKE_KIND_FULL || kind == RUSTLS_HANDSHAKE_KIND_RESUMED ||
+         kind == RUSTLS_HANDSHAKE_KIND_FULL_WITH_HELLO_RETRY_REQUEST);
+  bool resumed = kind == RUSTLS_HANDSHAKE_KIND_RESUMED;
   rustls_connection_free(client);
   rustls_connection_free(server);
   return resumed;
@@ -92,11 +95,25 @@ int main(int argc, char** argv) {
   auto* sb = rustls_server_config_builder_new();
   rustls_server_config_builder_set_persistence(sb, Get, Put);
   assert(rustls_server_config_builder_set_certified_keys(sb, &identity, 1) == RUSTLS_RESULT_OK);
-  rustls_certified_key_free(identity);
   const rustls_server_config* sc = nullptr;
   assert(rustls_server_config_builder_build(sb, &sc) == RUSTLS_RESULT_OK);
   assert(!Handshake(cc, sc));
   assert(Handshake(cc, sc));
+  auto* provider = rustls_crypto_provider_default();
+  assert(provider);
+  for (uint16_t version : {0x0303, 0x0304}) {
+    rustls_server_config_builder* disabled = nullptr;
+    assert(rustls_server_config_builder_new_custom(provider, &version, 1, &disabled) == RUSTLS_RESULT_OK);
+    assert(rustls_server_config_builder_set_certified_keys(disabled, &identity, 1) == RUSTLS_RESULT_OK);
+    assert(rustls_server_config_builder_disable_resumption(disabled) == RUSTLS_RESULT_OK);
+    const rustls_server_config* full_handshakes = nullptr;
+    assert(rustls_server_config_builder_build(disabled, &full_handshakes) == RUSTLS_RESULT_OK);
+    assert(!Handshake(cc, full_handshakes));
+    assert(!Handshake(cc, full_handshakes));
+    rustls_server_config_free(full_handshakes);
+  }
+  rustls_crypto_provider_free(provider);
+  rustls_certified_key_free(identity);
   rustls_client_config_free(cc);
   rustls_server_config_free(sc);
 }

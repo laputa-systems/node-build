@@ -146,7 +146,9 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     result = rustls_server_config_builder_set_certified_keys(builder, &key, 1);
   rustls_certified_key_free(stapled_key);
   if (result == RUSTLS_RESULT_OK)
-    result = rustls_server_config_builder_set_ticket_timeout(builder, options.session_timeout_seconds);
+    result = options.session_timeout_seconds
+        ? rustls_server_config_builder_set_ticket_timeout(builder, *options.session_timeout_seconds)
+        : rustls_server_config_builder_disable_resumption(builder);
   if (result == RUSTLS_RESULT_OK && options.client_authentication) {
     const auto& authentication = *options.client_authentication;
     if (authentication.roots.empty() && !authentication.crls.empty()) {

@@ -1,0 +1,128 @@
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -54,6 +54,13 @@
+     type RustType = ServerConfigBuilder;
+ }
+ 
++#[derive(Clone, Copy)]
++enum ServerResumption {
++    Default,
++    Timeout(u32),
++    Disabled,
++}
++
+ pub(crate) struct ServerConfigBuilder {
+     provider: Option<Arc<CryptoProvider>>,
+     versions: Vec<&'static SupportedProtocolVersion>,
+@@ -66,7 +73,7 @@
+     max_tls13_tickets: Option<usize>,
+     key_log: Option<Arc<dyn KeyLog>>,
+     record_client_verdict: Option<bool>,
+-    ticket_timeout_seconds: Option<u32>,
++    resumption: ServerResumption,
+ }
+ 
+ /// A server config that is done being constructed and is now read-only.
+@@ -141,7 +148,7 @@
+                 max_tls13_tickets: None,
+                 key_log: None,
+                 record_client_verdict: None,
+-                ticket_timeout_seconds: None,
++                resumption: ServerResumption::Default,
+             };
+             to_boxed_mut_ptr(builder)
+         }
+@@ -206,7 +213,7 @@
+                 max_tls13_tickets: None,
+                 key_log: None,
+                 record_client_verdict: None,
+-                ticket_timeout_seconds: None,
++                resumption: ServerResumption::Default,
+             };
+             set_boxed_mut_ptr(builder_out, builder);
+             rustls_result::Ok
+@@ -222,7 +229,19 @@
+         ffi_panic_boundary! {
+             let builder = try_mut_from_ptr!(builder);
+             if timeout_seconds == 0 { return rustls_result::InvalidParameter; }
+-            builder.ticket_timeout_seconds = Some(timeout_seconds);
++            builder.resumption = ServerResumption::Timeout(timeout_seconds);
++            rustls_result::Ok
++        }
++    }
++
++    /// Disable server-side session storage and ticket issuance.
++    #[no_mangle]
++    pub extern "C" fn rustls_server_config_builder_disable_resumption(
++        builder: *mut rustls_server_config_builder,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let builder = try_mut_from_ptr!(builder);
++            builder.resumption = ServerResumption::Disabled;
+             rustls_result::Ok
+         }
+     }
+@@ -533,32 +552,34 @@
+             } else {
+                 return rustls_result::NoCertResolver;
+             };
+-            #[cfg(feature = "graviola")]
+-            if record_client_verdict.is_none() {
+-                let ticketer = match rustls_graviola::Ticketer::new() {
+-                    Ok(ticketer) => ticketer,
+-                    Err(error) => return map_error(error),
+-                };
+-                config.ticketer = match builder.ticket_timeout_seconds {
+-                    Some(timeout_seconds) => Arc::new(ExpiringTicketer { inner: ticketer, timeout_seconds }),
+-                    None => ticketer,
+-                };
+-            }
+-            if record_client_verdict.is_some() {
+-                config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+-                config.send_tls13_tickets = 0;
+-            }
+-            if record_client_verdict.is_none() {
++            let allow_resumption = record_client_verdict.is_none()
++                && !matches!(builder.resumption, ServerResumption::Disabled);
++            if allow_resumption {
++                #[cfg(feature = "graviola")]
++                {
++                    let ticketer = match rustls_graviola::Ticketer::new() {
++                        Ok(ticketer) => ticketer,
++                        Err(error) => return map_error(error),
++                    };
++                    config.ticketer = if let ServerResumption::Timeout(timeout_seconds) = builder.resumption {
++                        Arc::new(ExpiringTicketer { inner: ticketer, timeout_seconds })
++                    } else {
++                        ticketer
++                    };
++                }
+                 if let Some(ss) = builder.session_storage {
+                     config.session_storage = ss;
+                 }
++            } else {
++                config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
++                config.send_tls13_tickets = 0;
+             }
+             config.alpn_protocols = builder.alpn_protocols;
+             if let Some(ignore_client_order) = builder.ignore_client_order {
+                 config.ignore_client_order = ignore_client_order;
+             }
+             if let Some(send_tls13_tickets) = builder.send_tls13_tickets {
+-                if record_client_verdict.is_none() {
++                if allow_resumption {
+                     config.send_tls13_tickets = send_tls13_tickets;
+                 }
+             }
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -2698,6 +2698,9 @@
+ rustls_result rustls_server_config_builder_set_ticket_timeout(struct rustls_server_config_builder *builder,
+                                                               uint32_t timeout_seconds);
+ 
++/** Disable server-side session storage and ticket issuance. */
++rustls_result rustls_server_config_builder_disable_resumption(struct rustls_server_config_builder *builder);
++
+ /**
+  * Request optional client certificates and record their verification verdicts.
+  * The caller enforces authorization. With empty_roots, every presented client
