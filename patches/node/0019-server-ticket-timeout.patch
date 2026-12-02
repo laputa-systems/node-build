@@ -1,0 +1,55 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -887,12 +887,12 @@
+   node_rustls::ServerContextCacheKey cache_key{
+       std::string(pem.certificate), std::move(client_roots_pem), sc_->session_id_context(),
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+-      rustls_request_cert_, rustls_reject_unauthorized_};
++      rustls_request_cert_, rustls_reject_unauthorized_, sc_->session_timeout_seconds()};
+   rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+         {pem.certificate, pem.private_key, rustls_alpn_, restrictions->versions,
+-         restrictions->ciphers, client_auth, keylog}, &error);
++         restrictions->ciphers, client_auth, keylog, sc_->session_timeout_seconds()}, &error);
+     if (!rustls_server_context_) {
+       RustlsError(error);
+       return false;
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1761,6 +1761,7 @@
+   issuer_.reset();
+   has_own_ca_ = false;
+   uses_openssl_paths_ = false;
++  session_timeout_seconds_ = node_rustls::kDefaultServerSessionTimeoutSeconds;
+   rustls_server_cache_key_.reset();
+   rustls_server_cache_.reset();
+ }
+@@ -2387,7 +2388,8 @@
+ 
+   int32_t sessionTimeout = args[0].As<Int32>()->Value();
+   CHECK_GE(sessionTimeout, 0);
+-  SSL_CTX_set_timeout(sc->ctx_.get(), sessionTimeout);
++  sc->session_timeout_seconds_ = sessionTimeout == 0
++      ? node_rustls::kDefaultServerSessionTimeoutSeconds : sessionTimeout;
+ }
+ 
+ void SecureContext::SetCertificateCompression(
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -61,6 +61,7 @@
+   void CacheRustlsServerContext(node_rustls::ServerContextCacheKey key,
+                                 std::shared_ptr<node_rustls::ServerContext> context);
+   const std::string& session_id_context() const { return session_id_context_; }
++  uint32_t session_timeout_seconds() const { return session_timeout_seconds_; }
+ 
+   // Non-const ctx() that allows for non-default initialization of
+   // the SecureContext.
+@@ -205,6 +206,7 @@
+ #endif  // !OPENSSL_NO_ENGINE
+   bool has_own_ca_ = false;
+   std::string session_id_context_;
++  uint32_t session_timeout_seconds_ = node_rustls::kDefaultServerSessionTimeoutSeconds;
+ 
+   unsigned char ticket_key_name_[16];
+   unsigned char ticket_key_aes_[16];

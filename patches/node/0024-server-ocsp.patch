@@ -1,0 +1,73 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -888,25 +888,30 @@
+   auto pem = identity->pem();
+   auto verified_identity = node_rustls::CertifiedIdentity::Create(pem, &error);
+   if (!verified_identity) {
+     RustlsError(error);
+     return false;
+   }
+   auto keylog = rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
+                                        : node_rustls::KeyLogging::kDisabled;
++  std::string ocsp_response;
++  if (!ocsp_response_.IsEmpty()) {
++    ArrayBufferViewContents<uint8_t> response(ocsp_response_.Get(env()->isolate()));
++    ocsp_response.assign(reinterpret_cast<const char*>(response.data()), response.length());
++  }
+   node_rustls::ServerContextCacheKey cache_key{
+-      std::string(pem.certificate), std::move(client_roots_pem), identity_owner->session_id_context(),
++      std::string(pem.certificate), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+       rustls_request_cert_, rustls_reject_unauthorized_, identity_owner->session_timeout_seconds()};
+   rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+         {pem.certificate, pem.private_key, rustls_alpn_, restrictions->versions,
+-         restrictions->ciphers, client_auth, keylog, identity_owner->session_timeout_seconds()}, &error);
++         restrictions->ciphers, client_auth, keylog, identity_owner->session_timeout_seconds(), ocsp_response}, &error);
+     if (!rustls_server_context_) {
+       RustlsError(error);
+       return false;
+     }
+     sc_->CacheRustlsServerContext(std::move(cache_key), rustls_server_context_);
+   }
+   if (rustls_acceptor_) {
+     rustls_session_ = node_rustls::ServerSession::CreateAccepted(
+@@ -1843,17 +1848,17 @@
+     if (flags_.alpn_callback_enabled && alpn_before_sni) {
+       if (!SelectRustlsAlpn()) return;
+       rustls_alpn_callback_done_ = true;
+     }
+     if (rustls_sni_callback_enabled_) {
+       rustls_sni_callback_enabled_ = false;
+       flags_.cert_cb_running = true;
+       underlying_stream()->ReadStop();
+-      ScheduleCertCb(rustls_acceptor_->ServerName(), false);
++      ScheduleCertCb(rustls_acceptor_->ServerName(), rustls_acceptor_->RequestsOcsp());
+       return;
+     }
+   }
+   if (is_server() && !rustls_session_ && !StartRustlsServer()) return;
+   if (is_client() || is_server()) {
+     size_t available = 0;
+     char* data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
+     while (available != 0 && rustls_session_) {
+@@ -2065,18 +2070,16 @@
+ }
+ 
+ void TLSWrap::EnableCertCb(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* wrap;
+   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+   if (wrap->is_server()) {
+     if (args.Length() < 1 || !args[0]->IsBoolean())
+       return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS certificate callback mode is required");
+-    if (args[0]->IsTrue())
+-      return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS server OCSP callbacks are not supported");
+     wrap->rustls_sni_callback_enabled_ = true;
+   }
+   wrap->WaitForCertCb(ResumeAfterCertCb, wrap);
+ }
+ 
+ void TLSWrap::WaitForCertCb(CertCb cb, void* arg) {
+   cert_cb_ = cb;
+   cert_cb_arg_ = arg;

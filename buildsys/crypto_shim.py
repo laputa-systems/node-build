@@ -29,6 +29,12 @@ GRAVIOLA_PATCH = Path("patches/graviola/0001-sha3-copy.patch")
 GRAVIOLA_ORIGINAL_SHA256 = "212db37775cc314d8c357965259490fe8b3ddc55665b77496ffd504aa5fa0ece"
 GRAVIOLA_PATCHED_SHA256 = "59118a78425d9c450fd83b579e15725940851517993c0ba3a9c14f5e2169f727"
 GRAVIOLA_STREAM_PATCH = Path("patches/graviola/0002-streaming-aead.patch")
+RUSTLS_GRAVIOLA_CRATE = "rustls-graviola-0.4.0"
+RUSTLS_GRAVIOLA_PATCH = Path("patches/rustls-graviola/0001-zeroize-key-der.patch")
+RUSTLS_GRAVIOLA_FILES = {
+    "Cargo.toml": ("205e6861d8fdda36e6670d0f45a6d6c2dee158818f662b2c7b4903ae155241b8", "af9b178e57ca2434c2253d43e8a6a2e5fd39e88f40b918cf96d910eba0646e33"),
+    "src/sign.rs": ("572e7304260bd21907ee6c95b5c7b62cc6e0c4719ddfc0e568f27be0b58a2bc4", "0e7b10fab7ec74a4a01165ce54cc3ca9ebaccaf9127f822001ba70661e4b953b"),
+}
 PKCS5_CRATE = "pkcs5-0.8.1"
 PKCS5_FILE = "src/pbes2/encryption.rs"
 PKCS5_PATCH = Path("patches/pkcs5/0001-zeroize-derived-key.patch")
@@ -72,8 +78,27 @@ GRAVIOLA_MANIFEST_PATCHED_SHA256 = "f2a61536af084be2b1b120127b9c4056a84fdd5a27fe
 GRAVIOLA_MANIFEST_APPEND = '\n[dependencies.sha1]\nversion = "=0.11.0"\nfeatures = ["zeroize"]\ndefault-features = false\n\n[dependencies.subtle]\nversion = "=2.6.1"\ndefault-features = false\n'
 GRAVIOLA_RSA_FILES = {'src/high/mod.rs': ('f2f30e58f608b4d2101116d138fb7d31ba5f539e2cc3e36d0fa0aeb89b9ab752', '0b0f9cf0e3d8b1ad6916ecc71557a1430c5efa9b51ae9727bb58dcfd54928061'), 'src/high/rsa.rs': ('cbf6b79081d0a253c11fd1375beadee57137d27311b1557da542662dfc29d52b', 'ebd5ddcc4dc793b349cab0d4192dbb2df43c5913846d1171804577d34def19ca'), 'src/lib.rs': ('4dd5c0882f6ce8cefc81a90d0e3638ed12778a8d0604ff72a3cb6d4061cca6bc', '68e6f8e7a5c393c0d11475a53c2a0e58290d6f6bc85b3aa91a40412c6a480da2'), 'src/low/generic/blockwise.rs': ('727c08d02f17b7760f70d6e6a454e7f21d13506f1357b483819fdc001d36a932', 'd57cf764bd96b9a2b903cb5eed118264d8a7370a78c1dd6b480365e7dae255a6'), 'src/low/generic/zeroise.rs': ('65bf770b0a3a7e8e4292e2f087d2f90b759d749c9d47b2710b5cc988e1403e4e', 'f7c542db086c6056223300a6a0b313b95574d2d7d84f6a777d2658f42dba2be2'), 'src/low/posint.rs': ('bd64bd371e3b0fd84840c2ed95d1382cb7edc2ff543285efd7b5b68bee795eaf', '36e48feab69c9028a92fd0292de5c96d80789976df9851dc34b0f7e615be8f06'), 'src/mid/rsa_priv.rs': ('48756ef2736d3d5a70862e29220d007f2f5fda6f3c5c86af3288011fac747d0c', 'ffb17907c7263c04590e4b7ab1f08998668d3ae83bd6359bdb6271dfcd2cf325'), 'src/mid/rsa_pub.rs': ('c28bfc1987b75967e979fabb92e316c6361cb7a4b3c7f2de46ee6db2c00d82e4', '06e64cdbe47bfe17ef21de95631aa3adaf414110412ac54d5df087d51e5dc6a6'), 'src/mid/sha2.rs': ('184837a47c91a61812adc287ba03d0c3cb307389923b41514d31583ad4246b56', '763a06baa28870357ef657c10bf55b706f19a5defbca82e014f6018e6c07d9e3'), 'src/mid/sha3.rs': ('59118a78425d9c450fd83b579e15725940851517993c0ba3a9c14f5e2169f727', '4b92b92e50cd8828161d896d66cf003e24b0bfd5234674286d8c7e239788ac69')}
 
+RUSTLS_CRATE = "rustls-0.23.46"
+RUSTLS_FILE = "src/server/server_conn.rs"
+RUSTLS_PATCH = Path("patches/rustls/0001-accepted-hello-version.patch")
+RUSTLS_ORIGINAL_SHA256 = "603cddb8a3a415737b7e047deedd32a2a6e4f918c2372af0bfb50ebb04de2163"
+RUSTLS_PATCHED_SHA256 = "1aee7a129145b5440864891503463b08cf0101cf26129209b8845f787330b81b"
+RUSTLS_CLIENT_FILE = "src/client/hs.rs"
+RUSTLS_CLIENT_PATCH = Path("patches/rustls/0002-disable-unsolicited-ocsp.patch")
+RUSTLS_CLIENT_ORIGINAL_SHA256 = "bf1dbd6a981a0b71a1df8a357146debf8372c1e5907ecb62cc2b869dd3ba439a"
+RUSTLS_CLIENT_PATCHED_SHA256 = "37f374e9fa3158e92859c7dd0cba1112e554719eb823a5d69322ea62bd818b24"
+RUSTLS_VERIFY_FILE = "src/verify.rs"
+RUSTLS_VERIFY_PATCH = Path("patches/rustls/0003-ocsp-verifier-option.patch")
+RUSTLS_VERIFY_ORIGINAL_SHA256 = "b663615e265fede551c613f20e187d08ce6975c9ab4465e5538add685ea75de7"
+RUSTLS_VERIFY_PATCHED_SHA256 = "4bd591022c9c6225ba4f3ddc9194e3854c480f6cc61f80531338f4267d3eaf88"
 WEBPKI_CRATE = "rustls-webpki-0.103.17"
 WEBPKI_PATCH = Path("patches/webpki/0001-direct-trust-usage.patch")
+WEBPKI_CRL_PATCH = Path("patches/webpki/0002-crl-selection-and-time.patch")
+WEBPKI_CRL_FILES = {
+    "src/crl/mod.rs": ("6b59ca00ed53c0883ce13a36880636a1c41053013c9ced732859b0c1b3d60ff3", "331d683dc7921c03b38be95cf98d9ad3af3c78e3eae42ca5e4e8d434b2c1aa2b"),
+    "src/crl/types.rs": ("ea3670be5fcf0baa6903b7438f24c2b578569b81326bc9a0a56d1b2687f1ba52", "628aadd07d9d13e3d21acbe791b598dc8d40a617faf2515643a2cc3ff16dccbb"),
+    "src/error.rs": ("761c1133b486f0bc4b4dc00c94fc75089d26d9879b2d35fc25e846b8c18286cc", "58b48a22613efb9e88b1161c29c7665d773033f3570291ec7abb06752e38a323"),
+}
 WEBPKI_FILES = {
     "src/end_entity.rs": ("e92e3e7e892f75e6684a7a9b941eacfa8b57b33e0d2f5d29480142b4cb5ada45", "63c8978e1a1bde4107e48eacbc75c1d0db0a96f5373e734f08b6eff55efe842b"),
     "src/verify_cert.rs": ("45e6206915970575822fb8bd14244c40d8c42da92b2ed36d9c4943d4d599c6e3", "5e9068480157f40c7f6fcb824da2a14735a9395347ab6e92473e77e1fb0bf7b5"),
@@ -87,8 +112,9 @@ CRATE_DIR = Path("rust")
 HEADER = CRATE_DIR / "include" / "graviola_shim.h"
 NODE_HEADER = Path("deps/ncrypto/graviola_shim.h")
 NODE_PATCH = Path("patches/node/0001-graviola-crypto-divert.patch")
-TLS_SOURCES = ("node_peer_certificate.cc", "node_peer_certificate.h", "rustls_client.cc",
-               "rustls_client.h", "rustls_ffi.h", "trust_store.cc", "trust_store.h")
+TLS_SOURCES = ("node_peer_certificate.cc", "node_peer_certificate.h", "rustls_identity.cc", "rustls_identity.h", "rustls_client.cc",
+               "rustls_client.h", "rustls_server.cc", "rustls_server.h", "rustls_ffi.h",
+               "trust_store.cc", "trust_store.h", "trust_state.h", "cipher_config.h")
 LINK_STAMP = ".graviola-shim.sha256"
 LOCKED_CRATES = frozenset({
     "aes", "argon2", "cbc", "graviola", "hkdf", "hmac", "md-5", "pbkdf2", "pkcs8", "scrypt", "sha1", "sha2", "subtle", "time", "x509-parser", "zeroize",
@@ -159,14 +185,16 @@ def _run(command: list[str], cwd: Path, env: dict[str, str], label: str) -> str:
     return completed.stdout
 
 
-def _cargo_env(repo_root: Path) -> dict[str, str]:
+def _cargo_env(repo_root: Path, *, use_kache: bool = False) -> dict[str, str]:
     work = work_dir(repo_root)
     cargo_home = work / "cargo-home"
     cargo_home.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "RUSTC_WRAPPER",
-                 "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_TARGET"):
+                 "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_TARGET"):
         env.pop(name, None)
+    env["RUSTC_WRAPPER"] = "kache" if use_kache else ""
+    env["RUSTC_WORKSPACE_WRAPPER"] = ""
     env["RUSTUP_TOOLCHAIN"] = TOOLCHAIN
     env["CARGO_HOME"] = str(cargo_home)
     env["CARGO_TARGET_DIR"] = str(work / "target")
@@ -234,7 +262,13 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
         for crate, source, result, label in (
             (GRAVIOLA_CRATE, GRAVIOLA_FILE, GRAVIOLA_PATCHED_SHA256, "Graviola"),
             (ARGON2_CRATE, ARGON2_FILE, ARGON2_PATCHED_SHA256, "Argon2"),
+            (RUSTLS_CRATE, RUSTLS_FILE, RUSTLS_PATCHED_SHA256, "rustls"),
+            (RUSTLS_CRATE, RUSTLS_CLIENT_FILE, RUSTLS_CLIENT_PATCHED_SHA256, "rustls client"),
+            (RUSTLS_CRATE, RUSTLS_VERIFY_FILE, RUSTLS_VERIFY_PATCHED_SHA256, "rustls verifier"),
             (PKCS5_CRATE, PKCS5_FILE, PKCS5_PATCHED_SHA256, "PKCS5"),
+
+            *((RUSTLS_GRAVIOLA_CRATE, source, result, "rustls-graviola") for source, (_, result) in RUSTLS_GRAVIOLA_FILES.items()),
+
             *((crate, source, result, "PBE cleanup") for crate, source, _, _, result in PBE_SECRET_PATCHES),
         ):
             if name != crate or not patched:
@@ -250,7 +284,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                 raise CryptoShimError(f"patched {label} source does not match its pinned checksum")
         if name == WEBPKI_CRATE and patched:
             files = record.get("files")
-            for source, (_, result) in WEBPKI_FILES.items():
+            for source, (_, result) in (WEBPKI_FILES | WEBPKI_CRL_FILES).items():
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -376,6 +410,7 @@ def patch_graviola_rsa(repo_root: Path, vendor: Path) -> None:
     except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
         raise CryptoShimError(f"cannot patch Graviola RSA: {error}") from error
 
+
 def patch_graviola_rsa_keys(repo_root: Path, vendor: Path) -> None:
     patch_graviola_sources(repo_root, vendor, GRAVIOLA_RSA_KEYS_PATCH, GRAVIOLA_RSA_KEYS_FILES, "RSA keys")
     crate = vendor / GRAVIOLA_CRATE
@@ -396,28 +431,64 @@ def patch_graviola_rsa_keys(repo_root: Path, vendor: Path) -> None:
         raise CryptoShimError(f"cannot patch Graviola RSA keys: {error}") from error
 
 
-def patch_webpki(repo_root: Path, vendor: Path) -> None:
+def patch_webpki(repo_root: Path, vendor: Path, patch: Path, files: dict[str, tuple[str, str]]) -> None:
+
     crate = vendor / WEBPKI_CRATE
     record_path = crate / ".cargo-checksum.json"
     try:
         record = json.loads(record_path.read_text(encoding="utf-8"))
         if not isinstance(record, dict) or not isinstance(record.get("files"), dict):
             raise CryptoShimError("original webpki checksum record is invalid")
-        patch_path = repo_root / WEBPKI_PATCH
+        patch_path = repo_root / patch
         targets = {item.path for item in node_patches.parse_patch(patch_path.read_text(encoding="utf-8"))}
-        if targets != set(WEBPKI_FILES):
+        if targets != set(files):
             raise CryptoShimError("webpki patch targets differ from the pinned files")
-        for source, (original, _) in WEBPKI_FILES.items():
+        for source, (original, _) in files.items():
             if hashing.sha256_file(crate / source) != original or record["files"].get(source) != original:
                 raise CryptoShimError(f"original webpki source {source} does not match its pinned checksum")
         node_patches.apply_patch(crate, patch_path)
-        for source, (_, result) in WEBPKI_FILES.items():
+        for source, (_, result) in files.items():
             if hashing.sha256_file(crate / source) != result:
                 raise CryptoShimError(f"patched webpki source {source} does not match its pinned checksum")
             record["files"][source] = result
         record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
     except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
         raise CryptoShimError(f"cannot patch webpki: {error}") from error
+
+
+def patch_rustls(repo_root: Path, vendor: Path) -> None:
+    patch_crate(repo_root, vendor, crate_name=RUSTLS_CRATE, source=RUSTLS_FILE,
+                patch=RUSTLS_PATCH, original=RUSTLS_ORIGINAL_SHA256,
+                result=RUSTLS_PATCHED_SHA256, label="rustls")
+    patch_crate(repo_root, vendor, crate_name=RUSTLS_CRATE, source=RUSTLS_CLIENT_FILE,
+                patch=RUSTLS_CLIENT_PATCH, original=RUSTLS_CLIENT_ORIGINAL_SHA256,
+                result=RUSTLS_CLIENT_PATCHED_SHA256, label="rustls client")
+    patch_crate(repo_root, vendor, crate_name=RUSTLS_CRATE, source=RUSTLS_VERIFY_FILE,
+                patch=RUSTLS_VERIFY_PATCH, original=RUSTLS_VERIFY_ORIGINAL_SHA256,
+                result=RUSTLS_VERIFY_PATCHED_SHA256, label="rustls verifier")
+
+
+def patch_rustls_graviola(repo_root: Path, vendor: Path) -> None:
+    crate = vendor / RUSTLS_GRAVIOLA_CRATE
+    record_path = crate / ".cargo-checksum.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        files = record["files"]
+        patch_path = repo_root / RUSTLS_GRAVIOLA_PATCH
+        targets = {item.path for item in node_patches.parse_patch(patch_path.read_text(encoding="utf-8"))}
+        if targets != set(RUSTLS_GRAVIOLA_FILES):
+            raise CryptoShimError("rustls-graviola patch targets differ from the pinned files")
+        for source, (original, _) in RUSTLS_GRAVIOLA_FILES.items():
+            if hashing.sha256_file(crate / source) != original or files.get(source) != original:
+                raise CryptoShimError(f"original rustls-graviola {source} differs from its pinned checksum")
+        node_patches.apply_patch(crate, patch_path)
+        for source, (_, result) in RUSTLS_GRAVIOLA_FILES.items():
+            if hashing.sha256_file(crate / source) != result:
+                raise CryptoShimError(f"patched rustls-graviola {source} differs from its pinned checksum")
+            files[source] = result
+        record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+    except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
+        raise CryptoShimError(f"cannot patch rustls-graviola: {error}") from error
 
 
 def patch_pkcs5(repo_root: Path, vendor: Path) -> None:
@@ -554,6 +625,11 @@ def check_vendor_lock(build_lock_text: str, vendor_lock_text: str) -> None:
             if not isinstance(deps, list) or "sha1" not in deps or "subtle" not in deps:
                 raise CryptoShimError("build lock does not include Graviola RSA dependencies")
             package["dependencies"] = [dep for dep in deps if dep not in {"sha1", "subtle"}]
+        if package.get("name") == "rustls-graviola" and package.get("version") == "0.4.0":
+            deps = package.get("dependencies")
+            if not isinstance(deps, list) or "zeroize" not in deps:
+                raise CryptoShimError("build lock does not include rustls-graviola zeroize")
+            package["dependencies"] = [dep for dep in deps if dep != "zeroize"]
     if build != vendor:
         raise CryptoShimError("vendor lock differs from the pre-patch build lock")
 
@@ -597,7 +673,10 @@ def fetch(repo_root: Path) -> Path:
         patch_graviola_ed25519(repo_root, staging)
         patch_graviola_rsa_keys(repo_root, staging)
         patch_argon2(repo_root, staging)
-        patch_webpki(repo_root, staging)
+        patch_webpki(repo_root, staging, WEBPKI_PATCH, WEBPKI_FILES)
+        patch_webpki(repo_root, staging, WEBPKI_CRL_PATCH, WEBPKI_CRL_FILES)
+        patch_rustls(repo_root, staging)
+        patch_rustls_graviola(repo_root, staging)
         patch_pkcs5(repo_root, staging)
         patch_pbe_secrets(repo_root, staging)
         check_vendor(staging, cargo_lock_text)
@@ -614,14 +693,18 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
     try:
         return tuple(f"--cfg=node_build_patch_{hashing.sha256_file(repo_root / path)}"
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
+
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
-                                  GRAVIOLA_RSA_KEYS_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, PKCS5_PATCH,
+                                  GRAVIOLA_RSA_KEYS_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH,
+                                  PKCS5_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH,
+                                  RUSTLS_GRAVIOLA_PATCH,
+
                                   *(entry[2] for entry in PBE_SECRET_PATCHES)))
     except OSError as error:
         raise CryptoShimError(f"cannot hash crate patch: {error}") from error
 
 
-def build_archive(repo_root: Path, triple: str) -> tuple[Path, list[str]]:
+def build_archive(repo_root: Path, triple: str, *, use_kache: bool = False) -> tuple[Path, list[str]]:
     crate = repo_root / CRATE_DIR
     try:
         entry = locks.load_sources(repo_root / "sources.lock.json").get("rustls-ffi-source")
@@ -643,7 +726,7 @@ def build_archive(repo_root: Path, triple: str) -> tuple[Path, list[str]]:
     if arch is None and cpu is None:
         raise CryptoShimError(f"unsupported shim target: {triple}")
     recipe = recipes.recipe_for_triple(triple)
-    env = _cargo_env(repo_root)
+    env = _cargo_env(repo_root, use_kache=use_kache)
     env["CARGO_NET_OFFLINE"] = "true"
     rustflags = [
         f"--remap-path-prefix={vendor}=/vendor",
@@ -761,8 +844,8 @@ def install_tls_sources(repo_root: Path, source: Path) -> None:
                 partial.unlink(missing_ok=True)
 
 
-def prepare(repo_root: Path, source: Path, triple: str) -> ShimReceipt:
-    archive, closure = build_archive(repo_root, triple)
+def prepare(repo_root: Path, source: Path, triple: str, *, use_kache: bool = False) -> ShimReceipt:
+    archive, closure = build_archive(repo_root, triple, use_kache=use_kache)
     status = patch_node(repo_root, source)
     install_tls_sources(repo_root, source)
     archive_sha256 = hashing.sha256_file(archive)

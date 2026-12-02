@@ -32,3 +32,16 @@ assert.deepEqual(c.createPublicKey(certificatePem + otherPem).export({format: 'd
                  other.publicKey.export({format: 'der', type: 'spki'}));
 assert.equal(certificate.checkPrivateKey(other.privateKey), false);
 assert.equal(certificate.verify(other.publicKey), false);
+// The inner and outer signature AlgorithmIdentifiers must agree exactly.
+const mismatchedTbs = seq(Buffer.from('a003020102020101', 'hex'),
+                          seq(Buffer.from('06032b6570', 'hex'), Buffer.from('0500', 'hex')),
+                          name, validity, name, subjectPublicKeyInfo);
+const mismatchedSignature = c.sign(null, mismatchedTbs, privateKey);
+const mismatched = new c.X509Certificate(seq(mismatchedTbs, oid,
+    tlv(0x03, Buffer.concat([Buffer.from([0]), mismatchedSignature]))));
+assert.equal(mismatched.verify(publicKey), false);
+const brokenSignature = Buffer.from(signature);
+brokenSignature[0] ^= 1;
+const broken = new c.X509Certificate(seq(tbs, oid,
+    tlv(0x03, Buffer.concat([Buffer.from([0]), brokenSignature]))));
+assert.equal(broken.verify(publicKey), false);

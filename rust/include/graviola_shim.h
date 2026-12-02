@@ -129,6 +129,11 @@ enum {
   GSHIM_X509_SIGNATURE_NAME = 19,
   GSHIM_X509_SIGNATURE_PARAMETERS_DER = 20,
   GSHIM_X509_TBS_SIGNATURE_ALGORITHM_DER = 21,
+  GSHIM_X509_P256_PUBLIC_RAW = 22,
+  GSHIM_X509_RSA_MODULUS = 23,
+  GSHIM_X509_RSA_EXPONENT = 24,
+  GSHIM_X509_P384_PUBLIC_RAW = 25,
+  GSHIM_X509_PEM = 26,
 };
 
 enum {
@@ -152,8 +157,16 @@ enum {
  * the signature or compare the inner and outer algorithms. SIGNATURE_NAME is
  * absent for unregistered OIDs; SIGNATURE_PARAMETERS_DER is absent when no
  * parameters are encoded. TBS_SIGNATURE_ALGORITHM_DER is the normalized inner
- * AlgorithmIdentifier, separate from the outer algorithm for caller checks. */
+ * AlgorithmIdentifier, separate from the outer algorithm for caller checks.
+ * PEM is the line-wrapped certificate encoding of RAW_DER.
+ * P256_PUBLIC_RAW and P384_PUBLIC_RAW are present only for validated
+ * uncompressed points on their respective curves.
+ * RSA_MODULUS and RSA_EXPONENT are present only for supported positive,
+ * canonical RSA public keys; the exponent includes the 0x prefix. */
 gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);
+/* new_input accepts a conservative single PEM or DER subset and returns NULL
+ * for all other input. It does not verify trust or signatures. */
+gshim_x509* gshim_x509_new_input(const uint8_t* data, size_t len);
 void gshim_x509_free(gshim_x509* cert);
 int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
 /* Name fields are SUBJECT or ISSUER. count returns PRESENT or ERROR. entry
@@ -183,6 +196,24 @@ int gshim_x509_key_usage(const gshim_x509* cert, size_t index,
 /* ca returns PRESENT with a boolean, or ERROR when the inputs or an extension
  * cannot be classified. ca must not alias cert or its owned memory. */
 int gshim_x509_ca(const gshim_x509* cert, int* ca);
+/* check_ip returns 1 for a match, 0 for no match, and -1 when arguments or
+ * SAN decoding require the caller's fallback. ip is len readable bytes. */
+int gshim_x509_check_ip(const gshim_x509* cert, const uint8_t* ip, size_t len);
+/* check_email has the same return contract as check_ip. */
+int gshim_x509_check_email(const gshim_x509* cert, const uint8_t* email, size_t len);
+/* check_host has the same return contract as check_ip. On match, the output
+ * slots receive the matching SAN bytes, borrowed for the certificate lifetime.
+ * The slots must be writable and must not alias each other or cert. */
+int gshim_x509_check_host(const gshim_x509* cert, const uint8_t* host, size_t len,
+                          const uint8_t** matched, size_t* matched_len);
+/* peer_eligible returns PRESENT only for the supported peer-inspection
+ * subset, ABSENT for other certificates, or ERROR for an invalid handle. It
+ * checks structure and supported key formats; it does not verify trust or
+ * signatures. */
+int gshim_x509_peer_eligible(const gshim_x509* cert);
+/* rsa_bits returns PRESENT for a supported RSA key, ABSENT otherwise, or
+ * ERROR for an invalid handle or output slot. */
+int gshim_x509_rsa_bits(const gshim_x509* cert, uint32_t* bits);
 /* version returns PRESENT with the one-based version, ABSENT for unsupported
  * values, or ERROR for an invalid handle or output slot. */
 int gshim_x509_version(const gshim_x509* cert, int* version);

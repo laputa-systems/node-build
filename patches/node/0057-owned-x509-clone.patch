@@ -1,0 +1,113 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -132,6 +132,8 @@
+ 
+ std::shared_ptr<ManagedX509> ManagedX509::FromSnapshot(
+     std::shared_ptr<const X509CertificateSnapshot> snapshot, size_t index) {
++  CHECK(snapshot);
++  CHECK_LT(index, snapshot->size());
+   return std::shared_ptr<ManagedX509>(new ManagedX509(std::move(snapshot), index));
+ }
+ 
+@@ -140,8 +142,9 @@
+   return std::shared_ptr<ManagedX509>(new ManagedX509(std::move(cert)));
+ }
+ 
+-X509CertificateSnapshot::X509CertificateSnapshot(std::vector<DER> certificates)
+-    : certificates_(std::move(certificates)) {}
++X509CertificateSnapshot::X509CertificateSnapshot(std::vector<DER> certificates,
++                                                 bool owned_eligible)
++    : certificates_(std::move(certificates)), owned_eligible_(owned_eligible) {}
+ 
+ std::shared_ptr<const X509CertificateSnapshot> X509CertificateSnapshot::Create(
+     X509View leaf,
+@@ -163,7 +166,7 @@
+   }
+ 
+   return std::shared_ptr<const X509CertificateSnapshot>(
+-      new X509CertificateSnapshot(std::move(certificates)));
++      new X509CertificateSnapshot(std::move(certificates), false));
+ }
+ 
+ std::shared_ptr<const X509CertificateSnapshot> X509CertificateSnapshot::Create(
+@@ -180,7 +183,7 @@
+   }
+ 
+   return std::shared_ptr<const X509CertificateSnapshot>(
+-      new X509CertificateSnapshot(std::move(certificates)));
++      new X509CertificateSnapshot(std::move(certificates), false));
+ }
+ 
+ std::shared_ptr<const X509CertificateSnapshot> X509CertificateSnapshot::CreatePeer(
+@@ -198,7 +201,7 @@
+     if (length != der.size() || std::memcmp(data, der.data(), length) != 0) return {};
+   }
+   return std::shared_ptr<const X509CertificateSnapshot>(
+-      new X509CertificateSnapshot(std::move(certificates)));
++      new X509CertificateSnapshot(std::move(certificates), true));
+ }
+ 
+ std::optional<X509CertificateSnapshot::DER> OwnedInputDer(const uint8_t* data, size_t len) {
+@@ -2182,6 +2185,7 @@
+     std::shared_ptr<const X509CertificateSnapshot> snapshot,
+     size_t snapshot_index) {
+   if (!snapshot || snapshot_index >= snapshot->size()) return {};
++  if (snapshot->owned_eligible()) return NewOwnedSnapshot(env, std::move(snapshot), snapshot_index);
+   auto cert = snapshot->Parse(snapshot_index);
+   if (!cert) [[unlikely]] {
+     THROW_ERR_CRYPTO_OPERATION_FAILED(
+@@ -2202,9 +2206,19 @@
+   auto snapshot = X509CertificateSnapshot::CreatePeer(std::move(certificates));
+   if (!snapshot) return {};
+   *handled = true;
++  return NewOwnedSnapshot(env, std::move(snapshot), 0);
++}
++
++MaybeLocal<Object> X509Certificate::NewOwnedSnapshot(
++    Environment* env,
++    std::shared_ptr<const X509CertificateSnapshot> snapshot,
++    size_t snapshot_index) {
++  CHECK(snapshot);
++  CHECK(snapshot->owned_eligible());
++  CHECK_LT(snapshot_index, snapshot->size());
+   EscapableHandleScope scope(env->isolate());
+   Local<Object> issuer;
+-  for (size_t i = snapshot->size(); i > 0; --i) {
++  for (size_t i = snapshot->size(); i > snapshot_index; --i) {
+     const size_t index = i - 1;
+     Local<Object> object;
+     if (!GetConstructorTemplate(env)->InstanceTemplate()->NewInstance(env->context()).ToLocal(&object)) return {};
+--- a/src/crypto/crypto_x509.h
++++ b/src/crypto/crypto_x509.h
+@@ -72,6 +72,7 @@
+   ncrypto::X509Pointer Parse(size_t index) const;
+ 
+   inline size_t size() const { return certificates_.size(); }
++  inline bool owned_eligible() const { return owned_eligible_; }
+   inline const DER& at(size_t index) const { return certificates_.at(index); }
+   size_t size_bytes() const;
+ 
+@@ -80,9 +81,10 @@
+   SET_SELF_SIZE(X509CertificateSnapshot)
+ 
+  private:
+-  explicit X509CertificateSnapshot(std::vector<DER> certificates);
++  X509CertificateSnapshot(std::vector<DER> certificates, bool owned_eligible);
+ 
+   const std::vector<DER> certificates_;
++  const bool owned_eligible_;
+ };
+ 
+ class X509Certificate final : public BaseObject {
+@@ -187,6 +189,11 @@
+   std::unique_ptr<worker::TransferData> CloneForMessaging() const override;
+ 
+  private:
++  static v8::MaybeLocal<v8::Object> NewOwnedSnapshot(
++      Environment* env,
++      std::shared_ptr<const X509CertificateSnapshot> snapshot,
++      size_t snapshot_index);
++
+   X509Certificate(Environment* env,
+                   v8::Local<v8::Object> object,
+                   std::shared_ptr<ManagedX509> cert,

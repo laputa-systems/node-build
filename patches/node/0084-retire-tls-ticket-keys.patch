@@ -1,0 +1,429 @@
+--- a/lib/internal/tls/wrap.js
++++ b/lib/internal/tls/wrap.js
+@@ -1378,9 +1378,6 @@
+   if (options.sessionTimeout)
+     this.sessionTimeout = options.sessionTimeout;
+ 
+-  if (options.ticketKeys)
+-    this.ticketKeys = options.ticketKeys;
+-
+   if (options.ALPNProtocols)
+     tls.convertALPNProtocols(options.ALPNProtocols, this);
+ 
+@@ -1501,9 +1498,6 @@
+ 
+   if (options.sessionTimeout)
+     this.sessionTimeout = options.sessionTimeout;
+-
+-  if (options.ticketKeys)
+-    this.ticketKeys = options.ticketKeys;
+ 
+   this.privateKeyIdentifier = options.privateKeyIdentifier;
+   this.privateKeyEngine = options.privateKeyEngine;
+@@ -1527,7 +1521,7 @@
+     honorCipherOrder: this.honorCipherOrder,
+     crl: this.crl,
+     sessionIdContext: this.sessionIdContext,
+-    ticketKeys: this.ticketKeys,
++    ticketKeys: options.ticketKeys,
+     sessionTimeout: this.sessionTimeout,
+     privateKeyIdentifier: this.privateKeyIdentifier,
+     privateKeyEngine: this.privateKeyEngine,
+@@ -1536,20 +1530,8 @@
+ };
+ 
+ 
+-Server.prototype._getServerData = function() {
+-  return {
+-    ticketKeys: this.getTicketKeys().toString('hex'),
+-  };
+-};
+-
+-
+-Server.prototype._setServerData = function(data) {
+-  this.setTicketKeys(Buffer.from(data.ticketKeys, 'hex'));
+-};
+-
+-
+ Server.prototype.getTicketKeys = function getTicketKeys() {
+-  return this._sharedCreds.context.getTicketKeys();
++  throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('TLS ticket keys');
+ };
+ 
+ 
+@@ -1557,7 +1539,7 @@
+   validateBuffer(keys);
+   assert(keys.byteLength === 48,
+          'Session ticket keys must be a 48-byte buffer');
+-  this._sharedCreds.context.setTicketKeys(keys);
++  throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('TLS ticket keys');
+ };
+ 
+ // SNI Contexts High-Level API
+--- a/lib/internal/tls/secure-context.js
++++ b/lib/internal/tls/secure-context.js
+@@ -12,6 +12,7 @@
+ const {
+   codes: {
+     ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED,
++    ERR_CRYPTO_UNSUPPORTED_OPERATION,
+     ERR_INVALID_ARG_TYPE,
+     ERR_INVALID_ARG_VALUE,
+   },
+@@ -348,7 +349,7 @@
+         ticketKeys.byteLength,
+         'must be exactly 48 bytes');
+     }
+-    context.setTicketKeys(ticketKeys);
++    throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('TLS ticket keys');
+   }
+ 
+   if (sessionTimeout !== undefined && sessionTimeout !== null) {
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -36,7 +36,6 @@
+ namespace node {
+ 
+ using ncrypto::BIOPointer;
+-using ncrypto::Cipher;
+ using ncrypto::ClearErrorOnReturn;
+ using ncrypto::CryptoErrorList;
+ using ncrypto::DHPointer;
+@@ -1408,11 +1407,6 @@
+         isolate, tmpl, "setCertificateCompression", SetCertificateCompression);
+     SetProtoMethod(isolate, tmpl, "close", Close);
+     SetProtoMethod(isolate, tmpl, "loadPKCS12", LoadPKCS12);
+-    SetProtoMethod(isolate, tmpl, "setTicketKeys", SetTicketKeys);
+-    SetProtoMethod(
+-        isolate, tmpl, "enableTicketKeyCallback", EnableTicketKeyCallback);
+-
+-    SetProtoMethodNoSideEffect(isolate, tmpl, "getTicketKeys", GetTicketKeys);
+     SetProtoMethodNoSideEffect(
+         isolate, tmpl, "getCertificate", GetCertificate<true>);
+     SetProtoMethodNoSideEffect(
+@@ -1422,16 +1416,6 @@
+     SetProtoMethod(isolate, tmpl, "setEngineKey", SetEngineKey);
+     SetProtoMethod(isolate, tmpl, "setClientCertEngine", SetClientCertEngine);
+ #endif  // !OPENSSL_NO_ENGINE
+-
+-#define SET_INTEGER_CONSTANTS(name, value)                                     \
+-  tmpl->Set(FIXED_ONE_BYTE_STRING(isolate, name),                              \
+-            Integer::NewFromUnsigned(isolate, value));
+-    SET_INTEGER_CONSTANTS("kTicketKeyReturnIndex", kTicketKeyReturnIndex);
+-    SET_INTEGER_CONSTANTS("kTicketKeyHMACIndex", kTicketKeyHMACIndex);
+-    SET_INTEGER_CONSTANTS("kTicketKeyAESIndex", kTicketKeyAESIndex);
+-    SET_INTEGER_CONSTANTS("kTicketKeyNameIndex", kTicketKeyNameIndex);
+-    SET_INTEGER_CONSTANTS("kTicketKeyIVIndex", kTicketKeyIVIndex);
+-  #undef SET_INTEGER_CONSTANTS
+ 
+     Local<FunctionTemplate> ctx_getter_templ = FunctionTemplate::New(
+         isolate, CtxGetter, Local<Value>(), Signature::New(isolate, tmpl));
+@@ -1713,9 +1697,6 @@
+   registry->Register(SetCertificateCompression);
+   registry->Register(Close);
+   registry->Register(LoadPKCS12);
+-  registry->Register(SetTicketKeys);
+-  registry->Register(EnableTicketKeyCallback);
+-  registry->Register(GetTicketKeys);
+   registry->Register(GetCertificate<true>);
+   registry->Register(GetCertificate<false>);
+ 
+@@ -1908,21 +1889,7 @@
+   CHECK(SSL_CTX_set_min_proto_version(sc->ctx_.get(), min_version));
+   CHECK(SSL_CTX_set_max_proto_version(sc->ctx_.get(), max_version));
+ 
+-  // OpenSSL 1.1.0 changed the ticket key size, but the OpenSSL 1.0.x size was
+-  // exposed in the public API. To retain compatibility, install a callback
+-  // which restores the old algorithm.
+-  if (!ncrypto::CSPRNG(sc->ticket_key_name_, sizeof(sc->ticket_key_name_)) ||
+-      !ncrypto::CSPRNG(sc->ticket_key_hmac_, sizeof(sc->ticket_key_hmac_)) ||
+-      !ncrypto::CSPRNG(sc->ticket_key_aes_, sizeof(sc->ticket_key_aes_))) {
+-    return THROW_ERR_CRYPTO_OPERATION_FAILED(
+-        env, "Error generating ticket keys");
+-  }
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  SSL_CTX_set_tlsext_ticket_key_evp_cb(sc->ctx_.get(),
+-                                       TicketCompatibilityCallback);
+-#else
+-  SSL_CTX_set_tlsext_ticket_key_cb(sc->ctx_.get(), TicketCompatibilityCallback);
+-#endif
++
+ }
+ 
+ SSLPointer SecureContext::CreateSSL() {
+@@ -2632,210 +2599,6 @@
+ }
+ #endif  // !OPENSSL_NO_ENGINE
+ 
+-void SecureContext::GetTicketKeys(const FunctionCallbackInfo<Value>& args) {
+-  SecureContext* wrap;
+-  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+-
+-  Local<Object> buff;
+-  if (!Buffer::New(wrap->env(), 48).ToLocal(&buff))
+-    return;
+-
+-  memcpy(Buffer::Data(buff), wrap->ticket_key_name_, 16);
+-  memcpy(Buffer::Data(buff) + 16, wrap->ticket_key_hmac_, 16);
+-  memcpy(Buffer::Data(buff) + 32, wrap->ticket_key_aes_, 16);
+-
+-  args.GetReturnValue().Set(buff);
+-}
+-
+-void SecureContext::SetTicketKeys(const FunctionCallbackInfo<Value>& args) {
+-  SecureContext* wrap;
+-  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+-
+-  CHECK_GE(args.Length(), 1);  // Ticket keys argument is mandatory
+-  CHECK(args[0]->IsArrayBufferView());
+-  ArrayBufferViewContents<char> buf(args[0].As<ArrayBufferView>());
+-
+-  CHECK_EQ(buf.length(), 48);
+-
+-  memcpy(wrap->ticket_key_name_, buf.data(), 16);
+-  memcpy(wrap->ticket_key_hmac_, buf.data() + 16, 16);
+-  memcpy(wrap->ticket_key_aes_, buf.data() + 32, 16);
+-
+-  args.GetReturnValue().Set(true);
+-}
+-
+-// Currently, EnableTicketKeyCallback and TicketKeyCallback are only present for
+-// the regression test in test/parallel/test-https-resume-after-renew.js.
+-void SecureContext::EnableTicketKeyCallback(
+-    const FunctionCallbackInfo<Value>& args) {
+-  SecureContext* wrap;
+-  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  SSL_CTX_set_tlsext_ticket_key_evp_cb(wrap->ctx_.get(), TicketKeyCallback);
+-#else
+-  SSL_CTX_set_tlsext_ticket_key_cb(wrap->ctx_.get(), TicketKeyCallback);
+-#endif
+-}
+-
+-namespace {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-bool InitTicketHmac(EVP_MAC_CTX* hctx,
+-                    const unsigned char* key,
+-                    size_t key_len) {
+-  const char* md_name = EVP_MD_get0_name(Digest::SHA256);
+-  if (md_name == nullptr) return false;
+-  OSSL_PARAM params[] = {
+-      OSSL_PARAM_construct_utf8_string(
+-          OSSL_MAC_PARAM_DIGEST, const_cast<char*>(md_name), 0),
+-      OSSL_PARAM_construct_end(),
+-  };
+-  return EVP_MAC_init(hctx, key, key_len, params) == 1;
+-}
+-#else
+-bool InitTicketHmac(HMAC_CTX* hctx, const unsigned char* key, size_t key_len) {
+-  return HMAC_Init_ex(hctx, key, key_len, Digest::SHA256, nullptr) == 1;
+-}
+-#endif
+-}  // namespace
+-
+-int SecureContext::TicketKeyCallback(SSL* ssl,
+-                                     unsigned char* name,
+-                                     unsigned char* iv,
+-                                     EVP_CIPHER_CTX* ectx,
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-                                     EVP_MAC_CTX* hctx,
+-#else
+-                                     HMAC_CTX* hctx,
+-#endif
+-                                     int enc) {
+-  static const int kTicketPartSize = 16;
+-
+-  SecureContext* sc = static_cast<SecureContext*>(
+-      SSL_CTX_get_app_data(SSL_get_SSL_CTX(ssl)));
+-
+-  Environment* env = sc->env();
+-  HandleScope handle_scope(env->isolate());
+-  Context::Scope context_scope(env->context());
+-
+-  Local<Value> argv[3];
+-
+-  if (!Buffer::Copy(
+-          env,
+-          reinterpret_cast<char*>(name),
+-          kTicketPartSize).ToLocal(&argv[0]) ||
+-      !Buffer::Copy(
+-          env,
+-          reinterpret_cast<char*>(iv),
+-          kTicketPartSize).ToLocal(&argv[1])) {
+-    return -1;
+-  }
+-
+-  argv[2] = Boolean::New(env->isolate(), enc != 0);
+-
+-  Local<Value> ret;
+-  if (!node::MakeCallback(
+-          env->isolate(),
+-          sc->object(),
+-          env->ticketkeycallback_string(),
+-          arraysize(argv),
+-          argv,
+-          {0, 0}).ToLocal(&ret) ||
+-      !ret->IsArray()) {
+-    return -1;
+-  }
+-  Local<Array> arr = ret.As<Array>();
+-
+-  Local<Value> val;
+-  if (!arr->Get(env->context(), kTicketKeyReturnIndex).ToLocal(&val) ||
+-      !val->IsInt32()) {
+-    return -1;
+-  }
+-
+-  int r = val.As<Int32>()->Value();
+-  if (r < 0)
+-    return r;
+-
+-  Local<Value> hmac;
+-  Local<Value> aes;
+-
+-  if (!arr->Get(env->context(), kTicketKeyHMACIndex).ToLocal(&hmac) ||
+-      !arr->Get(env->context(), kTicketKeyAESIndex).ToLocal(&aes) ||
+-      Buffer::Length(aes) != kTicketPartSize) {
+-    return -1;
+-  }
+-
+-  if (enc) {
+-    Local<Value> name_val;
+-    Local<Value> iv_val;
+-    if (!arr->Get(env->context(), kTicketKeyNameIndex).ToLocal(&name_val) ||
+-        !arr->Get(env->context(), kTicketKeyIVIndex).ToLocal(&iv_val) ||
+-        Buffer::Length(name_val) != kTicketPartSize ||
+-        Buffer::Length(iv_val) != kTicketPartSize) {
+-      return -1;
+-    }
+-
+-    name_val.As<ArrayBufferView>()->CopyContents(name, kTicketPartSize);
+-    iv_val.As<ArrayBufferView>()->CopyContents(iv, kTicketPartSize);
+-  }
+-
+-  ArrayBufferViewContents<unsigned char> hmac_buf(hmac);
+-  if (!InitTicketHmac(hctx, hmac_buf.data(), hmac_buf.length())) {
+-    return -1;
+-  }
+-
+-  ArrayBufferViewContents<unsigned char> aes_key(aes.As<ArrayBufferView>());
+-  if (enc) {
+-    EVP_EncryptInit_ex(
+-        ectx, Cipher::AES_128_CBC(), nullptr, aes_key.data(), iv);
+-  } else {
+-    EVP_DecryptInit_ex(
+-        ectx, Cipher::AES_128_CBC(), nullptr, aes_key.data(), iv);
+-  }
+-
+-  return r;
+-}
+-
+-int SecureContext::TicketCompatibilityCallback(SSL* ssl,
+-                                               unsigned char* name,
+-                                               unsigned char* iv,
+-                                               EVP_CIPHER_CTX* ectx,
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-                                               EVP_MAC_CTX* hctx,
+-#else
+-                                               HMAC_CTX* hctx,
+-#endif
+-                                               int enc) {
+-  SecureContext* sc = static_cast<SecureContext*>(
+-      SSL_CTX_get_app_data(SSL_get_SSL_CTX(ssl)));
+-
+-  if (enc) {
+-    memcpy(name, sc->ticket_key_name_, sizeof(sc->ticket_key_name_));
+-    if (!ncrypto::CSPRNG(iv, 16) ||
+-        EVP_EncryptInit_ex(
+-            ectx, Cipher::AES_128_CBC(), nullptr, sc->ticket_key_aes_, iv) <=
+-            0 ||
+-        !InitTicketHmac(
+-            hctx, sc->ticket_key_hmac_, sizeof(sc->ticket_key_hmac_))) {
+-      return -1;
+-    }
+-    return 1;
+-  }
+-
+-  if (memcmp(name, sc->ticket_key_name_, sizeof(sc->ticket_key_name_)) != 0) {
+-    // The ticket key name does not match. Discard the ticket.
+-    return 0;
+-  }
+-
+-  if (EVP_DecryptInit_ex(
+-          ectx, Cipher::AES_128_CBC(), nullptr, sc->ticket_key_aes_, iv) <= 0 ||
+-      !InitTicketHmac(
+-          hctx, sc->ticket_key_hmac_, sizeof(sc->ticket_key_hmac_))) {
+-    return -1;
+-  }
+-  return 1;
+-}
+-
+ void SecureContext::CtxGetter(const FunctionCallbackInfo<Value>& info) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, info.This());
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -112,13 +112,6 @@
+ 
+   static const int kMaxSessionSize = 10 * 1024;
+ 
+-  // See TicketKeyCallback
+-  static const int kTicketKeyReturnIndex = 0;
+-  static const int kTicketKeyHMACIndex = 1;
+-  static const int kTicketKeyAESIndex = 2;
+-  static const int kTicketKeyNameIndex = 3;
+-  static const int kTicketKeyIVIndex = 4;
+-
+  protected:
+   // OpenSSL structures are opaque. This is sizeof(SSL_CTX) for OpenSSL 1.1.1b:
+   static const int64_t kExternalSize = 1024;
+@@ -159,36 +152,10 @@
+   static void SetClientCertEngine(
+       const v8::FunctionCallbackInfo<v8::Value>& args);
+ #endif  // !OPENSSL_NO_ENGINE
+-  static void GetTicketKeys(const v8::FunctionCallbackInfo<v8::Value>& args);
+-  static void SetTicketKeys(const v8::FunctionCallbackInfo<v8::Value>& args);
+-  static void EnableTicketKeyCallback(
+-      const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void CtxGetter(const v8::FunctionCallbackInfo<v8::Value>& info);
+ 
+   template <bool primary>
+   static void GetCertificate(const v8::FunctionCallbackInfo<v8::Value>& args);
+-
+-  static int TicketKeyCallback(SSL* ssl,
+-                               unsigned char* name,
+-                               unsigned char* iv,
+-                               EVP_CIPHER_CTX* ectx,
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-                               EVP_MAC_CTX* hctx,
+-#else
+-                               HMAC_CTX* hctx,
+-#endif
+-                               int enc);
+-
+-  static int TicketCompatibilityCallback(SSL* ssl,
+-                                         unsigned char* name,
+-                                         unsigned char* iv,
+-                                         EVP_CIPHER_CTX* ectx,
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-                                         EVP_MAC_CTX* hctx,
+-#else
+-                                         HMAC_CTX* hctx,
+-#endif
+-                                         int enc);
+ 
+   SecureContext(Environment* env, v8::Local<v8::Object> wrap);
+   void Reset();
+@@ -206,11 +173,7 @@
+   bool has_own_ca_ = false;
+   std::string session_id_context_;
+   uint32_t session_timeout_seconds_ = node_rustls::kDefaultServerSessionTimeoutSeconds;
+ 
+-  unsigned char ticket_key_name_[16];
+-  unsigned char ticket_key_aes_[16];
+-  unsigned char ticket_key_hmac_[16];
+-
+ #ifdef NODE_OPENSSL_HAS_CERT_COMP
+   int cert_comp_prefs_[TLSEXT_comp_cert_limit] = {};
+   size_t cert_comp_prefs_len_ = 0;

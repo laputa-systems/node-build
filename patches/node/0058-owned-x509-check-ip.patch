@@ -1,0 +1,28 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -1516,6 +1516,25 @@
+ }
+ 
+ void CheckIP(const FunctionCallbackInfo<Value>& args) {
++  Environment* env = Environment::GetCurrent(args);
++  X509Certificate* cert;
++  ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  CHECK(args[0]->IsString());
++  CHECK(args[1]->IsUint32());
++  Utf8Value input(env->isolate(), args[0]);
++  const std::string_view text = input.ToStringView();
++  if (cert->owned() && text.find('\0') == std::string_view::npos && text.find('%') == std::string_view::npos) {
++    const std::string address(text);
++    std::array<unsigned char, 16> bytes{};
++    size_t length = 0;
++    if (uv_inet_pton(AF_INET, address.c_str(), bytes.data()) == 0) length = 4;
++    else if (uv_inet_pton(AF_INET6, address.c_str(), bytes.data()) == 0) length = 16;
++    if (length != 0) {
++      const int result = gshim_x509_check_ip(cert->owned(), bytes.data(), length);
++      if (result == 1) { args.GetReturnValue().Set(args[0]); return; }
++      if (result == 0) return;
++    }
++  }
+   CheckX509Subject(
+       args,
+       [](X509View& cert,

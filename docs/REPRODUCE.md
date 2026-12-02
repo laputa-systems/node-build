@@ -64,7 +64,9 @@ the patch digest.
 `build --cc-cache kache` (`make build CC_CACHE=kache`) runs Node's configure
 and make with kache's compiler shims first on `PATH` and `KACHE_BASE_DIR` set
 to the extracted Node source, so worktrees share cache entries. Install the
-shims once with `kache init --shims`. On a miss kache compiles with
+shims once with `kache init --shims`. This option also selects kache as the
+Rust compiler wrapper for the unified shim. The default build and `reproduce`
+disable inherited Cargo compiler wrappers. On a miss kache compiles with
 `-ffile-prefix-map` and `SOURCE_DATE_EPOCH=0`, so cached builds are not
 byte-identical to uncached ones; use the cache for development iteration
 only. The build receipt records `compiler_cache` with kache's version.

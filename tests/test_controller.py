@@ -457,7 +457,7 @@ class BuildReceiptTest(unittest.TestCase):
                 patch.object(node.crypto_shim, "patch_node", return_value="node patch: already applied"),
             ):
                 node.build(root, triple, 1, node.CompilerCache.NONE)
-                prepare.assert_called_once_with(root, source, triple)
+                prepare.assert_called_once_with(root, source, triple, use_kache=False)
                 configure.assert_called_once_with(source, root, triple, recipe, node.CompilerCache.NONE)
                 linked = make.call_args.args[1]
                 self.assertEqual(linked, {**recipe, "ldflags": [SHIM_RECORD["archive"]]})
@@ -620,6 +620,7 @@ class ConfigureMarkerTest(unittest.TestCase):
             config.touch()
             self.assertFalse(node.needs_configure(source, root, triple, recipe))
 
+    @patch.object(node, "PATCH_LEVEL", 4)
     def test_recipe_fingerprint_binds_order_independent_recipe_and_patch_level(self):
         recipe = {"configure": ["--prefix=/usr"], "cflags": ["-g", "-O2"]}
         serialized = b'{"patch_level": 4, "recipe": {"cflags": ["-g", "-O2"], "configure": ["--prefix=/usr"]}}'

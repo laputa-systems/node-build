@@ -1,0 +1,67 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -2425,61 +2425,12 @@
+ }
+ 
+ void TLSWrap::GetFinished(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-
+-  TLSWrap* w;
+-  ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS finished messages are not supported");
+-
+-  // We cannot just pass nullptr to SSL_get_finished()
+-  // because it would further be propagated to memcpy(),
+-  // where the standard requirements as described in ISO/IEC 9899:2011
+-  // sections 7.21.2.1, 7.21.1.2, and 7.1.4, would be violated.
+-  // Thus, we use a dummy byte.
+-  char dummy[1];
+-  size_t len = SSL_get_finished(w->ssl_.get(), dummy, sizeof dummy);
+-  if (len == 0)
+-    return;
+-
+-  auto bs = ArrayBuffer::NewBackingStore(
+-      env->isolate(), len, BackingStoreInitializationMode::kUninitialized);
+-
+-  CHECK_EQ(bs->ByteLength(),
+-           SSL_get_finished(w->ssl_.get(), bs->Data(), bs->ByteLength()));
+-
+-  Local<ArrayBuffer> ab = ArrayBuffer::New(env->isolate(), std::move(bs));
+-  Local<Value> buffer;
+-  if (!Buffer::New(env, ab, 0, ab->ByteLength()).ToLocal(&buffer)) return;
+-  args.GetReturnValue().Set(buffer);
++  THROW_ERR_CRYPTO_OPERATION_FAILED(Environment::GetCurrent(args),
++                                    "TLS finished messages are not supported");
+ }
+ 
+ void TLSWrap::GetPeerFinished(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-
+-  TLSWrap* w;
+-  ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS finished messages are not supported");
+-
+-  // We cannot just pass nullptr to SSL_get_peer_finished()
+-  // because it would further be propagated to memcpy(),
+-  // where the standard requirements as described in ISO/IEC 9899:2011
+-  // sections 7.21.2.1, 7.21.1.2, and 7.1.4, would be violated.
+-  // Thus, we use a dummy byte.
+-  char dummy[1];
+-  size_t len = SSL_get_peer_finished(w->ssl_.get(), dummy, sizeof dummy);
+-  if (len == 0)
+-    return;
+-
+-  auto bs = ArrayBuffer::NewBackingStore(
+-      env->isolate(), len, BackingStoreInitializationMode::kUninitialized);
+-
+-  CHECK_EQ(bs->ByteLength(),
+-           SSL_get_peer_finished(w->ssl_.get(), bs->Data(), bs->ByteLength()));
+-
+-  Local<ArrayBuffer> ab = ArrayBuffer::New(env->isolate(), std::move(bs));
+-  Local<Value> buffer;
+-  if (!Buffer::New(env, ab, 0, ab->ByteLength()).ToLocal(&buffer)) return;
+-  args.GetReturnValue().Set(buffer);
++  GetFinished(args);
+ }
+ 
+ void TLSWrap::GetSession(const FunctionCallbackInfo<Value>& args) {

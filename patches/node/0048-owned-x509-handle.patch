@@ -1,0 +1,168 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -202,7 +202,7 @@
+ MaybeLocal<Value> OwnedRaw(Environment* env, const gshim_x509* cert, bool* handled);
+ MaybeLocal<Value> OwnedDate(Environment* env, const gshim_x509* cert, int field, bool* handled);
+ MaybeLocal<Value> OwnedUsages(Environment* env, const gshim_x509* cert, bool* handled);
+-std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> OwnedCertificate(X509Certificate* cert);
++const gshim_x509* OwnedCertificate(X509Certificate* cert);
+ 
+ MaybeLocal<Value> OwnedExtensions(Environment* env, const gshim_x509* cert, bool* handled);
+ MaybeLocal<Value> OwnedTbs(Environment* env, const gshim_x509* cert, bool* handled);
+@@ -721,7 +721,7 @@
+   auto owned = OwnedCertificate(certificate);
+   if (owned) {
+     int version = 0;
+-    const int status = gshim_x509_version(owned.get(), &version);
++    const int status = gshim_x509_version(owned, &version);
+     if (status == GSHIM_X509_PRESENT) {
+       args.GetReturnValue().Set(Integer::New(env->isolate(), version));
+       return;
+@@ -818,7 +818,7 @@
+   ASSIGN_OR_RETURN_UNWRAP(&certificate, args.This());
+   auto cert_data = OwnedCertificate(certificate);
+   bool handled;
+-  auto owned = OwnedName(env, cert_data.get(), subject ? GSHIM_X509_SUBJECT : GSHIM_X509_ISSUER, false, &handled);
++  auto owned = OwnedName(env, cert_data, subject ? GSHIM_X509_SUBJECT : GSHIM_X509_ISSUER, false, &handled);
+   if (handled) {
+     Local<Value> result;
+     if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
+@@ -902,7 +902,7 @@
+   ASSIGN_OR_RETURN_UNWRAP(&certificate, args.This());
+   auto cert_data = OwnedCertificate(certificate);
+   bool handled;
+-  auto owned = OwnedExtensions(env, cert_data.get(), &handled);
++  auto owned = OwnedExtensions(env, cert_data, &handled);
+   if (handled) {
+     Local<Value> result;
+     if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
+@@ -925,7 +925,7 @@
+   ASSIGN_OR_RETURN_UNWRAP(&certificate, args.This());
+   auto cert_data = OwnedCertificate(certificate);
+   bool handled;
+-  auto owned = OwnedTbs(env, cert_data.get(), &handled);
++  auto owned = OwnedTbs(env, cert_data, &handled);
+   if (handled) {
+     Local<Value> result;
+     if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
+@@ -983,7 +983,7 @@
+   ASSIGN_OR_RETURN_UNWRAP(&certificate, args.This());
+   auto cert_data = OwnedCertificate(certificate);
+   bool handled;
+-  auto owned = OwnedSignature(env, cert_data.get(), &handled);
++  auto owned = OwnedSignature(env, cert_data, &handled);
+   if (handled) {
+     Local<Value> result;
+     if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
+@@ -1013,7 +1013,7 @@
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
+   auto cert_data = OwnedCertificate(cert);
+   bool handled;
+-  auto owned = OwnedRaw(env, cert_data.get(), &handled);
++  auto owned = OwnedRaw(env, cert_data, &handled);
+   if (handled) {
+     Local<Value> result;
+     if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
+@@ -1025,9 +1025,8 @@
+   }
+ }
+ 
+-std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> OwnedCertificate(X509Certificate* cert) {
+-  const auto& der = cert->snapshot_der();
+-  return {gshim_x509_new(der.data(), der.size()), gshim_x509_free};
++const gshim_x509* OwnedCertificate(X509Certificate* cert) {
++  return cert->owned();
+ }
+ 
+ MaybeLocal<Value> OwnedRaw(Environment* env, const gshim_x509* cert, bool* handled) {
+@@ -1105,10 +1104,7 @@
+                                          X509Certificate* cert,
+                                          int field,
+                                          bool* handled) {
+-  const auto& der = cert->snapshot_der();
+-  std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> owned(
+-      gshim_x509_new(der.data(), der.size()), gshim_x509_free);
+-  return OwnedString(env, owned.get(), field, handled);
++  return OwnedString(env, cert->owned(), field, handled);
+ }
+ 
+ void Subject(const FunctionCallbackInfo<Value>& args) {
+@@ -1221,7 +1217,7 @@
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
+   auto cert_data = OwnedCertificate(cert);
+   bool handled;
+-  auto owned = OwnedDate(env, cert_data.get(), GSHIM_X509_VALID_FROM, &handled);
++  auto owned = OwnedDate(env, cert_data, GSHIM_X509_VALID_FROM, &handled);
+   if (handled) {
+     Local<Value> result;
+     if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
+@@ -1239,7 +1235,7 @@
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
+   auto cert_data = OwnedCertificate(cert);
+   bool handled;
+-  auto owned = OwnedDate(env, cert_data.get(), GSHIM_X509_VALID_TO, &handled);
++  auto owned = OwnedDate(env, cert_data, GSHIM_X509_VALID_TO, &handled);
+   if (handled) {
+     Local<Value> result;
+     if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
+@@ -1329,7 +1325,7 @@
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
+   auto cert_data = OwnedCertificate(cert);
+   bool handled;
+-  auto owned = OwnedUsages(env, cert_data.get(), &handled);
++  auto owned = OwnedUsages(env, cert_data, &handled);
+   if (handled) {
+     Local<Value> result;
+     if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
+@@ -1346,7 +1342,7 @@
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
+   auto owned = OwnedCertificate(cert);
+   int ca = 0;
+-  if (owned && gshim_x509_ca(owned.get(), &ca) == GSHIM_X509_PRESENT) {
++  if (owned && gshim_x509_ca(owned, &ca) == GSHIM_X509_PRESENT) {
+     args.GetReturnValue().Set(ca != 0);
+     return;
+   }
+@@ -2158,6 +2154,8 @@
+       cert_(std::move(cert)),
+       snapshot_(std::move(snapshot)),
+       snapshot_index_(snapshot_index) {
++  const auto& der = snapshot_der();
++  owned_.reset(gshim_x509_new(der.data(), der.size()));
+   MakeWeak();
+ 
+   if (!issuer_chain.IsEmpty()) {
+@@ -2168,6 +2166,7 @@
+ void X509Certificate::MemoryInfo(MemoryTracker* tracker) const {
+   tracker->TrackField("cert", cert_);
+   tracker->TrackField("snapshot", snapshot_);
++  if (owned_) tracker->TrackFieldWithSize("owned", snapshot_der().size());
+ }
+ 
+ void X509Certificate::X509CertificateTransferData::MemoryInfo(
+--- a/src/crypto/crypto_x509.h
++++ b/src/crypto/crypto_x509.h
+@@ -6,6 +6,7 @@
+ #include "base_object.h"
+ #include "crypto/crypto_util.h"
+ #include "env.h"
++#include "graviola_shim.h"
+ #include "memory_tracker.h"
+ #include "ncrypto.h"
+ #include "node_worker.h"
+@@ -127,6 +128,7 @@
+   }
+ 
+   inline ncrypto::X509View view() const { return *cert_; }
++  inline const gshim_x509* owned() const { return owned_.get(); }
+   inline X509* get() { return cert_->get(); }
+   inline const X509CertificateSnapshot::DER& snapshot_der() const {
+     return snapshot_->at(snapshot_index_);
+@@ -176,6 +178,7 @@
+   std::shared_ptr<const X509CertificateSnapshot> snapshot_;
+   size_t snapshot_index_ = 0;
+   BaseObjectPtr<X509Certificate> issuer_cert_;
++  std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> owned_{nullptr, gshim_x509_free};
+ };
+ 
+ inline X509Certificate::GetPeerCertificateFlag operator|(

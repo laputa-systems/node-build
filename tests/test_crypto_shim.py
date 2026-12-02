@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -83,6 +84,25 @@ class LockTest(unittest.TestCase):
         ):
             with self.subTest(text=text), self.assertRaises(crypto_shim.CryptoShimError):
                 crypto_shim.registry_checksums(crypto_shim.cargo_lock_packages(text))
+
+
+class CargoCacheTest(unittest.TestCase):
+    def test_explicit_cache_choice_overrides_inherited_rust_wrappers(self):
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work/tmp") as scratch:
+            root = Path(scratch)
+            wrappers = {
+                "RUSTC_WRAPPER": "/old/rustc-wrapper",
+                "RUSTC_WORKSPACE_WRAPPER": "/old/workspace-wrapper",
+                "CARGO_BUILD_RUSTC_WRAPPER": "/old/cargo-wrapper",
+                "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER": "/old/cargo-workspace-wrapper",
+            }
+            with patch.dict(os.environ, wrappers):
+                for use_kache, expected in ((True, "kache"), (False, "")):
+                    env = crypto_shim._cargo_env(root, use_kache=use_kache)
+                    self.assertEqual(env["RUSTC_WRAPPER"], expected)
+                    self.assertEqual(env["RUSTC_WORKSPACE_WRAPPER"], "")
+                    self.assertNotIn("CARGO_BUILD_RUSTC_WRAPPER", env)
+                    self.assertNotIn("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", env)
 
 
 class ClosureReceiptTest(unittest.TestCase):
@@ -342,6 +362,56 @@ class VendorTest(unittest.TestCase):
         with self.assertRaisesRegex(crypto_shim.CryptoShimError, "vendor lock"):
             crypto_shim.check_vendor_lock(build, vendor.replace('version = "0.11.0"', 'version = "0.11.1"'))
 
+    def test_rustls_hello_patch_rejects_tampered_source(self):
+        original = b"before\n"
+        changed = b"after\n"
+        old_hash = hashlib.sha256(original).hexdigest()
+        new_hash = hashlib.sha256(changed).hexdigest()
+        cargo = f'[[package]]\nname = "rustls"\nversion = "0.23.46"\nsource = "{CRATES_IO}"\nchecksum = "{"11" * 32}"\n'
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            vendor = self.vendor(root, {"rustls-0.23.46": "11" * 32})
+            crate = vendor / "rustls-0.23.46"
+            source = crate / "src/server/server_conn.rs"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(original)
+            client_source = crate / crypto_shim.RUSTLS_CLIENT_FILE
+            client_source.parent.mkdir(parents=True)
+            client_source.write_bytes(original)
+            verify_source = crate / crypto_shim.RUSTLS_VERIFY_FILE
+            verify_source.write_bytes(original)
+            record = crate / ".cargo-checksum.json"
+            record.write_text(json.dumps({"package": "11" * 32, "files": {
+                "src/server/server_conn.rs": old_hash,
+                crypto_shim.RUSTLS_CLIENT_FILE: old_hash,
+                crypto_shim.RUSTLS_VERIFY_FILE: old_hash}}))
+            patch_path = root / crypto_shim.RUSTLS_PATCH
+            patch_path.parent.mkdir(parents=True)
+            patch_path.write_text("--- a/src/server/server_conn.rs\n+++ b/src/server/server_conn.rs\n@@ -1 +1 @@\n-before\n+after\n")
+            client_patch = root / crypto_shim.RUSTLS_CLIENT_PATCH
+            client_patch.write_text("--- a/src/client/hs.rs\n+++ b/src/client/hs.rs\n@@ -1 +1 @@\n-before\n+after\n")
+            verify_patch = root / crypto_shim.RUSTLS_VERIFY_PATCH
+            verify_patch.write_text("--- a/src/verify.rs\n+++ b/src/verify.rs\n@@ -1 +1 @@\n-before\n+after\n")
+            with patch.object(crypto_shim, "RUSTLS_ORIGINAL_SHA256", old_hash), \
+                 patch.object(crypto_shim, "RUSTLS_PATCHED_SHA256", new_hash), \
+                 patch.object(crypto_shim, "RUSTLS_CLIENT_ORIGINAL_SHA256", old_hash), \
+                 patch.object(crypto_shim, "RUSTLS_CLIENT_PATCHED_SHA256", new_hash), \
+                 patch.object(crypto_shim, "RUSTLS_VERIFY_ORIGINAL_SHA256", old_hash), \
+                 patch.object(crypto_shim, "RUSTLS_VERIFY_PATCHED_SHA256", new_hash):
+                crypto_shim.patch_rustls(root, vendor)
+                crypto_shim.check_vendor(vendor, cargo)
+                source.write_bytes(b"tampered\n")
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched rustls"):
+                    crypto_shim.check_vendor(vendor, cargo)
+                source.write_bytes(changed)
+                client_source.write_bytes(b"tampered\n")
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched rustls client"):
+                    crypto_shim.check_vendor(vendor, cargo)
+                client_source.write_bytes(changed)
+                verify_source.write_bytes(b"tampered\n")
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched rustls verifier"):
+                    crypto_shim.check_vendor(vendor, cargo)
+
     def test_pkcs5_patch_rejects_tampered_source_and_metadata(self):
         original = b"before\n"
         changed = b"after\n"
@@ -394,13 +464,78 @@ class VendorTest(unittest.TestCase):
                 with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched PBE cleanup"):
                     crypto_shim.check_vendor(vendor, cargo)
 
+
+    def test_rustls_graviola_patch_checks_both_pinned_files(self):
+        old, new = b"before\n", b"after\n"
+        before, after = hashlib.sha256(old).hexdigest(), hashlib.sha256(new).hexdigest()
+        cargo = f'[[package]]\nname = "rustls-graviola"\nversion = "0.4.0"\nsource = "{CRATES_IO}"\nchecksum = "{"11" * 32}"\n'
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            vendor = self.vendor(root, {"rustls-graviola-0.4.0": "11" * 32})
+            crate = vendor / "rustls-graviola-0.4.0"
+            (crate / "src").mkdir()
+            for name in ("Cargo.toml", "src/sign.rs"):
+                (crate / name).write_bytes(old)
+            record = crate / ".cargo-checksum.json"
+            record.write_text(json.dumps({"package": "11" * 32, "files": {
+                "Cargo.toml": before, "src/sign.rs": before}}))
+            path = root / "provider.patch"
+            path.write_text("".join(f"--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-before\n+after\n"
+                                    for name in ("Cargo.toml", "src/sign.rs")))
+            files = {name: (before, after) for name in ("Cargo.toml", "src/sign.rs")}
+            with patch.object(crypto_shim, "RUSTLS_GRAVIOLA_PATCH", Path("provider.patch")), \
+                 patch.object(crypto_shim, "RUSTLS_GRAVIOLA_FILES", files):
+                crypto_shim.patch_rustls_graviola(root, vendor)
+                crypto_shim.check_vendor(vendor, cargo)
+                (crate / "src/sign.rs").write_bytes(b"tampered\n")
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched rustls-graviola"):
+                    crypto_shim.check_vendor(vendor, cargo)
+
+    def test_webpki_crl_patch_rejects_tampering(self):
+        original, changed = b"before\n", b"after\n"
+        old_hash = hashlib.sha256(original).hexdigest()
+        new_hash = hashlib.sha256(changed).hexdigest()
+        cargo = f'[[package]]\nname = "rustls-webpki"\nversion = "0.103.17"\nsource = "{CRATES_IO}"\nchecksum = "{"22" * 32}"\n'
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            vendor = self.vendor(root, {"rustls-webpki-0.103.17": "22" * 32})
+            crate = vendor / "rustls-webpki-0.103.17"
+            files = {name: (old_hash, new_hash) for name in ("src/crl/mod.rs", "src/crl/types.rs", "src/error.rs")}
+            hunks = []
+            for name in files:
+                source = crate / name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(original)
+                hunks.append(f"--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-before\n+after\n")
+            record = crate / ".cargo-checksum.json"
+            record.write_text(json.dumps({"package": "22" * 32, "files": {name: old_hash for name in files}}))
+            patch_path = root / crypto_shim.WEBPKI_CRL_PATCH
+            patch_path.parent.mkdir(parents=True)
+            patch_path.write_text("".join(hunks))
+            with patch.object(crypto_shim, "WEBPKI_FILES", {}), \
+                 patch.object(crypto_shim, "WEBPKI_CRL_FILES", files):
+                crypto_shim.patch_webpki(root, vendor, crypto_shim.WEBPKI_CRL_PATCH, files)
+                crypto_shim.check_vendor(vendor, cargo)
+                for name in files:
+                    source = crate / name
+                    source.write_bytes(b"tampered\n")
+                    with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched webpki"):
+                        crypto_shim.check_vendor(vendor, cargo)
+                    source.write_bytes(changed)
+
+
     def test_patch_rustflags_change_when_patch_changes(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
-            for path in (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH, crypto_shim.GRAVIOLA_RSA_PATCH,
-                         crypto_shim.GRAVIOLA_RSA_OVERLAY, crypto_shim.GRAVIOLA_ED25519_PATCH,
-                         crypto_shim.GRAVIOLA_RSA_KEYS_PATCH, crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY,
-                         crypto_shim.ARGON2_PATCH, crypto_shim.WEBPKI_PATCH, crypto_shim.PKCS5_PATCH,
+
+            for path in (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH,
+                         crypto_shim.GRAVIOLA_RSA_PATCH, crypto_shim.GRAVIOLA_RSA_OVERLAY,
+                         crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.GRAVIOLA_RSA_KEYS_PATCH,
+                         crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY, crypto_shim.ARGON2_PATCH,
+                         crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.PKCS5_PATCH,
+                         crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH,
+                         crypto_shim.RUSTLS_VERIFY_PATCH, crypto_shim.RUSTLS_GRAVIOLA_PATCH,
+
                          *(entry[2] for entry in crypto_shim.PBE_SECRET_PATCHES)):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -408,7 +543,9 @@ class VendorTest(unittest.TestCase):
             before = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
             after = crypto_shim.patch_rustflags(root)
-            self.assertEqual(len(before), 10 + len(crypto_shim.PBE_SECRET_PATCHES))
+
+            self.assertEqual(len(before), 15 + len(crypto_shim.PBE_SECRET_PATCHES))
+
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
             self.assertEqual(before[2], after[2])
@@ -419,10 +556,25 @@ class VendorTest(unittest.TestCase):
             web_changed = crypto_shim.patch_rustflags(root)
             self.assertNotEqual(ed_changed, web_changed)
             (root / crypto_shim.PKCS5_PATCH).write_text("changed", encoding="utf-8")
-            self.assertNotEqual(web_changed[9], crypto_shim.patch_rustflags(root)[9])
+
+            self.assertNotEqual(web_changed, crypto_shim.patch_rustflags(root))
             original = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.PBE_SECRET_PATCHES[0][2]).write_text("changed", encoding="utf-8")
-            self.assertNotEqual(original[10], crypto_shim.patch_rustflags(root)[10])
+            self.assertNotEqual(original, crypto_shim.patch_rustflags(root))
+            after_webpki = crypto_shim.patch_rustflags(root)
+            self.assertNotEqual(after, after_webpki)
+            (root / crypto_shim.WEBPKI_CRL_PATCH).write_text("changed", encoding="utf-8")
+            after_crl = crypto_shim.patch_rustflags(root)
+            self.assertNotEqual(after_webpki, after_crl)
+            (root / crypto_shim.RUSTLS_PATCH).write_text("changed", encoding="utf-8")
+            self.assertNotEqual(after_crl, crypto_shim.patch_rustflags(root))
+            after_rustls = crypto_shim.patch_rustflags(root)
+            (root / crypto_shim.RUSTLS_CLIENT_PATCH).write_text("changed", encoding="utf-8")
+            self.assertNotEqual(after_rustls, crypto_shim.patch_rustflags(root))
+            after_client = crypto_shim.patch_rustflags(root)
+            (root / crypto_shim.RUSTLS_VERIFY_PATCH).write_text("changed", encoding="utf-8")
+            self.assertNotEqual(after_client, crypto_shim.patch_rustflags(root))
+
 
     def test_license_must_match_the_locked_manifest(self):
         entry = next(item for item in locks.load_sources(REPO_ROOT / "sources.lock.json").inputs
@@ -517,7 +669,9 @@ class SymbolTest(unittest.TestCase):
         source = "\n".join(path.read_text(encoding="utf-8") for path in (REPO_ROOT / crypto_shim.CRATE_DIR / "src").glob("*.rs"))
         exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
         self.assertEqual(sorted(exported), self.declared)
-        self.assertEqual(len(self.declared), 79)
+
+        self.assertEqual(len(self.declared), 85)
+
 
     def nm(self, names, extra: str = "") -> str:
         lines = ["graviola_node_shim.o:"]

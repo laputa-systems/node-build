@@ -1,0 +1,35 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -2161,10 +2161,11 @@
+   const bool ed25519 = spki_length == sizeof(prefix) + 32 && std::memcmp(spki_data, prefix, sizeof(prefix)) == 0;
+   gshim_x509_value* raw_point = nullptr;
+   const bool p256 = !ed25519 && gshim_x509_get(cert.get(), GSHIM_X509_P256_PUBLIC_RAW, &raw_point) == GSHIM_X509_PRESENT;
++  const bool p384 = !ed25519 && !p256 && gshim_x509_get(cert.get(), GSHIM_X509_P384_PUBLIC_RAW, &raw_point) == GSHIM_X509_PRESENT;
+   std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> point(raw_point, gshim_x509_value_free);
+   uint32_t rsa_bits = 0;
+-  const bool rsa = !ed25519 && !p256 && gshim_x509_rsa_bits(cert.get(), &rsa_bits) == GSHIM_X509_PRESENT;
+-  if (!ed25519 && !p256 && !rsa) return {};
++  const bool rsa = !ed25519 && !p256 && !p384 && gshim_x509_rsa_bits(cert.get(), &rsa_bits) == GSHIM_X509_PRESENT;
++  if (!ed25519 && !p256 && !p384 && !rsa) return {};
+   if (rsa_bits > static_cast<uint32_t>(std::numeric_limits<int>::max())) return {};
+   int ca = 0;
+   if (gshim_x509_ca(cert.get(), &ca) != GSHIM_X509_PRESENT) return {};
+@@ -2208,13 +2209,15 @@
+       Boolean::New(env->isolate(), ca != 0),
+       rsa ? field(GSHIM_X509_RSA_MODULUS) : MaybeLocal<Value>(Undefined(env->isolate())),
+       rsa ? field(GSHIM_X509_RSA_EXPONENT) : MaybeLocal<Value>(Undefined(env->isolate())), public_key,
+-      ed25519 ? MaybeLocal<Value>(Undefined(env->isolate())) : Integer::New(env->isolate(), p256 ? 256 : static_cast<int>(rsa_bits)),
++      ed25519 ? MaybeLocal<Value>(Undefined(env->isolate())) : Integer::New(env->isolate(), p256 ? 256 : p384 ? 384 : static_cast<int>(rsa_bits)),
+       field(GSHIM_X509_VALID_FROM), field(GSHIM_X509_VALID_TO),
+       field(GSHIM_X509_FINGERPRINT_SHA1), field(GSHIM_X509_FINGERPRINT_SHA256),
+       field(GSHIM_X509_FINGERPRINT_SHA512), usages(), field(GSHIM_X509_SERIAL_NUMBER),
+       raw(),
+-      p256 ? MaybeLocal<Value>(OneByteString(env->isolate(), "prime256v1")) : Undefined(env->isolate()),
+-      p256 ? MaybeLocal<Value>(OneByteString(env->isolate(), "P-256")) : Undefined(env->isolate()),
++      p256 ? MaybeLocal<Value>(OneByteString(env->isolate(), "prime256v1")) :
++          p384 ? MaybeLocal<Value>(OneByteString(env->isolate(), "secp384r1")) : Undefined(env->isolate()),
++      p256 ? MaybeLocal<Value>(OneByteString(env->isolate(), "P-256")) :
++          p384 ? MaybeLocal<Value>(OneByteString(env->isolate(), "P-384")) : Undefined(env->isolate()),
+   };
+   if (!supported) return {};
+   *handled = true;

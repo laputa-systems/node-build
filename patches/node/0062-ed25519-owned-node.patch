@@ -710,7 +710,11 @@
    const auto& pkey = data.GetAsymmetricKey();
  
    const bool is_raw_supported = pkey.supportsRawPublic();
-@@ -1613,6 +2017,15 @@
+@@ -1609,10 +2013,19 @@
+     const v8::FunctionCallbackInfo<v8::Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   KeyObjectHandle* key;
+   ASSIGN_OR_RETURN_UNWRAP(&key, args.This());
  
    const KeyObjectData& data = key->Data();
    CHECK_EQ(data.GetKeyType(), kKeyTypePrivate);
@@ -726,7 +730,11 @@
  
    const auto& pkey = data.GetAsymmetricKey();
  
-@@ -1718,6 +2131,15 @@
+@@ -1714,10 +2127,19 @@
+ void KeyObjectHandle::RawSeed(const v8::FunctionCallbackInfo<v8::Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   KeyObjectHandle* key;
+   ASSIGN_OR_RETURN_UNWRAP(&key, args.This());
  
    const KeyObjectData& data = key->Data();
    CHECK_EQ(data.GetKeyType(), kKeyTypePrivate);

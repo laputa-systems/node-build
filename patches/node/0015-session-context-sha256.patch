@@ -1,0 +1,11 @@
+--- a/lib/internal/tls/wrap.js
++++ b/lib/internal/tls/wrap.js
+@@ -1638,7 +1638,7 @@
+   if (options.sessionIdContext) {
+     this.sessionIdContext = options.sessionIdContext;
+   } else {
+-    this.sessionIdContext = crypto.createHash('sha1')
++    this.sessionIdContext = crypto.createHash('sha256')
+       .update(process.argv.join(' '))
+       .digest('hex')
+       .slice(0, 32);

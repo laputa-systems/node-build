@@ -1,0 +1,16 @@
+--- a/test/common/crypto.js
++++ b/test/common/crypto.js
+@@ -126,7 +126,12 @@
+ const isBoringSSL = process.features.openssl_is_boringssl;
+ 
+ const hasFIPS = (major = 0, minor = 0, patch = 0) => {
+-  return crypto.getFips() === 1 && hasOpenSSL(major, minor, patch);
++  try {
++    return crypto.getFips() === 1 && hasOpenSSL(major, minor, patch);
++  } catch (error) {
++    if (error.code === 'ERR_CRYPTO_UNSUPPORTED_OPERATION') return false;
++    throw error;
++  }
+ };
+ 
+ let opensslCli = null;

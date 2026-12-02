@@ -1,0 +1,338 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -5,12 +5,13 @@
+ 
+ #include "base_object.h"
+ #include "crypto/crypto_keys.h"
+ #include "crypto/crypto_util.h"
+ #include "crypto/rustls/rustls_server.h"
+ #include "crypto/rustls/trust_state.h"
++#include "crypto/rustls/cipher_config.h"
+ #include "env.h"
+ #include "memory_tracker.h"
+ #include "v8.h"
+ 
+ #include <vector>
+ 
+@@ -60,12 +61,17 @@
+   std::shared_ptr<node_rustls::ServerContext> FindRustlsServerContext(
+       const node_rustls::ServerContextCacheKey& key) const;
+   void CacheRustlsServerContext(node_rustls::ServerContextCacheKey key,
+                                 std::shared_ptr<node_rustls::ServerContext> context);
+   const std::string& session_id_context() const { return session_id_context_; }
+   uint32_t session_timeout_seconds() const { return session_timeout_seconds_; }
++  int rustls_min_version() const { return rustls_min_version_; }
++  int rustls_max_version() const { return rustls_max_version_; }
++  uint64_t rustls_disabled_versions() const { return rustls_disabled_versions_; }
++  const node_rustls::CipherConfig& rustls_ciphers() const { return rustls_ciphers_; }
++  bool prefer_server_cipher_order() const { return prefer_server_cipher_order_; }
+ 
+   // Non-const ctx() that allows for non-default initialization of
+   // the SecureContext.
+   ncrypto::SSLCtxPointer& ctx() { return ctx_; }
+ 
+ #ifdef NODE_OPENSSL_HAS_CERT_COMP
+@@ -172,12 +178,17 @@
+   bool client_cert_engine_provided_ = false;
+   ncrypto::EnginePointer private_key_engine_;
+ #endif  // !OPENSSL_NO_ENGINE
+   bool has_own_ca_ = false;
+   std::string session_id_context_;
+   uint32_t session_timeout_seconds_ = node_rustls::kDefaultServerSessionTimeoutSeconds;
++  int rustls_min_version_ = 0;
++  int rustls_max_version_ = 0;
++  uint64_t rustls_disabled_versions_ = 0;
++  node_rustls::CipherConfig rustls_ciphers_;
++  bool prefer_server_cipher_order_ = false;
+ 
+ #ifdef NODE_OPENSSL_HAS_CERT_COMP
+   int cert_comp_prefs_[TLSEXT_comp_cert_limit] = {};
+   size_t cert_comp_prefs_len_ = 0;
+   std::vector<CompressedCertData> compressed_certs_;
+ #endif
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1800,12 +1800,17 @@
+   cert_.reset();
+   issuer_.reset();
+   has_own_ca_ = false;
+   own_cert_store_cache_ = nullptr;
+   rustls_trust_ = std::make_shared<node_rustls::ContextTrust>();
+   session_timeout_seconds_ = node_rustls::kDefaultServerSessionTimeoutSeconds;
++  rustls_min_version_ = 0;
++  rustls_max_version_ = 0;
++  rustls_disabled_versions_ = 0;
++  prefer_server_cipher_order_ = false;
++  rustls_ciphers_ = {};
+   rustls_server_cache_key_.reset();
+   rustls_server_cache_.reset();
+ }
+ 
+ SecureContext::~SecureContext() {
+   Reset();
+@@ -1946,13 +1951,17 @@
+                                  SSL_SESS_CACHE_SERVER |
+                                  SSL_SESS_CACHE_NO_INTERNAL |
+                                  SSL_SESS_CACHE_NO_AUTO_CLEAR);
+ 
+   CHECK(SSL_CTX_set_min_proto_version(sc->ctx_.get(), min_version));
+   CHECK(SSL_CTX_set_max_proto_version(sc->ctx_.get(), max_version));
+-
++  sc->rustls_min_version_ = min_version;
++  sc->rustls_max_version_ = max_version;
++  sc->rustls_disabled_versions_ = 0;
++  sc->prefer_server_cipher_order_ = false;
++  sc->rustls_ciphers_ = {};
+ 
+ }
+ 
+ SSLPointer SecureContext::CreateSSL() {
+   return SSLPointer(SSL_new(ctx_.get()));
+ }
+@@ -2207,39 +2216,48 @@
+   ClearErrorOnReturn clear_error_on_return;
+ 
+   CHECK_EQ(args.Length(), 1);
+   CHECK(args[0]->IsString());
+ 
+   const Utf8Value ciphers(env->isolate(), args[0]);
++  auto owned = sc->rustls_ciphers_;
++  if (!owned.SetTls13(*ciphers))
++    return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Unsupported TLS cipher suite expression");
+   if (!sc->ctx_.setCipherSuites(*ciphers)) {
+     return ThrowCryptoError(env, ERR_get_error(), "Failed to set ciphers");
+   }
++  sc->rustls_ciphers_ = std::move(owned);
+ }
+ 
+ void SecureContext::SetCiphers(const FunctionCallbackInfo<Value>& args) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+   Environment* env = sc->env();
+   ClearErrorOnReturn clear_error_on_return;
+ 
+   CHECK_EQ(args.Length(), 1);
+   CHECK(args[0]->IsString());
+ 
+   Utf8Value ciphers(env->isolate(), args[0]);
++  auto owned = sc->rustls_ciphers_;
++  if (!owned.SetTls12(*ciphers))
++    return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Unsupported TLS cipher expression");
+   if (!SSL_CTX_set_cipher_list(sc->ctx_.get(), *ciphers)) {
+     unsigned long err = ERR_get_error();  // NOLINT(runtime/int)
+ 
+     if (strlen(*ciphers) == 0 && ERR_GET_REASON(err) == SSL_R_NO_CIPHER_MATCH) {
+       // TLS1.2 ciphers were deliberately cleared, so don't consider
+       // SSL_R_NO_CIPHER_MATCH to be an error (this is how _set_cipher_suites()
+       // works). If the user actually sets a value (like "no-such-cipher"), then
+       // that's actually an error.
++      sc->rustls_ciphers_ = std::move(owned);
+       return;
+     }
+     return ThrowCryptoError(env, err, "Failed to set ciphers");
+   }
++  sc->rustls_ciphers_ = std::move(owned);
+ }
+ 
+ void SecureContext::SetECDHCurve(const FunctionCallbackInfo<Value>& args) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+   Environment* env = sc->env();
+@@ -2326,46 +2344,44 @@
+   CHECK_EQ(args.Length(), 1);
+   CHECK(args[0]->IsInt32());
+ 
+   int version = args[0].As<Int32>()->Value();
+ 
+   CHECK(SSL_CTX_set_min_proto_version(sc->ctx_.get(), version));
++  sc->rustls_min_version_ = version;
+ }
+ 
+ void SecureContext::SetMaxProto(const FunctionCallbackInfo<Value>& args) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+ 
+   CHECK_EQ(args.Length(), 1);
+   CHECK(args[0]->IsInt32());
+ 
+   int version = args[0].As<Int32>()->Value();
+ 
+   CHECK(SSL_CTX_set_max_proto_version(sc->ctx_.get(), version));
++  sc->rustls_max_version_ = version;
+ }
+ 
+ void SecureContext::GetMinProto(const FunctionCallbackInfo<Value>& args) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+ 
+   CHECK_EQ(args.Length(), 0);
+ 
+-  long version =  // NOLINT(runtime/int)
+-    SSL_CTX_get_min_proto_version(sc->ctx_.get());
+-  args.GetReturnValue().Set(static_cast<uint32_t>(version));
++  args.GetReturnValue().Set(static_cast<uint32_t>(sc->rustls_min_version_));
+ }
+ 
+ void SecureContext::GetMaxProto(const FunctionCallbackInfo<Value>& args) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+ 
+   CHECK_EQ(args.Length(), 0);
+ 
+-  long version =  // NOLINT(runtime/int)
+-    SSL_CTX_get_max_proto_version(sc->ctx_.get());
+-  args.GetReturnValue().Set(static_cast<uint32_t>(version));
++  args.GetReturnValue().Set(static_cast<uint32_t>(sc->rustls_max_version_));
+ }
+ 
+ void SecureContext::SetOptions(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+@@ -2374,12 +2390,16 @@
+   CHECK(args[0]->IsNumber());
+ 
+   int64_t val = args[0]->IntegerValue(env->context()).FromMaybe(0);
+ 
+   SSL_CTX_set_options(sc->ctx_.get(),
+                       static_cast<long>(val));  // NOLINT(runtime/int)
++  sc->rustls_disabled_versions_ |= static_cast<uint64_t>(val) &
++      (SSL_OP_NO_TLSv1_2 | SSL_OP_NO_TLSv1_3);
++  sc->prefer_server_cipher_order_ |=
++      (static_cast<uint64_t>(val) & SSL_OP_CIPHER_SERVER_PREFERENCE) != 0;
+ }
+ 
+ void SecureContext::SetSessionIdContext(
+     const FunctionCallbackInfo<Value>& args) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+@@ -2434,14 +2454,13 @@
+   Environment* env = sc->env();
+ 
+   CHECK_GE(args.Length(), 1);
+   CHECK(args[0]->IsUint32());
+ 
+   // Cert compression requires TLS 1.3:
+-  long max_proto =  // NOLINT(runtime/int)
+-      SSL_CTX_get_max_proto_version(sc->ctx_.get());
++  int max_proto = sc->rustls_max_version_;
+   if (max_proto != 0 && max_proto < TLS1_3_VERSION) {
+     return THROW_ERR_INVALID_ARG_VALUE(
+         env,
+         "certificateCompression requires a TLS protocol range that includes "
+         "TLSv1.3");
+   }
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -446,30 +446,27 @@
+ 
+ struct RustlsRestrictions {
+   node_rustls::ProtocolVersions versions;
+   std::vector<uint16_t> ciphers;
+ };
+ 
+-std::optional<RustlsRestrictions> GetRustlsRestrictions(SSL_CTX* context) {
+-  long minimum = SSL_CTX_get_min_proto_version(context);
+-  long maximum = SSL_CTX_get_max_proto_version(context);
+-  uint64_t disabled = SSL_CTX_get_options(context);
++std::optional<RustlsRestrictions> GetRustlsRestrictions(const SecureContext* context) {
++  int minimum = context->rustls_min_version();
++  int maximum = context->rustls_max_version();
++  uint64_t disabled = context->rustls_disabled_versions();
+   bool tls12 = (minimum == 0 || minimum <= TLS1_2_VERSION) &&
+                (maximum == 0 || maximum >= TLS1_2_VERSION) &&
+                !(disabled & SSL_OP_NO_TLSv1_2);
+   bool tls13 = (minimum == 0 || minimum <= TLS1_3_VERSION) &&
+                (maximum == 0 || maximum >= TLS1_3_VERSION) &&
+                !(disabled & SSL_OP_NO_TLSv1_3);
+   if (!tls12 && !tls13) return std::nullopt;
+   auto versions = tls12 && tls13 ? node_rustls::ProtocolVersions::kTls12And13
+                   : tls12 ? node_rustls::ProtocolVersions::kTls12
+                           : node_rustls::ProtocolVersions::kTls13;
+-  std::vector<uint16_t> ciphers;
+-  STACK_OF(SSL_CIPHER)* configured = SSL_CTX_get_ciphers(context);
+-  for (int i = 0; i < sk_SSL_CIPHER_num(configured); i++)
+-    ciphers.push_back(SSL_CIPHER_get_protocol_id(sk_SSL_CIPHER_value(configured, i)));
++  auto ciphers = context->rustls_ciphers().suites();
+   return RustlsRestrictions{versions, std::move(ciphers)};
+ }
+ 
+ }  // namespace
+ 
+ TLSWrap::TLSWrap(Environment* env,
+@@ -761,13 +758,13 @@
+       RustlsError({RUSTLS_RESULT_INVALID_PARAMETER, "Cannot encode TLS client identity", false});
+       return false;
+     }
+   }
+   auto sni = servername_.empty() ? node_rustls::ServerNameIndication::kOmit
+                                  : node_rustls::ServerNameIndication::kSend;
+-  auto restrictions = GetRustlsRestrictions(sc_->ctx().get());
++  auto restrictions = GetRustlsRestrictions(sc_.get());
+   if (!restrictions) {
+     RustlsError({RUSTLS_RESULT_BUILDER_INCOMPATIBLE_TLS_VERSIONS,
+                  "No supported TLS versions", false});
+     return false;
+   }
+   std::optional<node_rustls::IdentityPem> client_identity;
+@@ -799,21 +796,20 @@
+   SecureContext* trust_owner = sc_.get();
+   if (sni_context_) {
+     bool has_certificate = SSL_CTX_get0_certificate(sni_context_->ctx().get()) != nullptr;
+     if (has_certificate) identity_owner = sni_context_.get();
+     if (has_certificate || sni_context_->has_own_ca()) trust_owner = sni_context_.get();
+   }
+-  SSL_CTX* context = identity_owner->ctx().get();
+   auto identity = EncodedTlsIdentity::Create(identity_owner);
+   if (!identity) {
+     RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+                  "Cannot encode TLS server identity", false});
+     return false;
+   }
+   node_rustls::Error error;
+-  auto restrictions = GetRustlsRestrictions(context);
++  auto restrictions = GetRustlsRestrictions(identity_owner);
+   if (!restrictions) {
+     RustlsError({RUSTLS_RESULT_BUILDER_INCOMPATIBLE_TLS_VERSIONS,
+                  "No supported TLS versions", false});
+     return false;
+   }
+   std::unique_ptr<node_rustls::TrustStore> roots;
+@@ -840,18 +836,20 @@
+     ArrayBufferViewContents<uint8_t> response(ocsp_response_.Get(env()->isolate()));
+     ocsp_response.assign(reinterpret_cast<const char*>(response.data()), response.length());
+   }
+   node_rustls::ServerContextCacheKey cache_key{
+       std::string(pem.certificate), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+-      rustls_request_cert_, rustls_reject_unauthorized_, identity_owner->session_timeout_seconds()};
++      rustls_request_cert_, rustls_reject_unauthorized_, identity_owner->session_timeout_seconds(),
++      identity_owner->prefer_server_cipher_order()};
+   rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+         {pem.certificate, pem.private_key, rustls_alpn_, restrictions->versions,
+-         restrictions->ciphers, client_auth, keylog, identity_owner->session_timeout_seconds(), ocsp_response}, &error);
++         restrictions->ciphers, client_auth, keylog, identity_owner->session_timeout_seconds(), ocsp_response,
++         identity_owner->prefer_server_cipher_order()}, &error);
+     if (!rustls_server_context_) {
+       RustlsError(error);
+       return false;
+     }
+     sc_->CacheRustlsServerContext(std::move(cache_key), rustls_server_context_);
+   }
+@@ -1354,13 +1352,13 @@
+     }
+     if (!rustls_acceptor_->ready() || flags_.cert_cb_running) return;
+     if (!NotifyRustlsHandshakeStart()) return;
+     auto offered_servername = rustls_acceptor_->ServerName();
+     if (!offered_servername.empty() &&
+         !Set(env(), GetOwner(), env()->servername_string(), offered_servername)) return;
+-    auto restrictions = GetRustlsRestrictions(sc_->ctx().get());
++    auto restrictions = GetRustlsRestrictions(sc_.get());
+     if (!restrictions) {
+       RustlsError({RUSTLS_RESULT_BUILDER_INCOMPATIBLE_TLS_VERSIONS,
+                    "No supported TLS versions", false});
+       return;
+     }
+     bool alpn_before_sni = !rustls_sni_callback_enabled_ ||

@@ -1,0 +1,20 @@
+--- a/src/server/server_conn.rs
++++ b/src/server/server_conn.rs
+@@ -1051,6 +1051,17 @@
+         ch
+     }
+ 
++    /// Whether the peer's ClientHello offers TLS 1.3.
++    pub fn offers_tls13(&self) -> bool {
++        Self::client_hello_payload(&self.message)
++            .supported_versions.as_ref().is_some_and(|versions| versions.tls13)
++    }
++
++    /// Whether the peer requests OCSP stapling.
++    pub fn requests_ocsp(&self) -> bool {
++        Self::client_hello_payload(&self.message).certificate_status_request.is_some()
++    }
++
+     /// Convert the [`Accepted`] into a [`ServerConnection`].
+     ///
+     /// Takes the state returned from [`Acceptor::accept()`] as well as the [`ServerConfig`] and

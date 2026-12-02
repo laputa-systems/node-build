@@ -22,9 +22,26 @@ const server = https.createServer({ key: read('server-key.pem'), cert: read('ser
                                     req.on('end', () => res.end(body || payload));
                                   });
 server.on('secureConnection', (socket) => {
+  if (process.env.NODE_RUSTLS_SERVER_CONTRACT === '1') checkRetiredSocketMethods(socket);
   serverNames.push(socket.servername || '');
   socket.on('data', (chunk) => { plaintextBytes += chunk.length; });
 });
+
+function checkRetiredSocketMethods(socket) {
+  let returned = false;
+  let calls = 0;
+  assert.equal(socket.renegotiate({ requestCert: true }, (error) => {
+    assert.equal(returned, true);
+    assert.equal(error.code, 'ERR_TLS_RENEGOTIATION_UNSUPPORTED');
+    calls++;
+  }), false);
+  returned = true;
+  socket.once('close', () => assert.equal(calls, 1));
+  assert.throws(() => socket.enableTrace(), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
+  for (const method of ['getFinished', 'getPeerFinished']) {
+    assert.throws(() => socket[method](), { code: 'ERR_CRYPTO_OPERATION_FAILED' });
+  }
+}
 
 function request(port, options) {
   return new Promise((resolve) => {
@@ -39,8 +56,8 @@ function request(port, options) {
     req.on('socket', (socket) => {
       socket.once('secureConnect', () => {
         if (process.env.NODE_RUSTLS_CONTRACT === '1') {
-          assert.throws(() => socket.getFinished(), /not supported/);
-          assert.throws(() => socket.exportKeyingMaterial(16, 'test'), /not supported/);
+          checkRetiredSocketMethods(socket);
+          assert.equal(socket.exportKeyingMaterial(16, 'test').length, 16);
         }
         connection = {
           x509: socket.getPeerX509Certificate(),
@@ -59,6 +76,16 @@ function request(port, options) {
 }
 
 async function run() {
+  if (process.env.NODE_RUSTLS_SERVER_CONTRACT === '1') {
+    for (const create of [tls.createServer, tls.connect, (options) => new tls.TLSSocket(null, options)]) {
+      for (const options of [{ enableTrace: true }, { pskCallback() {} }, { pskIdentityHint: 'client' }]) {
+        assert.throws(() => create({ port: 1, ...options }), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
+      }
+      for (const options of [{ enableTrace: 'true' }, { pskCallback: 1 }, { pskIdentityHint: 1 }]) {
+        assert.throws(() => create({ port: 1, ...options }), { code: 'ERR_INVALID_ARG_TYPE' });
+      }
+    }
+  }
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
   try {
@@ -173,10 +200,12 @@ async function run() {
       result = await request(port, {
         ca, servername: 'localhost', cert: read('server.pem'), key: read('server-key.pem'),
       });
-      assert.match(result.error.message, /client certificates are not supported/);
+      assert.equal(result.body, payload);
     }
     const marks = fs.readFileSync(marker, 'utf8').split('\n');
-    assert.ok(marks.filter((line) => line === 'rustls-client-handshake').length >= 18);
+    assert.ok(marks.filter((line) => line === 'rustls-client-handshake').length >= 19);
+    if (process.env.NODE_RUSTLS_SERVER_CONTRACT === '1')
+      assert.ok(marks.filter((line) => line === 'rustls-server-handshake').length >= 10);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }

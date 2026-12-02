@@ -1,0 +1,11 @@
+--- a/src/client/hs.rs
++++ b/src/client/hs.rs
+@@ -230,7 +230,7 @@
+                 .supported_verify_schemes(),
+         ),
+         extended_master_secret_request: Some(()),
+-        certificate_status_request: Some(CertificateStatusRequest::build_ocsp()),
++        certificate_status_request: config.verifier.wants_ocsp_request().then(CertificateStatusRequest::build_ocsp),
+         protocols: extra_exts.protocols.clone(),
+         ..Default::default()
+     });
