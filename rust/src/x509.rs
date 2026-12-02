@@ -410,6 +410,31 @@ mod tests {
         }).collect()
     }
 
+    fn serial_samples(der: &[u8]) -> Vec<(Vec<u8>, bool)> {
+        let (_, outer, _) = tlv(der).unwrap();
+        let tbs = super::take(&mut &outer[..], 0x30).unwrap();
+        let tail = &outer[tbs.len()..];
+        let body = super::content(tbs, 0x30).unwrap();
+        let mut fields = body;
+        if fields.first() == Some(&0xa0) { super::take(&mut fields, 0xa0).unwrap(); }
+        let prefix = &body[..body.len() - fields.len()];
+        super::take(&mut fields, 0x02).unwrap();
+        let samples: &[(&[u8], bool)] = &[
+            (b"\x00", true), (b"\x01", true), (b"\x7f", true), (b"\x00\x80", true),
+            (b"\x00\xff", true), (b"\x01\x00", true), (b"\xff", true), (b"\x80", true),
+            (b"\xff\x7f", true), (b"\xff\x00", true), (b"\x00\x80\x00", true),
+            (b"\x00\x01", false), (b"\xff\x80", false), (b"\x00\xff\x00", true), (b"\xff\x7f\x00", true),
+        ];
+        samples.iter().map(|(value, valid)| {
+            let mut tbs = prefix.to_vec();
+            tbs.extend(super::der_value(0x02, value));
+            tbs.extend_from_slice(fields);
+            let mut certificate = super::der_sequence(&tbs);
+            certificate.extend_from_slice(tail);
+            (super::der_sequence(&certificate), *valid)
+        }).collect()
+    }
+
     #[test]
     fn ber_lengths_reject_truncation_and_unbounded_indefinite_values() {
         assert_eq!(tlv(&[0x82, 1, b'a', 9]), Some((0x82, &b"a"[..], &b"\x09"[..])));
@@ -491,6 +516,12 @@ mod tests {
             fs::write(&path, input).unwrap();
             paths.push(path);
         }
+        for (i, (input, valid)) in serial_samples(&pem.contents).into_iter().enumerate() {
+            let label = if valid { "serial" } else { "invalid-serial" };
+            let path = ber_scratch.0.join(format!("{label}-{i}.cer"));
+            fs::write(&path, input).unwrap();
+            paths.push(path);
+        }
         paths.sort();
         let mut certificates = Vec::new();
         for path in &paths {
@@ -504,7 +535,7 @@ mod tests {
                 if pem.label == "CERTIFICATE" { certificates.push((path, pem.contents)); }
             }
         }
-        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000)]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
+        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,c.serialNumber,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000)]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
         let result = output(Command::new(reference).args(["-e", js]).args(&paths));
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         let reference_output = String::from_utf8(result.stdout).unwrap();
@@ -512,12 +543,17 @@ mod tests {
         assert_eq!(lines.len(), certificates.len());
         let mut count = 0;
         for ((path, der), expected) in certificates.iter().zip(lines) {
-            assert_ne!(expected, "error", "reference rejected {}", path.display());
             // SAFETY: the DER buffer is readable throughout this call.
             let cert = unsafe { gshim_x509_new(der.as_ptr(), der.len()) };
+            if path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"invalid-serial-")) {
+                assert_eq!(expected, "error", "reference accepted {}", path.display());
+                assert!(cert.is_null(), "candidate accepted {}", path.display());
+                continue;
+            }
+            assert_ne!(expected, "error", "reference rejected {}", path.display());
             assert!(!cert.is_null(), "{}", path.display());
             let mut actual = Vec::new();
-            for field in 1..=7 {
+            for field in 1..=8 {
                 let mut value = std::ptr::null_mut();
                 // SAFETY: cert is live and value is writable.
                 let status = unsafe { gshim_x509_get(cert, field, &mut value) };
@@ -544,7 +580,7 @@ mod tests {
             assert_eq!(actual.join(" "), expected, "{}", path.display());
             count += 1;
         }
-        assert!(count >= 282, "only {count} certificates compared");
+        assert!(count >= 295, "only {count} certificates compared");
     }
 
     #[test]
@@ -623,6 +659,23 @@ mod tests {
             unsafe { gshim_x509_value_free(value) };
             // SAFETY: cert is an unreleased handle.
             unsafe { gshim_x509_free(cert) };
+        }
+    }
+
+    #[test]
+    fn serial_numbers_match_node_for_sign_and_minimal_integer_encoding() {
+        use super::serial_number;
+        for (bytes, expected) in [
+            (&b"\x00"[..], "0"), (&b"\x01"[..], "01"), (&b"\x7f"[..], "7F"),
+            (&b"\x00\x80"[..], "80"), (&b"\x00\xff"[..], "FF"),
+            (&b"\x01\x00"[..], "0100"), (&b"\xff"[..], "-01"),
+            (&b"\x80"[..], "-80"), (&b"\xff\x7f"[..], "-81"),
+            (&b"\xff\x00"[..], "-0100"), (&b"\x00\x80\x00"[..], "8000"),
+        ] {
+            assert_eq!(serial_number(bytes), Some(expected.to_owned()));
+        }
+        for bytes in [&b""[..], &b"\x00\x01"[..], &b"\xff\x80"[..]] {
+            assert!(serial_number(bytes).is_none());
         }
     }
 
@@ -768,6 +821,7 @@ pub struct X509Handle {
     raw_der: Vec<u8>,
     valid_from: CertificateTime,
     valid_to: CertificateTime,
+    serial_number: String,
     subject: Vec<u8>,
     issuer: Vec<u8>,
     subject_alt_name: Option<Vec<u8>>,
@@ -806,6 +860,27 @@ fn algorithm_der(input: &[u8]) -> Option<Vec<u8>> {
         encoded.extend(parameters.to_der_vec().ok()?);
     }
     Some(der_sequence(&encoded))
+}
+
+fn serial_number(input: &[u8]) -> Option<String> {
+    use std::fmt::Write;
+    let (&first, _) = input.split_first()?;
+    if input.len() > 1 && ((first == 0 && input[1] & 0x80 == 0) || (first == 0xff && input[1] & 0x80 != 0)) { return None; }
+    let negative = first & 0x80 != 0;
+    let mut magnitude = input.to_vec();
+    if negative {
+        let mut carry = true;
+        for byte in magnitude.iter_mut().rev() {
+            let (value, overflow) = (!*byte).overflowing_add(u8::from(carry));
+            *byte = value;
+            carry = overflow;
+        }
+    }
+    let start = magnitude.iter().position(|&byte| byte != 0);
+    let Some(start) = start else { return Some("0".to_owned()) };
+    let mut out = if negative { "-".to_owned() } else { String::new() };
+    for byte in &magnitude[start..] { write!(out, "{byte:02X}").ok()?; }
+    Some(out)
 }
 
 fn digits(input: &mut &[u8], count: usize) -> Option<i32> {
@@ -914,7 +989,7 @@ fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
         let mut version = content(take(&mut tbs, 0xa0)?, 0xa0)?;
         if content(take(&mut version, 0x02)?, 0x02)?.is_empty() || !version.is_empty() { return None; }
     }
-    if content(take(&mut tbs, 0x02)?, 0x02)?.is_empty() { return None; }
+    let serial_number = serial_number(content(take(&mut tbs, 0x02)?, 0x02)?)?;
     algorithm_der(take(&mut tbs, 0x30)?)?;
     let issuer = take(&mut tbs, 0x30)?;
     name_der(issuer)?;
@@ -948,7 +1023,7 @@ fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
         }
     }
     if !tbs.is_empty() { return None; }
-    Some(X509Handle { raw_der, valid_from, valid_to, subject: subject.to_vec(), issuer: issuer.to_vec(), subject_alt_name, info_access })
+    Some(X509Handle { raw_der, valid_from, valid_to, serial_number, subject: subject.to_vec(), issuer: issuer.to_vec(), subject_alt_name, info_access })
 }
 
 /// # Safety
@@ -985,6 +1060,7 @@ fn field_value(cert: &X509Handle, field: i32) -> Result<Option<Vec<u8>>, ()> {
             let time = if field == 6 { &cert.valid_from } else { &cert.valid_to };
             return Ok(Some(time_value(time.tag, &time.value).map_or_else(|| b"Bad time value".to_vec(), |value| value.0.into_bytes())));
         }
+        8 => return Ok(Some(cert.serial_number.as_bytes().to_vec())),
         _ => return Err(()),
     };
     result.map(Some).ok_or(())
