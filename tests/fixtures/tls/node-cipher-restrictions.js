@@ -22,10 +22,10 @@ async function connect(serverOptions, clientOptions) {
       const socket = tls.connect({ port: server.address().port, host: '127.0.0.1',
                                    servername: 'localhost', ca, ...clientOptions });
       socket.once('secureConnect', () => {
-        const cipher = socket.getCipher().standardName;
+        const cipher = socket.getCipher();
         const version = socket.getProtocol();
         socket.destroy();
-        resolve(`${version}:${cipher}`);
+        resolve({ version, cipher });
       });
       socket.once('error', () => resolve('rejected'));
     });
@@ -58,6 +58,9 @@ async function run() {
     [{ ...v12, SNICallback(_name, callback) { callback(null, selected); } },
      { ...v12, ciphers: aes256 }],
   ];
+  const socket = new tls.TLSSocket();
+  assert.equal(socket.getCipher(), undefined);
+  socket.destroy();
   const results = [];
   for (const [server, client] of cases) results.push(await connect(server, client));
   process.stdout.write(`${JSON.stringify(results)}\n`);

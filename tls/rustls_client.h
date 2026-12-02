@@ -144,6 +144,7 @@ class SessionCore {
   bool IsResumed() const;
   bool TakeHandshakeDone();
   uint16_t ProtocolVersion() const;
+  uint16_t CipherSuite() const;
   std::string CipherSuiteName() const;
   std::string KeyExchangeGroupName() const;
   std::string AlpnProtocol() const;

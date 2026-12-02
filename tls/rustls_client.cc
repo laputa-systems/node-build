@@ -523,6 +523,10 @@ uint16_t SessionCore::ProtocolVersion() const {
   return rustls_connection_get_protocol_version(connection_);
 }
 
+uint16_t SessionCore::CipherSuite() const {
+  return rustls_connection_get_negotiated_ciphersuite(connection_);
+}
+
 std::string SessionCore::CipherSuiteName() const {
   rustls_str name =
       rustls_connection_get_negotiated_ciphersuite_name(connection_);

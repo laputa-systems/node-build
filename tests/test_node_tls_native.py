@@ -163,7 +163,11 @@ class NodeTlsNativeTest(unittest.TestCase):
             [reference, str(script), str(fixtures)], env=env, text=True, timeout=30))
         self.assertEqual(actual[:-1], expected[:-1])
         self.assertEqual(actual[-1], "rejected")
-        self.assertEqual(expected[-1], "TLSv1.2:TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384")
+        self.assertEqual(expected[-1]["cipher"], {
+            "name": "ECDHE-ECDSA-AES256-GCM-SHA384",
+            "standardName": "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+            "version": "TLSv1.2",
+        })
 
     def test_retired_context_options_are_transactional(self):
         binary = Path(os.environ.get(

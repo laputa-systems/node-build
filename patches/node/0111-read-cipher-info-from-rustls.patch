@@ -1,0 +1,118 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -1865,21 +1865,20 @@
+   Environment* env = Environment::GetCurrent(args);
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  if (w->rustls_session_) {
+-    if (w->rustls_session_->IsHandshaking()) return;
+-    std::string name = w->rustls_session_->CipherSuiteName();
+-    if (name.starts_with("TLS13_")) name.replace(0, 6, "TLS_");
+-    Local<Object> result = Object::New(env->isolate());
+-    const char* version = w->rustls_session_->ProtocolVersion() == 0x0304
+-                              ? "TLSv1.3" : "TLSv1.2";
+-    if (!Set(env, result, FIXED_ONE_BYTE_STRING(env->isolate(), "name"), name) ||
+-        !Set(env, result, FIXED_ONE_BYTE_STRING(env->isolate(), "standardName"), name) ||
+-        !Set(env, result, FIXED_ONE_BYTE_STRING(env->isolate(), "version"), version)) return;
+-    args.GetReturnValue().Set(result);
+-    return;
+-  }
+-  args.GetReturnValue().Set(
+-      GetCipherInfo(env, w->ssl_).FromMaybe(Local<Object>()));
++  if (!w->rustls_session_) return;
++  auto suite = w->rustls_session_->CipherSuite();
++  if (suite == 0) return;
++  std::string standard_name = w->rustls_session_->CipherSuiteName();
++  const bool tls13 = w->rustls_session_->ProtocolVersion() == 0x0304;
++  if (tls13 && standard_name.starts_with("TLS13_")) standard_name.replace(0, 6, "TLS_");
++  std::string_view name = tls13 ? std::string_view(standard_name)
++                                : node_rustls::CipherConfig::Tls12Name(suite);
++  if (name.empty()) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Unknown negotiated TLS cipher");
++  Local<Object> result = Object::New(env->isolate());
++  if (!Set(env, result, FIXED_ONE_BYTE_STRING(env->isolate(), "name"), name) ||
++      !Set(env, result, FIXED_ONE_BYTE_STRING(env->isolate(), "standardName"), standard_name) ||
++      !Set(env, result, FIXED_ONE_BYTE_STRING(env->isolate(), "version"), tls13 ? "TLSv1.3" : "TLSv1.2")) return;
++  args.GetReturnValue().Set(result);
+ }
+ 
+ void TLSWrap::LoadSession(const FunctionCallbackInfo<Value>& args) {
+--- a/src/crypto/crypto_common.cc
++++ b/src/crypto/crypto_common.cc
+@@ -173,33 +173,7 @@
+   return MaybeLocal<Object>(issuer_chain);
+ }
+ 
+-Local<Value> maybeString(Environment* env,
+-                         std::optional<std::string_view> value) {
+-  if (!value.has_value()) return Undefined(env->isolate());
+-  return OneByteString(env->isolate(), value.value());
+-}
+ }  // namespace
+-
+-MaybeLocal<Object> GetCipherInfo(Environment* env, const SSLPointer& ssl) {
+-  if (ssl.getCipher() == nullptr) return MaybeLocal<Object>();
+-  EscapableHandleScope scope(env->isolate());
+-
+-  auto tmpl = env->cipherinfo_template();
+-  if (tmpl.IsEmpty()) {
+-    static constexpr std::string_view names[] = {
+-        "name", "standardName", "version"};
+-    tmpl = DictionaryTemplate::New(env->isolate(), names);
+-    env->set_cipherinfo_template(tmpl);
+-  }
+-
+-  MaybeLocal<Value> values[] = {
+-      maybeString(env, ssl.getCipherName()),
+-      maybeString(env, ssl.getCipherStandardName()),
+-      maybeString(env, ssl.getCipherVersion()),
+-  };
+-
+-  return scope.EscapeMaybe(NewDictionaryInstance(env->context(), tmpl, values));
+-}
+ 
+ MaybeLocal<Object> GetEphemeralKey(Environment* env, const SSLPointer& ssl) {
+   CHECK(!ssl.isServer());
+--- a/src/crypto/crypto_common.h
++++ b/src/crypto/crypto_common.h
+@@ -24,9 +24,6 @@
+ v8::MaybeLocal<v8::Value> GetCert(Environment* env,
+                                   const ncrypto::SSLPointer& ssl);
+ 
+-v8::MaybeLocal<v8::Object> GetCipherInfo(Environment* env,
+-                                         const ncrypto::SSLPointer& ssl);
+-
+ v8::MaybeLocal<v8::Object> GetEphemeralKey(Environment* env,
+                                            const ncrypto::SSLPointer& ssl);
+ 
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -5092,18 +5092,6 @@
+ #endif
+ }
+ 
+-std::optional<std::string_view> SSLPointer::getCipherName() const {
+-  auto cipher = getCipher();
+-  if (cipher == nullptr) return std::nullopt;
+-  return SSL_CIPHER_get_name(cipher);
+-}
+-
+-std::optional<std::string_view> SSLPointer::getCipherStandardName() const {
+-  auto cipher = getCipher();
+-  if (cipher == nullptr) return std::nullopt;
+-  return SSL_CIPHER_standard_name(cipher);
+-}
+-
+ std::optional<std::string_view> SSLPointer::getCipherVersion() const {
+   auto cipher = getCipher();
+   if (cipher == nullptr) return std::nullopt;
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -1603,8 +1603,6 @@
+   const SSL_CIPHER* getCipher() const;
+   bool isServer() const;
+ 
+-  std::optional<std::string_view> getCipherName() const;
+-  std::optional<std::string_view> getCipherStandardName() const;
+   std::optional<std::string_view> getCipherVersion() const;
+ 
+   std::optional<uint32_t> verifyPeerCertificate() const;

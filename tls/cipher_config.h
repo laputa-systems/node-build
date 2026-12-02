@@ -15,6 +15,11 @@ class CipherConfig {
   CipherConfig() : tls12_({0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc02b, 0xc02f}),
                    tls13_({0x1302, 0x1303, 0x1301}) {}
 
+  static std::string_view Tls12Name(uint16_t id) {
+    for (const auto& suite : tls12_names_) if (suite.first == id) return suite.second;
+    return {};
+  }
+
   bool SetTls12(std::string_view expression) {
     std::vector<uint16_t> order{0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc02b, 0xc02f};
     std::vector<uint16_t> active;
@@ -91,6 +96,14 @@ class CipherConfig {
   }
 
  private:
+  static constexpr std::pair<uint16_t, std::string_view> tls12_names_[] = {
+      {0xc02c, "ECDHE-ECDSA-AES256-GCM-SHA384"},
+      {0xc030, "ECDHE-RSA-AES256-GCM-SHA384"},
+      {0xcca9, "ECDHE-ECDSA-CHACHA20-POLY1305"},
+      {0xcca8, "ECDHE-RSA-CHACHA20-POLY1305"},
+      {0xc02b, "ECDHE-ECDSA-AES128-GCM-SHA256"},
+      {0xc02f, "ECDHE-RSA-AES128-GCM-SHA256"},
+  };
   static bool Contains(const std::vector<uint16_t>& values, uint16_t value) {
     return std::find(values.begin(), values.end(), value) != values.end();
   }
@@ -103,12 +116,8 @@ class CipherConfig {
     if (name == "CHACHA20") return std::vector<uint16_t>{0xcca9, 0xcca8};
     if (name == "aRSA") return std::vector<uint16_t>{0xc030, 0xcca8, 0xc02f};
     if (name == "aECDSA") return std::vector<uint16_t>{0xc02c, 0xcca9, 0xc02b};
-    if (name == "ECDHE-ECDSA-AES256-GCM-SHA384") return std::vector<uint16_t>{0xc02c};
-    if (name == "ECDHE-RSA-AES256-GCM-SHA384") return std::vector<uint16_t>{0xc030};
-    if (name == "ECDHE-ECDSA-CHACHA20-POLY1305") return std::vector<uint16_t>{0xcca9};
-    if (name == "ECDHE-RSA-CHACHA20-POLY1305") return std::vector<uint16_t>{0xcca8};
-    if (name == "ECDHE-ECDSA-AES128-GCM-SHA256") return std::vector<uint16_t>{0xc02b};
-    if (name == "ECDHE-RSA-AES128-GCM-SHA256") return std::vector<uint16_t>{0xc02f};
+    for (const auto& [id, cipher] : tls12_names_)
+      if (name == cipher) return std::vector<uint16_t>{id};
     if (name == "aNULL" || name == "eNULL" || name == "EXPORT" || name == "DES" || name == "RC4" || name == "MD5" || name == "PSK" || name == "SRP" || name == "CAMELLIA" || name == "DHE-RSA-AES128-GCM-SHA256" || name == "ECDHE-RSA-AES128-SHA256" || name == "DHE-RSA-AES128-SHA256" || name == "ECDHE-RSA-AES256-SHA384" || name == "DHE-RSA-AES256-SHA384" || name == "ECDHE-RSA-AES256-SHA256" || name == "DHE-RSA-AES256-SHA256") return std::vector<uint16_t>{};
     return std::nullopt;
   }
