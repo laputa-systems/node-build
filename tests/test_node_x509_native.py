@@ -54,6 +54,44 @@ def varied_subject_certificate():
     return tlv(0x30, tbs + der[tbs_end:])
 
 
+def version_certificate(value):
+    pem = (REPO_ROOT / "tests/fixtures/test-cert.pem").read_bytes()
+    der = base64.b64decode(b"".join(pem.splitlines()[1:-1]))
+    _, outer, _ = read_tlv(der, 0)
+    _, body, tbs_end = read_tlv(der, outer)
+    _, _, version_end = read_tlv(der, body)
+    version = b"" if value is None else tlv(0xa0, tlv(0x02, value))
+    return tlv(0x30, tlv(0x30, version + der[version_end:tbs_end]) + der[tbs_end:])
+
+
+def malformed_san_certificate():
+    pem = (REPO_ROOT / "tests/fixtures/test-cert.pem").read_bytes()
+    der = base64.b64decode(b"".join(pem.splitlines()[1:-1]))
+    _, outer, _ = read_tlv(der, 0)
+    _, body, tbs_end = read_tlv(der, outer)
+    cursor = body
+    if der[cursor] == 0xa0:
+        _, _, cursor = read_tlv(der, cursor)
+    for _ in range(6):
+        _, _, cursor = read_tlv(der, cursor)
+    wrapper = cursor
+    _, wrapper_body, wrapper_end = read_tlv(der, wrapper)
+    _, extensions, extensions_end = read_tlv(der, wrapper_body)
+    cursor = extensions
+    rewritten = []
+    while cursor < extensions_end:
+        _, content, end = read_tlv(der, cursor)
+        _, oid_start, oid_end = read_tlv(der, content)
+        if der[oid_start:oid_end] == b"\x55\x1d\x11":
+            rewritten.append(tlv(0x30, tlv(0x06, b"\x55\x1d\x11") + tlv(0x04, b"\x30\x00")))
+        else:
+            rewritten.append(der[cursor:end])
+        cursor = end
+    new_wrapper = tlv(0xa3, tlv(0x30, b"".join(rewritten)))
+    tbs = tlv(0x30, der[body:wrapper] + new_wrapper + der[wrapper_end:tbs_end])
+    return tlv(0x30, tbs + der[tbs_end:])
+
+
 def unknown_signature_certificate():
     pem = (REPO_ROOT / "tests/fixtures/test-cert.pem").read_bytes()
     der = base64.b64decode(b"".join(pem.splitlines()[1:-1]))
@@ -101,6 +139,13 @@ class NodeX509NativeTest(unittest.TestCase):
             unknown = Path(directory) / "unknown-signature.cer"
             unknown.write_bytes(unknown_signature_certificate())
             paths.append(unknown)
+            malformed = Path(directory) / "malformed-san.cer"
+            malformed.write_bytes(malformed_san_certificate())
+            paths.append(malformed)
+            for index, value in enumerate((None, b"\x00", b"\x01", b"\x02", b"\x03", b"\xff")):
+                version = Path(directory) / f"version-{index}.cer"
+                version.write_bytes(version_certificate(value))
+                paths.append(version)
             ed25519 = Path(directory) / "ed25519.cer"
             subprocess.run(
                 [reference, str(REPO_ROOT / "tests/fixtures/x509/ed25519-signed.js"), str(ed25519)],
@@ -122,7 +167,7 @@ class NodeX509NativeTest(unittest.TestCase):
             self.assertEqual(outputs[0], outputs[1])
             marks = set(marker.read_text().splitlines())
             self.assertTrue({f"x509:{field}" for field in (1, 2, 3, 4, 6, 7, 8)} <= marks)
-            self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:time", "x509:extensions", "x509:tbs", "x509:subject-name", "x509:issuer-name", "x509:signature", "sha1", "sha256", "sha512"} <= marks)
+            self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:time", "x509:extensions", "x509:tbs", "x509:subject-name", "x509:issuer-name", "x509:signature", "x509:version", "sha1", "sha256", "sha512"} <= marks)
 
     def test_tls_peer_fields_match_locked_reference(self):
         candidate = Path(os.environ.get(

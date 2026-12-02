@@ -69,6 +69,7 @@ enum {
   GSHIM_X509_SIGNATURE_ALGORITHM_DER = 18,
   GSHIM_X509_SIGNATURE_NAME = 19,
   GSHIM_X509_SIGNATURE_PARAMETERS_DER = 20,
+  GSHIM_X509_TBS_SIGNATURE_ALGORITHM_DER = 21,
 };
 
 enum {
@@ -91,7 +92,8 @@ enum {
  * AlgorithmIdentifier, including any parameters. These fields do not verify
  * the signature or compare the inner and outer algorithms. SIGNATURE_NAME is
  * absent for unregistered OIDs; SIGNATURE_PARAMETERS_DER is absent when no
- * parameters are encoded. */
+ * parameters are encoded. TBS_SIGNATURE_ALGORITHM_DER is the normalized inner
+ * AlgorithmIdentifier, separate from the outer algorithm for caller checks. */
 gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);
 void gshim_x509_free(gshim_x509* cert);
 int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
@@ -122,6 +124,9 @@ int gshim_x509_key_usage(const gshim_x509* cert, size_t index,
 /* ca returns PRESENT with a boolean, or ERROR when the inputs or an extension
  * cannot be classified. ca must not alias cert or its owned memory. */
 int gshim_x509_ca(const gshim_x509* cert, int* ca);
+/* version returns PRESENT with the one-based version, ABSENT for unsupported
+ * values, or ERROR for an invalid handle or output slot. */
+int gshim_x509_version(const gshim_x509* cert, int* version);
 /* time returns PRESENT with epoch seconds, ABSENT for an invalid date, and
  * ERROR for an invalid handle or field. seconds must not alias cert or its
  * owned memory; the slot is cleared before validation. */
@@ -193,6 +198,15 @@ int gshim_argon2(int algorithm,
                   const uint8_t* secret, size_t secret_len,
                   const uint8_t* data, size_t data_len,
                   uint8_t* out, size_t out_len);
+
+/* OAEP: encrypt 1 uses PKCS#1 public DER; encrypt 0 uses PKCS#1 private DER.
+ * Hash identifiers: 1 SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512,
+ * 5 SHA3-256, 6 SHA3-512, 7 SHA3-384. Inputs, output and out_len must not overlap.
+ * Plaintext is written only after padding and label validation succeed. */
+int gshim_rsa_oaep(int encrypt, const uint8_t* key, size_t key_len,
+                    int hash, int mgf1_hash, const uint8_t* label, size_t label_len,
+                    const uint8_t* data, size_t data_len,
+                    uint8_t* out, size_t out_cap, size_t* out_len);
 
 int gshim_random_fill(uint8_t* out, size_t len);
 

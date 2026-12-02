@@ -1,0 +1,1855 @@
+--- a/src/high/mod.rs
++++ b/src/high/mod.rs
+@@ -1,16 +1,17 @@
+ // Written for Graviola by Joe Birr-Pixton, 2024.
+ // SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+ 
+ #![deny(unsafe_code)]
+ 
+ pub(super) mod asn1;
+ pub(super) mod curve;
+ pub(super) mod ecdsa;
+ pub(super) mod ed25519;
+ pub(super) mod hash;
+ pub mod hmac;
+ pub(super) mod hmac_drbg;
++pub(super) mod oaep;
+ pub(super) mod pkcs1;
+ pub(super) mod pkcs8;
+ pub(super) mod rsa;
+ pub(super) mod util;
+--- a/src/high/rsa.rs
++++ b/src/high/rsa.rs
+@@ -1,61 +1,61 @@
+ // Written for Graviola by Joe Birr-Pixton, 2024.
+ // SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+ 
+ pub use rsa_priv::KeySize;
+ 
+ use crate::Error;
+ use crate::high::asn1::{self, Type, pkix};
+ use crate::high::hash::{self, Hash};
+ use crate::high::{pkcs1, pkcs8};
+ use crate::low::Entry;
+ use crate::low::PosInt;
+ use crate::low::zeroise;
+ use crate::mid::rng::SystemRandom;
+ use crate::mid::{rsa_priv, rsa_pub};
+ 
+ /// An RSA verification public key.
+ ///
+ /// Keys supported by this library have public moduli between
+ /// 2048- and 8192-bits.
+ #[derive(Debug)]
+-pub struct VerifyingKey(rsa_pub::RsaPublicKey);
++pub struct VerifyingKey(pub(super) rsa_pub::RsaPublicKey);
+ 
+ impl VerifyingKey {
+     /// Decodes an RSA public verification key from PKCS#1 DER format.
+     ///
+     /// This format is defined in
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#appendix-A.1.1)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn from_pkcs1_der(bytes: &[u8]) -> Result<Self, Error> {
+         let _entry = Entry::new_public();
+         let decoded = pkix::RSAPublicKey::from_bytes(bytes).map_err(Error::Asn1Error)?;
+ 
+         if decoded.modulus.is_negative() {
+             return Err(Error::OutOfRange);
+         }
+ 
+         let n = PosInt::from_bytes(decoded.modulus.as_ref())?;
+         let e = decoded
+             .publicExponent
+             .as_usize()
+             .map_err(Error::Asn1Error)?;
+         let e = e.try_into().map_err(|_| Error::OutOfRange)?;
+ 
+         let pub_key = rsa_pub::RsaPublicKey::new(n, e)?;
+ 
+         Ok(Self(pub_key))
+     }
+ 
+     /// Encodes this RSA verification key in SubjectPublicKeyInfo DER format.
+     ///
+     /// The `SubjectPublicKeyInfo.algorithm` identifier is `rsaEncryption`.
+     ///
+     /// `output` is the output buffer, and the encoding is written to the start
+     /// of this buffer.  An error is returned if the encoding is larger than
+     /// the supplied buffer.  Otherwise, on success, the range containing the
+     /// encoding is returned.
+     pub fn to_spki_der<'a>(&self, output: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_public();
+ 
+         let mut pub_key_buffer = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES + 64];
+         let pub_key_buffer = self.to_pkcs1_der(&mut pub_key_buffer)?;
+@@ -214,81 +214,81 @@
+     }
+ 
+     fn _verify_pss<H: Hash>(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+         let hash = H::hash(message);
+ 
+         // RFC8017 8.1.2 step 1: the signature must be exactly `k` octets.
+         if signature.len() != self.0.modulus_len_bytes() {
+             return Err(Error::BadSignature);
+         }
+         let c = PosInt::from_bytes(signature).map_err(|_| Error::BadSignature)?;
+         let m = self.0.public_op(c).map_err(|_| Error::BadSignature)?;
+ 
+         let mut m_bytes = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES];
+         let m_bytes_len = m.to_bytes(&mut m_bytes)?.len();
+ 
+         pkcs1::verify_pss_sig::<H>(&mut m_bytes[..m_bytes_len], hash.as_ref())
+     }
+ }
+ 
+ /// An RSA signing private key.
+ ///
+ /// Keys supported by this library have public moduli between
+ /// 2048- and 8192-bits.  Only two-prime RSA keys are supported.
+ ///
+ /// You can generate a new key using [`SigningKey::generate()`], and then
+ /// serialize it using [`SigningKey::to_pkcs1_der()`] or [`SigningKey::to_pkcs8_der()`].
+ ///
+ /// ```
+ /// use graviola::signing::rsa::{KeySize, SigningKey};
+ /// use tempfile::TempDir;
+ /// let key = SigningKey::generate(KeySize::Rsa2048)?;
+ /// let mut buffer = [0u8; 2048];
+ /// let buffer = key.to_pkcs8_der(&mut buffer)?;
+ /// let tmp_dir = TempDir::new()?;
+ /// std::fs::write(tmp_dir.path().join("key.der"), buffer)?;
+ /// # Ok::<(), Box<dyn std::error::Error>>(())
+ /// ```
+ ///
+ /// You can decode an existing key using [`SigningKey::from_pkcs1_der()`]
+ /// or [`SigningKey::from_pkcs8_der()`], depending on the format you have it in.
+-pub struct SigningKey(rsa_priv::RsaPrivateKey);
++pub struct SigningKey(pub(super) rsa_priv::RsaPrivateKey);
+ 
+ impl SigningKey {
+     /// Generates a new RSA signing key.
+     ///
+     /// `size` is the desired key size.  This library supports a selection of common key sizes.
+     ///
+     /// Key generation is a slow process, especially for larger key sizes.  As an indication,
+     /// an 2048-bit key takes about 30 milliseconds, while an 8192-bit key may take 15 seconds or more.
+     /// The time required is non-deterministic, and does not have an upper bound.
+     ///
+     /// # Warning
+     /// Unlike other private key operations in Graviola, RSA key generation is not side-channel safe.
+     /// Avoid generating keys in untrusted multi-tenant or physical environments.
+     pub fn generate(size: KeySize) -> Result<Self, Error> {
+         let _entry = Entry::new_secret();
+         rsa_priv::RsaPrivateKey::generate(size, &mut SystemRandom, &mut SystemRandom)
+             .map(SigningKey)
+     }
+ 
+     /// Decodes an RSA signing key from PKCS#1 DER format.
+     ///
+     /// This format is defined in
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#appendix-A.1.2)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn from_pkcs1_der(bytes: &[u8]) -> Result<Self, Error> {
+         let _entry = Entry::new_secret();
+         let decoded = pkix::RSAPrivateKey::from_bytes(bytes).map_err(Error::Asn1Error)?;
+ 
+         if !matches!(decoded.version, pkix::Version::two_prime) {
+             return Err(Error::OutOfRange);
+         }
+ 
+         if decoded.modulus.is_negative() {
+             return Err(Error::OutOfRange);
+         }
+ 
+         let n = PosInt::from_bytes(decoded.modulus.as_ref())?;
+         let e = decoded
+             .publicExponent
+             .as_usize()
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -127,68 +127,76 @@
+     /// let bob_pub = bob.public_key_uncompressed();
+     ///
+     /// let alice_shared_secret = PublicKey::from_x962_uncompressed(&bob_pub)
+     ///     .and_then(move |bob_pub| alice.diffie_hellman(&bob_pub))
+     ///     .expect("bob gave an invalid public key");
+     ///
+     /// let bob_shared_secret = PublicKey::from_x962_uncompressed(&alice_pub)
+     ///     .and_then(move |alice_pub| bob.diffie_hellman(&alice_pub))
+     ///     .expect("alice gave an invalid public key");
+     ///
+     /// assert_eq!(alice_shared_secret.0, bob_shared_secret.0);
+     /// ```
+     ///
+     /// See [SEC1](https://www.secg.org/sec1-v2.pdf) for one definition.
+     pub mod p384 {
+         pub use crate::mid::p384::{PrivateKey, PublicKey, SharedSecret, StaticPrivateKey};
+     }
+ 
+     pub use crate::mid::mlkem768;
+ }
+ 
+ /// Public key signatures.
+ pub mod signing {
+     /// RSA signatures.
+     pub mod rsa {
+         pub use crate::high::rsa::{KeySize, SigningKey, VerifyingKey};
+     }
+ 
+     /// ECDSA signatures.
+     pub mod ecdsa {
+         pub use crate::high::curve::{Curve, P256, P384};
+         pub use crate::high::ecdsa::{SigningKey, VerifyingKey};
+     }
+ 
+     /// EdDSA signatures.
+     pub mod eddsa {
+         pub use crate::high::ed25519::{Ed25519SigningKey, Ed25519VerifyingKey};
+     }
+ }
+ 
++/// Public-key encryption.
++pub mod public_key_encryption {
++    /// RSAES-OAEP encryption and decryption.
++    pub mod rsa {
++        pub use crate::high::oaep::{OaepDigest, OaepParameters, OaepPrivateKey, OaepPublicKey};
++    }
++}
++
+ /// Cryptographic hash functions.
+ pub mod hashing {
+     pub use super::high::hash::{Hash, HashContext, HashOutput, Sha256, Sha384, Sha512};
+     pub use super::high::hmac;
+     pub use super::mid::sha2;
+     pub use super::mid::sha3;
+ }
+ 
+ /// Authenticated encryption.
+ pub mod aead {
+     pub use super::mid::aes_gcm::{AesGcm, AesGcmEncryptor};
+     pub use super::mid::chacha20poly1305::{ChaCha20Poly1305, ChaCha20Poly1305Encryptor};
+     pub use super::mid::xchacha20poly1305::XChaCha20Poly1305;
+ }
+ 
+ /// Cryptographic-quality random source
+ pub mod random {
+     /// Fills the entirety of `out` with cryptographic-quality random bytes.
+     pub fn fill(out: &mut [u8]) -> Result<(), super::Error> {
+         use crate::mid::rng::{RandomSource, SystemRandom};
+         SystemRandom.fill(out)
+     }
+ }
+ 
+ /// Utility functions
+ pub mod util {
+     pub use crate::high::util::is_cpu_supported;
+ }
+--- a/src/low/generic/blockwise.rs
++++ b/src/low/generic/blockwise.rs
+@@ -1,47 +1,53 @@
+ // Written for Graviola by Joe Birr-Pixton, 2024.
+ // SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+ 
+ #[derive(Clone)]
+ pub(crate) struct Blockwise<const N: usize> {
+     buffer: [u8; N],
+     used: usize,
++}
++
++impl<const N: usize> Drop for Blockwise<N> {
++    fn drop(&mut self) {
++        self.clear();
++    }
+ }
+ 
+ impl<const N: usize> Blockwise<N> {
+     pub(crate) const fn new() -> Self {
+         Self {
+             buffer: [0u8; N],
+             used: 0,
+         }
+     }
+ 
+     pub(crate) fn clear(&mut self) {
+         crate::low::zeroise(&mut self.buffer);
+         self.used = 0;
+     }
+ 
+     pub(crate) const fn used(&self) -> usize {
+         self.used
+     }
+ 
+     pub(crate) fn add(&mut self, bytes: &[u8]) {
+         if self.used == 0 {
+             self.add_trailing(bytes);
+         } else {
+             self.add_leading(bytes);
+         }
+     }
+ 
+     pub(crate) fn add_leading<'a>(&mut self, bytes: &'a [u8]) -> &'a [u8] {
+         if self.used == 0 {
+             return bytes;
+         }
+ 
+         let space = N - self.used;
+         let take = core::cmp::min(bytes.len(), space);
+         let (taken, returned) = bytes.split_at(take);
+         self.buffer[self.used..self.used + take].copy_from_slice(taken);
+         self.used += take;
+         returned
+     }
+ 
+@@ -62,48 +68,57 @@
+         }
+     }
+ 
+     pub(crate) fn add_trailing(&mut self, trailing: &[u8]) {
+         self.buffer[..trailing.len()].copy_from_slice(trailing);
+         self.used += trailing.len();
+     }
+ 
+     pub(crate) fn md_pad_with_length(&mut self, length_bits: &[u8]) -> FinalBlocks<N> {
+         let space = N - self.used;
+         let required = 1 + length_bits.len();
+ 
+         if required > space {
+             // two block case (not especially optimised)
+             self.add_leading(&[0x80]);
+             self.add_leading(&[0u8; N]);
+ 
+             let first = self.take().unwrap();
+             let mut second = [0u8; N];
+             let (_, length) = second.split_at_mut(N - length_bits.len());
+             length.copy_from_slice(length_bits);
+             FinalBlocks::Two([first, second])
+         } else {
+             let (_used, trailer) = self.buffer.split_at_mut(self.used);
+             let (padding, length) = trailer.split_at_mut(trailer.len() - length_bits.len());
+             let (delim, zeroes) = padding.split_at_mut(1);
+             delim[0] = 0x80;
+             zeroes.fill(0x00);
+             length.copy_from_slice(length_bits);
+             self.used = 0;
+             FinalBlocks::One(self.buffer)
+         }
+     }
+ }
+ 
+ pub(crate) enum FinalBlocks<const N: usize> {
+     One([u8; N]),
+     Two([[u8; N]; 2]),
+ }
+ 
++impl<const N: usize> Drop for FinalBlocks<N> {
++    fn drop(&mut self) {
++        match self {
++            Self::One(block) => crate::low::zeroise(block),
++            Self::Two(blocks) => crate::low::zeroise(blocks.as_flattened_mut()),
++        }
++    }
++}
++
+ impl<const N: usize> AsRef<[u8]> for FinalBlocks<N> {
+     fn as_ref(&self) -> &[u8] {
+         match self {
+             Self::One(one) => &one[..],
+             Self::Two(two) => two.as_flattened(),
+         }
+     }
+ }
+--- a/src/low/generic/zeroise.rs
++++ b/src/low/generic/zeroise.rs
+@@ -1,35 +1,36 @@
+ // Written for Graviola by Joe Birr-Pixton, 2024.
+ // SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+ 
+ use core::mem::{size_of, size_of_val};
+ 
+ use crate::low::zero_bytes;
+ 
+ /// Writes zeroes over the whole of the `v` slice.
+ pub(crate) fn zeroise<T: Zeroable>(v: &mut [T]) {
+     zero_bytes(v.as_mut_ptr().cast(), size_of_val(v));
+ }
+ 
+ /// Writes zeroes over the whole of the `v` value.
+ pub(crate) fn zeroise_value<T: Zeroable>(v: &mut T) {
+     zero_bytes((v as *mut T).cast(), size_of::<T>());
+ }
+ 
+ /// Marker trait for types who have valid all-bits-zero values.
+ pub(crate) trait Zeroable {}
+ 
+ impl Zeroable for u8 {}
++impl Zeroable for u32 {}
+ impl Zeroable for u64 {}
+ impl Zeroable for usize {}
+ 
+ #[cfg(target_arch = "x86_64")]
+ impl Zeroable for core::arch::x86_64::__m128i {}
+ #[cfg(target_arch = "x86_64")]
+ impl Zeroable for core::arch::x86_64::__m256i {}
+ #[cfg(target_arch = "x86_64")]
+ impl Zeroable for core::arch::x86_64::__m512i {}
+ 
+ #[cfg(target_arch = "aarch64")]
+ impl Zeroable for core::arch::aarch64::uint8x16_t {}
+ #[cfg(target_arch = "aarch64")]
+ impl Zeroable for core::arch::aarch64::uint64x2_t {}
+--- a/src/low/posint.rs
++++ b/src/low/posint.rs
+@@ -1,52 +1,61 @@
+ // Written for Graviola by Joe Birr-Pixton, 2024.
+ // SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+ 
+ use core::ops::{Deref, DerefMut};
+ 
+ use crate::Error;
+ use crate::low;
+ 
+ #[derive(Clone, Debug)]
+ pub(crate) struct PosInt<const N: usize> {
+     words: [u64; N],
+     used: usize,
++}
++
++// Arithmetic can produce plaintext, blinding factors, or key-derived values in
++// intermediate PosInts. Clear every value, including temporaries, on drop.
++impl<const N: usize> Drop for PosInt<N> {
++    fn drop(&mut self) {
++        low::zeroise(&mut self.words);
++        low::zeroise_value(&mut self.used);
++    }
+ }
+ 
+ impl<const N: usize> PosInt<N> {
+     /// Makes a minimum-width zero.
+     pub(crate) fn zero() -> Self {
+         Self {
+             words: [0; N],
+             used: 0,
+         }
+     }
+ 
+     /// Makes a minimum-width, single-word value.
+     pub(crate) fn word(w: u64) -> Self {
+         let mut r = Self::zero();
+         r.push_word(w).unwrap();
+         r
+     }
+ 
+     /// Makes a minimum-width one.
+     pub(crate) fn one() -> Self {
+         let mut r = Self::zero();
+         r.words[0] = 1;
+         r.used = 1;
+         r
+     }
+ 
+     /// Makes a one, but at the width of `self`.
+     pub(crate) fn fixed_one(&self) -> Self {
+         let mut one = Self::one();
+         one.expand(self);
+         one
+     }
+ 
+     /// Widen `self` to `other`.
+     pub(crate) fn expand(&mut self, other: &Self) {
+         // nb, self and other are both of type `Self`, so they have
+         // the same size backing store, and `self` has zero words above
+         // its used words. inductively that means this is safe.
+         // compare this with `widen()`.
+         self.used = other.used;
+@@ -57,152 +66,164 @@
+     /// This means `Self::zero().push_word(1)` == `Self::one()`,
+     /// and notably that is not the same as `1 << 64`!
+     fn push_word(&mut self, word: u64) -> Result<(), Error> {
+         if self.used == N {
+             return Err(Error::OutOfRange);
+         }
+ 
+         self.words[self.used] = word;
+         self.used += 1;
+         Ok(())
+     }
+ 
+     pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, Error> {
+         let mut r = Self::zero();
+ 
+         let bytes = trim_leading_zeroes(bytes);
+ 
+         if bytes.len() > N * 8 {
+             return Err(Error::OutOfRange);
+         }
+ 
+         let mut words = bytes.rchunks_exact(8);
+ 
+         for word_bytes in words.by_ref() {
+             r.push_word(u64::from_be_bytes(word_bytes.try_into().unwrap()))?;
+         }
+ 
+         let remainder = words.remainder();
+         let mut final_word = 0;
+         for byte in remainder.iter() {
+             final_word = (final_word << 8) | (*byte as u64);
+         }
+ 
+         if final_word != 0 {
+             r.push_word(final_word)?;
+         }
+ 
+         Ok(r)
+     }
+ 
++    pub(crate) fn from_bytes_at_width(bytes: &[u8], width: &Self) -> Result<Self, Error> {
++        if bytes.len() > width.used * 8 { return Err(Error::OutOfRange); }
++        let mut result = Self::zero();
++        result.used = width.used;
++        for (index, byte) in bytes.iter().rev().enumerate() {
++            result.words[index / 8] |= u64::from(*byte) << ((index % 8) * 8);
++        }
++        Ok(result)
++    }
++
+     pub(crate) fn to_bytes<'a>(&self, out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let required_bytes = self.used * 8;
+         let out = out.get_mut(..required_bytes).ok_or(Error::OutOfRange)?;
+ 
+         let (chunks, _) = out.as_chunks_mut::<8>();
+         for (chunk, word) in chunks.iter_mut().rev().zip(self.as_words().iter()) {
+             chunk.copy_from_slice(&word.to_be_bytes());
+         }
+ 
+         Ok(out)
+     }
+ 
+     /// Like `to_bytes`, but guarantees a zero byte prefix.
+     ///
+     /// This means, if the result is used in an ASN.1 encoded integer, the encoding
+     /// is positive.
+     pub(crate) fn to_bytes_asn1<'a>(&self, out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let required_bytes = self.used * 8 + 1;
+         let out = out.get_mut(..required_bytes).ok_or(Error::OutOfRange)?;
+ 
+         out[0] = 0x00;
+         {
+             let (_, val) = out.split_at_mut(1);
+ 
+             let (chunks, _) = val.as_chunks_mut::<8>();
+             for (chunk, word) in chunks.iter_mut().rev().zip(self.as_words().iter()) {
+                 chunk.copy_from_slice(&word.to_be_bytes());
+             }
+         }
+ 
+         Ok(out)
+     }
+ 
+     #[allow(dead_code)]
+     pub(crate) fn debug(&self, why: &str) {
+         let mut bytes = [0u8; 1024];
+         let bytes = self.to_bytes(&mut bytes).unwrap();
+         print!("{why} = 0x");
+         for b in bytes {
+             print!("{b:02x}");
+         }
+         println!();
+     }
+ 
+     pub(crate) fn len_bytes(&self) -> usize {
+         self.len_bits().wrapping_add(7) / 8
+     }
+ 
+     pub(crate) fn len_bits(&self) -> usize {
+         low::bignum_bitsize(self.as_words())
+     }
+ 
+     pub(crate) fn count_trailing_zeroes(&self) -> usize {
+         low::bignum_ctz(self.as_words())
+     }
+ 
+     pub(crate) fn is_even(&self) -> bool {
+         self.words[0] & 1 == 0
+     }
+ 
+     fn is_odd(&self) -> bool {
+         !self.is_even()
+     }
+ 
+     pub(crate) fn is_zero(&self) -> bool {
+         self.len_bits() == 0
+     }
+ 
+     /// Return true if `gcd(self, other)` is one
+     pub(crate) fn is_coprime(&self, other: &Self) -> bool {
+         let mut tmp = vec![0u64; N + N];
+-        low::bignum_coprime(self.as_words(), other.as_words(), &mut tmp)
++        let result = low::bignum_coprime(self.as_words(), other.as_words(), &mut tmp);
++        low::zeroise(&mut tmp);
++        result
+     }
+ 
+     /// Returns the multiplicative inverse of `self` mod `m`.
+     ///
+     /// Unlike `mod_inverse`, this function does not require `m` to be odd.
+     ///
+     /// Returns `None` if `self` and `m` are both even, or are zero.
+     pub(crate) fn invert_vartime(&self, m: &Self) -> Option<Self> {
+         // See https://github.com/mit-plv/fiat-crypto/blob/b4f94a230ea6d322318988724fdace4d5f0eaf69/src/Arithmetic/BinaryExtendedGCD.v
+         // for details, which describes a variation on the algorithm in HAC
+         // algorithm 14.61 <https://cacr.uwaterloo.ca/hac/about/chap14.pdf>
+ 
+         let x = self;
+         let y = m;
+ 
+         // We're not interested in handling the case where both `a` and `m` are even.
+         // (steps 1 and 2 in HAC).  This fixes `g` as 1, so is eliminated.
+         if x.is_zero() || y.is_zero() || (x.is_even() && y.is_even()) {
+             return None;
+         }
+ 
+         // 3. u <- a, v <- m, A <- 1, B <- 0, C <- 0, D <- 1.
+         let mut u = x.clone();
+         let mut v = y.clone();
+         let mut a = Self::one();
+         let mut b = Self::zero();
+         let mut c = Self::zero();
+         let mut d = Self::one();
+ 
+         a.expand(y);
+         b.expand(x);
+         c.expand(y);
+         d.expand(x);
+ 
+         loop {
+             if u.is_odd() && v.is_odd() {
+                 if v.less_than(&u) {
+                     u = u.sub(&v);
+                     a = a.add_mod(&c, y);
+                     b = b.add_mod(&d, x);
+@@ -388,188 +409,204 @@
+             _ => {}
+         }
+ 
+         let mut tmp = Self::zero();
+         tmp.used = n.used;
+         low::bignum_montsqr(
+             tmp.as_mut_words(),
+             self.as_words_with_len_of(n),
+             n.as_words(),
+         );
+         *self = tmp;
+     }
+ 
+     /// Return `self` * v in montgomery domain, self * v * M^-1 mod n.
+     ///
+     /// `n0` is `n.mont_neg_inverse()`.
+     #[must_use]
+     pub(crate) fn mont_mul(&self, v: &Self, n: &Self, n0: u64) -> Self {
+         match (self.used, v.used, n.used) {
+             (16, 16, 16) => return self.mont_mul_1024(v, n, n0),
+             (32, 32, 32) => return self.mont_mul_2048(v, n, n0),
+             _ => {}
+         }
+         let mut tmp = Self::zero();
+         tmp.used = n.used;
+         low::bignum_montmul(
+             tmp.as_mut_words(),
+             self.as_words_with_len_of(n),
+             v.as_words_with_len_of(n),
+             n.as_words(),
+         );
+         tmp
+     }
+ 
+     /// Specialisation of `mont_mul`, using 1024-bit karatsuba multiplier
+     fn mont_mul_1024(&self, v: &Self, n: &Self, n0: u64) -> Self {
+         let mut tmp = [0u64; 32];
+         let mut res = [0u64; 32];
+         low::bignum_kmul_16_32(&mut res, self.as_words(), v.as_words(), &mut tmp);
+ 
+-        Self::mont_reduce8(&mut res, n, n0)
++        let result = Self::mont_reduce8(&mut res, n, n0);
++        low::zeroise(&mut tmp);
++        low::zeroise(&mut res);
++        result
+     }
+ 
+     /// Specialisation of `mont_mul`, using 2048-bit karatsuba multiplier
+     fn mont_mul_2048(&self, v: &Self, n: &Self, n0: u64) -> Self {
+         let mut tmp = [0u64; 96];
+         let mut res = [0u64; 64];
+         low::bignum_kmul_32_64(&mut res, self.as_words(), v.as_words(), &mut tmp);
+ 
+-        Self::mont_reduce8(&mut res, n, n0)
++        let result = Self::mont_reduce8(&mut res, n, n0);
++        low::zeroise(&mut tmp);
++        low::zeroise(&mut res);
++        result
+     }
+ 
+     /// Specialisation of `mont_sqr`, using 1024-bit karatsuba squaring
+     fn mont_sqr_1024(&self, n: &Self, n0: u64) -> Self {
+         let mut tmp = [0u64; 24];
+         let mut res = [0u64; 32];
+         low::bignum_ksqr_16_32(&mut res, self.as_words(), &mut tmp);
+ 
+-        Self::mont_reduce8(&mut res, n, n0)
++        let result = Self::mont_reduce8(&mut res, n, n0);
++        low::zeroise(&mut tmp);
++        low::zeroise(&mut res);
++        result
+     }
+ 
+     /// Variant of `mont_sqr_1024` that replaces `self` with the result
+     /// instead of creating a new object.
+     fn mont_sqr_1024_in_place(&mut self, n: &Self, n0: u64) {
+         let mut tmp = [0u64; 24];
+         let mut res = [0u64; 32];
+         low::bignum_ksqr_16_32(&mut res, self.as_words(), &mut tmp);
+ 
+         self.mont_reduce8_in_place(&mut res, n, n0);
++        low::zeroise(&mut tmp);
++        low::zeroise(&mut res);
+     }
+ 
+     /// Specialisation of `mont_sqr`, using 2048-bit karatsuba squaring
+     fn mont_sqr_2048(&self, n: &Self, n0: u64) -> Self {
+         let mut tmp = [0u64; 72];
+         let mut res = [0u64; 64];
+         low::bignum_ksqr_32_64(&mut res, self.as_words(), &mut tmp);
+ 
+-        Self::mont_reduce8(&mut res, n, n0)
++        let result = Self::mont_reduce8(&mut res, n, n0);
++        low::zeroise(&mut tmp);
++        low::zeroise(&mut res);
++        result
+     }
+ 
+     /// Variant of `mont_sqr_2048` that replaces `self` with the result
+     /// instead of creating a new object.
+     fn mont_sqr_2048_in_place(&mut self, n: &Self, n0: u64) {
+         let mut tmp = [0u64; 72];
+         let mut res = [0u64; 64];
+         low::bignum_ksqr_32_64(&mut res, self.as_words(), &mut tmp);
+ 
+         self.mont_reduce8_in_place(&mut res, n, n0);
++        low::zeroise(&mut tmp);
++        low::zeroise(&mut res);
+     }
+ 
+     /// Full montgomery reduction, specialised for multiples of 8 word reductions.
+     ///
+     /// `n0` is `n.mont_neg_inverse()`.
+     fn mont_reduce8(product: &mut [u64], n: &Self, n0: u64) -> Self {
+         let carry = low::bignum_emontredc_8n(product, n.as_words(), n0);
+         let (_, reduced) = product.split_at(product.len() / 2);
+         let carry = carry | low::bignum_cmp_lt(n.as_words(), reduced);
+ 
+         let mut result = Self::zero();
+         result.used = n.used;
+         low::bignum_optsub(result.as_mut_words(), reduced, n.as_words(), carry);
+ 
+         result
+     }
+ 
+     /// Variant of `mont_reduce8` that replaces `self` with the result
+     /// instead of creating a new object.
+     fn mont_reduce8_in_place(&mut self, product: &mut [u64], n: &Self, n0: u64) {
+         let carry = low::bignum_emontredc_8n(product, n.as_words(), n0);
+         let (_, reduced) = product.split_at(product.len() / 2);
+         let carry = carry | low::bignum_cmp_lt(n.as_words(), reduced);
+ 
+         self.used = n.used;
+         low::bignum_optsub(self.as_mut_words(), reduced, n.as_words(), carry);
+     }
+ 
+     #[must_use]
+     fn mont_redc<const M: usize>(&self, n: &PosInt<M>) -> PosInt<M> {
+         let mut tmp = PosInt::<M>::zero();
+         tmp.used = n.used;
+         low::bignum_montredc(
+             tmp.as_mut_words(),
+             self.as_words(),
+             n.as_words(),
+             n.as_words().len() as u64,
+         );
+         tmp
+     }
+ 
+     /// Reduce `self` mod `n`.
+     ///
+     /// `n` must be odd.
+     /// `n_montifier` is `n.montifier()`.
+     #[must_use]
+     pub(crate) fn reduce<const M: usize>(
+         &self,
+         n: &PosInt<M>,
+         n_montifier: &PosInt<M>,
+     ) -> PosInt<M> {
+         assert!(M < N);
+         // do this by montgomery reduction (leaving one inverse-M term) then multiply out M
+         self.mont_redc(n).to_montgomery(n_montifier, n)
+     }
+ 
+     /// Bring `self` out of montgomery domain, self * M^-1 mod n.
+     #[must_use]
+     #[allow(clippy::wrong_self_convention)]
+-    pub(crate) fn from_montgomery(self, n: &Self) -> Self {
++    pub(crate) fn from_montgomery(&self, n: &Self) -> Self {
+         let mut demont = Self::zero();
+         demont.used = n.used;
+         low::bignum_demont(demont.as_mut_words(), self.as_words(), n.as_words());
+         demont
+     }
+ 
+     /// Returns a * b
+     #[must_use]
+     pub(crate) fn mul<const M: usize>(a: &Self, b: &Self) -> PosInt<M> {
+         assert!(M >= N + N);
+         let mut r = PosInt::<M>::zero();
+         r.used = a.used + b.used;
+         low::bignum_mul(r.as_mut_words(), a.as_words(), b.as_words());
+         r
+     }
+ 
+     /// Computes `self` ^ `e` mod `n`.
+     ///
+     /// `self` is not in the montgomery domain, and neither is the result.
+     ///
+     /// `n_montifier` is `n.montifier()`.
+     /// `n_0` is `n.mont_neg_inverse()`.
+     ///
+     /// This is done in a side-channel-free way, with respect to the values of `self`, `e`,
+     /// `n` and `n_0`.  The instruction trace depends only on `e.used` and `n.used`.
+     pub(crate) fn mod_exp(&self, e: &Self, n: &Self, n_montifier: &Self, n_0: u64) -> Self {
+         let one_mont = n.fixed_one().mont_mul(n_montifier, n, n_0);
+         let self_mont = self.to_montgomery(n_montifier, n);
+ 
+         self_mont.mont_exp(one_mont, e, n, n_0).from_montgomery(n)
+     }
+ 
+     /// Computes `self` ^ `e` mod `n`.
+     ///
+     /// `self` is in the montgomery domain, and so is the result.
+     ///
+     /// `one_mont` is the identity in the montgomery domain.
+     /// `n_0` is `n.mont_neg_inverse()`.
+     ///
+     /// This is done in a side-channel-free way, with respect to the values of `self`, `e`,
+@@ -662,240 +699,240 @@
+ 
+             // until we have a full window of bits
+             if wcount == 4 {
+                 // and then use that to select the term from `table`;
+                 // relying on `bignum_copy_row_from_table` being side-channel
+                 // silent.
+                 low::bignum_copy_row_from_table(
+                     term.as_mut_words(),
+                     table.as_slice(),
+                     16,
+                     n.used as u64,
+                     window,
+                 );
+ 
+                 // then multiply that in, mod n.
+                 accum = accum.mont_mul(&term, n, n_0);
+                 wcount = 0;
+                 window = 0;
+             }
+         }
+ 
+         low::zeroise(&mut table);
+         accum
+     }
+ 
+     /// Computes the multiplicative inverse of `self` mod `n`.
+     ///
+     /// For that, `self` and `n` must be coprime: check with `is_coprime()`
+     /// first.
+     #[must_use]
+     pub(crate) fn mod_inverse(&self, n: &Self) -> Self {
+         let mut r = Self::zero();
+         r.used = n.used;
+         let mut temp = vec![0u64; N * 3];
+         low::bignum_modinv(
+             r.as_mut_words(),
+             self.as_words_with_len_of(n),
+             n.as_words(),
+             &mut temp,
+         );
++        low::zeroise(&mut temp);
+         r
+     }
+ 
+     /// Computes `self` mod `m`, where m` may be even.
+     ///
+     /// Use `reduce()` if `m` is odd; it will be faster.
+     #[must_use]
+     pub(crate) fn reduce_even<const M: usize>(&self, m: &PosInt<M>) -> PosInt<M> {
+         assert!(M < N);
+ 
+         let mut r = PosInt::<M>::zero();
+         r.used = m.used;
+         let mut addend = r.clone();
+ 
+         // First, observe that any value of M-1 words cannot change
+         // when reduced by m (M := |m|).  So we can copy these top words
+         // in directly.
+         let limit = r.used.saturating_sub(1);
+         let i = self.used.saturating_sub(limit);
+         r.words[..limit].copy_from_slice(&self.words[i..self.used]);
+ 
+         // For the remaining bits, we double-and-add them.
+         for j in (0..i).rev() {
+             let word = self.words[j];
+ 
+             for b in (0..64).rev() {
+                 let bit = (word >> b) & 1;
+ 
+                 // First, double r mod m; ie shift it left once.
+                 // TODO: `bignum_moddouble` should be faster.
+                 let mut next = r.clone();
+                 low::bignum_modadd(
+                     next.as_mut_words(),
+                     r.as_words(),
+                     r.as_words(),
+                     m.as_words(),
+                 );
+ 
+                 // Now add the new bit.  This might add zero.
+                 addend.words[0] = bit;
+                 low::bignum_modadd(
+                     r.as_mut_words(),
+                     next.as_words(),
+                     addend.as_words(),
+                     m.as_words(),
+                 );
+             }
+         }
+ 
+         r
+     }
+ 
+     /// Computes `self` + `b`
+     #[must_use]
+     pub(crate) fn add(&self, b: &Self) -> Self {
+         let mut r = Self::zero();
+         low::bignum_add(&mut r.words, self.as_words(), b.as_words());
+         r.used = low::bignum_digitsize(&r.words);
+         r
+     }
+ 
++    pub(crate) fn add_at_width(&self, b: &Self, width: &Self) -> Self {
++        let mut result = Self::zero();
++        result.used = width.used;
++        low::bignum_add(result.as_mut_words(), self.as_words(), b.as_words());
++        result
++    }
++
+     /// Computes (`self` + `b`) >> 1
+     #[must_use]
+     pub(crate) fn add_shift_right_1(&self, b: &Self) -> Self {
+         let mut tmp = Self::zero();
+         let carry = low::bignum_add(&mut tmp.words, self.as_words(), b.as_words());
+         tmp.used = low::bignum_digitsize(&tmp.words);
+ 
+         let mut r = Self::zero();
+         low::bignum_shr_small(&mut r.words, tmp.as_words(), 1);
+         r.used = tmp.used;
+ 
+         // insert carry at top
+         r.words[r.used - 1] |= carry << 63;
+ 
+         r
+     }
+ 
+     /// Computes `self` + `b` mod `m`
+     #[must_use]
+     pub(crate) fn add_mod(&self, b: &Self, m: &Self) -> Self {
+         let mut r = Self::zero();
+         r.used = m.used;
+         low::bignum_modadd(
+             r.as_mut_words(),
+             self.as_words_with_len_of(m),
+             b.as_words_with_len_of(m),
+             m.as_words(),
+         );
+         r.used = low::bignum_digitsize(&r.words);
+         r
+     }
+ 
+     /// Computes `self` - `b`
+     #[must_use]
+     pub(crate) fn sub(&self, b: &Self) -> Self {
+         let mut r = Self::zero();
+         r.used = self.used;
+         // TODO: could pull in bignum_sub for this.
+         low::bignum_optsub(r.as_mut_words(), self.as_words(), b.as_words(), 1);
+         r
+     }
+ 
+     /// Computes `self` - `b` mod `p`
+     #[must_use]
+     pub(crate) fn sub_mod(&self, b: &Self, p: &Self) -> Self {
+         let mut r = Self::zero();
+         r.used = p.used;
+         low::bignum_modsub(
+             r.as_mut_words(),
+             self.as_words(),
+             b.as_words(),
+             p.as_words(),
+         );
+         r
+     }
+ 
+     /// Zero extends `self` to have a larger representation.
+     #[must_use]
+     pub(crate) fn widen<const M: usize>(&self) -> PosInt<M> {
+         assert!(M >= N);
+         let mut r = PosInt::<M>::zero();
+         r.words[..self.used].copy_from_slice(self.as_words());
+         r.used = self.used;
+         r
+     }
+ }
+ 
+-/// A `SecretPosInt` is a `PosInt` containing long-term key material.
+-///
+-/// It is zeroed on drop.
++/// A `SecretPosInt` marks secret arithmetic inputs for constant-time tests.
++/// All `PosInt` values are zeroed on drop.
+ pub(crate) struct SecretPosInt<const N: usize>(PosInt<N>);
+ 
+ impl<const N: usize> From<PosInt<N>> for SecretPosInt<N> {
+     fn from(pi: PosInt<N>) -> Self {
+         Self(PosInt {
+             used: pi.used,
+             words: low::ct::into_secret(pi.words),
+         })
+     }
+ }
+ 
+ impl<const N: usize> Deref for SecretPosInt<N> {
+     type Target = PosInt<N>;
+ 
+     fn deref(&self) -> &Self::Target {
+         &self.0
+     }
+ }
+ 
+ impl<const N: usize> DerefMut for SecretPosInt<N> {
+     fn deref_mut(&mut self) -> &mut Self::Target {
+         &mut self.0
+-    }
+-}
+-
+-impl<const N: usize> Drop for SecretPosInt<N> {
+-    fn drop(&mut self) {
+-        low::zeroise(self.as_mut_words());
+-        low::zeroise_value(&mut self.used);
+     }
+ }
+ 
+ #[derive(Debug)]
+ struct BitsMsbFirstIter<'a> {
+     words: &'a [u64],
+     bit: usize,
+     word: usize,
+ }
+ 
+ impl<'a> BitsMsbFirstIter<'a> {
+     fn new(words: &'a [u64]) -> Self {
+         debug_assert!(!words.is_empty());
+         Self {
+             words,
+             bit: 64,
+             word: words.len() - 1,
+         }
+     }
+ }
+ 
+ impl Iterator for BitsMsbFirstIter<'_> {
+     type Item = u64;
+ 
+     fn next(&mut self) -> Option<Self::Item> {
+         if self.bit == 0 && self.word == 0 {
+             return None;
+         }
+ 
+         if self.bit == 0 {
+             self.bit = 63;
+             self.word -= 1;
+         } else {
+             self.bit -= 1;
+         }
+ 
+         Some((self.words[self.word] >> self.bit) & 1)
+     }
+ }
+ 
+--- a/src/mid/rsa_priv.rs
++++ b/src/mid/rsa_priv.rs
+@@ -98,80 +98,117 @@
+         let (public_modulus, buffer) = buffer.0.split_at_mut(MAX_PUBLIC_MODULUS_BYTES + 1);
+         let (public_exponent, buffer) = buffer.split_at_mut(4);
+         let (p, buffer) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+         let (q, buffer) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+         let (d, buffer) = buffer.split_at_mut(MAX_PUBLIC_MODULUS_BYTES + 1);
+         let (dp, buffer) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+         let (dq, buffer) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+         let (iqmp, _) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+ 
+         let public_modulus = self.public.n.to_bytes_asn1(public_modulus)?;
+         public_exponent.copy_from_slice(&self.public.e.to_be_bytes());
+ 
+         let p = self.p.to_bytes_asn1(p)?;
+         let q = self.q.to_bytes_asn1(q)?;
+         let d = self.d.to_bytes_asn1(d)?;
+         let dp = self.dp.to_bytes_asn1(dp)?;
+         let dq = self.dq.to_bytes_asn1(dq)?;
+         let iqmp = self.iqmp.to_bytes_asn1(iqmp)?;
+ 
+         // We are exporting this key; it is leaving the confines of this
+         // library and becoming public data.
+         low::ct::public_slice(p);
+         low::ct::public_slice(q);
+         low::ct::public_slice(d);
+         low::ct::public_slice(dp);
+         low::ct::public_slice(dq);
+         low::ct::public_slice(iqmp);
+ 
+         Ok(RsaComponents {
+             public_modulus,
+             public_exponent,
+             p,
+             q,
+             d,
+             dp,
+             dq,
+             iqmp,
+         })
+     }
+ 
++    pub(crate) fn blinded_private_op(&self, c: &RsaPosIntModN) -> Result<SecretRsaPosIntD, Error> {
++        if !c.less_than(&self.public.n) { return Err(Error::DecryptFailed); }
++        let mut random = [0u8; MAX_PUBLIC_MODULUS_BYTES];
++        let k = self.modulus_len_bytes();
++        let r = loop {
++            if super::rng::SystemRandom.fill(&mut random[..k]).is_err() {
++                low::zeroise(&mut random);
++                return Err(Error::DecryptFailed);
++            }
++            let candidate: SecretRsaPosIntD = low::PosInt::from_bytes_at_width(&random[..k], &self.public.n)?.into();
++            if low::ct::into_public(candidate.less_than(&self.public.n))
++                && low::ct::into_public(candidate.is_coprime(&self.public.n)) { break candidate; }
++        };
++        low::zeroise(&mut random);
++        let inverse: SecretRsaPosIntD = r.mod_inverse(&self.public.n).into();
++        let factor: SecretRsaPosIntD = self.public.public_op_reduced((*r).clone()).into();
++        let blinded: SecretRsaPosIntD = self.public.multiply_reduced(c.clone(), &factor).into();
++        let result = self.private_op_secret(&blinded)?;
++        let message: SecretRsaPosIntD = self.public.multiply_reduced((*result).clone(), &inverse).into();
++        let checked = low::ct::into_public(self.public.public_op_reduced((*message).clone()));
++        if checked.equals(c) { Ok(message) } else { Err(Error::DecryptFailed) }
++    }
++
++    pub(crate) fn private_op_secret(&self, c: &RsaPosIntModN) -> Result<SecretRsaPosIntD, Error> {
++        if !low::ct::into_public(c.less_than(&self.public.n)) { return Err(Error::DecryptFailed); }
++        let cmp: SecretRsaPosIntModP = c.reduce(&self.p, &self.p_montifier).into();
++        let m1: SecretRsaPosIntModP = cmp.mod_exp(&self.dp, &self.p, &self.p_montifier, self.p0).into();
++        let cmq: SecretRsaPosIntModP = c.reduce(&self.q, &self.q_montifier).into();
++        let m2: SecretRsaPosIntModP = cmq.mod_exp(&self.dq, &self.q, &self.q_montifier, self.q0).into();
++        let h: SecretRsaPosIntModP = m1.sub_mod(&m2, &self.p).mont_mul(&self.iqmp_mont, &self.p, self.p0).into();
++        let product: SecretRsaPosIntD = low::PosInt::mul(&self.q, &h).into();
++        let wide: SecretRsaPosIntD = m2.widen().into();
++        let m: SecretRsaPosIntD = wide.add_at_width(&product, &self.public.n).into();
++        let checked = low::ct::into_public(self.public.public_op_reduced((*m).clone()));
++        if low::ct::into_public(checked.equals(c)) { Ok(m) } else { Err(Error::DecryptFailed) }
++    }
++
+     /// returns c ^ d mod n
+     ///
+     /// (albeit via CRT)
+     pub(crate) fn private_op(&self, c: &RsaPosIntModN) -> Result<RsaPosIntModN, Error> {
+         if !c.less_than(&self.public.n) {
+             return Err(Error::OutOfRange);
+         }
+ 
+         // A note about blinding:
+         //
+         // In this library, we only perform RSA signatures, where `c` is
+         // public information, there is little use for base blinding.
+         //
+         // Exponent and modulus blinding are _also_ relatively unnecessary,
+         // since our `PosInt::mod_exp` is side-channel silent.
+         // See the commentary there for why I think that is the case.
+ 
+         // i.   Let m_1 = c^dP mod p and m_2 = c^dQ mod q.
+         // (do reductions of c first, so the mod exp can be done at
+         // width of p or q rather than pq.)
+         let cmp = c.reduce(&self.p, &self.p_montifier);
+         let m_1 = cmp.mod_exp(&self.dp, &self.p, &self.p_montifier, self.p0);
+         let cmq = c.reduce(&self.q, &self.q_montifier);
+         let m_2 = cmq.mod_exp(&self.dq, &self.q, &self.q_montifier, self.q0);
+ 
+         // ii. If u > 2, let m_i = c^(d_i) mod r_i, i = 3, ..., u.
+         // (we don't support multiprime rsa)
+ 
+         // iii. Let h = (m_1 - m_2) * qInv mod p.
+         let h = m_1
+             .sub_mod(&m_2, &self.p)
+             .mont_mul(&self.iqmp_mont, &self.p, self.p0);
+ 
+         // iv.  Let m = m_2 + q * h.
+         let m = m_2.widen().add(&low::PosInt::mul(&self.q, &h));
+         let m = low::ct::into_public(m);
+ 
+         // validate the result as a fault attack countermeasure,
+         // at the same time it validates our working above, and
+         // the key halves against each other
+@@ -197,44 +234,44 @@
+     pub(crate) p: &'a [u8],
+     pub(crate) q: &'a [u8],
+     pub(crate) d: &'a [u8],
+     pub(crate) dp: &'a [u8],
+     pub(crate) dq: &'a [u8],
+     pub(crate) iqmp: &'a [u8],
+ }
+ 
+ pub(crate) struct RsaComponentsBuffer([u8; Self::LEN]);
+ 
+ impl RsaComponentsBuffer {
+     pub(crate) const LEN: usize =
+         // public modulus and private exponent
+         (MAX_PUBLIC_MODULUS_BYTES + 1) * 2 +
+             // public exponent
+             4 +
+             // private moduli and crt components
+             (MAX_PRIVATE_MODULUS_BYTES + 1) * 5;
+ }
+ 
+ impl Drop for RsaComponentsBuffer {
+     fn drop(&mut self) {
+         low::zeroise(&mut self.0);
+     }
+ }
+ 
+ impl Default for RsaComponentsBuffer {
+     fn default() -> Self {
+         Self([0u8; 4619])
+     }
+ }
+ 
+ const MAX_PRIVATE_MODULUS_BITS: usize = 4096;
+ const MAX_PRIVATE_MODULUS_WORDS: usize = MAX_PRIVATE_MODULUS_BITS / 64;
+ pub(crate) const MAX_PRIVATE_MODULUS_BYTES: usize = MAX_PRIVATE_MODULUS_BITS / 8;
+ 
+ const MIN_PRIVATE_MODULUS_BITS: usize = 1024;
+ const MIN_PRIVATE_MODULUS_BYTES: usize = MIN_PRIVATE_MODULUS_BITS / 8;
+ 
+ type SecretRsaPosIntModP = low::SecretPosInt<MAX_PRIVATE_MODULUS_WORDS>;
+-type SecretRsaPosIntD = low::SecretPosInt<{ MAX_PRIVATE_MODULUS_WORDS * 2 }>;
++pub(crate) type SecretRsaPosIntD = low::SecretPosInt<{ MAX_PRIVATE_MODULUS_WORDS * 2 }>;
+ type RsaPosIntModP = low::PosInt<MAX_PRIVATE_MODULUS_WORDS>;
+ type RsaPosIntD = low::PosInt<{ MAX_PRIVATE_MODULUS_WORDS * 2 }>;
+ type RsaPosIntModN = low::PosInt<{ MAX_PRIVATE_MODULUS_WORDS * 2 }>;
+--- a/src/mid/rsa_pub.rs
++++ b/src/mid/rsa_pub.rs
+@@ -11,121 +11,134 @@
+ 
+     montifier: RsaPosInt,
+     one: RsaPosInt,
+     n0: u64,
+ }
+ 
+ impl RsaPublicKey {
+     pub(crate) fn new(n: RsaPosInt, e: u32) -> Result<Self, Error> {
+         let n_len = n.len_bytes();
+         if n.is_even()
+             || !(MIN_PUBLIC_MODULUS_BYTES..=MAX_PUBLIC_MODULUS_BYTES).contains(&n_len)
+             || e < 3
+             || e & 1 == 0
+         {
+             return Err(Error::OutOfRange);
+         }
+ 
+         // determine M^2 mod n
+         let montifier = n.montifier();
+ 
+         // and its inverse such that n * n0 == -1 (mod 2^64)
+         let n0 = n.mont_neg_inverse();
+ 
+         // and just M
+         let one = n.fixed_one().mont_mul(&montifier, &n, n0);
+ 
+         Ok(Self {
+             n,
+             e,
+             montifier,
+             one,
+             n0,
+         })
+     }
+ 
+     pub(crate) fn modulus_len_bytes(&self) -> usize {
+         self.n.len_bytes()
+     }
+ 
+     /// m = c ** e mod n
+-    pub(crate) fn public_op(&self, mut c: RsaPosInt) -> Result<RsaPosInt, Error> {
++    pub(crate) fn public_op(&self, c: RsaPosInt) -> Result<RsaPosInt, Error> {
+         if !c.less_than(&self.n) {
+             return Err(Error::OutOfRange);
+         }
++        Ok(low::ct::into_public(self.public_op_reduced(c)))
++    }
++
++    pub(crate) fn multiply_reduced(&self, mut a: RsaPosInt, b: &RsaPosInt) -> RsaPosInt {
++        a.expand(&self.n);
++        let a: SecretRsaPosInt = a.into();
++        let mont: SecretRsaPosInt = a.to_montgomery(&self.montifier, &self.n).into();
++        mont.mont_mul(b, &self.n, self.n0)
++    }
++
++    pub(crate) fn public_op_reduced(&self, mut c: RsaPosInt) -> RsaPosInt {
+         c.expand(&self.n);
++        let c: SecretRsaPosInt = c.into();
+ 
+         // bring c into montgomery domain, c_mont = c * M^2 * M^-1 mod n
+-        let c_mont = c.to_montgomery(&self.montifier, &self.n);
++        let c_mont: SecretRsaPosInt = c.to_montgomery(&self.montifier, &self.n).into();
+ 
+         // accumulator is 1 * 1 in montgomery domain, ie, just M
+-        let mut accum = self.one.clone();
++        let mut accum: SecretRsaPosInt = self.one.clone().into();
+ 
+         let mut first = true;
+         for bit in (0..self.e.ilog2() + 1).rev() {
+             let tmp = if first {
+                 // avoid pointless squaring of multiplicative identity
+                 first = false;
+                 accum
+             } else {
+-                accum.mont_sqr(&self.n, self.n0)
++                accum.mont_sqr(&self.n, self.n0).into()
+             };
+ 
+             let mask = 1 << bit;
+             if self.e & mask == mask {
+-                accum = tmp.mont_mul(&c_mont, &self.n, self.n0);
++                accum = tmp.mont_mul(&c_mont, &self.n, self.n0).into();
+             } else {
+                 accum = tmp;
+             }
+         }
+ 
+         // drop accumulator out of montgomery domain
+-        Ok(accum.from_montgomery(&self.n))
++        accum.from_montgomery(&self.n)
+     }
+ }
+ 
+ const MAX_PUBLIC_MODULUS_BITS: usize = 8192;
+ const MAX_PUBLIC_MODULUS_WORDS: usize = MAX_PUBLIC_MODULUS_BITS / 64;
+ pub(crate) const MAX_PUBLIC_MODULUS_BYTES: usize = MAX_PUBLIC_MODULUS_BITS / 8;
+ 
+ const MIN_PUBLIC_MODULUS_BITS: usize = 2048;
+ const MIN_PUBLIC_MODULUS_BYTES: usize = MIN_PUBLIC_MODULUS_BITS / 8;
+ 
+ type RsaPosInt = low::PosInt<MAX_PUBLIC_MODULUS_WORDS>;
++type SecretRsaPosInt = low::SecretPosInt<MAX_PUBLIC_MODULUS_WORDS>;
+ 
+ #[cfg(test)]
+ #[cfg_attr(coverage_nightly, coverage(off))]
+ mod tests {
+     use super::*;
+ 
+     #[test]
+     fn public_exponent_range() {
+         let n = RsaPosInt::from_bytes(N).unwrap();
+ 
+         for e in [0, 1, 2, 4, 0x10000, u32::MAX - 1] {
+             assert_eq!(
+                 RsaPublicKey::new(n.clone(), e).unwrap_err(),
+                 Error::OutOfRange
+             );
+         }
+ 
+         for e in [3, 0x10001, u32::MAX] {
+             RsaPublicKey::new(n.clone(), e).unwrap();
+         }
+     }
+ 
+     #[test]
+     fn smoke() {
+         let n = RsaPosInt::from_bytes(N).unwrap();
+         let c = RsaPosInt::from_bytes(b"\x00\x0b\x36\xb5\xc6\xd9\x32\xd0\x18\xa6\x31\x99\x82\xf6\xba\x83\xd5\x1b\xb6\xdb\x84\x99\x87\xc0\xe9\x8f\x06\x63\xac\x8d\xe4\x43\xb0\x45\xd3\x01\x3e\x03\xba\xed\xd0\xa9\xc6\x49\x08\x63\x22\x29\x0f\x1f\xf3\x25\xef\xfe\x65\xff\x27\xf2\x5d\xc6\xe7\x79\xe9\x5f\xd2\xf5\x09\x0c\x28\xfe\xe5\x6c\x75\x24\x0a\x79\xe4\xf6\x9e\x2b\x5b\x52\x71\xb6\x22\xd8\x08\x97\xea\xbd\x4b\x06\x53\xa6\x2e\xb9\x26\x91\x0f\xc7\x34\xa4\x5d\x3b\x9d\x23\xc0\x10\xf8\x82\xa7\xbb\x8c\x50\x35\x7d\x44\x9d\x14\x00\xcf\x5a\xe0\x92\xeb\x83\x60\x9a\x48\xbc\xac\xe0\x20\xd7\x44\xc9\xe7\xf7\x66\x25\x04\x0e\xa9\x20\x9c\xb6\x23\x02\x8f\x2b\xa3\x86\xfa\x23\x4e\xdd\xe9\xf8\xc8\xa4\x63\x65\x4c\x9d\x52\x24\x4a\x0d\x0a\xd6\x2d\x94\x95\x64\x45\xaa\xf9\xf5\x26\x8b\xf7\x21\xf7\x6a\xf9\x19\x46\xbc\x2e\xeb\x2a\xaf\x0f\x31\x2f\x27\x86\x4e\xd4\x2e\xf7\xbc\x0f\x14\xce\x75\xef\x93\xad\x3a\x84\x3a\xb3\x29\x6f\xe9\xd7\x33\xd8\x6c\xbe\x20\x11\xf3\x92\x3c\x16\x78\x0b\xc4\x79\xaa\x8d\xeb\xb1\xd1\xe2\xda\xf3\xd7\x43\x92\x72\x8c\x81\x52\x3d\xf1\xc9\x7e\x7c\xfd\x0e\xb2\x02\x84\x51").unwrap();
+ 
+         let k = RsaPublicKey::new(n, 0x10001).unwrap();
+         let m = k.public_op(c).unwrap();
+         println!("m = {m:016x?}");
+ 
+         let mut mb = [0; 256];
+         let mb = m.to_bytes(&mut mb).unwrap();
+         println!("m = {mb:02x?}");
+     }
+ 
+     const N: &[u8] = b"\xe4\x46\x29\x68\xe3\xe2\x9c\xe7\x3b\xe8\xac\xda\xf9\xd5\x92\xbe\x99\x04\x36\x3a\xef\x33\x99\xf7\x93\xb9\x17\x13\x42\x9c\xea\xf9\x63\xa1\xe5\xc6\xbb\x57\x71\x4c\xc1\x46\x01\xec\xac\x5a\xe5\xb8\x95\x43\xaa\xfa\x68\x3d\x50\x73\x87\xfc\x83\x04\x66\x1f\xab\x1e\x0c\x6e\xf0\x32\x50\x63\x21\xc6\x74\xec\xe4\xf6\x7a\xb2\x94\xbe\xae\x81\x66\x3e\x1a\xa6\x98\xcd\x5b\x78\x2c\x7b\xf4\xdf\x39\x76\xf1\x5e\x88\xda\xa2\xe0\xe8\x2e\xb5\x83\xdb\x1b\x56\xe4\x6b\x6f\x4e\x3c\xde\x9f\x00\x7e\x3b\x8f\x8f\x5c\xb8\x55\x04\x22\xea\x1f\x6d\x92\xe1\x08\x76\x2a\x68\xc5\x35\xd2\x37\x9a\x54\xdc\xf7\x4f\x19\x38\xdb\x77\x02\xd9\xf9\x72\x4d\x7f\x98\xa5\xe3\x7c\xef\x06\xc7\xb0\x3f\x58\xbc\x9d\x38\x72\x8a\xac\x18\x03\xb9\xee\x60\xe7\x6e\x18\xf6\x90\x87\xb3\x8a\x5f\xbb\x95\xd0\x99\x09\x5b\x2c\xda\x4b\xd7\x88\xaa\x2a\x05\x07\x38\xae\xf6\xa1\x6e\x93\x00\x1f\xc3\x6b\xb4\xdc\x6b\xc1\xc6\x06\x1e\x34\x9c\x5b\x2b\xd6\x50\x5d\x64\xd9\x05\xdb\x95\xa0\xe1\x2c\xb3\xb1\x5b\xa4\x90\xa2\xa7\xcc\xbf\x10\xaf\x12\xe3\x16\xb3\xde\xc5\x4f\xb1\xb6\x63\x68\xd8\xd9\xb1";
+ }
+--- a/src/mid/sha2.rs
++++ b/src/mid/sha2.rs
+@@ -1,82 +1,90 @@
+ // Written for Graviola by Joe Birr-Pixton, 2024.
+ // SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+ 
+ //! SHA2-family hash functions.
+ //!
+ //! This is SHA256, SHA384, and SHA512.
+ //! These are all described in [FIPS180](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.180-4.pdf).
+ 
+ use crate::low::Blockwise;
+ 
+ /// A context for incremental computation of SHA256.
+ #[derive(Clone)]
+ pub struct Sha256Context {
+     h: [u32; 8],
+     blockwise: Blockwise<{ Self::BLOCK_SZ }>,
+     nblocks: usize,
++}
++
++impl Drop for Sha256Context {
++    fn drop(&mut self) {
++        crate::low::zeroise(&mut self.h);
++        crate::low::zeroise_value(&mut self.nblocks);
++    }
+ }
+ 
+ impl Sha256Context {
+     /// Start a new SHA256 hash computation.
+     pub const fn new() -> Self {
+         Self {
+             h: [
+                 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                 0x5be0cd19,
+             ],
+             blockwise: Blockwise::new(),
+             nblocks: 0,
+         }
+     }
+ 
+     /// Add `bytes` to the ongoing hash computation.
+     pub fn update(&mut self, bytes: &[u8]) {
+         if self.blockwise.used() == 0 && bytes.len().is_multiple_of(Self::BLOCK_SZ) {
+             self.update_blocks(bytes);
+             return;
+         }
+ 
+         let bytes = self.blockwise.add_leading(bytes);
+ 
+-        if let Some(block) = self.blockwise.take() {
++        if let Some(mut block) = self.blockwise.take() {
+             self.update_blocks(&block);
++            crate::low::zeroise(&mut block);
+         }
+ 
+         let (whole_blocks, remainder) = {
+             let whole_len = bytes.len() - (bytes.len() & (Self::BLOCK_SZ - 1));
+             (&bytes[..whole_len], &bytes[whole_len..])
+         };
+ 
+         self.update_blocks(whole_blocks);
+ 
+         self.blockwise.add_trailing(remainder);
+     }
+ 
+     /// Complete the SHA256 computation, returning the hash output.
+     pub fn finish(mut self) -> [u8; Self::OUTPUT_SZ] {
+         let bytes = self
+             .nblocks
+             .checked_mul(Self::BLOCK_SZ)
+             .and_then(|bytes| bytes.checked_add(self.blockwise.used()))
+             .unwrap();
+ 
+         let bits = bytes
+             .checked_mul(8)
+             .expect("excess data processed by hash function");
+ 
+         let last_blocks = self
+             .blockwise
+             .md_pad_with_length(&(bits as u64).to_be_bytes());
+         self.update_blocks(last_blocks.as_ref());
+ 
+         let mut r = [0u8; Self::OUTPUT_SZ];
+         let (chunks, _) = r.as_chunks_mut::<4>();
+         for (out, state) in chunks.iter_mut().zip(self.h.iter()) {
+             out.copy_from_slice(&state.to_be_bytes());
+         }
+         r
+     }
+ 
+     fn update_blocks(&mut self, blocks: &[u8]) {
+         debug_assert!(blocks.len().is_multiple_of(Self::BLOCK_SZ));
+         if !blocks.is_empty() {
+@@ -89,127 +97,136 @@
+     pub const BLOCK_SZ: usize = 64;
+ 
+     /// The output size of SHA256.
+     pub const OUTPUT_SZ: usize = 32;
+ }
+ 
+ /// A context for incremental computation of SHA384.
+ #[derive(Clone)]
+ pub struct Sha384Context {
+     inner: Sha512Context,
+ }
+ 
+ impl Sha384Context {
+     /// Start a new SHA384 hash computation.
+     pub const fn new() -> Self {
+         Self {
+             inner: Sha512Context {
+                 h: [
+                     0xcbbb9d5dc1059ed8,
+                     0x629a292a367cd507,
+                     0x9159015a3070dd17,
+                     0x152fecd8f70e5939,
+                     0x67332667ffc00b31,
+                     0x8eb44a8768581511,
+                     0xdb0c2e0d64f98fa7,
+                     0x47b5481dbefa4fa4,
+                 ],
+                 blockwise: Blockwise::new(),
+                 nblocks: 0,
+             },
+         }
+     }
+ 
+     /// Add `bytes` to the ongoing hash computation.
+     pub fn update(&mut self, bytes: &[u8]) {
+         self.inner.update(bytes)
+     }
+ 
+     /// Complete the SHA384 computation, returning the hash output.
+     pub fn finish(self) -> [u8; Self::OUTPUT_SZ] {
+-        let inner = self.inner.finish();
+-        // SAFETY: 48 is less than 64.
+-        inner[..Self::OUTPUT_SZ].try_into().unwrap()
++        let mut inner = self.inner.finish();
++        let output = inner[..Self::OUTPUT_SZ].try_into().unwrap();
++        crate::low::zeroise(&mut inner);
++        output
+     }
+ 
+     /// The output size of SHA384.
+     pub const OUTPUT_SZ: usize = 48;
+ }
+ 
+ /// A context for incremental computation of SHA512.
+ #[derive(Clone)]
+ pub struct Sha512Context {
+     h: [u64; 8],
+     blockwise: Blockwise<{ Self::BLOCK_SZ }>,
+     nblocks: usize,
++}
++
++impl Drop for Sha512Context {
++    fn drop(&mut self) {
++        crate::low::zeroise(&mut self.h);
++        crate::low::zeroise_value(&mut self.nblocks);
++    }
+ }
+ 
+ impl Sha512Context {
+     /// Start a new SHA512 hash computation.
+     pub const fn new() -> Self {
+         Self {
+             h: [
+                 0x6a09e667f3bcc908,
+                 0xbb67ae8584caa73b,
+                 0x3c6ef372fe94f82b,
+                 0xa54ff53a5f1d36f1,
+                 0x510e527fade682d1,
+                 0x9b05688c2b3e6c1f,
+                 0x1f83d9abfb41bd6b,
+                 0x5be0cd19137e2179,
+             ],
+             blockwise: Blockwise::new(),
+             nblocks: 0,
+         }
+     }
+ 
+     /// Add `bytes` to the ongoing hash computation.
+     pub fn update(&mut self, bytes: &[u8]) {
+         if self.blockwise.used() == 0 && bytes.len().is_multiple_of(Self::BLOCK_SZ) {
+             self.update_blocks(bytes);
+             return;
+         }
+ 
+         let bytes = self.blockwise.add_leading(bytes);
+ 
+-        if let Some(block) = self.blockwise.take() {
++        if let Some(mut block) = self.blockwise.take() {
+             self.update_blocks(&block);
++            crate::low::zeroise(&mut block);
+         }
+ 
+         let (whole_blocks, remainder) = {
+             let whole_len = bytes.len() - (bytes.len() & (Self::BLOCK_SZ - 1));
+             (&bytes[..whole_len], &bytes[whole_len..])
+         };
+ 
+         self.update_blocks(whole_blocks);
+ 
+         self.blockwise.add_trailing(remainder);
+     }
+ 
+     /// Complete the SHA512 computation, returning the hash output.
+     pub fn finish(mut self) -> [u8; Self::OUTPUT_SZ] {
+         let bytes = self
+             .nblocks
+             .checked_mul(Self::BLOCK_SZ)
+             .and_then(|bytes| bytes.checked_add(self.blockwise.used()))
+             .unwrap();
+ 
+         let bits = (bytes as u128)
+             .checked_mul(8)
+             .expect("excess data processed by hash function");
+ 
+         let last_blocks = self.blockwise.md_pad_with_length(&bits.to_be_bytes());
+         self.update_blocks(last_blocks.as_ref());
+ 
+         let mut r = [0u8; Self::OUTPUT_SZ];
+         let (chunks, _) = r.as_chunks_mut::<8>();
+         for (out, state) in chunks.iter_mut().zip(self.h.iter()) {
+             out.copy_from_slice(&state.to_be_bytes());
+         }
+         r
+     }
+ 
+     fn update_blocks(&mut self, blocks: &[u8]) {
+         debug_assert!(blocks.len().is_multiple_of(Self::BLOCK_SZ));
+         if !blocks.is_empty() {
+             crate::low::sha512_compress_blocks(&mut self.h, blocks);
+             self.nblocks = self.nblocks.saturating_add(blocks.len() / Self::BLOCK_SZ);
+--- a/src/mid/sha3.rs
++++ b/src/mid/sha3.rs
+@@ -247,80 +247,86 @@
+ 
+     /// Fallback for [`sha3_shake256_8x_one_block`], using the general-purpose keccak-f muxes.
+     fn one_shot_fallback<const N: usize>(
+         inputs: &[&[u8; 40]; N],
+         outputs: &mut [[u8; 128]; N],
+         spare_permute: Option<&mut [u64; 25]>,
+     ) {
+         let mut states = [[0u64; 25]; 8];
+         for (state, input) in states.iter_mut().zip(inputs) {
+             for (s, inp) in state.iter_mut().zip(input.as_chunks::<8>().0) {
+                 *s = u64::from_le_bytes(*inp);
+             }
+             state[SHAKE_256_R_BYTES / size_of::<u64>() - 1] = 0x8000_0000_0000_0000;
+         }
+ 
+         match spare_permute {
+             Some(spare) => {
+                 states[7] = *spare;
+                 sha3_keccak8_f1600(&mut states, &KECCAK_RC);
+                 *spare = states[7];
+             }
+             None if N <= 6 => sha3_keccak6of8_f1600(&mut states, &KECCAK_RC),
+             None => sha3_keccak8_f1600(&mut states, &KECCAK_RC),
+         }
+ 
+         for (state, output) in states.iter().zip(outputs.iter_mut()) {
+             for (ch, s) in output.as_chunks_mut::<8>().0.iter_mut().zip(state) {
+                 *ch = s.to_le_bytes();
+             }
+         }
+     }
+ }
+ 
+ /// A sponge in the squeezing phase.
+ ///
+ /// `s` is always owed a keccak-f before its next output, so squeezing
+ /// never computes a permutation whose output goes unused.
+ #[derive(Clone)]
+ pub(crate) struct SqueezingSponge<const R: usize> {
+     s: [u64; 25],
++}
++
++impl<const R: usize> Drop for SqueezingSponge<R> {
++    fn drop(&mut self) {
++        crate::low::zeroise(&mut self.s);
++    }
+ }
+ 
+ impl<const R: usize> SqueezingSponge<R> {
+     /// Resume squeezing from `s`, which is owed a keccak-f.
+     pub(crate) fn from_owed_state(s: [u64; 25]) -> Self {
+         Self { s }
+     }
+ 
+     /// Squeeze into `output`.
+     pub(crate) fn squeeze(&mut self, output: &mut [u8]) {
+         for chunk in output.chunks_mut(R) {
+             sha3_keccak_f1600(&mut self.s, &KECCAK_RC);
+             self.squeeze_current(chunk);
+         }
+     }
+ 
+     /// Squeeze into `output`, which must be below `R` in length.
+     fn single_squeeze(&mut self, output: &mut [u8]) {
+         debug_assert!(output.len() < R);
+         sha3_keccak_f1600(&mut self.s, &KECCAK_RC);
+         self.squeeze_current(output);
+     }
+ 
+     fn squeeze_current(&mut self, output: &mut [u8]) {
+         // Whole words are written with fixed-size stores; only the final partial
+         // word (if any) needs a variable-length copy.
+         let (words, partial) = output.as_chunks_mut::<8>();
+         for (word, s) in words.iter_mut().zip(self.s.iter()) {
+             *word = s.to_le_bytes();
+         }
+         if !partial.is_empty() {
+             partial.copy_from_slice(&self.s[words.len()].to_le_bytes()[..partial.len()]);
+         }
+     }
+ 
+     fn shake_read(&mut self, output: &mut [u8], buffer: &mut [u8; R], buffer_offset: &mut usize) {
+         let output = match *buffer_offset == buffer.len() {
+             true => output,
+             false => {
+                 let chunk = Ord::min(R - *buffer_offset, output.len());
+@@ -432,126 +438,128 @@
+             &self.states,
+             output,
+             SHAKE_128_R_BYTES..SHAKE_128_R_BYTES * 2,
+         );
+         sha3_keccak4_f1600(&mut self.states, &KECCAK_RC);
+         squeeze_rate(
+             &self.states,
+             output,
+             SHAKE_128_R_BYTES * 2..SHAKE_128_R_BYTES * 3,
+         );
+ 
+         self.states.map(SqueezingSponge::from_owed_state)
+     }
+ }
+ 
+ #[derive(Clone)]
+ pub(crate) struct Sponge<const R: usize, const PAD: u8> {
+     sponge: SqueezingSponge<R>,
+     buffer: Blockwise<R>,
+ }
+ 
+ impl<const R: usize, const PAD: u8> Sponge<R, PAD> {
+     pub(crate) const fn new() -> Self {
+         Self {
+             sponge: SqueezingSponge { s: [0; _] },
+             buffer: Blockwise::new(),
+         }
+     }
+ 
+     pub(crate) fn new_for_message(message: &[&[u8]]) -> SqueezingSponge<R> {
+         let mut s = Self::new();
+         for m in message {
+             s.absorb(m);
+         }
+         s.absorb_final()
+     }
+ 
+     pub(crate) fn absorb(&mut self, bytes: &[u8]) {
+         let bytes = self.buffer.add_leading(bytes);
+ 
+-        if let Some(block) = self.buffer.take() {
++        if let Some(mut block) = self.buffer.take() {
+             self.absorb_block(&block);
++            crate::low::zeroise(&mut block);
+         }
+ 
+         let (blocks, remainder) = bytes.as_chunks();
+         for block in blocks {
+             self.absorb_block(block);
+         }
+ 
+         self.buffer.add_trailing(remainder);
+     }
+ 
+     #[must_use]
+     fn absorb_final(mut self) -> SqueezingSponge<R> {
+         self.pad_final();
+         self.sponge
+     }
+ 
+     /// Finish absorbing, then squeeze into `output`, which must be below `R` in length.
+     ///
+     /// Unlike `absorb_final()` this works in place: moving the state between
+     /// the final xor and its keccak-f defeats store-to-load forwarding.
+     pub(crate) fn finish_into(mut self, output: &mut [u8]) {
+         self.pad_final();
+         self.sponge.single_squeeze(output);
+     }
+ 
+     /// Absorb the final, padded, block.
+     ///
+     /// Its keccak-f is owed by `self.sponge`.
+     fn pad_final(&mut self) {
+         match R - self.buffer.used() {
+             1 => {
+                 self.buffer.add_leading(&[PAD | 0x80]);
+             }
+             2 => {
+                 self.buffer.add_leading(&[PAD, 0x80]);
+             }
+             n => {
+                 self.buffer.add(&[PAD]);
+                 self.buffer.add_leading(&R_ZEROES[..n - 2]);
+                 self.buffer.add_leading(&[0x80]);
+             }
+         }
+-        let padded = self.buffer.take().unwrap();
++        let mut padded = self.buffer.take().unwrap();
+         self.xor_block(&padded);
++        crate::low::zeroise(&mut padded);
+     }
+ 
+     fn absorb_block(&mut self, block: &[u8; R]) {
+         self.xor_block(block);
+         sha3_keccak_f1600(&mut self.sponge.s, &KECCAK_RC);
+     }
+ 
+     /// Absorb `block` into `self`, while `other` squeezes its next block into `output`.
+     ///
+     /// The two share one two-way keccak-f.  `self` must be at a block boundary:
+     /// nothing may be buffered from a previous `absorb()`.
+     pub(crate) fn absorb_block_and_squeeze<const R2: usize>(
+         &mut self,
+         block: &[u8; R],
+         other: &mut SqueezingSponge<R2>,
+         output: &mut [u8; R2],
+     ) {
+         debug_assert_eq!(self.buffer.used(), 0);
+         self.xor_block(block);
+         sha3_keccak2_f1600(&mut self.sponge.s, &mut other.s, &KECCAK_RC);
+         other.squeeze_current(output);
+     }
+ 
+     /// Finish absorbing, then squeeze into `output`, which must be below `R` in length.
+     /// Meanwhile, `other` absorbs `block`.
+     ///
+     /// The two share one two-way keccak-f.  `other` must be at a block boundary:
+     /// nothing may be buffered from a previous `absorb()`.
+     pub(crate) fn finish_into_and_absorb_block<const R2: usize, const PAD2: u8>(
+         mut self,
+         output: &mut [u8],
+         other: &mut Sponge<R2, PAD2>,
+         block: &[u8; R2],
+     ) {
+         debug_assert!(output.len() < R);
+         debug_assert_eq!(other.buffer.used(), 0);
+         self.pad_final();
+         other.xor_block(block);
+         sha3_keccak2_f1600(&mut self.sponge.s, &mut other.sponge.s, &KECCAK_RC);
+         self.sponge.squeeze_current(output);

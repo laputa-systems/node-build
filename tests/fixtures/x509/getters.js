@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const assert = require('node:assert/strict');
 const { X509Certificate } = require('crypto');
 for (const file of process.argv.slice(2)) {
   const bytes = fs.readFileSync(file);
@@ -8,7 +9,11 @@ for (const file of process.argv.slice(2)) {
   for (const block of blocks) {
     try {
       const cert = new X509Certificate(block);
-      const fields = ['subject', 'issuer', 'subjectAltName', 'infoAccess', 'validFrom', 'validTo', 'serialNumber', 'fingerprint', 'fingerprint256', 'fingerprint512', 'validFromDate', 'validToDate', 'keyUsage', 'ca', 'raw', 'extensions', 'tbs', 'subjectName', 'issuerName', 'signatureAlgorithm', 'signatureAlgorithmOid', 'signature'];
+      if (file.endsWith('malformed-san.cer')) {
+        assert.throws(() => cert.subjectAltName, { code: 'ERR_CRYPTO_OPERATION_FAILED' });
+        assert.equal(cert.toLegacyObject().subjectaltname, 'DNS:');
+      }
+      const fields = ['subject', 'issuer', 'subjectAltName', 'infoAccess', 'validFrom', 'validTo', 'serialNumber', 'fingerprint', 'fingerprint256', 'fingerprint512', 'validFromDate', 'validToDate', 'keyUsage', 'ca', 'raw', 'extensions', 'tbs', 'subjectName', 'issuerName', 'signatureAlgorithm', 'signatureAlgorithmOid', 'signature', 'version'];
       const values = fields.map((field) => {
         try { return { value: cert[field] }; }
         catch (error) { return { error: error.code }; }

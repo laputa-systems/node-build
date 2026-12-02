@@ -114,6 +114,11 @@ def refused(code: str | None, *tags: str) -> Refused:
 def expectations() -> dict[str, Expectation]:
     data = pattern()
     expected: dict[str, Expectation] = {
+        "rsa-oaep-wycheproof": served("rsa-oaep", "313233343030"),
+        "rsa-oaep-classic": served("rsa-oaep", "6f776e6564204f414550"),
+        "rsa-oaep-sha3-384": served("rsa-oaep", "6f776e6564204f414550"),
+        "rsa-oaep-webcrypto": served("rsa-oaep", "6f776e6564204f414550"),
+        "rsa-oaep-wrong-label": refused("ERR_OSSL_RSA_OAEP_DECODING_ERROR"),
         "aes-128-cbc-stream": served("aes-128-cbc", "7649abac8119b246cee98e9b12e9197d"),
         "aes-192-cbc-stream": served("aes-192-cbc", "4f021db243bc633d7178183a9fa071e8"),
         "aes-256-cbc-stream": served("aes-256-cbc", "f58c4c04d6e5f1ba779eabfb5f7bfbd6"),
@@ -143,7 +148,7 @@ def expectations() -> dict[str, Expectation]:
         "retired-macs-hidden": Served(frozenset(), "6f6b"),
         "retired-rsa-v15-encrypt": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
         "retired-rsa-v15-decrypt": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
-        "rsa-oaep-roundtrip": Served(frozenset(), "6f6b"),
+        "rsa-oaep-roundtrip": served("rsa-oaep", "6f6b"),
         **{f"retired-keygen-{prefix}{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
            for prefix in ("", "async-") for name in (
                "dh", "dsa", "ed448", "x448", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87",
