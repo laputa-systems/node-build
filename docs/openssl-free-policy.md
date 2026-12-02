@@ -206,4 +206,5 @@ semantics, including warnings for an unreadable extra file, before calling it.
 A rustls parse error is returned to the caller. The builder does not yet wire
 these sources into `SecureContext`. The client adapter can omit SNI independently
 of the name used to verify the certificate and can restrict protocol versions to
-TLS 1.2 or TLS 1.3.
+TLS 1.2 or TLS 1.3. The adapter intersects configured cipher suite IDs with
+the rustls provider and fails if none are supported.
