@@ -1,0 +1,140 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -4,6 +4,7 @@
+ #include "crypto/crypto_keys.h"
+ #include "crypto/crypto_util.h"
+ #include "env-inl.h"
++#include "graviola_shim.h"
+ #include "memory_tracker-inl.h"
+ #include "ncrypto.h"
+ #include "node_errors.h"
+@@ -788,10 +789,45 @@
+   }
+ }
+ 
++MaybeLocal<Value> OwnedCertificateString(Environment* env,
++                                         X509Certificate* cert,
++                                         int field,
++                                         bool* handled) {
++  *handled = false;
++  const auto& der = cert->snapshot_der();
++  std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> owned(
++      gshim_x509_new(der.data(), der.size()), gshim_x509_free);
++  if (!owned) return {};
++  gshim_x509_value* raw = nullptr;
++  const int status = gshim_x509_get(owned.get(), field, &raw);
++  std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> value(
++      raw, gshim_x509_value_free);
++  if (status == GSHIM_X509_ERROR) return {};
++  *handled = true;
++  if (status == GSHIM_X509_ABSENT) return Undefined(env->isolate());
++  size_t length = 0;
++  const uint8_t* data = gshim_x509_value_data(value.get(), &length);
++  if (length > static_cast<size_t>(std::numeric_limits<int>::max())) {
++    *handled = false;
++    return {};
++  }
++  return String::NewFromUtf8(env->isolate(),
++                             reinterpret_cast<const char*>(data),
++                             NewStringType::kNormal,
++                             static_cast<int>(length));
++}
++
+ void Subject(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  bool handled;
++  auto owned = OwnedCertificateString(env, cert, GSHIM_X509_SUBJECT, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (ToV8Value(env->context(), cert->view().getSubject()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
+@@ -802,6 +838,13 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  bool handled;
++  auto owned = OwnedCertificateString(env, cert, GSHIM_X509_SUBJECT_ALT_NAME, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (GetSubjectAltNameString(
+           env, cert->view(), MalformedSubjectAltNameMode::kThrow)
+@@ -814,6 +857,13 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  bool handled;
++  auto owned = OwnedCertificateString(env, cert, GSHIM_X509_ISSUER, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (ToV8Value(env->context(), cert->view().getIssuer()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
+@@ -824,6 +874,13 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  bool handled;
++  auto owned = OwnedCertificateString(env, cert, GSHIM_X509_INFO_ACCESS, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (GetInfoAccessString(env, cert->view()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
+@@ -834,6 +891,13 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  bool handled;
++  auto owned = OwnedCertificateString(env, cert, GSHIM_X509_VALID_FROM, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (GetValidFrom(env, cert->view()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
+@@ -844,6 +908,13 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  bool handled;
++  auto owned = OwnedCertificateString(env, cert, GSHIM_X509_VALID_TO, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (GetValidTo(env, cert->view()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
+@@ -894,6 +965,13 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  bool handled;
++  auto owned = OwnedCertificateString(env, cert, GSHIM_X509_SERIAL_NUMBER, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (GetSerialNumber(env, cert->view()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
