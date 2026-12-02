@@ -117,7 +117,7 @@ def expectations() -> dict[str, Expectation]:
         "rsa-oaep-wycheproof": served("rsa-oaep", "313233343030"),
         "rsa-oaep-classic": served("rsa-oaep", "6f776e6564204f414550"),
         "rsa-oaep-sha3-384": served("rsa-oaep", "6f776e6564204f414550"),
-        "rsa-oaep-webcrypto": served("rsa-oaep", "6f776e6564204f414550"),
+        "rsa-oaep-webcrypto": Served(frozenset({"rsa-key", "rsa-oaep"}), "6f776e6564204f414550"),
         "rsa-oaep-wrong-label": refused("ERR_OSSL_RSA_OAEP_DECODING_ERROR"),
         "aes-128-cbc-stream": served("aes-128-cbc", "7649abac8119b246cee98e9b12e9197d"),
         "aes-192-cbc-stream": served("aes-192-cbc", "4f021db243bc633d7178183a9fa071e8"),
@@ -146,9 +146,9 @@ def expectations() -> dict[str, Expectation]:
             "KMAC128", "KMAC256", "TurboSHAKE128", "TurboSHAKE256", "KT128", "KT256",
         )},
         "retired-macs-hidden": Served(frozenset(), "6f6b"),
-        "retired-rsa-v15-encrypt": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
-        "retired-rsa-v15-decrypt": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
-        "rsa-oaep-roundtrip": served("rsa-oaep", "6f6b"),
+        "retired-rsa-v15-encrypt": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION", "rsa-key", "x509:new", "x509:spki"),
+        "retired-rsa-v15-decrypt": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION", "rsa-key"),
+        "rsa-oaep-roundtrip": Served(frozenset({"rsa-key", "rsa-oaep", "x509:new", "x509:spki"}), "6f6b"),
         **{f"retired-keygen-{prefix}{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
            for prefix in ("", "async-") for name in (
                "dh", "dsa", "ed448", "x448", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87",
@@ -262,7 +262,9 @@ def expectations() -> dict[str, Expectation]:
             "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8")),
         "hkdf-sha512-stream": served("hkdf-sha512", hkdf("sha512", data[:80], data[80:160], data[160:240], 255).hex()),
         "hkdf-sha256-subtle": served("hkdf-sha256", HKDF_RFC5869_1),
-        "rsa-sha256-digestinfo": served("sha256", DIGEST_INFO_SHA256 + SHA256_ABC),
+        "rsa-sha256-digestinfo": Served(
+            frozenset({"sha256", "rsa-key", "rsa-signature", "x509:new", "x509:spki"}),
+            DIGEST_INFO_SHA256 + SHA256_ABC),
         "sha1-abc": served("sha1", "a9993e364706816aba3e25717850c26c9cd0d89d"),
         "hmac-md5-rfc2202-2": served("hmac-md5", "750c783e6ab0b503eaa86e310a5db738"),
         "sha1-sign-refused": refused("ERR_CRYPTO_INVALID_DIGEST"),

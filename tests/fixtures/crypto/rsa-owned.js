@@ -48,10 +48,17 @@ for (const digest of ['sha256', 'sha384', 'sha512', 'sha3-256', 'sha3-384', 'sha
     assert(crypto.createVerify(digest).update(message).verify(verifyOptions, streamSignature));
   }
 }
+const recoveredSignature = crypto.privateEncrypt({ key: privateKey, padding: crypto.constants.RSA_PKCS1_PADDING }, message);
+assert.deepEqual(crypto.publicDecrypt({ key: publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, recoveredSignature), message);
+assert.throws(() => crypto.privateEncrypt({ key: privateKey, padding: crypto.constants.RSA_PKCS1_PADDING }, Buffer.alloc(246)));
+const badRecoveredSignature = Buffer.from(recoveredSignature);
+badRecoveredSignature[0] ^= 1;
+assert.throws(() => crypto.publicDecrypt({ key: publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, badRecoveredSignature));
 const label = Buffer.from('oaep label');
 const ciphertext = crypto.publicEncrypt({ key: publicKey, oaepHash: 'sha256', oaepLabel: label }, message);
 assert.deepEqual(crypto.privateDecrypt({ key: privateKey, oaepHash: 'sha256', oaepLabel: label }, ciphertext), message);
-assert.throws(() => crypto.privateDecrypt({ key: privateKey, oaepHash: 'sha256', oaepLabel: Buffer.from('wrong') }, ciphertext));
+assert.throws(() => crypto.privateDecrypt({ key: privateKey, oaepHash: 'sha256', oaepLabel: Buffer.from('wrong') }, ciphertext),
+  { code: 'ERR_OSSL_RSA_OAEP_DECODING_ERROR' });
 (async () => {
   const subtle = crypto.webcrypto.subtle;
   const pub = await subtle.importKey('spki', publicKey.export({ format: 'der', type: 'spki' }),

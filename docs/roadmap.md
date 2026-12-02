@@ -47,13 +47,22 @@ Acceptance shorthand: **MT** is `make test`; **NB** is `make build verify TARGET
   at least as large as the modulus, and trailing SPKI bytes; stock Node can
   parse these inputs. Stock Node also accepts 1024-bit RSA keys, which are outside
   this provider range. These are open compatibility gaps; no EVP fallback is
-  allowed. The candidate is not yet enabled at the Node key boundary.
+  allowed. Owned RSA PEM, DER and JWK imports, projection, signatures and
+  OAEP are routed through the candidate; restricted RSA-PSS key containers and
+  independently specified PSS MGF1 parameters remain unsupported. Unsupported
+  encrypted key containers and STORE imports are rejected before any EVP key
+  fallback; STORE rejection affects all key algorithms. Encrypted PKCS#8
+  currently supports the owned PBES2 subset, with PBE dependency review and
+  intermediate cleanup still open. The native mixed-object contract and
+  bidirectional stock interoperability passed; a clean integrated build,
+  deployment-floor and cross-architecture qualification remain open.
   RSA key generation remains on the existing path. Graviola exposes signing-key
   generation but its OAEP handle has no generation constructor, and its own
   documentation says generation is not side-channel safe in untrusted
   multi-tenant or physical environments. Replacing Node keygen requires an owned
   constructor, qualification of supported sizes and public exponents, review of
-  that stated limitation, and native generation/interoperability tests.
+  that stated limitation, and native generation/interoperability tests. Until
+  that work lands, generated EVP-backed keys cannot use the owned OAEP route.
 - **R2.** Crypto retirements per decision 12, each with an error test. Acceptance: NB.
 - **T3a.** rustls server: certificate and key, mTLS, ALPN, keylog, tickets; the SHA-1 session ID context goes. **T3b.** Acceptor-based SNI/ALPN callbacks, OCSP stapling, CRL, keying-material export (rustls-ffi patch 0003). Acceptance: NB.
 - **T4b.** Trust wired into SecureContext. **T5b.** The `crypto_x509.cc` overlay routes direct subject, issuer, SAN, AIA, validity, serial, fingerprints, raw bytes, structured names and extensions, version, signed TBS and signature details, extended key usage and classifiable CA status through owned inspection when available, retaining existing handling for unsupported inputs. Stock Node 26.14 differential and TLS contract tests pass on a privately relinked native binary; a clean integrated build remains required. The normal and detailed `getPeerCertificate` objects also use owned subject and issuer names, SAN, AIA, validity strings, serial, fingerprints, raw bytes, structured names and extensions, version, signed TBS and signature details, extended key usage and classifiable CA status where available; other peer fields and issuer-chain completion remain open. Key objects and comparisons, and signature verification remain open. Acceptance: NB.
