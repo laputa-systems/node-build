@@ -50,7 +50,7 @@ TLS_SOURCES = ("node_peer_certificate.cc", "node_peer_certificate.h", "rustls_cl
                "rustls_client.h", "rustls_ffi.h", "trust_store.cc", "trust_store.h")
 LINK_STAMP = ".graviola-shim.sha256"
 LOCKED_CRATES = frozenset({
-    "aes", "argon2", "cbc", "graviola", "hkdf", "hmac", "md-5", "pbkdf2", "scrypt", "sha1", "sha2", "subtle", "x509-parser", "zeroize",
+    "aes", "argon2", "cbc", "graviola", "hkdf", "hmac", "md-5", "pbkdf2", "scrypt", "sha1", "sha2", "subtle", "time", "x509-parser", "zeroize",
 })
 REQUIRED_CRATES = LOCKED_CRATES | {"rustls-ffi", "rustls-graviola"}
 ALLOWED_LICENSES = frozenset({
