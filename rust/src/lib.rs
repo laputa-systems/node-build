@@ -968,6 +968,13 @@ pub unsafe extern "C" fn gshim_argon2(
     status(ok)
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn gshim_ed25519_generate() -> *mut keys::Ed25519Key {
+    let Some(key) = keys::Ed25519Key::generate() else { return core::ptr::null_mut() };
+    record_service("ed25519-generate");
+    Box::into_raw(Box::new(key))
+}
+
 /// # Safety
 /// `der` points to `len` readable bytes.
 #[unsafe(no_mangle)]

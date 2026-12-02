@@ -7,6 +7,10 @@ pub enum Ed25519Key {
 }
 
 impl Ed25519Key {
+    pub(crate) fn generate() -> Option<Self> {
+        Ed25519SigningKey::generate().ok().map(Self::Private)
+    }
+
     pub(crate) fn private_pkcs8(der: &[u8]) -> Option<Self> {
         Ed25519SigningKey::from_pkcs8_der(der).ok().map(Self::Private)
     }
@@ -90,6 +94,13 @@ mod tests {
         0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
         0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a,
     ];
+
+    #[test]
+    fn generated_keys_sign_and_verify() {
+        let key = Ed25519Key::generate().unwrap();
+        let signature = key.sign(b"generated key").unwrap();
+        assert!(key.public_only().unwrap().verify(b"generated key", &signature));
+    }
 
     #[test]
     fn rfc8032_empty_message_signature() {
