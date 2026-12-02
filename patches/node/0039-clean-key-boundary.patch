@@ -1,0 +1,11 @@
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -1067,7 +1067,7 @@
+   }
+   return data;
+ }
+-}  // namespace
++}
+ 
+ KeyObjectData KeyObjectData::GetPrivateKeyFromJs(
+     const FunctionCallbackInfo<Value>& args,
