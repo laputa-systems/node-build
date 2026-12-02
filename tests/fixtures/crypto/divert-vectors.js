@@ -226,7 +226,8 @@ async function main() {
     for (const source of ['argv', 'env']) {
       await run(`retired-option-${name}-${source}`, () => {
         const child = spawnSync(process.execPath, source === 'argv' ? [option, '-e', ''] : ['-e', ''], {
-          encoding: 'utf8', env: { ...process.env, OPENSSL_CONF: '', NODE_OPTIONS: source === 'env' ? option : '' },
+          encoding: 'utf8', timeout: 10000,
+          env: { ...process.env, OPENSSL_CONF: '', NODE_OPTIONS: source === 'env' ? option : '' },
         });
         if (child.status !== 0 && child.stderr.includes('is not supported by this Node.js build')) {
           throw Object.assign(new Error(child.stderr), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
@@ -239,7 +240,7 @@ async function main() {
     const config = path.resolve('retired-openssl.cnf');
     fs.writeFileSync(config, '[\n');
     const child = spawnSync(process.execPath, ['-e', ''], {
-      encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', OPENSSL_CONF: config },
+      encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_OPTIONS: '', OPENSSL_CONF: config },
     });
     fs.unlinkSync(config);
     if (child.status !== 0) throw Object.assign(new Error(child.stderr), { code: 'OPENSSL_CONFIG_LOADED' });
@@ -247,7 +248,7 @@ async function main() {
   });
   await run('openssl-ca-option-accepted', () => {
     const child = spawnSync(process.execPath, ['--use-openssl-ca', '-e', ''], {
-      encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', OPENSSL_CONF: '' },
+      encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_OPTIONS: '', OPENSSL_CONF: '' },
     });
     if (child.status !== 0) throw Object.assign(new Error(child.stderr), { code: 'OPENSSL_CA_REJECTED' });
     return Buffer.from('ok');
@@ -255,7 +256,9 @@ async function main() {
   await run('retired-options-hidden', () => {
     const options = ['--openssl-config', '--openssl-shared-config', '--openssl-legacy-provider', '--enable-fips',
       '--enable-fips-indicator-events', '--force-fips', '--secure-heap', '--secure-heap-min'];
-    const help = spawnSync(process.execPath, ['--help'], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+    const help = spawnSync(process.execPath, ['--help'], {
+      encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_OPTIONS: '' },
+    });
     if (help.status !== 0 || options.some((option) => process.allowedNodeEnvironmentFlags.has(option) ||
                                                      help.stdout.includes(option))) {
       throw Object.assign(new Error('retired option is listed'), { code: 'RETIRED_OPTION_LISTED' });
