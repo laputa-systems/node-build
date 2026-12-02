@@ -104,6 +104,9 @@ enum {
  * RSA_MODULUS and RSA_EXPONENT are present only for supported positive,
  * canonical RSA public keys; the exponent includes the 0x prefix. */
 gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);
+/* new_input accepts a conservative single PEM or DER subset and returns NULL
+ * for all other input. It does not verify trust or signatures. */
+gshim_x509* gshim_x509_new_input(const uint8_t* data, size_t len);
 void gshim_x509_free(gshim_x509* cert);
 int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
 /* Name fields are SUBJECT or ISSUER. count returns PRESENT or ERROR. entry

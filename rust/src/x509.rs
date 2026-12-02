@@ -1241,6 +1241,23 @@ mod tests {
     }
 
     #[test]
+    fn direct_input_admission_preserves_pem_precedence() {
+        let pem = include_bytes!("../../tests/fixtures/test-cert.pem");
+        let decoded = x509_parser::pem::Pem::iter_from_buffer(pem).next().unwrap().unwrap();
+        assert!(super::input_certificate(pem).is_some());
+        assert!(super::input_certificate(&decoded.contents).is_some());
+        let mut trailing = decoded.contents.clone();
+        trailing.extend_from_slice(b"tail");
+        assert!(super::input_certificate(&trailing).is_some());
+        trailing.extend_from_slice(b"-----BEGIN CERTIFICATE-----");
+        assert!(super::input_certificate(&trailing).is_none());
+        assert!(super::input_certificate(&[pem.as_slice(), pem.as_slice()].concat()).is_none());
+        let mismatch = String::from_utf8(pem.to_vec()).unwrap().replace("-----END CERTIFICATE-----", "-----END OTHER-----");
+        assert!(super::input_certificate(mismatch.as_bytes()).is_none());
+        assert!(super::input_certificate(&[b"prefix".as_slice(), pem.as_slice()].concat()).is_none());
+    }
+
+    #[test]
     fn peer_handle_admission_requires_supported_complete_inspection() {
         let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
         let mut cert = super::certificate_envelope(&pem.contents).unwrap();
@@ -1251,6 +1268,12 @@ mod tests {
         cert.spki_der[0] = 0x31;
         cert.rsa_public = std::sync::OnceLock::new();
         assert!(!super::peer_eligible(&cert));
+        let mut bad_name = name_samples(&pem.contents)[3].clone();
+        let pattern = b"\x06\x03\x55\x04\x03\x03";
+        let offset = bad_name.windows(pattern.len()).position(|window| window == pattern).unwrap();
+        bad_name[offset + pattern.len() - 1] = 0x02;
+        assert!(super::certificate_envelope(&bad_name).is_none());
+        assert!(super::input_certificate(&bad_name).is_none());
     }
 
     #[test]
@@ -2060,6 +2083,37 @@ pub unsafe extern "C" fn gshim_x509_new(data: *const u8, len: usize) -> *mut X50
     let Some(data) = (unsafe { super::input(data, len) }) else { return std::ptr::null_mut() };
     let Some(cert) = certificate_envelope(data) else { return std::ptr::null_mut() };
     super::record_service("x509:new");
+    Box::into_raw(Box::new(cert))
+}
+
+fn input_certificate(input: &[u8]) -> Option<X509Handle> {
+    const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
+    const END: &[u8] = b"-----END CERTIFICATE-----";
+    let cert = if input.starts_with(BEGIN) {
+        if !matches!(input.get(BEGIN.len()), Some(b'\n' | b'\r')) { return None; }
+        let end = input.windows(END.len()).position(|window| window == END)?;
+        if end == 0 || input[end - 1] != b'\n' { return None; }
+        let end = end + END.len();
+        if !input[end..].iter().all(u8::is_ascii_whitespace) { return None; }
+        let (pem, consumed) = x509_parser::pem::Pem::read(std::io::Cursor::new(&input[..end])).ok()?;
+        if pem.label != "CERTIFICATE" || consumed != end { return None; }
+        certificate_envelope(&pem.contents)?
+    } else {
+        if input.windows(b"-----BEGIN ".len()).any(|window| window == b"-----BEGIN ") { return None; }
+        certificate_envelope(input)?
+    };
+    if !peer_eligible(&cert) { return None; }
+    Some(cert)
+}
+
+/// # Safety
+/// The input is `len` readable bytes for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_new_input(data: *const u8, len: usize) -> *mut X509Handle {
+    // SAFETY: input memory is readable by the caller's contract.
+    let Some(data) = (unsafe { super::input(data, len) }) else { return std::ptr::null_mut() };
+    let Some(cert) = input_certificate(data) else { return std::ptr::null_mut() };
+    super::record_service("x509:input");
     Box::into_raw(Box::new(cert))
 }
 

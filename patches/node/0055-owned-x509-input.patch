@@ -1,0 +1,54 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -201,6 +201,18 @@
+       new X509CertificateSnapshot(std::move(certificates)));
+ }
+ 
++std::optional<X509CertificateSnapshot::DER> OwnedInputDer(const uint8_t* data, size_t len) {
++  std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> cert(
++      gshim_x509_new_input(data, len), gshim_x509_free);
++  if (!cert) return std::nullopt;
++  gshim_x509_value* raw = nullptr;
++  if (gshim_x509_get(cert.get(), GSHIM_X509_RAW_DER, &raw) != GSHIM_X509_PRESENT) return std::nullopt;
++  std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> value(raw, gshim_x509_value_free);
++  size_t length = 0;
++  const uint8_t* bytes = gshim_x509_value_data(value.get(), &length);
++  return X509CertificateSnapshot::DER(bytes, bytes + length);
++}
++
+ X509Pointer X509CertificateSnapshot::Parse(size_t index) const {
+   if (index >= certificates_.size()) return {};
+   return ParseCertificate(certificates_[index]);
+@@ -1538,6 +1550,16 @@
+   CHECK(args[0]->IsArrayBufferView());
+   ArrayBufferViewContents<unsigned char> buf(args[0].As<ArrayBufferView>());
+   Local<Object> cert;
++  if (auto der = OwnedInputDer(buf.data(), buf.length())) {
++    std::vector<X509CertificateSnapshot::DER> certificates;
++    certificates.push_back(std::move(*der));
++    bool handled = false;
++    auto owned = X509Certificate::NewOwnedPeer(env, std::move(certificates), &handled);
++    if (handled) {
++      if (owned.ToLocal(&cert)) args.GetReturnValue().Set(cert);
++      return;
++    }
++  }
+ 
+   auto result = X509Pointer::Parse(ncrypto::Buffer<const unsigned char>{
+       .data = buf.data(),
+@@ -1919,6 +1941,15 @@
+   Environment* env = Environment::GetCurrent(args);
+   if (args.Length() == 1 && args[0]->IsArrayBufferView()) {
+     ArrayBufferViewContents<unsigned char> buf(args[0].As<ArrayBufferView>());
++    if (auto der = OwnedInputDer(buf.data(), buf.length())) {
++      std::vector<X509CertificateSnapshot::DER> certificates;
++      certificates.push_back(std::move(*der));
++      auto snapshot = X509CertificateSnapshot::CreatePeer(std::move(certificates));
++      if (snapshot) {
++        new X509Certificate(env, args.This(), ManagedX509::FromSnapshot(snapshot, 0), snapshot, 0);
++        return;
++      }
++    }
+     auto result = X509Pointer::Parse(ncrypto::Buffer<const unsigned char>{
+         .data = buf.data(),
+         .len = buf.length(),

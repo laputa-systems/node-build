@@ -204,7 +204,49 @@ class NodeX509NativeTest(unittest.TestCase):
                 [str(candidate), "-e", script, str(REPO_ROOT / "tests/fixtures/test-cert.pem")],
                 capture_output=True, text=True, check=True, timeout=30, env=env,
             )
-            self.assertEqual(marker.read_text().splitlines().count("x509:new"), 1)
+            marks = marker.read_text().splitlines()
+            self.assertEqual(marks.count("x509:input"), 1)
+            self.assertEqual(marks.count("x509:new"), 2)
+
+    def test_direct_input_precedence_matches_reference(self):
+        candidate = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not candidate.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        version = subprocess.run(
+            [reference, "-p", "process.versions.node + '/' + process.versions.openssl"],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        self.assertEqual(version.stdout, "26.14.0/3.5.9\n")
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            root = Path(directory)
+            for mode in ("pem", "der", "der-tail", "der-two", "der-embedded-pem", "pem-two", "pem-prefix", "pem-mismatch"):
+                with self.subTest(mode=mode):
+                    marker = root / mode
+                    env = os.environ.copy()
+                    env.pop("NODE_OPTIONS", None)
+                    env.pop("GRAVIOLA_SHIM_MARKER", None)
+                    outputs = []
+                    for binary in (reference, candidate):
+                        run_env = env.copy()
+                        if binary == candidate:
+                            run_env["GRAVIOLA_SHIM_MARKER"] = str(marker)
+                        result = subprocess.run(
+                            [str(binary), str(REPO_ROOT / "tests/fixtures/x509/input-mode.js"), mode,
+                             str(REPO_ROOT / "tests/fixtures/test-cert.pem"), str(REPO_ROOT / "tests/fixtures/tls/server.pem")],
+                            capture_output=True, text=True, check=True, timeout=30, env=run_env,
+                        )
+                        outputs.append(result.stdout)
+                    self.assertEqual(outputs[0], outputs[1])
+                    marks = marker.read_text().splitlines()
+                    # The fixture also constructs the first certificate to obtain its DER.
+                    expected = 3 if mode == "der-two" else 2 if mode in ("pem", "der", "der-tail") else 1
+                    self.assertEqual(marks.count("x509:input"), expected)
 
     def test_ed25519_peer_details_use_owned_der(self):
         self.check_named_peer("ed25519", "x509:spki")

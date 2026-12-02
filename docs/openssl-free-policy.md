@@ -215,8 +215,9 @@ for byte-identical DER with an SPKI that normalizes to Ed25519, a validated
 uncompressed P-256 or P-384 point, or a supported positive canonical RSA key
 use owned inspection. Supported peer X509Certificate handles also use owned
 inspection, with the OpenSSL object restored lazily for operations that still
-need it. Unsupported peer certificates and worker deserialization retain the
-existing eager conversion; direct certificate construction also remains eager.
+need it. Supported direct DER and simple single-certificate PEM inputs use the same
+owned handle path. Ambiguous PEM, unsupported inputs and worker deserialization
+retain the existing eager conversion.
 Other peer details retain the existing conversion. Self-issued error classification uses owned inspection when the
 subject and issuer encodings match exactly; other comparisons still use OpenSSL.
 T5b must remove the remaining conversion.
