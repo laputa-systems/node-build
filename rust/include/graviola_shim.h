@@ -142,6 +142,11 @@ int gshim_x509_ca(const gshim_x509* cert, int* ca);
 int gshim_x509_check_ip(const gshim_x509* cert, const uint8_t* ip, size_t len);
 /* check_email has the same return contract as check_ip. */
 int gshim_x509_check_email(const gshim_x509* cert, const uint8_t* email, size_t len);
+/* check_host has the same return contract as check_ip. On match, the output
+ * slots receive the matching SAN bytes, borrowed for the certificate lifetime.
+ * The slots must be writable and must not alias each other or cert. */
+int gshim_x509_check_host(const gshim_x509* cert, const uint8_t* host, size_t len,
+                          const uint8_t** matched, size_t* matched_len);
 /* peer_eligible returns PRESENT only for the supported peer-inspection
  * subset, ABSENT for other certificates, or ERROR for an invalid handle. It
  * checks structure and supported key formats; it does not verify trust or

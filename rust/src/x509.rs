@@ -1270,6 +1270,20 @@ mod tests {
     }
 
     #[test]
+    fn host_matching_returns_san_and_rejects_complex_patterns() {
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let mut cert = super::certificate_envelope(&pem.contents).unwrap();
+        let extension = cert.extensions.iter_mut().find(|entry| entry.oid == "2.5.29.17").unwrap();
+        extension.value = super::der_sequence(&super::der_value(0x82, b"Example.test"));
+        assert_eq!(super::check_host(&cert, b"example.TEST"), Ok(Some(&b"Example.test"[..])));
+        assert_eq!(super::check_host(&cert, b"other.test"), Ok(None));
+        assert_eq!(super::check_host(&cert, b".test"), Err(()));
+        let extension = cert.extensions.iter_mut().find(|entry| entry.oid == "2.5.29.17").unwrap();
+        extension.value = super::der_sequence(&super::der_value(0x82, b"*.example.test"));
+        assert_eq!(super::check_host(&cert, b"www.example.test"), Err(()));
+    }
+
+    #[test]
     fn direct_input_admission_preserves_pem_precedence() {
         let pem = include_bytes!("../../tests/fixtures/test-cert.pem");
         let decoded = x509_parser::pem::Pem::iter_from_buffer(pem).next().unwrap().unwrap();
@@ -2454,6 +2468,52 @@ pub unsafe extern "C" fn gshim_x509_check_email(cert: *const X509Handle, email: 
     let Ok(matched) = check_email(cert, email) else { return -1 };
     super::record_service("x509:check-email");
     i32::from(matched)
+}
+
+fn check_host<'a>(cert: &'a X509Handle, host: &[u8]) -> Result<Option<&'a [u8]>, ()> {
+    if host.is_empty() || !host.is_ascii() || host.contains(&0) || host.contains(&b'*') || host[0] == b'.' { return Err(()); }
+    let mut extensions = cert.extensions.iter().filter(|extension| extension.oid == "2.5.29.17");
+    let Some(extension) = extensions.next() else { return Err(()) };
+    if extensions.next().is_some() || subject_alt_name(&extension.value).is_none() { return Err(()); }
+    let mut encoded = content(&extension.value, 0x30).ok_or(())?;
+    while !encoded.is_empty() {
+        let tag = *encoded.first().ok_or(())?;
+        if !matches!(tag, 0x81 | 0x82 | 0x86 | 0x87) { return Err(()); }
+        take(&mut encoded, tag).ok_or(())?;
+    }
+    let (rest, names) = x509_parser::extensions::SubjectAlternativeName::from_der(&extension.value).map_err(|_| ())?;
+    if !rest.is_empty() { return Err(()); }
+    let mut present = false;
+    let mut matched = None;
+    for name in names.general_names {
+        if let GeneralName::DNSName(value) = name {
+            let value = value.as_bytes();
+            if !value.is_ascii() || value.contains(&0) || value.contains(&b'*') { return Err(()); }
+            present = true;
+            if !value.is_empty() && matched.is_none() && value.eq_ignore_ascii_case(host) { matched = Some(value); }
+        }
+    }
+    if !present { return Err(()); }
+    Ok(matched)
+}
+
+/// # Safety
+/// `cert` is live, `host` is `len` readable bytes, and both output slots are
+/// writable and do not alias the certificate or each other.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_check_host(cert: *const X509Handle, host: *const u8, len: usize, matched: *mut *const u8, matched_len: *mut usize) -> i32 {
+    // SAFETY: caller supplies null or a live handle.
+    let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
+    // SAFETY: the input is readable under the caller's contract.
+    let Some(host) = (unsafe { super::input(host, len) }) else { return -1 };
+    if matched.is_null() || matched_len.is_null() { return -1; }
+    let Ok(result) = check_host(cert, host) else { return -1 };
+    super::record_service("x509:check-host");
+    if let Some(value) = result {
+        // SAFETY: both slots are writable and do not alias the certificate.
+        unsafe { *matched = value.as_ptr(); *matched_len = value.len(); }
+        1
+    } else { 0 }
 }
 
 /// # Safety

@@ -35,6 +35,12 @@ for (const file of process.argv.slice(2)) {
           catch (error) { values.push({ error: error.code }); }
         }
       }
+      for (const host of ['example.test', 'EXAMPLE.TEST', 'missing.test', 'www.example.test', '.example.test', '*.example.test', 'example.test\0', '']) {
+        for (const options of [undefined, { subject: 'always' }, { subject: 'never' }, { wildcards: false }]) {
+          try { values.push({ value: cert.checkHost(host, options) }); }
+          catch (error) { values.push({ error: error.code }); }
+        }
+      }
       try { const legacy = cert.toLegacyObject(); values.push({ value: legacy.subject }, { value: legacy.issuer }, { value: legacy }); }
       catch (error) { values.push({ error: error.code }); }
       console.log(JSON.stringify(values));
