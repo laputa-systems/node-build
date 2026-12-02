@@ -1,0 +1,96 @@
+--- a/src/crypto/crypto_keys.h
++++ b/src/crypto/crypto_keys.h
+@@ -4,6 +4,7 @@
+ #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
+ 
+ #include "crypto/crypto_util.h"
++#include "graviola_shim.h"
+ #include "base_object.h"
+ #include "env.h"
+ #include "memory_tracker.h"
+@@ -18,6 +19,11 @@
+ #include <string>
+ 
+ namespace node::crypto {
++struct Ed25519KeyDeleter {
++  void operator()(gshim_ed25519_key* key) const { gshim_ed25519_free(key); }
++};
++using OwnedEd25519Key = std::unique_ptr<gshim_ed25519_key, Ed25519KeyDeleter>;
++
+ enum KeyType {
+   kKeyTypeSecret,
+   kKeyTypePublic,
+@@ -47,6 +53,9 @@
+ 
+   static KeyObjectData CreateAsymmetric(KeyType type,
+                                         ncrypto::EVPKeyPointer&& pkey);
++  static KeyObjectData CreateEd25519(KeyType type, OwnedEd25519Key key);
++  // Borrowed handle; retain a KeyObjectData reference while using it.
++  const gshim_ed25519_key* GetEd25519() const;
+ 
+   KeyObjectData(std::nullptr_t = nullptr);
+ 
+@@ -98,9 +107,7 @@
+     return KeyObjectData(key_type_, data_);
+   }
+ 
+-  inline KeyObjectData addRefWithType(KeyType type) const {
+-    return KeyObjectData(type, data_);
+-  }
++  KeyObjectData addRefWithType(KeyType type) const;
+ 
+  private:
+   static KeyObjectData GetPrivateKeyFromJsUnchecked(
+@@ -114,6 +121,7 @@
+ 
+   explicit KeyObjectData(ByteSource symmetric_key);
+   explicit KeyObjectData(KeyType type, ncrypto::EVPKeyPointer&& pkey);
++  explicit KeyObjectData(KeyType type, OwnedEd25519Key key);
+ 
+   static KeyObjectData GetParsedKey(KeyType type,
+                                     Environment* env,
+@@ -126,10 +134,12 @@
+   struct Data final : public MemoryRetainer {
+     const ByteSource symmetric_key;
+     const ncrypto::EVPKeyPointer asymmetric_key;
++    const OwnedEd25519Key ed25519_key;
+     explicit Data(ByteSource symmetric_key)
+         : symmetric_key(std::move(symmetric_key)) {}
+     explicit Data(ncrypto::EVPKeyPointer asymmetric_key)
+         : asymmetric_key(std::move(asymmetric_key)) {}
++    explicit Data(OwnedEd25519Key key) : ed25519_key(std::move(key)) {}
+ 
+     void MemoryInfo(MemoryTracker* tracker) const override;
+     SET_MEMORY_INFO_NAME(KeyObjectData::Data)
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -1118,6 +1118,29 @@
+ KeyObjectData::KeyObjectData(KeyType type, EVPKeyPointer&& pkey)
+     : key_type_(type), data_(std::make_shared<Data>(std::move(pkey))) {}
+ 
++KeyObjectData::KeyObjectData(KeyType type, OwnedEd25519Key key)
++    : key_type_(type), data_(std::make_shared<Data>(std::move(key))) {}
++
++KeyObjectData KeyObjectData::CreateEd25519(KeyType type, OwnedEd25519Key key) {
++  CHECK(key);
++  CHECK_NE(type, kKeyTypeSecret);
++  return KeyObjectData(type, std::move(key));
++}
++
++const gshim_ed25519_key* KeyObjectData::GetEd25519() const {
++  CHECK(data_);
++  return data_->ed25519_key.get();
++}
++
++KeyObjectData KeyObjectData::addRefWithType(KeyType type) const {
++  if (GetEd25519() && key_type_ == kKeyTypePrivate && type == kKeyTypePublic) {
++    OwnedEd25519Key public_key(gshim_ed25519_public_only(GetEd25519()));
++    CHECK(public_key);
++    return CreateEd25519(type, std::move(public_key));
++  }
++  return KeyObjectData(type, data_);
++}
++
+ void KeyObjectData::Data::MemoryInfo(MemoryTracker* tracker) const {
+   if (asymmetric_key) {
+     tracker->TrackFieldWithSize("key",
