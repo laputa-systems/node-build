@@ -17,6 +17,7 @@ from buildlib import macho
 from buildsys import (
     macho_paths,
     node,
+    notices,
     product,
     qualify_runner,
     relocate,
@@ -212,6 +213,7 @@ class QualificationReceiptTest(unittest.TestCase):
         network = smoke.SmokeFinding("loopback", False, "failed")
         moved = relocate.RelocationFinding("run after move", True, "executed")
         with (
+            patch.object(notices, "verify_packaged"),
             patch.object(validate_product, "validate_install_tree", return_value=[content]) as validate,
             patch.object(smoke, "run_suite", return_value=[compiler, network]) as run_smoke,
             patch.object(relocate, "verify_relocation", return_value=[moved]) as move,
@@ -237,7 +239,8 @@ class QualificationReceiptTest(unittest.TestCase):
             self.assertEqual(failed, {
                 "archive": str(self.archive),
                 "sha256": hashlib.sha256(self.archive.read_bytes()).hexdigest(),
-                "product_checks": [{"name": "native image", "ok": True, "detail": "arm64"}],
+                "product_checks": [{"name": "native image", "ok": True, "detail": "arm64"},
+                                   {"name": "crypto-notices", "ok": True, "detail": "verified against build inputs"}],
                 "smoke": [
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
                     {"name": "loopback", "ok": False, "detail": "failed"},

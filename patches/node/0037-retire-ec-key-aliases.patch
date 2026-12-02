@@ -1,0 +1,15 @@
+--- a/src/crypto/crypto_ec.cc
++++ b/src/crypto/crypto_ec.cc
+@@ -462,6 +462,12 @@
+     return Nothing<void>();
+   }
+   params->params.algorithm = ncrypto::Ec::GetNamedKeyAlgorithm(*curve_name);
++  if (params->params.algorithm == &KeyAlgorithm::X448 ||
++      params->params.algorithm == &KeyAlgorithm::ED448) {
++    THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
++        env, "key algorithm is not supported by this Node.js build");
++    return Nothing<void>();
++  }
+   if (params->params.algorithm == nullptr) {
+     if (!Ec::CheckCurveName(*curve_name)) {
+       THROW_ERR_CRYPTO_INVALID_CURVE(env);

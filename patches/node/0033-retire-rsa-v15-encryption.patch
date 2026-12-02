@@ -1,0 +1,30 @@
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -966,22 +966,12 @@
+   }
+   uint32_t padding;
+   if (!args[offset + 1]->Uint32Value(env->context()).To(&padding)) return;
+-
+-  if (cipher == ncrypto::Cipher::decrypt &&
+-      operation == PublicKeyCipher::kPrivate && padding == RSA_PKCS1_PADDING) {
+-    EVPKeyCtxPointer ctx = pkey.newCtx();
+-    CHECK(ctx);
+-
+-    if (!ctx.initForDecrypt()) {
+-      return ThrowCryptoError(env, ERR_get_error());
+-    }
+ 
+-    // RSA implicit rejection here is not supported by BoringSSL.
+-    if (!ctx.setRsaImplicitRejection()) [[unlikely]] {
+-      return THROW_ERR_INVALID_ARG_VALUE(
+-          env,
+-          "RSA_PKCS1_PADDING is no longer supported for private decryption");
+-    }
++  if (padding == RSA_PKCS1_PADDING &&
++      ((cipher == ncrypto::Cipher::encrypt && operation == PublicKeyCipher::kPublic) ||
++       (cipher == ncrypto::Cipher::decrypt && operation == PublicKeyCipher::kPrivate))) {
++    return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
++        env, "PKCS#1 v1.5 encryption is not supported by this Node.js build");
+   }
+ 
+   Digest digest;

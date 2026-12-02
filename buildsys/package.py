@@ -11,7 +11,7 @@ from pathlib import Path
 
 from buildlib import elf, hashing, macho, release
 
-from buildsys import crypto_shim, inputs, product, validate_product
+from buildsys import crypto_shim, inputs, notices, product, validate_product
 from buildsys.node import configure_env as node_configure_env
 
 
@@ -123,6 +123,11 @@ def package(repo_root: Path, triple: str, source: Path) -> dict:
     binary_digest: object = receipt.get("built_node_sha256") if isinstance(receipt, dict) else None
     if not isinstance(binary_digest, str) or re.fullmatch(r"[0-9a-f]{64}", binary_digest) is None:
         raise PackageError(f"build receipt has no node binary digest; rebuild: {build_receipt}")
+    source_lock = repo_root / "sources.lock.json"
+    try:
+        notice_files = notices.expected(repo_root, triple, receipt)
+    except notices.NoticeError as error:
+        raise PackageError(f"crypto notices: {error}") from error
     stage = stage_dir(repo_root, triple)
     install_root = install_to_stage(source, stage, recipe)
     installed_node = install_root / "bin" / "node"
@@ -130,6 +135,13 @@ def package(repo_root: Path, triple: str, source: Path) -> dict:
         raise PackageError(f"installed node does not match build receipt; rebuild: {installed_node}")
     shutil.copyfile(source / "LICENSE", install_root / "LICENSE")
     removed = prune_to_contract(install_root)
+    for relative, data in notice_files.items():
+        destination = install_root / "licenses" / "crypto" / relative
+        relative_path = destination.relative_to(install_root)
+        if any((install_root / path).is_symlink() for path in (relative_path, *relative_path.parents)):
+            raise PackageError(f"notice path contains a symlink: {destination}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(data)
     report = write_hardening_report(
         install_root, wanted.machine, wanted.deployment_target, stage / "hardening-report.json",
         family=wanted.family,
@@ -145,6 +157,8 @@ def package(repo_root: Path, triple: str, source: Path) -> dict:
     validate_product.gate(findings)
     if hashing.sha256_file(build_receipt) != receipt_sha256:
         raise PackageError(f"build receipt changed while packaging: {build_receipt}")
+    if not isinstance(receipt, dict) or hashing.sha256_file(source_lock) != receipt.get("sources_lock_sha256"):
+        raise PackageError("source lock changed while packaging; rebuild")
     archive_name = product.archive_name(product.NODE_VERSION, triple)
     archive = create_archive(install_root, repo_root / "dist" / triple / archive_name)
     result = {

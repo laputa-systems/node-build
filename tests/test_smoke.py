@@ -249,6 +249,7 @@ class SmokeSuiteTest(unittest.TestCase):
             patch.object(smoke, "CHECKS", (("architecture", architecture), ("deadline", timed_out), ("broken", broken))),
             patch.object(smoke, "check_napi_addon", side_effect=OSError("x" * 301)) as addon,
             patch.object(smoke, "check_exclusions", return_value="no excluded files") as exclusions,
+            patch.object(smoke.crypto_vectors, "check", return_value="served") as vectors,
         ):
             self.assertEqual(smoke.run_suite(node, install, headers, work, fixtures, triple), [
                 smoke.SmokeFinding("architecture", True, "x64/linux"),
@@ -256,7 +257,9 @@ class SmokeSuiteTest(unittest.TestCase):
                 smoke.SmokeFinding("broken", False, "x" * 300),
                 smoke.SmokeFinding("napi-addon", False, "x" * 300),
                 smoke.SmokeFinding("exclusions", True, "no excluded files"),
+                smoke.SmokeFinding("crypto-divert", True, "served"),
             ])
+        vectors.assert_called_once_with(node, work, fixtures)
         architecture.assert_called_once_with(node, work, fixtures, triple)
         addon.assert_called_once_with(node, work, fixtures, headers, triple)
         exclusions.assert_called_once_with(node, work, fixtures, install)

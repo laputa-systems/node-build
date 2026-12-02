@@ -9,6 +9,7 @@ connection N > 1 carry an N suffix on their client/server prefix).
 
 from __future__ import annotations
 
+import os
 import platform
 import shutil
 import subprocess
@@ -22,7 +23,7 @@ class AdapterError(Exception):
     pass
 
 
-ADAPTER_SOURCES = ("tls/rustls_client.cc",)
+ADAPTER_SOURCES = ("tls/rustls_client.cc", "tls/trust_store.cc")
 DRIVER_SOURCE = "tests/tls/loopback.cc"
 FIXTURES = Path("tests") / "fixtures" / "tls"
 RUN_TIMEOUT = 60
@@ -110,15 +111,23 @@ def run_loopback(binary: Path, *, ca: Path, cert: Path, key: Path, server_name: 
                  alpn: str | None = None,
                  server_close: Literal["notify", "abrupt"] = "notify",
                  verify: Literal["enforce", "record"] = "enforce",
-                 connections: int = 1) -> dict[str, str]:
+                 connections: int = 1, marker: Path | None = None,
+                 sni: Literal["send", "omit"] = "send",
+                 versions: Literal["both", "12", "13"] = "both",
+                 cipher: str | None = None) -> dict[str, str]:
     command = [str(binary), "--ca", str(ca), "--cert", str(cert), "--key", str(key),
                "--server-name", server_name, "--server-close", server_close,
-               "--verify", verify, "--connections", str(connections)]
+               "--verify", verify, "--connections", str(connections), "--sni", sni, "--versions", versions]
     if alpn is not None:
         command += ["--alpn", alpn]
+    if cipher is not None:
+        command += ["--cipher", cipher]
+    env = os.environ.copy()
+    if marker is not None:
+        env["GRAVIOLA_SHIM_MARKER"] = str(marker)
     try:
         completed = subprocess.run(command, capture_output=True, text=True,
-                                   timeout=RUN_TIMEOUT, check=False)
+                                   timeout=RUN_TIMEOUT, check=False, env=env)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise AdapterError(f"loopback failed to run: {error}") from error
     if completed.returncode != 0:

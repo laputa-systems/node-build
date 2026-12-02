@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tomllib
 from pathlib import Path
+from typing import TypedDict
 
 from buildlib import hashing, locks
 
@@ -54,11 +55,15 @@ CRATE_DIR = Path("rust")
 HEADER = CRATE_DIR / "include" / "graviola_shim.h"
 NODE_HEADER = Path("deps/ncrypto/graviola_shim.h")
 NODE_PATCH = Path("patches/node/0001-graviola-crypto-divert.patch")
+TLS_SOURCES = ("node_peer_certificate.cc", "node_peer_certificate.h", "rustls_client.cc",
+               "rustls_client.h", "rustls_ffi.h", "trust_store.cc", "trust_store.h")
 LINK_STAMP = ".graviola-shim.sha256"
-LOCKED_CRATES = frozenset({"aes", "argon2", "cbc", "graviola", "hkdf", "pbkdf2", "scrypt", "sha1", "sha2", "subtle", "zeroize"})
+LOCKED_CRATES = frozenset({
+    "aes", "argon2", "cbc", "graviola", "hkdf", "hmac", "md-5", "pbkdf2", "scrypt", "sha1", "sha2", "subtle", "time", "x509-parser", "zeroize",
+})
 REQUIRED_CRATES = LOCKED_CRATES | {"rustls-ffi", "rustls-graviola"}
 ALLOWED_LICENSES = frozenset({
-    "MIT OR Apache-2.0", "Apache-2.0 OR MIT", "MIT", "Apache-2.0 OR ISC OR MIT-0",
+    "MIT OR Apache-2.0", "MIT/Apache-2.0", "Apache-2.0 OR MIT", "MIT", "Apache-2.0 OR ISC OR MIT-0",
     "Apache-2.0 OR MIT OR Zlib", "Unlicense OR MIT", "Apache-2.0 OR ISC OR MIT",
     "ISC", "Unlicense/MIT", "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
     "Apache-2.0 AND ISC", "BSD-3-Clause", "(MIT OR Apache-2.0) AND Unicode-3.0",
@@ -78,7 +83,18 @@ FORBIDDEN_SYMBOL_PREFIXES = ("SSL_", "OPENSSL_", "EVP_", "CRYPTO_", "RAND_", "ER
 EXPORT_PREFIX = "gshim_"
 UNDEFINED_SYMBOL_KINDS = frozenset("Uwv")
 MACH_O_ARCHS = {"aarch64-apple-darwin": "arm64"}
+ELF_CPUS = {"x86_64-unknown-linux-musl": "broadwell", "aarch64-unknown-linux-musl": "generic"}
 TOOL_TIMEOUT = 1200
+
+
+class ShimReceipt(TypedDict):
+    archive: str
+    archive_sha256: str
+    toolchain: str
+    node_patch: str
+    node_patch_sha256: str
+    node_patch_status: str
+    dependency_closure: list[str]
 
 
 def links_shim(triple: str) -> bool:
@@ -342,19 +358,34 @@ def check_closure_text(tree_output: str) -> None:
         )
 
 
+def dependency_closure_text(tree: str) -> list[str]:
+    check_closure_text(tree)
+    packages = set()
+    for line in tree.splitlines():
+        match = re.match(r"^(\S+) v(\S+)(?:\s|$)", line)
+        if match is None:
+            raise CryptoShimError(f"unrecognized cargo tree entry: {line}")
+        name, version = match.groups()
+        if name != "graviola-node-shim":
+            packages.add(f"{name}-{version}")
+    return sorted(packages)
+
+
 def header_functions(header_text: str) -> set[str]:
     header_text = re.sub(r"/\*.*?\*/", "", header_text, flags=re.DOTALL)
     return set(re.findall(r"\b((?:gshim|rustls)_[a-z0-9_]+)\s*\(", header_text))
 
 
-def check_mach_o_symbols_text(nm_output: str, header_text: str) -> None:
+def check_symbols_text(nm_output: str, header_text: str, *, mach_o: bool) -> None:
     exported: set[str] = set()
     forbidden: set[str] = set()
     for line in nm_output.splitlines():
         parts = line.split()
         if len(parts) < 2 or len(parts[-2]) != 1:
             continue
-        kind, name = parts[-2], parts[-1].removeprefix("_")
+        kind, name = parts[-2], parts[-1]
+        if mach_o:
+            name = name.removeprefix("_")
         if name.startswith(FORBIDDEN_SYMBOL_PREFIXES):
             forbidden.add(name)
         if kind not in UNDEFINED_SYMBOL_KINDS:
@@ -367,6 +398,14 @@ def check_mach_o_symbols_text(nm_output: str, header_text: str) -> None:
             f"shim global definitions differ from {HEADER}: "
             f"undeclared {sorted(exported - declared)[:8]}, missing {sorted(declared - exported)}"
         )
+
+
+def check_mach_o_symbols_text(nm_output: str, header_text: str) -> None:
+    check_symbols_text(nm_output, header_text, mach_o=True)
+
+
+def check_elf_symbols_text(nm_output: str, header_text: str) -> None:
+    check_symbols_text(nm_output, header_text, mach_o=False)
 
 
 def _llvm_tool(env: dict[str, str], name: str) -> Path:
@@ -385,7 +424,7 @@ def toolchain_finding(toolchain: str = TOOLCHAIN) -> DoctorFinding:
     env = dict(os.environ)
     env["RUSTUP_TOOLCHAIN"] = toolchain
     try:
-        tools = [_llvm_tool(env, name) for name in ("llvm-nm", "llvm-ar")]
+        tools = [_llvm_tool(env, name) for name in ("llvm-nm", "llvm-ar", "llvm-objcopy")]
     except CryptoShimError as error:
         detail = " ".join(str(error).split())
         return DoctorFinding("rust", False, f"pinned {toolchain} unusable: {detail[:300]}")
@@ -467,7 +506,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
         raise CryptoShimError(f"cannot hash crate patch: {error}") from error
 
 
-def build_archive(repo_root: Path, triple: str) -> Path:
+def build_archive(repo_root: Path, triple: str) -> tuple[Path, list[str]]:
     crate = repo_root / CRATE_DIR
     try:
         entry = locks.load_sources(repo_root / "sources.lock.json").get("rustls-ffi-source")
@@ -485,25 +524,34 @@ def build_archive(repo_root: Path, triple: str) -> Path:
     check_vendor(vendor, cargo_lock_text)
     check_licenses(vendor, entries)
     arch = MACH_O_ARCHS.get(triple)
-    if arch is None:
-        raise CryptoShimError(f"the shim archive is only built for {sorted(MACH_O_ARCHS)}, not {triple}")
+    cpu = ELF_CPUS.get(triple)
+    if arch is None and cpu is None:
+        raise CryptoShimError(f"unsupported shim target: {triple}")
     recipe = recipes.recipe_for_triple(triple)
     env = _cargo_env(repo_root)
     env["CARGO_NET_OFFLINE"] = "true"
-    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join((
+    rustflags = [
         f"--remap-path-prefix={vendor}=/vendor",
         f"--remap-path-prefix={crate}=/rust",
         f"--remap-path-prefix={rustls.work_dir(repo_root)}=/rustls",
         *patch_rustflags(repo_root),
-    ))
-    env["MACOSX_DEPLOYMENT_TARGET"] = recipe["deployment_target"]
+    ]
+    if cpu is not None:
+        rustflags.append(f"-Ctarget-cpu={cpu}")
+        if triple.startswith("aarch64"):
+            rustflags.append("-Ctarget-feature=+aes,+sha2,+neon")
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(rustflags)
+    if arch is not None:
+        env["MACOSX_DEPLOYMENT_TARGET"] = recipe["deployment_target"]
     manifest = ["--manifest-path", str(crate / "Cargo.toml")]
     offline = ["--offline", "--frozen", *_source_replacement(vendor)]
-    tree = _run(["cargo", "tree", *manifest, *offline, "--target", triple, "--edges", "normal,build"],
-                crate, env, "cargo tree")
-    check_closure_text(tree)
+    tree_command = ["cargo", "tree", *manifest, *offline, "--target", triple, "--edges", "normal,build",
+                    "--prefix", "none", "--format", "{p}"]
+    closure = dependency_closure_text(_run(tree_command, crate, env, "cargo tree"))
     _run(["cargo", "build", *manifest, *offline, "--release", "--target", triple],
          crate, env, "cargo build")
+    if dependency_closure_text(_run(tree_command, crate, env, "cargo tree")) != closure:
+        raise CryptoShimError("crypto dependency closure changed during build")
     release = work_dir(repo_root) / "target" / triple / "release"
     built = release / f"lib{LIBRARY}.a"
     if not built.is_file():
@@ -512,26 +560,31 @@ def build_archive(repo_root: Path, triple: str) -> Path:
     header_text = (repo_root / HEADER).read_text(encoding="utf-8") + rustls_header.read_text(encoding="utf-8")
     raw_symbols = _run([str(_llvm_tool(env, "llvm-nm")), "-g", str(built)], crate, env, "llvm-nm")
     rustls_symbols = {
-        parts[-1].removeprefix("_") for line in raw_symbols.splitlines()
+        (parts[-1].removeprefix("_") if arch else parts[-1]) for line in raw_symbols.splitlines()
         if len(parts := line.split()) >= 2 and parts[-2] == "T"
-        and parts[-1].removeprefix("_").startswith("rustls_")
+        and (parts[-1].removeprefix("_") if arch else parts[-1]).startswith("rustls_")
     }
     declared = header_functions(header_text)
     if not rustls_symbols or rustls_symbols - declared:
         raise CryptoShimError(f"rustls exports not declared in rustls.h: {sorted(rustls_symbols - declared)}")
     exports_set = header_functions((repo_root / HEADER).read_text(encoding="utf-8")) | rustls_symbols
     exports = release / f"{LIBRARY}.exports"
-    exports.write_text("".join(f"_{name}\n" for name in sorted(exports_set)), encoding="utf-8")
+    exports.write_text("".join(f"{'_' if arch else ''}{name}\n" for name in sorted(exports_set)), encoding="utf-8")
     prelinked = release / f"{LIBRARY}.o"
-    # Node's libnode_crates.a links its own Rust std; only the header's functions may stay global.
-    # -S drops the debug map, whose N_OSO entries would carry the cargo target path into node.
-    _run(["clang", "-r", "-nostdlib", "-arch", arch, "-Wl,-S", f"-Wl,-exported_symbols_list,{exports}",
-          str(built), "-o", str(prelinked)], crate, env, "prelink")
+    if arch:
+        _run(["clang", "-r", "-nostdlib", "-arch", arch, "-Wl,-S", f"-Wl,-exported_symbols_list,{exports}",
+              str(built), "-o", str(prelinked)], crate, env, "prelink")
+    else:
+        _run(["ld.bfd", "-r", "--whole-archive", str(built), "--no-whole-archive", "-o", str(prelinked)],
+             crate, env, "prelink")
+        _run([str(_llvm_tool(env, "llvm-objcopy")), "--strip-debug", f"--keep-global-symbols={exports}",
+              str(prelinked)], crate, env, "localize symbols")
     symbols = _run([str(_llvm_tool(env, "llvm-nm")), "-g", str(prelinked)], crate, env, "llvm-nm")
-    check_mach_o_symbols_text(symbols, " ".join(f"{name}(" for name in sorted(exports_set)))
+    check_symbols_text(symbols, " ".join(f"{name}(" for name in sorted(exports_set)), mach_o=bool(arch))
     archive = release / f"lib{LIBRARY}-prelinked.a"
     archive.unlink(missing_ok=True)
-    _run([str(_llvm_tool(env, "llvm-ar")), "rcsD", "--format=darwin", str(archive), str(prelinked)],
+    ar_format = ["--format=darwin"] if arch else []
+    _run([str(_llvm_tool(env, "llvm-ar")), "rcsD", *ar_format, str(archive), str(prelinked)],
          crate, env, "llvm-ar")
     digest = hashing.sha256_file(archive)
     staged = work_dir(repo_root) / triple / f"lib{LIBRARY}.a"
@@ -540,7 +593,7 @@ def build_archive(repo_root: Path, triple: str) -> Path:
         partial = staged.with_name(f"{staged.name}.partial")
         shutil.copyfile(archive, partial)
         os.replace(partial, staged)
-    return staged
+    return staged, closure
 
 
 def invalidate_stale_links(release: Path, archive_sha256: str, symbols: set[str]) -> list[str]:
@@ -572,9 +625,31 @@ def patch_node(repo_root: Path, source: Path) -> str:
     return status
 
 
-def prepare(repo_root: Path, source: Path, triple: str) -> dict[str, str]:
-    archive = build_archive(repo_root, triple)
+def install_tls_sources(repo_root: Path, source: Path) -> None:
+    target = source / "src" / "crypto" / "rustls"
+    target.mkdir(parents=True, exist_ok=True)
+    sources = [repo_root / "tls" / name for name in TLS_SOURCES]
+    sources.append(rustls.work_dir(repo_root) / "source" / "rustls-ffi-0.15.7" / "src" / "rustls.h")
+    for item in sources:
+        destination = target / item.name
+        data = item.read_bytes()
+        if destination.is_symlink():
+            raise CryptoShimError(f"TLS source destination is a symlink: {destination}")
+        if not destination.is_file() or destination.read_bytes() != data:
+            partial = destination.with_name(destination.name + ".partial")
+            if partial.is_symlink():
+                raise CryptoShimError(f"TLS source staging path is a symlink: {partial}")
+            try:
+                partial.write_bytes(data)
+                os.replace(partial, destination)
+            finally:
+                partial.unlink(missing_ok=True)
+
+
+def prepare(repo_root: Path, source: Path, triple: str) -> ShimReceipt:
+    archive, closure = build_archive(repo_root, triple)
     status = patch_node(repo_root, source)
+    install_tls_sources(repo_root, source)
     archive_sha256 = hashing.sha256_file(archive)
     invalidate_stale_links(
         source / "out" / "Release", archive_sha256,
@@ -589,4 +664,5 @@ def prepare(repo_root: Path, source: Path, triple: str) -> dict[str, str]:
         "node_patch": str(NODE_PATCH),
         "node_patch_sha256": hashing.sha256_file(repo_root / NODE_PATCH),
         "node_patch_status": status,
+        "dependency_closure": closure,
     }

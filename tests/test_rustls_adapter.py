@@ -34,12 +34,15 @@ class LoopbackTest(unittest.TestCase):
                  alpn: str | None = None,
                  server_close: Literal["notify", "abrupt"] = "notify",
                  verify: Literal["enforce", "record"] = "enforce",
-                 connections: int = 1) -> dict[str, str]:
+                 connections: int = 1, marker: Path | None = None,
+                 sni: Literal["send", "omit"] = "send",
+                 versions: Literal["both", "12", "13"] = "both",
+                 cipher: str | None = None) -> dict[str, str]:
         fixtures = rustls_adapter.fixtures_dir(REPO_ROOT)
         return rustls_adapter.run_loopback(
             self.binary, ca=fixtures / roots, cert=fixtures / chain, key=fixtures / key,
             server_name=server_name, alpn=alpn, server_close=server_close,
-            verify=verify, connections=connections,
+            verify=verify, connections=connections, marker=marker, sni=sni, versions=versions, cipher=cipher,
         )
 
     def assert_echoed(self, report: dict[str, str], connection: int = 1) -> None:
@@ -81,6 +84,67 @@ class LoopbackTest(unittest.TestCase):
         self.assert_echoed(report)
         self.assertEqual(report["client.alpn"], "http/1.1", report)
         self.assert_verdict(report, chain=VERIFIED, name=VERIFIED)
+
+    def test_marker_records_only_completed_client_handshakes(self):
+        scratch_root = REPO_ROOT / ".work" / "tmp"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch_root) as scratch:
+            marker = Path(scratch) / "marker"
+            rejected = self.run_case(roots="ca.pem", chain="rogue-server.pem",
+                                     key="rogue-server-key.pem", server_name="localhost",
+                                     marker=marker)
+            self.assert_rejected(rejected, CERT_UNKNOWN_ISSUER)
+            self.assertFalse(marker.exists())
+            accepted = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                                     server_name="localhost", marker=marker)
+            self.assert_echoed(accepted)
+            self.assertEqual(marker.read_text().splitlines(), ["rustls-client-handshake"])
+
+    def test_cipher_suite_can_be_restricted(self):
+        report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                               server_name="localhost", versions="13", cipher="1302")
+        self.assert_echoed(report)
+        self.assertEqual(report["client.cipher"], "TLS13_AES_256_GCM_SHA384", report)
+
+    def test_protocol_versions_can_be_restricted(self):
+        for versions, expected in (("12", "0x0303"), ("13", "0x0304")):
+            with self.subTest(versions=versions):
+                report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                                       server_name="localhost", versions=versions)
+                self.assertNotIn("client.error", report, report)
+                self.assertEqual(report["client.handshake"], "complete", report)
+                self.assertEqual(report["client.protocol"], expected, report)
+                self.assertEqual(report["client.echo"], "match", report)
+
+    def test_sni_can_be_omitted_without_disabling_name_verification(self):
+        for sni, expected in (("send", "localhost"), ("omit", "")):
+            with self.subTest(sni=sni):
+                report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                                       server_name="localhost", sni=sni)
+                self.assert_echoed(report)
+                self.assertEqual(report["server.server_name"], expected)
+                self.assert_verdict(report, chain=VERIFIED, name=VERIFIED)
+        report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                               server_name="wrong.test", sni="omit")
+        self.assert_rejected(report, CERT_NOT_VALID_FOR_NAME)
+
+    def test_empty_roots_reject_strict_and_record_untrusted_verdict(self):
+        scratch_root = REPO_ROOT / ".work" / "tmp"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch_root) as scratch:
+            empty = Path(scratch) / "empty.pem"
+            empty.write_text("")
+            fixtures = rustls_adapter.fixtures_dir(REPO_ROOT)
+            def run(verify: Literal["enforce", "record"], key: str) -> dict[str, str]:
+                return rustls_adapter.run_loopback(
+                    self.binary, ca=empty, cert=fixtures / "server.pem", key=fixtures / key,
+                    server_name="localhost", verify=verify,
+                )
+            self.assert_rejected(run("enforce", "server-key.pem"), CERT_UNKNOWN_ISSUER)
+            recorded = run("record", "server-key.pem")
+            self.assert_echoed(recorded)
+            self.assert_verdict(recorded, chain=CERT_UNKNOWN_ISSUER, name=VERIFIED)
+            self.assert_rejected(run("record", "rogue-server-key.pem"), CERT_BAD_SIGNATURE)
 
     def test_untrusted_issuer_is_rejected(self):
         report = self.run_case(roots="ca.pem", chain="rogue-server.pem",

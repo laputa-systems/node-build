@@ -7,8 +7,8 @@
 /*
  * C ABI of the graviola-node-shim static library.
  *
- * Except gshim_cbc_final, int-returning functions return 1 on success and 0 on failure; a
- * failure never falls back to another implementation. A pointer argument
+ * Int-returning functions return 1 on success and 0 on failure, except
+ * gshim_cbc_final and gshim_x509_get as documented below. A pointer argument
  * paired with a zero length may be NULL. Handles come from the matching
  * *_new function and are released with the matching *_free function, which
  * accepts NULL.
@@ -24,6 +24,8 @@ enum {
   GSHIM_SHA512 = 3,
   GSHIM_SHA3_256 = 4,
   GSHIM_SHA3_512 = 5,
+  GSHIM_SHA1 = 6,
+  GSHIM_MD5 = 7,
 };
 
 enum {
@@ -42,6 +44,77 @@ typedef struct gshim_digest gshim_digest;
 typedef struct gshim_hmac gshim_hmac;
 typedef struct gshim_aead gshim_aead;
 typedef struct gshim_cbc gshim_cbc;
+typedef struct gshim_x509 gshim_x509;
+typedef struct gshim_x509_value gshim_x509_value;
+
+enum {
+  GSHIM_X509_SUBJECT = 1,
+  GSHIM_X509_ISSUER = 2,
+  GSHIM_X509_SUBJECT_ALT_NAME = 3,
+  GSHIM_X509_INFO_ACCESS = 4,
+  GSHIM_X509_RAW_DER = 5,
+  GSHIM_X509_VALID_FROM = 6,
+  GSHIM_X509_VALID_TO = 7,
+  GSHIM_X509_SERIAL_NUMBER = 8,
+  GSHIM_X509_FINGERPRINT_SHA1 = 9,
+  GSHIM_X509_FINGERPRINT_SHA256 = 10,
+  GSHIM_X509_FINGERPRINT_SHA512 = 11,
+  GSHIM_X509_SUBJECT_NAME_RAW = 12,
+  GSHIM_X509_ISSUER_NAME_RAW = 13,
+  GSHIM_X509_SPKI_DER = 14,
+};
+
+enum {
+  GSHIM_X509_ERROR = -1,
+  GSHIM_X509_ABSENT = 0,
+  GSHIM_X509_PRESENT = 1,
+};
+
+/* Input accepts DER and supported BER encodings; trailing bytes are ignored.
+ * Raw output re-encodes the outer certificate and preserves the TBS bytes.
+ * get clears its writable value slot and returns PRESENT, ABSENT for a
+ * missing extension, or ERROR. The slot
+ * must not alias cert or its owned memory. A value is owned independently of
+ * cert; its byte span remains valid until value is freed. The writable length
+ * slot passed to data must not alias value or its byte span. Empty values have
+ * length zero. SPKI_DER contains normalized SubjectPublicKeyInfo; it does not
+ * validate the key or assert support for its algorithm. */
+gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);
+void gshim_x509_free(gshim_x509* cert);
+int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
+/* Name fields are SUBJECT or ISSUER. count returns PRESENT or ERROR. entry
+ * returns PRESENT, ABSENT for an out-of-range index, or ERROR. RDN indices
+ * start at zero; oid, label, and optional value are independently owned and
+ * must be released. A null value means the attribute is not a string. Output
+ * slots must be writable, mutually disjoint, and not alias cert or its memory. */
+int gshim_x509_name_count(const gshim_x509* cert, int field, size_t* count);
+int gshim_x509_name_entry(const gshim_x509* cert, int field, size_t index,
+                          size_t* rdn, gshim_x509_value** oid,
+                          gshim_x509_value** label, gshim_x509_value** value);
+/* Extensions retain certificate order, including duplicates. count returns
+ * PRESENT or ERROR; entry returns PRESENT, ABSENT for an out-of-range index,
+ * or ERROR. oid and value are independently owned. Output slots must be
+ * writable, mutually disjoint, and not alias cert or its owned memory. */
+int gshim_x509_extension_count(const gshim_x509* cert, size_t* count);
+int gshim_x509_extension(const gshim_x509* cert, size_t index, int* critical,
+                          gshim_x509_value** oid, gshim_x509_value** value);
+/* key_usage_count returns PRESENT for a decoded extended-key-usage list,
+ * ABSENT when the extension is absent, duplicated or malformed, and ERROR for
+ * an invalid argument. key_usage returns PRESENT for an owned OID value,
+ * ABSENT for an unavailable list or out-of-range index, and ERROR for invalid
+ * arguments. Output slots must not alias cert or its owned memory. */
+int gshim_x509_key_usage_count(const gshim_x509* cert, size_t* count);
+int gshim_x509_key_usage(const gshim_x509* cert, size_t index,
+                          gshim_x509_value** value);
+/* ca returns PRESENT with a boolean, or ERROR when the inputs or an extension
+ * cannot be classified. ca must not alias cert or its owned memory. */
+int gshim_x509_ca(const gshim_x509* cert, int* ca);
+/* time returns PRESENT with epoch seconds, ABSENT for an invalid date, and
+ * ERROR for an invalid handle or field. seconds must not alias cert or its
+ * owned memory; the slot is cleared before validation. */
+int gshim_x509_time(const gshim_x509* cert, int field, int64_t* seconds);
+const uint8_t* gshim_x509_value_data(const gshim_x509_value* value, size_t* len);
+void gshim_x509_value_free(gshim_x509_value* value);
 
 /* Returns NULL for an algorithm the shim does not serve. */
 gshim_digest* gshim_digest_new(int alg);

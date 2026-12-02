@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 
 #include "rustls_ffi.h"
+#include "trust_store.h"
 
 namespace node_rustls {
 
@@ -29,6 +31,10 @@ void SetError(Error* error, uint32_t code) {
 std::optional<Error> CheckError(uint32_t code) {
   if (code == RUSTLS_RESULT_OK) return std::nullopt;
   return MakeError(code);
+}
+
+uint32_t RejectUntrustedRoot(void*, const rustls_verify_server_cert_params*) {
+  return RUSTLS_RESULT_CERT_UNKNOWN_ISSUER;
 }
 
 struct Cursor {
@@ -74,37 +80,87 @@ ClientContext::~ClientContext() { rustls_client_config_free(config_); }
 
 std::unique_ptr<ClientContext> ClientContext::Create(
     const ClientContextOptions& options, Error* error) {
-  rustls_root_cert_store_builder* roots_builder =
-      rustls_root_cert_store_builder_new();
-  rustls_result result = rustls_root_cert_store_builder_add_pem(
-      roots_builder,
-      reinterpret_cast<const uint8_t*>(options.trusted_roots_pem.data()),
-      options.trusted_roots_pem.size(),
-      true);
-  const rustls_root_cert_store* roots = nullptr;
-  if (result == RUSTLS_RESULT_OK)
-    result = rustls_root_cert_store_builder_build(roots_builder, &roots);
-  rustls_root_cert_store_builder_free(roots_builder);
-  if (result != RUSTLS_RESULT_OK) {
-    SetError(error, result);
-    return nullptr;
-  }
-
-  rustls_web_pki_server_cert_verifier_builder* verifier_builder =
-      rustls_web_pki_server_cert_verifier_builder_new(roots);
-  rustls_root_cert_store_free(roots);
-  rustls_server_cert_verifier* verifier = nullptr;
-  result = rustls_web_pki_server_cert_verifier_builder_build(verifier_builder,
-                                                             &verifier);
-  rustls_web_pki_server_cert_verifier_builder_free(verifier_builder);
-  if (result != RUSTLS_RESULT_OK) {
-    SetError(error, result);
-    return nullptr;
-  }
-
   rustls_client_config_builder* builder = rustls_client_config_builder_new();
-  rustls_client_config_builder_set_server_verifier(builder, verifier);
-  rustls_server_cert_verifier_free(verifier);
+  rustls_result result;
+  if (options.protocol_versions != ProtocolVersions::kTls12And13 || options.cipher_suites) {
+    rustls_client_config_builder_free(builder);
+    const rustls_crypto_provider* provider = rustls_crypto_provider_default();
+    if (provider == nullptr) {
+      SetError(error, RUSTLS_RESULT_NO_DEFAULT_CRYPTO_PROVIDER);
+      return nullptr;
+    }
+    if (options.cipher_suites) {
+      std::vector<const rustls_supported_ciphersuite*> suites;
+      for (uint16_t wanted : *options.cipher_suites) {
+        for (size_t i = 0; i < rustls_crypto_provider_ciphersuites_len(provider); i++) {
+          const auto* suite = rustls_crypto_provider_ciphersuites_get(provider, i);
+          if (rustls_supported_ciphersuite_get_suite(suite) == wanted) {
+            suites.push_back(suite);
+            break;
+          }
+        }
+      }
+      if (suites.empty()) {
+        rustls_crypto_provider_free(provider);
+        SetError(error, RUSTLS_RESULT_INVALID_PARAMETER);
+        return nullptr;
+      }
+      auto* provider_builder = rustls_crypto_provider_builder_new_with_base(provider);
+      result = rustls_crypto_provider_builder_set_cipher_suites(
+          provider_builder, suites.data(), suites.size());
+      const rustls_crypto_provider* filtered = nullptr;
+      if (result == RUSTLS_RESULT_OK)
+        result = rustls_crypto_provider_builder_build(provider_builder, &filtered);
+      rustls_crypto_provider_builder_free(provider_builder);
+      rustls_crypto_provider_free(provider);
+      if (result != RUSTLS_RESULT_OK) {
+        SetError(error, result);
+        return nullptr;
+      }
+      provider = filtered;
+    }
+    const uint16_t versions[] = {RUSTLS_TLS_VERSION_TLSV1_3, RUSTLS_TLS_VERSION_TLSV1_2};
+    const uint16_t* selected = versions;
+    size_t count = 2;
+    if (options.protocol_versions == ProtocolVersions::kTls12) {
+      selected++;
+      count = 1;
+    } else if (options.protocol_versions == ProtocolVersions::kTls13) {
+      count = 1;
+    }
+    builder = nullptr;
+    result = rustls_client_config_builder_new_custom(provider, selected, count, &builder);
+    rustls_crypto_provider_free(provider);
+    if (result != RUSTLS_RESULT_OK) {
+      SetError(error, result);
+      return nullptr;
+    }
+  }
+  if (options.trusted_roots.empty()) {
+    result = rustls_client_config_builder_dangerous_set_certificate_verifier(
+        builder, RejectUntrustedRoot);
+    if (result != RUSTLS_RESULT_OK) {
+      rustls_client_config_builder_free(builder);
+      SetError(error, result);
+      return nullptr;
+    }
+  } else {
+    rustls_web_pki_server_cert_verifier_builder* verifier_builder =
+        rustls_web_pki_server_cert_verifier_builder_new(options.trusted_roots.get());
+    rustls_server_cert_verifier* verifier = nullptr;
+    result = rustls_web_pki_server_cert_verifier_builder_build(verifier_builder,
+                                                               &verifier);
+    rustls_web_pki_server_cert_verifier_builder_free(verifier_builder);
+    if (result != RUSTLS_RESULT_OK) {
+      rustls_client_config_builder_free(builder);
+      SetError(error, result);
+      return nullptr;
+    }
+    rustls_client_config_builder_set_server_verifier(builder, verifier);
+    rustls_server_cert_verifier_free(verifier);
+  }
+  rustls_client_config_builder_set_enable_sni(
+      builder, options.server_name_indication == ServerNameIndication::kSend);
   rustls_client_config_builder_set_record_server_cert_verdict(
       builder, options.server_verification == ServerVerification::kRecord);
   const rustls_client_config* config = nullptr;
@@ -210,8 +266,14 @@ bool ClientSession::Process() {
     Fail(result);
     return false;
   }
-  if (!handshake_done_ && !rustls_connection_is_handshaking(connection_))
+  if (!handshake_done_ && !rustls_connection_is_handshaking(connection_)) {
     handshake_done_ = true;
+    const char* marker = std::getenv("GRAVIOLA_SHIM_MARKER");
+    if (marker != nullptr && marker[0] != '\0') {
+      std::ofstream output(marker, std::ios::app);
+      output << "rustls-client-handshake\n";
+    }
+  }
   return true;
 }
 

@@ -82,6 +82,15 @@ class TargetAdmissionTest(unittest.TestCase):
 
 
 class CommandContractTest(unittest.TestCase):
+    def test_linux_fetch_acquires_the_target_mold(self):
+        triple = "x86_64-unknown-linux-musl"
+        with (patch.object(build.node, "fetch_sources", return_value=[]),
+              patch.object(build.bootstrap, "fetch_mold", return_value=Path("/fixture/mold")) as mold,
+              patch.object(build.crypto_shim, "fetch", return_value=Path("/fixture/vendor")),
+              redirect_stdout(io.StringIO())):
+            self.assertEqual(build.main(["fetch", "--target", triple]), 0)
+        mold.assert_called_once_with(build.REPO_ROOT, triple)
+
     def test_artifact_commands_report_each_backend_result_and_error(self):
         target = "aarch64-apple-darwin"
         fixture = Path("/fixture/node")

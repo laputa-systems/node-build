@@ -32,9 +32,17 @@ enum class ServerVerification {
   kRecord,
 };
 
+class TrustStore;
+
+enum class ServerNameIndication { kSend, kOmit };
+enum class ProtocolVersions { kTls12And13, kTls12, kTls13 };
+
 struct ClientContextOptions {
-  std::string_view trusted_roots_pem;
+  const TrustStore& trusted_roots;
   ServerVerification server_verification = ServerVerification::kEnforce;
+  ServerNameIndication server_name_indication = ServerNameIndication::kSend;
+  ProtocolVersions protocol_versions = ProtocolVersions::kTls12And13;
+  std::optional<std::vector<uint16_t>> cipher_suites;
 };
 
 class ClientContext {

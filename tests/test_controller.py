@@ -32,13 +32,13 @@ class TargetTest(unittest.TestCase):
         wanted = targets.target_for_triple("x86_64-unknown-linux-musl")
         self.assertEqual(wanted.machine, "x86_64")
         self.assertEqual(wanted.family, "linux-musl")
-        self.assertEqual(wanted.cpu_baseline_cflag, "-march=x86-64-v2")
+        self.assertEqual(wanted.cpu_baseline_cflag, "-march=broadwell")
 
     def test_linux_arm64_musl_supported(self):
         wanted = targets.target_for_triple("aarch64-unknown-linux-musl")
         self.assertEqual(wanted.machine, "aarch64")
         self.assertEqual(wanted.family, "linux-musl")
-        self.assertEqual(wanted.cpu_baseline_cflag, "-march=armv8-a")
+        self.assertEqual(wanted.cpu_baseline_cflag, "-march=armv8-a+crypto")
         self.assertEqual(wanted.deployment_target, "1.2.6")
 
     def test_unknown_triple_rejected(self):
@@ -47,19 +47,19 @@ class TargetTest(unittest.TestCase):
 
     def test_target_extension_preserves_buildlib_platform_fields(self):
         triple = "x86_64-unknown-linux-musl"
-        target = targets._extend(triple, cpu_baseline_cflag="-march=x86-64-v2", deployment_target="1.2.6")
+        target = targets._extend(triple, cpu_baseline_cflag="-march=broadwell", deployment_target="1.2.6")
         base = host_targets.target_for_triple(triple)
         self.assertEqual(target.triple, base.triple)
         self.assertEqual(target.executable_format, base.executable_format)
         self.assertEqual(target.musl_loader, base.musl_loader)
-        self.assertEqual(target.cpu_baseline_cflag, "-march=x86-64-v2")
+        self.assertEqual(target.cpu_baseline_cflag, "-march=broadwell")
         self.assertEqual(target.deployment_target, "1.2.6")
 
     def test_native_target_uses_the_node_build_baseline(self):
         for system, machine, triple, baseline in (
             ("Darwin", "arm64", "aarch64-apple-darwin", "-mcpu=apple-m1"),
-            ("Linux", "x86_64", "x86_64-unknown-linux-musl", "-march=x86-64-v2"),
-            ("Linux", "aarch64", "aarch64-unknown-linux-musl", "-march=armv8-a"),
+            ("Linux", "x86_64", "x86_64-unknown-linux-musl", "-march=broadwell"),
+            ("Linux", "aarch64", "aarch64-unknown-linux-musl", "-march=armv8-a+crypto"),
         ):
             with (
                 self.subTest(system=system, machine=machine),
@@ -302,13 +302,13 @@ class InputsTest(unittest.TestCase):
 class RecipesTest(unittest.TestCase):
     def test_linux_link_flags_reach_build_environment(self):
         recipe = recipes.recipe_for_triple("x86_64-unknown-linux-musl")
-        self.assertEqual(node.configure_env(recipe)["LDFLAGS"], "-static-libstdc++ -static-libgcc")
+        self.assertEqual(node.configure_env(recipe)["LDFLAGS"], "-fuse-ld=mold -static-libstdc++ -static-libgcc")
 
     def test_native_recipes_preserve_release_baselines(self):
         cases = (
             ("aarch64-apple-darwin", "mac", "arm64", "-mcpu=apple-m1", "26.0"),
-            ("x86_64-unknown-linux-musl", "linux", "x64", "-march=x86-64-v2", "1.2.6"),
-            ("aarch64-unknown-linux-musl", "linux", "arm64", "-march=armv8-a", "1.2.6"),
+            ("x86_64-unknown-linux-musl", "linux", "x64", "-march=broadwell", "1.2.6"),
+            ("aarch64-unknown-linux-musl", "linux", "arm64", "-march=armv8-a+crypto", "1.2.6"),
         )
         for triple, os_name, cpu, cflag, deployment in cases:
             with self.subTest(triple=triple):
@@ -429,6 +429,7 @@ SHIM_RECORD = {
     "node_patch": "patches/node/0001-graviola-crypto-divert.patch",
     "node_patch_sha256": "cd" * 32,
     "node_patch_status": "node patch: applied",
+    "dependency_closure": ["graviola-0.4.4", "rustls-ffi-0.15.7"],
 }
 
 
@@ -472,6 +473,40 @@ class BuildReceiptTest(unittest.TestCase):
                 with self.assertRaisesRegex(node.BuildError, "crypto shim: closure violated"):
                     node.build(root, triple, 1, node.CompilerCache.NONE)
                 make.assert_not_called()
+
+    def test_linux_build_uses_pinned_mold_and_records_the_two_linkers(self):
+        import shutil
+
+        for triple in ("x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"):
+            with self.subTest(triple=triple), tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work" / "tmp") as scratch:
+                root = Path(scratch)
+                for name in ("sources.lock.json", "bootstrap.lock.json"):
+                    shutil.copyfile(REPO_ROOT / name, root / name)
+                source = root / "source"
+                source.mkdir()
+                (source / "node").write_bytes(b"node binary")
+                mold = root / "build" / "toolchain" / triple / "bin" / "ld.mold"
+                recipe = recipes.recipe_for_triple(triple)
+                with (
+                    patch.object(node, "ensure_extracted", return_value=source),
+                    patch.object(node.bootstrap, "prepare_mold", return_value=mold),
+                    patch.object(node, "needs_configure", return_value=True),
+                    patch.object(node, "run_configure") as configure,
+                    patch.object(node, "run_make") as make,
+                    patch.object(node, "built_node", return_value=source / "node"),
+                    patch.object(node, "apply_product_patches", return_value=[]),
+                    patch.object(node.crypto_shim, "prepare", return_value=SHIM_RECORD),
+                    patch.object(node.crypto_shim, "patch_node", return_value="node patch: already applied"),
+                ):
+                    node.build(root, triple, 1, node.CompilerCache.NONE)
+                configure.assert_called_once_with(source, root, triple, recipe, node.CompilerCache.NONE,
+                                                  linker_dir=mold.parent)
+                linked = make.call_args.args[1]
+                self.assertEqual(linked["ldflags"], [f"-B{mold.parent}/", *recipe["ldflags"], SHIM_RECORD["archive"]])
+                receipt = json.loads((root / "build" / triple / "build-receipt.json").read_text())
+                self.assertEqual(receipt["linker"]["final"]["name"], f"mold-{triple}")
+                self.assertEqual(receipt["linker"]["relocatable_prelink"], "ld.bfd -r")
+                self.assertEqual(receipt["effective_env"]["LDFLAGS"], " ".join(linked["ldflags"]))
 
     def test_build_receipt_records_only_an_unchanged_clean_checkout(self):
         import shutil
@@ -587,12 +622,12 @@ class ConfigureMarkerTest(unittest.TestCase):
 
     def test_recipe_fingerprint_binds_order_independent_recipe_and_patch_level(self):
         recipe = {"configure": ["--prefix=/usr"], "cflags": ["-g", "-O2"]}
-        serialized = b'{"patch_level": 2, "recipe": {"cflags": ["-g", "-O2"], "configure": ["--prefix=/usr"]}}'
+        serialized = b'{"patch_level": 3, "recipe": {"cflags": ["-g", "-O2"], "configure": ["--prefix=/usr"]}}'
         fingerprint = hashlib.sha256(serialized).hexdigest()
         self.assertEqual(node.recipe_fingerprint(recipe), fingerprint)
         self.assertEqual(node.recipe_fingerprint(dict(reversed(list(recipe.items())))), fingerprint)
         self.assertNotEqual(node.recipe_fingerprint({**recipe, "cflags": ["-g"]}), fingerprint)
-        with patch.object(node, "PATCH_LEVEL", 3):
+        with patch.object(node, "PATCH_LEVEL", 4):
             self.assertNotEqual(node.recipe_fingerprint(recipe), fingerprint)
 
     def test_configure_receipt_follows_only_a_successful_command(self):
@@ -668,7 +703,7 @@ class BootstrapTest(unittest.TestCase):
                      "bootstrap lock linux_baseline missing: aarch64"),
                     ("missing field", {**base, "linux_baseline": {
                         "aarch64": base["linux_baseline"]["aarch64"],
-                        "x86_64": {"cflag": "-march=x86-64-v2"},
+                        "x86_64": {"cflag": "-march=broadwell"},
                     }}, "bootstrap lock linux_baseline x86_64 missing: deployment_target"),
                     ("unsupported schema", {**base, "schema_version": 9}, f"{lock}: schema_version must be 1, found 9"),
                 ))
@@ -764,13 +799,13 @@ class BootstrapTest(unittest.TestCase):
         wanted = targets.target_for_triple("x86_64-unknown-linux-musl")
         self.assertEqual(
             bootstrap.check_linux_baseline(lock, wanted),
-            [bootstrap.DoctorFinding("cpu-baseline", True, "locked -march=x86-64-v2"),
+            [bootstrap.DoctorFinding("cpu-baseline", True, "locked -march=broadwell"),
              bootstrap.DoctorFinding("deployment-target", True, "locked 1.2.6")],
         )
         arm64 = targets.target_for_triple("aarch64-unknown-linux-musl")
         self.assertEqual(
             bootstrap.check_linux_baseline(lock, arm64),
-            [bootstrap.DoctorFinding("cpu-baseline", True, "locked -march=armv8-a"),
+            [bootstrap.DoctorFinding("cpu-baseline", True, "locked -march=armv8-a+crypto"),
              bootstrap.DoctorFinding("deployment-target", True, "locked 1.2.6")],
         )
         per_arch = {arch: dict(section) for arch, section in lock["linux_baseline"].items()}

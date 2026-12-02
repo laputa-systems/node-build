@@ -71,17 +71,12 @@ class ServedRandom:
 
 
 @dataclass(frozen=True)
-class Legacy:
-    output: str
-
-
-@dataclass(frozen=True)
 class Refused:
     code: str | None
     tags: frozenset[str]
 
 
-type Expectation = Served | ServedRandom | Legacy | Refused
+type Expectation = Served | ServedRandom | Refused
 
 
 @dataclass(frozen=True)
@@ -135,6 +130,70 @@ def expectations() -> dict[str, Expectation]:
         "aes-128-cbc-bad-padding": refused("ERR_OSSL_BAD_DECRYPT", "aes-128-cbc"),
         "aes-192-cbc-bad-padding": refused("ERR_OSSL_BAD_DECRYPT", "aes-192-cbc"),
         "aes-256-cbc-bad-padding": refused("ERR_OSSL_BAD_DECRYPT", "aes-256-cbc"),
+        **{f"retired-option-{name}-{source}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
+           for name in ("openssl-config", "openssl-shared-config", "openssl-legacy-provider", "enable-fips",
+                        "enable-fips-indicator-events", "force-fips", "secure-heap", "secure-heap-min",
+                        "normalized", "negated") for source in ("argv", "env")},
+        "openssl-config-env-ignored": Served(frozenset(), "6f6b"),
+        "openssl-ca-option-accepted": Served(frozenset(), "6f6b"),
+        "retired-options-hidden": Served(frozenset(), "6f6b"),
+        **{f"retired-mac-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
+            "KMAC128", "kmac-128", "KMAC256", "kmac-256", "2.16.840.1.101.3.4.2.19",
+            "2.16.840.1.101.3.4.2.20",
+        )},
+        **{f"retired-webcrypto-{name}": refused("NotSupportedError") for name in (
+            "KMAC128", "KMAC256", "TurboSHAKE128", "TurboSHAKE256", "KT128", "KT256",
+        )},
+        "retired-macs-hidden": Served(frozenset(), "6f6b"),
+        "retired-rsa-v15-encrypt": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-rsa-v15-decrypt": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "rsa-oaep-roundtrip": served("rsa-oaep", "6f6b"),
+        **{f"retired-keygen-{prefix}{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
+           for prefix in ("", "async-") for name in (
+               "dh", "dsa", "ed448", "x448", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87",
+               "ml-kem-512", "ml-kem-1024", "ec",
+           )},
+        **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
+            "dh-create", "dh-constructor", "dh-group", "dh-get", "dh-group-constructor",
+            "secp256k1-ecdh", "secp256k1-convert", "secp256k1-convert-empty",
+        )},
+        "retired-secp256k1-hidden": Served(frozenset(), "6f6b"),
+        "explicit-curve-import-prime256v1": Served(frozenset(), "6f6b"),
+        "explicit-curve-import-secp384r1": Served(frozenset(), "6f6b"),
+        "x25519-keygen-available": Served(frozenset(), "6f6b"),
+        **{f"retired-web-keygen-{name}": refused("NotSupportedError") for name in (
+            "Ed448", "X448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "ML-KEM-512",
+            "ML-KEM-1024", "MLKEM1024-P384",
+        )},
+        **{f"retired-import-{part}-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
+           for part in ("private", "public", "public-from-private") for name in (
+               "dh", "dsa", "ed448", "x448", "ec", "ec-explicit", "sm2", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87",
+               "ml-kem-512", "ml-kem-1024",
+           )},
+        **{f"retired-import-raw-{part}-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
+           for part in ("private", "public") for name in ("ec", "x448", "ed448")},
+        **{f"retired-import-jwk-{part}-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
+           for part in ("private", "public") for name in ("x448", "ed448")},
+        "retired-dsa-sign-pem": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-x448-derive-pem": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-x509-public-key": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-ec-key-alias-X448": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-ec-key-alias-ED448": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        **{f"retired-ec-curve-{curve}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for curve in (
+            "SM2", "sm2", "SECP256K1", "1.3.132.0.10", "1.2.156.10197.1.301",
+        )},
+        "retired-sm2-ecdh": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-sm2-convert": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-sm2-gost-hidden": Served(frozenset(), "6f6b"),
+        "retired-gost-keygen": refused("ERR_INVALID_ARG_VALUE"),
+        "retired-gost-hash": refused(None),
+        **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
+            "prime-sync", "prime-async", "pkcs12", "engine", "secure-heap", "fips-get", "fips-set",
+            "fips-property-get", "fips-property-set",
+            "spkac-static-verifySpkac", "spkac-instance-verifySpkac",
+            "spkac-static-exportPublicKey", "spkac-instance-exportPublicKey",
+            "spkac-static-exportChallenge", "spkac-instance-exportChallenge",
+        )},
         "argon2d-rfc9106": served("argon2d", "512b391b6f1162975371d30919734294f868e3be3984f3c1a13a4db9fabe4acb"),
         "argon2i-rfc9106": served("argon2i", "c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8"),
         "argon2id-rfc9106": served("argon2id", "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"),
@@ -201,12 +260,17 @@ def expectations() -> dict[str, Expectation]:
         "hkdf-sha512-stream": served("hkdf-sha512", hkdf("sha512", data[:80], data[80:160], data[160:240], 255).hex()),
         "hkdf-sha256-subtle": served("hkdf-sha256", HKDF_RFC5869_1),
         "rsa-sha256-digestinfo": served("sha256", DIGEST_INFO_SHA256 + SHA256_ABC),
-        "sha1-abc": Legacy("a9993e364706816aba3e25717850c26c9cd0d89d"),
-        "md5-abc": Legacy("900150983cd24fb0d6963f7d28e17f72"),
-        "hmac-sha1-rfc2202-2": Legacy("effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"),
-        "pbkdf2-sha1-rfc6070-1": Legacy("0c60c80f961f0e71f3a9b524af6012062fe037a6"),
-        "pbkdf2-sha1-rfc6070-2": Legacy("ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957"),
-        "hkdf-sha1-rfc5869-4": Legacy(
+        "sha1-abc": served("sha1", "a9993e364706816aba3e25717850c26c9cd0d89d"),
+        "hmac-md5-rfc2202-2": served("hmac-md5", "750c783e6ab0b503eaa86e310a5db738"),
+        "sha1-sign-refused": refused("ERR_CRYPTO_INVALID_DIGEST"),
+        "md5-sign-refused": refused("ERR_CRYPTO_INVALID_DIGEST"),
+        "md5-copy": served("md5", "900150983cd24fb0d6963f7d28e17f72"),
+        "sha1-subtle": served("sha1", "a9993e364706816aba3e25717850c26c9cd0d89d"),
+        "md5-abc": served("md5", "900150983cd24fb0d6963f7d28e17f72"),
+        "hmac-sha1-rfc2202-2": served("hmac-sha1", "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"),
+        "pbkdf2-sha1-rfc6070-1": served("pbkdf2-sha1", "0c60c80f961f0e71f3a9b524af6012062fe037a6"),
+        "pbkdf2-sha1-rfc6070-2": served("pbkdf2-sha1", "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957"),
+        "hkdf-sha1-rfc5869-4": served("hkdf-sha1",
             "085a01ea1b10f36933068b56efa5ad81a4f14b822f5b091568a9cdd4f155fda2c22e422478d305f3f896"),
         "sha224-refused": refused(UNSUPPORTED),
         "sha3-384-refused": refused(UNSUPPORTED),
@@ -283,13 +347,6 @@ def violation(expectation: Expectation, outcome: Outcome) -> str | None:
                 return f"random output has the wrong shape: {outcome.output}"
             if RANDOM_TAG not in outcome.tags or shim_tags:
                 return f"shim served {sorted(outcome.tags)}, expected only {RANDOM_TAG}"
-        case Legacy(output=output):
-            if outcome.errored:
-                return f"failed with {outcome.error_code}"
-            if outcome.output != output:
-                return f"output {outcome.output} != {output}"
-            if shim_tags:
-                return f"legacy primitive reached the shim: {sorted(shim_tags)}"
         case Refused(code=code, tags=tags):
             if not outcome.errored:
                 return f"unserved shape succeeded with output {outcome.output}"
@@ -329,5 +386,4 @@ def check(node: Path, work: Path, fixtures: Path) -> str:
         raise VectorError("; ".join(failures))
     served_count = sum(1 for item in expected.values() if isinstance(item, Served | ServedRandom))
     refused_count = sum(1 for item in expected.values() if isinstance(item, Refused))
-    legacy_count = sum(1 for item in expected.values() if isinstance(item, Legacy))
-    return f"{served_count} shim-served, {legacy_count} legacy OpenSSL, {refused_count} refused"
+    return f"{served_count} successful, {refused_count} refused"
