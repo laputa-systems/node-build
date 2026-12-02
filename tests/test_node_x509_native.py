@@ -280,7 +280,7 @@ class NodeX509NativeTest(unittest.TestCase):
                     server.kill()
                     server.communicate(timeout=10)
 
-    def test_rsa_peer_details_keep_fallback(self):
+    def test_rsa_peer_details_use_owned_der(self):
         candidate = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
             str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
@@ -330,7 +330,8 @@ class NodeX509NativeTest(unittest.TestCase):
                 marks = marker.read_text().splitlines()
                 self.assertGreaterEqual(marks.count("x509:spki"), 2)
                 self.assertNotIn("x509:p256", marks)
-                self.assertGreater(marks.count("x509:new"), marks.count("x509:spki"))
+                self.assertGreaterEqual(marks.count("x509:rsa"), 4)
+                self.assertEqual(marks.count("x509:new"), marks.count("x509:spki"))
             finally:
                 if server.poll() is None:
                     server.terminate()
