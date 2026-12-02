@@ -44,6 +44,19 @@ build receipt):
 Application is idempotent, fails loudly on unexpected content, and forces
 reconfiguration through the recipe fingerprint.
 
+## Compiler cache
+
+`build --cc-cache kache` (`make build CC_CACHE=kache`) runs Node's configure
+and make with kache's compiler shims first on `PATH` and `KACHE_BASE_DIR` set
+to the extracted Node source, so worktrees share cache entries. Install the
+shims once with `kache init --shims`. On a miss kache compiles with
+`-ffile-prefix-map` and `SOURCE_DATE_EPOCH=0`, so cached builds are not
+byte-identical to uncached ones; use the cache for development iteration
+only. The build receipt records `compiler_cache` with kache's version.
+Without the option, and always under `reproduce`, `build` removes every
+kache shim directory from `PATH` and refuses `CC`/`CXX`-style variables that
+name kache or directly select one of its compiler shims.
+
 ## Independent reproduction
 
 ```sh

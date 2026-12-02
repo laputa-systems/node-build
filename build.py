@@ -112,6 +112,10 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("--target", default=None)
         if name in ("build", "reproduce"):
             child.add_argument("--jobs", type=int, default=10)
+        if name == "build":
+            child.add_argument(
+                "--cc-cache", choices=[cache.value for cache in node.CompilerCache], default=node.CompilerCache.NONE.value,
+            )
         if name == "compare-reference":
             child.add_argument("--reference", default=None)
     return parser
@@ -153,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result.wasSuccessful() else 1
     if args.command == "build":
         try:
-            binary = node.build(REPO_ROOT, args.target, args.jobs)
+            binary = node.build(REPO_ROOT, args.target, args.jobs, node.CompilerCache(args.cc_cache))
         except node.BuildError as error:
             return _fail(str(error))
         print(f"built: {binary}")

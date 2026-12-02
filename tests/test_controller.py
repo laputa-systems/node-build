@@ -450,15 +450,15 @@ class BuildReceiptTest(unittest.TestCase):
                 patch.object(node, "built_node", return_value=source / "node"),
                 patch.object(node, "apply_product_patches", return_value=[]),
             ):
-                node.build(root, triple, 1)
+                node.build(root, triple, 1, node.CompilerCache.NONE)
                 original = receipt.read_text()
                 self.assertEqual(json.loads(original)["source_revision"], revision)
                 make.side_effect = lambda *args: stray.write_text("edited during build")
                 with self.assertRaisesRegex(node.BuildError, "checkout changed during build"):
-                    node.build(root, triple, 1)
+                    node.build(root, triple, 1, node.CompilerCache.NONE)
                 self.assertEqual(receipt.read_text(), original)
                 make.side_effect = None
-                node.build(root, triple, 1)
+                node.build(root, triple, 1, node.CompilerCache.NONE)
                 self.assertNotIn("source_revision", json.loads(receipt.read_text()))
 
     def test_build_binds_lock_and_rejects_changes_before_writing_receipt(self):
@@ -482,16 +482,17 @@ class BuildReceiptTest(unittest.TestCase):
                 patch.object(node, "built_node", return_value=binary),
                 patch.object(node, "apply_product_patches", return_value=[]),
             ):
-                node.build(root, triple, 1)
+                node.build(root, triple, 1, node.CompilerCache.NONE)
                 original = receipt.read_text(encoding="utf-8")
                 self.assertNotIn("source_revision", json.loads(original))
+                self.assertEqual(json.loads(original)["compiler_cache"], {"kind": "none"})
                 self.assertEqual(json.loads(original)["built_node_sha256"], hashlib.sha256(b"node binary").hexdigest())
                 self.assertEqual(
                     json.loads(original)["sources_lock_sha256"], hashlib.sha256(lock.read_bytes()).hexdigest()
                 )
                 make.side_effect = lambda *args: lock.write_text(lock.read_text() + "\n")
                 with self.assertRaisesRegex(node.BuildError, "source lock changed during build"):
-                    node.build(root, triple, 1)
+                    node.build(root, triple, 1, node.CompilerCache.NONE)
                 self.assertEqual(receipt.read_text(encoding="utf-8"), original)
 
 
@@ -558,7 +559,7 @@ class ConfigureMarkerTest(unittest.TestCase):
                 patch.object(node.subprocess, "run", wraps=subprocess.run) as run,
                 self.assertRaises(node.BuildError) as raised,
             ):
-                node.run_configure(source, root, triple, recipe)
+                node.run_configure(source, root, triple, recipe, node.CompilerCache.NONE)
             self.assertEqual(str(raised.exception), "configure failed:\nfixture stdout\n\nfixture stderr\n")
             self.assertEqual(run.call_args.kwargs["timeout"], 600)
             self.assertFalse(configured.exists())
@@ -569,7 +570,7 @@ class ConfigureMarkerTest(unittest.TestCase):
                 'printf "%s\\n" "$MACOSX_DEPLOYMENT_TARGET" "$CFLAGS" "$CXXFLAGS" "$@" > config.mk\n',
                 encoding="utf-8",
             )
-            node.run_configure(source, root, triple, recipe)
+            node.run_configure(source, root, triple, recipe, node.CompilerCache.NONE)
             flags = " ".join(recipe["cflags"])
             self.assertEqual((source / "config.mk").read_text().splitlines(), [
                 recipe["deployment_target"], flags, flags, *recipe["configure"],
@@ -778,6 +779,58 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class CompilerCacheEnvTest(unittest.TestCase):
+    def setUp(self):
+        (REPO_ROOT / ".work" / "tmp").mkdir(parents=True, exist_ok=True)
+        self.scratch = tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work" / "tmp")
+        root = Path(self.scratch.name)
+        self.shims = root / "kache-shims"
+        self.other_shims = root / "other-shims"
+        self.tools = root / "tools"
+        for directory in (self.shims, self.other_shims, self.tools):
+            directory.mkdir()
+        for directory in (self.shims, self.other_shims):
+            (directory / node.KACHE_SHIM_MARKER).write_text("kache\n", encoding="utf-8")
+        self.source = root / "node-src"
+        self.env = {"PATH": os.pathsep.join([str(self.other_shims), str(self.tools)]), "KACHE_BASE_DIR": "/stale"}
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def test_uncached_builds_drop_every_kache_shim_directory(self):
+        result = node.compiler_cache_env(self.env, node.CompilerCache.NONE, self.source)
+        self.assertEqual(result["PATH"], str(self.tools))
+        self.assertNotIn("KACHE_BASE_DIR", result)
+
+    def test_kache_builds_put_the_shims_first_and_key_paths_on_the_source_root(self):
+        with patch.object(node, "kache_shim_dir", return_value=self.shims):
+            result = node.compiler_cache_env(self.env, node.CompilerCache.KACHE, self.source)
+        self.assertEqual(result["PATH"], os.pathsep.join([str(self.shims), str(self.tools)]))
+        self.assertEqual(result["KACHE_BASE_DIR"], str(self.source))
+
+    def test_kache_without_installed_shims_fails(self):
+        (self.shims / node.KACHE_SHIM_MARKER).unlink()
+        with (
+            patch.object(node, "kache_shim_dir", return_value=self.shims),
+            self.assertRaisesRegex(node.BuildError, "kache init --shims"),
+        ):
+            node.compiler_cache_env(self.env, node.CompilerCache.KACHE, self.source)
+
+    def test_uncached_build_rejects_absolute_compiler_shims(self):
+        custom = self.tools / "wrappers"
+        custom.mkdir()
+        (custom / node.KACHE_SHIM_MARKER).touch()
+        with self.assertRaisesRegex(node.BuildError, "CC"):
+            node.compiler_cache_env(
+                {**self.env, "CC": str(custom / "clang")}, node.CompilerCache.NONE, self.source
+            )
+
+    def test_compiler_variables_naming_kache_are_rejected(self):
+        for cache in node.CompilerCache:
+            with self.subTest(cache=cache), self.assertRaisesRegex(node.BuildError, "CXX"):
+                node.compiler_cache_env({**self.env, "CXX": "kache c++"}, cache, self.source)
+
+
 class RunMakeTest(unittest.TestCase):
     def test_inherited_make_variables_do_not_reach_node_make(self):
         from buildsys import node
@@ -799,7 +852,7 @@ class RunMakeTest(unittest.TestCase):
             os.environ["TARGET"] = "x86_64-unknown-linux-musl"
             os.environ["MAKEFLAGS"] = " -- TARGET=x86_64-unknown-linux-musl"
             try:
-                node.run_make(root, recipe, 4, root / "make.log")
+                node.run_make(root, recipe, 4, root / "make.log", node.CompilerCache.NONE)
             finally:
                 for name, value in saved.items():
                     if value is None:

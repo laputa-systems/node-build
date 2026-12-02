@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import enum
 import json
+import os
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -14,6 +18,64 @@ from buildsys.release import clean_build_revision
 
 class BuildError(Exception):
     pass
+
+
+class CompilerCache(enum.Enum):
+    NONE = "none"
+    KACHE = "kache"
+
+
+KACHE_SHIM_MARKER = ".kache-shims"
+COMPILER_VARIABLES = ("CC", "CXX", "LINK", "CC_host", "CXX_host", "LINK_host", "CC_target", "CXX_target")
+
+
+def kache_shim_dir() -> Path:
+    return Path.home() / ".local" / "lib" / "kache" / "shims"
+
+
+def compiler_cache_env(env: dict[str, str], cache: CompilerCache, source: Path) -> dict[str, str]:
+    result = dict(env)
+    entries = [entry for entry in result.get("PATH", "").split(os.pathsep) if entry]
+    kept = [entry for entry in entries if not (Path(entry) / KACHE_SHIM_MARKER).is_file()]
+    wrapped = []
+    for name in COMPILER_VARIABLES:
+        command = result.get(name, "")
+        if not command:
+            continue
+        try:
+            words = shlex.split(command)
+        except ValueError as error:
+            raise BuildError(f"invalid {name} compiler command: {error}") from error
+        if "kache" in command:
+            wrapped.append(name)
+        elif cache is CompilerCache.NONE:
+            for word in words:
+                executable = Path(shutil.which(word, path=os.pathsep.join(kept)) or word)
+                if (executable.parent / KACHE_SHIM_MARKER).is_file() or executable.resolve().name == "kache":
+                    wrapped.append(name)
+                    break
+    if wrapped:
+        raise BuildError(f"compiler variables name kache ({', '.join(wrapped)}); use --cc-cache kache instead")
+    if cache is CompilerCache.KACHE:
+        shims = kache_shim_dir()
+        if not (shims / KACHE_SHIM_MARKER).is_file():
+            raise BuildError(f"kache compiler shims not found at {shims}; run `kache init --shims`")
+        kept.insert(0, str(shims))
+        result["KACHE_BASE_DIR"] = str(source)
+    else:
+        result.pop("KACHE_BASE_DIR", None)
+    result["PATH"] = os.pathsep.join(kept)
+    return result
+
+
+def kache_version() -> str:
+    try:
+        completed = subprocess.run(["kache", "--version"], capture_output=True, text=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BuildError(f"kache --version failed to run: {error}") from error
+    if completed.returncode != 0 or not completed.stdout.strip():
+        raise BuildError(f"kache --version failed: {completed.stderr.strip()}")
+    return completed.stdout.splitlines()[0].strip()
 
 
 def source_dir(repo_root: Path) -> Path:
@@ -143,10 +205,10 @@ def needs_configure(source: Path, repo_root: Path, triple: str, recipe: dict) ->
     return recorded_fingerprint != recipe_fingerprint(recipe) or not (source / "config.mk").is_file()
 
 
-def run_configure(source: Path, repo_root: Path, triple: str, recipe: dict) -> None:
+def run_configure(source: Path, repo_root: Path, triple: str, recipe: dict, cache: CompilerCache) -> None:
     command = recipes.configure_command(str(source), recipe)
     completed = subprocess.run(
-        command, cwd=source, env=configure_env(recipe),
+        command, cwd=source, env=compiler_cache_env(configure_env(recipe), cache, source),
         capture_output=True, text=True, timeout=600, check=False,
     )
     if completed.returncode != 0:
@@ -157,11 +219,11 @@ def run_configure(source: Path, repo_root: Path, triple: str, recipe: dict) -> N
     )
 
 
-def run_make(source: Path, recipe: dict, jobs: int, log_path: Path) -> None:
+def run_make(source: Path, recipe: dict, jobs: int, log_path: Path, cache: CompilerCache) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # A TARGET=<triple> from our Makefile reaches Node's gyp sub-makes through MAKEFLAGS and overrides
     # their per-target TARGET assignments, collapsing every target into one object directory.
-    env = configure_env(recipe)
+    env = compiler_cache_env(configure_env(recipe), cache, source)
     for name in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "TARGET"):
         env.pop(name, None)
     with open(log_path, "w", encoding="utf-8") as log:
@@ -241,7 +303,7 @@ def write_receipt(
     return destination
 
 
-def build(repo_root: Path, triple: str, jobs: int) -> Path:
+def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path:
     from buildsys.targets import target_for_triple
 
     target_for_triple(triple)
@@ -249,15 +311,19 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
     sources_lock_sha256 = hashing.sha256_file(repo_root / "sources.lock.json")
     source_revision = clean_build_revision(repo_root)
     source = ensure_extracted(repo_root, triple)
+    compiler_cache = {"kind": cache.value}
+    if cache is CompilerCache.KACHE:
+        compiler_cache["version"] = kache_version()
     if needs_configure(source, repo_root, triple, recipe):
-        run_configure(source, repo_root, triple, recipe)
-    run_make(source, recipe, jobs, work_dir(repo_root, triple) / "make.log")
+        run_configure(source, repo_root, triple, recipe, cache)
+    run_make(source, recipe, jobs, work_dir(repo_root, triple) / "make.log", cache)
     binary = built_node(source)
     applied = apply_product_patches(source, triple)
     details = {
         "built_node": str(binary),
         "built_node_sha256": hashing.sha256_file(binary),
         "patches": applied,
+        "compiler_cache": compiler_cache,
     }
     if source_revision is not None:
         if clean_build_revision(repo_root) != source_revision:
