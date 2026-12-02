@@ -1,0 +1,20 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -385,17 +385,6 @@
+                     name,
+                     OneByteString(env->isolate(), value.data(), value.length()))
+               .IsNothing();
+-}
+-
+-std::string GetBIOError() {
+-  std::string ret;
+-  ERR_print_errors_cb(
+-      [](const char* str, size_t len, void* opaque) {
+-        static_cast<std::string*>(opaque)->assign(str, len);
+-        return 0;
+-      },
+-      static_cast<void*>(&ret));
+-  return ret;
+ }
+ 
+ class EncodedTlsIdentity {
