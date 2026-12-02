@@ -145,3 +145,68 @@ pub unsafe extern "C" fn gshim_rsa_export_der(
     scratch.zeroize();
     i32::from(length.is_some())
 }
+
+fn signature_digest(id: i32) -> Option<graviola::signing::rsa::SignatureDigest> {
+    use graviola::signing::rsa::SignatureDigest::*;
+    match id { 1 => Some(Sha256), 2 => Some(Sha384), 3 => Some(Sha512),
+        4 => Some(Sha3_256), 5 => Some(Sha3_512), 8 => Some(Sha3_384), _ => None }
+}
+
+/// # Safety
+/// The key must be live; inputs must be readable and output buffers writable and disjoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_sign_prehashed(
+    key: *const RsaKey, digest: i32, padding: i32, salt_len: i32,
+    hash: *const u8, hash_len: usize, out: *mut u8, out_cap: usize, out_len: *mut usize,
+) -> i32 {
+    use graviola::signing::rsa::PssSignSalt;
+    if out.is_null() || out_len.is_null() || out_cap > 1024 { return 0; }
+    // SAFETY: out_len is writable.
+    unsafe { *out_len = 0; }
+    // SAFETY: key is live and input is readable.
+    let (Some(key), Some(hash)) = (unsafe { super::shared(key) }, unsafe { super::input(hash, hash_len) }) else { return 0 };
+    let (RsaMaterial::Private(key), Some(digest)) = (&key.material, signature_digest(digest)) else { return 0 };
+    let mut result = vec![0u8; out_cap];
+    let signed = match (padding, salt_len) {
+        (1, _) => key.signing_key().sign_pkcs1_prehashed(digest, hash, &mut result),
+        (6, -1) => key.signing_key().sign_pss_prehashed(digest, hash, PssSignSalt::Digest, &mut result),
+        (6, -2) => key.signing_key().sign_pss_prehashed(digest, hash, PssSignSalt::Maximum, &mut result),
+        (6, n) if n >= 0 => key.signing_key().sign_pss_prehashed(digest, hash, PssSignSalt::Exact(n as usize), &mut result),
+        _ => Err(graviola::Error::WrongLength),
+    };
+    let length = signed.ok().map(|v| v.len());
+    if let Some(length) = length {
+        // SAFETY: output and length pointers are writable and disjoint.
+        unsafe { core::ptr::copy_nonoverlapping(result.as_ptr(), out, length); *out_len = length; }
+    }
+    use zeroize::Zeroize;
+    result.zeroize();
+    i32::from(length.is_some())
+}
+
+/// # Safety
+/// The key must be live and both input buffers must be readable for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_verify_prehashed(
+    key: *const RsaKey, digest: i32, padding: i32, salt_len: i32,
+    hash: *const u8, hash_len: usize, signature: *const u8, signature_len: usize,
+) -> i32 {
+    use graviola::signing::rsa::PssVerifySalt;
+    // SAFETY: the key and input buffers are valid for the call.
+    let (Some(key), Some(hash), Some(signature)) = (unsafe { super::shared(key) },
+        unsafe { super::input(hash, hash_len) }, unsafe { super::input(signature, signature_len) }) else { return 0 };
+    let Some(digest) = signature_digest(digest) else { return 0 };
+    let public = match &key.material {
+        RsaMaterial::Public(key) => Arc::clone(key),
+        RsaMaterial::Private(key) => Arc::new(key.public_key()),
+    };
+    let verify = public.verifying_key();
+    let result = match (padding, salt_len) {
+        (1, _) => verify.verify_pkcs1_prehashed(digest, hash, signature),
+        (6, -1) => verify.verify_pss_prehashed(digest, hash, signature, PssVerifySalt::Digest),
+        (6, -2) => verify.verify_pss_prehashed(digest, hash, signature, PssVerifySalt::Auto),
+        (6, n) if n >= 0 => verify.verify_pss_prehashed(digest, hash, signature, PssVerifySalt::Exact(n as usize)),
+        _ => Err(graviola::Error::WrongLength),
+    };
+    i32::from(result.is_ok())
+}

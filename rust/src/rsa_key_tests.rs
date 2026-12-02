@@ -83,3 +83,41 @@ fn der_formats_roundtrip_and_public_cannot_export_private() {
     // SAFETY: both handles are released once.
     unsafe { gshim_rsa_free(public); gshim_rsa_free(private); }
 }
+
+#[test]
+fn signature_modes_reject_invalid_signatures_and_public_signing() {
+    use crate::rsa_key::{gshim_rsa_sign_prehashed, gshim_rsa_verify_prehashed};
+    let fixture = include_bytes!("../../tests/fixtures/oaep-rsa-private.der");
+    // SAFETY: fixture and returned handle are valid for these calls.
+    let private = unsafe { gshim_rsa_import_pkcs1(1, fixture.as_ptr(), fixture.len()) };
+    assert!(!private.is_null());
+    // SAFETY: private is retained for the call.
+    let public = unsafe { gshim_rsa_public_only(private) };
+    assert!(!public.is_null());
+    for (digest, hash_len) in [(1, 32), (2, 48), (3, 64), (4, 32), (5, 64), (8, 48)] {
+        let hash = [0x42u8; 64];
+        for (padding, salt) in [(1, -1), (6, -1), (6, -2), (6, 0)] {
+            let mut signature = [0u8; 256];
+            let mut length = 0;
+            // SAFETY: all handles and buffers are live and disjoint.
+            assert_eq!(unsafe { gshim_rsa_sign_prehashed(private, digest, padding, salt,
+                hash.as_ptr(), hash_len, signature.as_mut_ptr(), signature.len(), &mut length) }, 1);
+            // SAFETY: inputs are valid for the call.
+            assert_eq!(unsafe { gshim_rsa_verify_prehashed(public, digest, padding, salt,
+                hash.as_ptr(), hash_len, signature.as_ptr(), length) }, 1);
+            signature[0] ^= 1;
+            // SAFETY: inputs are valid for the call.
+            assert_eq!(unsafe { gshim_rsa_verify_prehashed(public, digest, padding, salt,
+                hash.as_ptr(), hash_len, signature.as_ptr(), length) }, 0);
+            signature.fill(0xa5);
+            length = 1;
+            // SAFETY: all handles and buffers are live and disjoint.
+            assert_eq!(unsafe { gshim_rsa_sign_prehashed(public, digest, padding, salt,
+                hash.as_ptr(), hash_len, signature.as_mut_ptr(), signature.len(), &mut length) }, 0);
+            assert_eq!(length, 0);
+            assert_eq!(signature, [0xa5; 256]);
+        }
+    }
+    // SAFETY: both handles are released exactly once.
+    unsafe { gshim_rsa_free(public); gshim_rsa_free(private); }
+}
