@@ -1,0 +1,222 @@
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -65,7 +65,6 @@
+ 
+   ~TLSWrap() override;
+ 
+-  inline bool is_waiting_cert_cb() const { return cert_cb_ != nullptr; }
+   inline bool is_server() const { return kind_ == Kind::kServer; }
+   inline bool is_client() const { return kind_ == Kind::kClient; }
+   // Implement StreamBase:
+@@ -117,15 +116,12 @@
+   // Maximum number of buffers passed to uv_write()
+   static constexpr int kSimultaneousBufferCount = 10;
+ 
+-  typedef void (*CertCb)(void* arg);
+-
+   // Alternative to StreamListener::stream(), that returns a StreamBase instead
+   // of a StreamResource.
+   inline StreamBase* underlying_stream() const {
+     return static_cast<StreamBase*>(stream());
+   }
+ 
+-  void WaitForCertCb(CertCb cb, void* arg);
+   void EmitCertCb(const std::string& servername, bool ocsp);
+ 
+   TLSWrap(Environment* env,
+@@ -168,8 +164,6 @@
+   void OnStreamRead(ssize_t nread, const uv_buf_t& buf) override;
+   void OnStreamAfterWrite(WriteWrap* w, int status) override;
+ 
+-  int SetCACerts(SecureContext* sc);
+-
+   static void CertCbDone(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void ClientHelloDone(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void DestroySSL(const v8::FunctionCallbackInfo<v8::Value>& args);
+@@ -207,7 +201,6 @@
+   static void IsSessionReused(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void LoadSession(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void NewSessionDone(const v8::FunctionCallbackInfo<v8::Value>& args);
+-  static void ResumeAfterCertCb(void* arg);
+   static void Receive(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void RequestOCSP(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void SetALPNProtocols(const v8::FunctionCallbackInfo<v8::Value>& args);
+@@ -283,9 +276,6 @@
+   Flags flags_{};
+ 
+   int cycle_depth_ = 0;
+-
+-  CertCb cert_cb_ = nullptr;
+-  void* cert_cb_arg_ = nullptr;
+ };
+ 
+ }  // namespace crypto
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -1193,18 +1193,6 @@
+       return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS certificate callback mode is required");
+     wrap->rustls_sni_callback_enabled_ = true;
+   }
+-  wrap->WaitForCertCb(ResumeAfterCertCb, wrap);
+-}
+-
+-void TLSWrap::WaitForCertCb(CertCb cb, void* arg) {
+-  cert_cb_ = cb;
+-  cert_cb_arg_ = arg;
+-}
+-
+-void TLSWrap::ResumeAfterCertCb(void* arg) {
+-  TLSWrap* c = static_cast<TLSWrap*>(arg);
+-  Debug(c, "ResumeAfterCertCb()");
+-  c->Cycle();
+ }
+ 
+ void TLSWrap::EnableALPNCb(const FunctionCallbackInfo<Value>& args) {
+@@ -1259,20 +1247,6 @@
+ 
+   Utf8Value servername(args.GetIsolate(), args[0].As<String>());
+   wrap->servername_ = std::string(*servername, servername.length());
+-}
+-
+-int TLSWrap::SetCACerts(SecureContext* sc) {
+-  int err = SSL_set1_verify_cert_store(ssl_.get(),
+-                                       SSL_CTX_get_cert_store(sc->ctx().get()));
+-  if (err != 1)
+-    return err;
+-
+-  STACK_OF(X509_NAME)* list =
+-      SSL_dup_CA_list(SSL_CTX_get_client_CA_list(sc->ctx().get()));
+-
+-  // NOTE: `SSL_set_client_CA_list` takes the ownership of `list`
+-  SSL_set_client_CA_list(ssl_.get(), list);
+-  return 1;
+ }
+ 
+ void TLSWrap::GetWriteQueueSize(const FunctionCallbackInfo<Value>& info) {
+@@ -1305,101 +1279,41 @@
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+ 
+-  CHECK(w->is_waiting_cert_cb() && w->flags_.cert_cb_running);
++  if (!w->rustls_acceptor_ || !w->ssl_) return;
++  CHECK(w->flags_.cert_cb_running);
+ 
+   Local<Object> object = w->object();
+   Local<Value> ctx = object->Get(env->context(), env->sni_context_string())
+       .FromMaybe(Local<Value>());
+-  if (ctx.IsEmpty()) [[unlikely]]
++  if (ctx.IsEmpty() || !w->rustls_acceptor_ || !w->ssl_) [[unlikely]]
+     return;
+ 
+   Local<FunctionTemplate> cons = env->secure_context_constructor_template();
+-  if (w->rustls_acceptor_) {
+-    if (cons->HasInstance(ctx)) {
+-      SecureContext* selected = Unwrap<SecureContext>(ctx.As<Object>());
+-      CHECK_NOT_NULL(selected);
+-      w->sni_context_ = BaseObjectPtr<SecureContext>(selected);
+-      if (selected->HasSelectedCertificate()) {
+-        node_rustls::Error error;
+-        w->local_identity_ = selected->GetRustlsIdentity(&error);
+-        w->key_cert_context_.reset();
+-      } else if (selected->has_own_ca()) {
+-        w->key_cert_context_.reset();
+-      }
+-    } else if (ctx->IsObject()) {
+-      Local<Value> error = Exception::TypeError(env->sni_context_err_string());
+-      w->MakeCallback(env->onerror_string(), 1, &error);
+-      return;
+-    }
+-    w->flags_.cert_cb_running = false;
+-    w->cert_cb_ = nullptr;
+-    w->cert_cb_arg_ = nullptr;
+-    if (w->flags_.alpn_callback_enabled && !w->rustls_alpn_callback_done_) {
+-      if (!w->SelectRustlsAlpn()) return;
+-      w->rustls_alpn_callback_done_ = true;
+-    }
+-    if (!w->StartRustlsServer() || !w->ssl_) return;
+-    if (w->underlying_stream() && !w->underlying_stream()->IsClosing())
+-      w->underlying_stream()->ReadStart();
+-    w->OnStreamRead(0, uv_buf_init(nullptr, 0));
+-    return;
+-  }
+   if (cons->HasInstance(ctx)) {
+-    SecureContext* sc = Unwrap<SecureContext>(ctx.As<Object>());
+-    CHECK_NOT_NULL(sc);
+-    // Store the SNI context for later use.
+-    w->sni_context_ = BaseObjectPtr<SecureContext>(sc);
+-
+-    // An SNI context without a certificate keeps the default context's
+-    // certificate, but a `ca` it configured must still replace the default
+-    // trust store for client certificates. A context with neither keeps the
+-    // default context's trust store.
+-    const bool has_cert = sc->HasSelectedCertificate();
+-    if (has_cert || sc->has_own_ca()) {
+-      if ((has_cert && !w->ssl_.setSniContext(w->sni_context_->ctx())) ||
+-          !w->SetCACerts(sc)) {
+-        // Not clear why sometimes we throw error, and sometimes we call
+-        // onerror(). Both cause .destroy(), but onerror does a bit more.
+-        unsigned long err = ERR_get_error();  // NOLINT(runtime/int)
+-        return ThrowCryptoError(env, err, "CertCbDone");
+-      }
+-    }
+-    // setSniContext copies the cert via SSL_use_certificate which does not
+-    // carry over pre-compressed certificate data (comp_cert). If the new
+-    // context has certificate compression configured, set the compression
+-    // preferences on this connection and apply the cached compressed cert
+-    // data so the server can send CompressedCertificate messages.
+-#ifdef NODE_OPENSSL_HAS_CERT_COMP
+-    if (sc->HasCertCompression()) {
+-      SSL_set1_cert_comp_preference(
+-          w->ssl_.get(), sc->CertCompPrefs(), sc->CertCompPrefsLen());
+-      for (const auto& cc : sc->CompressedCerts()) {
+-        SSL_set1_compressed_cert(w->ssl_.get(),
+-                                 cc.algorithm,
+-                                 const_cast<unsigned char*>(cc.data.data()),
+-                                 cc.data.size(),
+-                                 cc.orig_length);
+-      }
+-    }
+-#endif
++    SecureContext* selected = Unwrap<SecureContext>(ctx.As<Object>());
++    CHECK_NOT_NULL(selected);
++    w->sni_context_ = BaseObjectPtr<SecureContext>(selected);
++    if (selected->HasSelectedCertificate()) {
++      node_rustls::Error error;
++      w->local_identity_ = selected->GetRustlsIdentity(&error);
++      w->key_cert_context_.reset();
++    } else if (selected->has_own_ca()) {
++      w->key_cert_context_.reset();
++    }
+   } else if (ctx->IsObject()) {
+-    // Failure: incorrect SNI context object
+-    Local<Value> err = Exception::TypeError(env->sni_context_err_string());
+-    w->MakeCallback(env->onerror_string(), 1, &err);
+-    return;
+-  }
+-
+-  CertCb cb;
+-  void* arg;
+-
+-  cb = w->cert_cb_;
+-  arg = w->cert_cb_arg_;
+-
++    Local<Value> error = Exception::TypeError(env->sni_context_err_string());
++    w->MakeCallback(env->onerror_string(), 1, &error);
++    return;
++  }
+   w->flags_.cert_cb_running = false;
+-  w->cert_cb_ = nullptr;
+-  w->cert_cb_arg_ = nullptr;
+-
+-  cb(arg);
++  if (w->flags_.alpn_callback_enabled && !w->rustls_alpn_callback_done_) {
++    if (!w->SelectRustlsAlpn()) return;
++    w->rustls_alpn_callback_done_ = true;
++  }
++  if (!w->StartRustlsServer() || !w->ssl_) return;
++  if (w->underlying_stream() && !w->underlying_stream()->IsClosing())
++    w->underlying_stream()->ReadStart();
++  w->OnStreamRead(0, uv_buf_init(nullptr, 0));
+ }
+ 
+ void TLSWrap::SetALPNProtocols(const FunctionCallbackInfo<Value>& args) {

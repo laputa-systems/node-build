@@ -76,7 +76,9 @@ only system libraries (`/usr/lib/`, `/System/Library/`); the Linux binary
 needs only the musl libc shared library. The Linux product gate rejects other
 dynamic dependencies for `bin/node`.
 
-Rustls handles server ticket resumption. A server with a `newSession` or
+Rustls handles server ticket resumption. A server requesting a client certificate
+with an empty session ID context performs a full handshake on every connection.
+A server with a `newSession` or
 `resumeSession` listener raises `ERR_CRYPTO_OPERATION_FAILED` when it
 accepts a connection. External OpenSSL session caches cannot be imported.
 
