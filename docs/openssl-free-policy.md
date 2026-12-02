@@ -216,8 +216,9 @@ uncompressed P-256 or P-384 point, or a supported positive canonical RSA key
 use owned inspection, as does `toLegacyObject()` for those supported keys.
 Supported peer X509Certificate handles also use owned inspection, with the OpenSSL object restored lazily for operations that still
 need it. Supported direct DER and simple single-certificate PEM inputs use the same
-owned handle path. Ambiguous PEM, unsupported inputs and worker deserialization
-retain the existing eager conversion.
+owned handle path. Ambiguous PEM and unsupported inputs retain the existing eager conversion.
+Validated owned snapshots retain their status across worker deserialization;
+snapshots created by the legacy path still deserialize eagerly.
 Other peer details retain the existing conversion. Self-issued error classification uses owned inspection when the
 subject and issuer encodings match exactly; other comparisons still use OpenSSL.
 T5b must remove the remaining conversion.
