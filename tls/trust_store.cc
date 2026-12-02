@@ -13,12 +13,14 @@ std::unique_ptr<TrustStore> TrustStore::Build(const TrustSources& sources,
                                               Error* error) {
   auto* builder = rustls_root_cert_store_builder_new();
   rustls_result result = RUSTLS_RESULT_OK;
+  bool empty = true;
   auto add = [&](const std::vector<std::string_view>& certs) {
     for (std::string_view pem : certs) {
       if (pem.empty()) continue;
       result = rustls_root_cert_store_builder_add_pem(
           builder, reinterpret_cast<const uint8_t*>(pem.data()), pem.size(), true);
       if (result != RUSTLS_RESULT_OK) return;
+      empty = false;
     }
   };
   if (sources.context_ca) {
@@ -51,7 +53,7 @@ std::unique_ptr<TrustStore> TrustStore::Build(const TrustSources& sources,
     }
     return nullptr;
   }
-  return std::unique_ptr<TrustStore>(new TrustStore(store));
+  return std::unique_ptr<TrustStore>(new TrustStore(store, empty));
 }
 
 }

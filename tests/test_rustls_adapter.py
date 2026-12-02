@@ -110,6 +110,24 @@ class LoopbackTest(unittest.TestCase):
                                server_name="wrong.test", sni="omit")
         self.assert_rejected(report, CERT_NOT_VALID_FOR_NAME)
 
+    def test_empty_roots_reject_strict_and_record_untrusted_verdict(self):
+        scratch_root = REPO_ROOT / ".work" / "tmp"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch_root) as scratch:
+            empty = Path(scratch) / "empty.pem"
+            empty.write_text("")
+            fixtures = rustls_adapter.fixtures_dir(REPO_ROOT)
+            def run(verify: Literal["enforce", "record"], key: str) -> dict[str, str]:
+                return rustls_adapter.run_loopback(
+                    self.binary, ca=empty, cert=fixtures / "server.pem", key=fixtures / key,
+                    server_name="localhost", verify=verify,
+                )
+            self.assert_rejected(run("enforce", "server-key.pem"), CERT_UNKNOWN_ISSUER)
+            recorded = run("record", "server-key.pem")
+            self.assert_echoed(recorded)
+            self.assert_verdict(recorded, chain=CERT_UNKNOWN_ISSUER, name=VERIFIED)
+            self.assert_rejected(run("record", "rogue-server-key.pem"), CERT_BAD_SIGNATURE)
+
     def test_untrusted_issuer_is_rejected(self):
         report = self.run_case(roots="ca.pem", chain="rogue-server.pem",
                                key="rogue-server-key.pem", server_name="localhost")

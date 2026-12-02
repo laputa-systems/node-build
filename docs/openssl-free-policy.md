@@ -192,7 +192,9 @@ own decision. Nothing deferred ships as "openssl-free".
 An explicit `SecureContext` CA list replaces the defaults, including when the
 list is empty. Otherwise a store set by `tls.setDefaultCACertificates()`
 replaces all defaults, including extra certificates; an empty user list is an
-empty store. Without either override, the store uses the bundled roots, adds
+empty store. An empty store rejects every issuer; relaxed verification may
+continue only after recording that verdict and verifying the handshake signature.
+Without either override, the store uses the bundled roots, adds
 system roots when enabled, or uses OpenSSL's certificate file and directory
 instead when `--use-openssl-ca` is selected. Extra certificates are appended
 to any of those default combinations. The OpenSSL and system options are

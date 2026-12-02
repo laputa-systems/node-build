@@ -32,10 +32,13 @@ class TrustStore {
   TrustStore(const TrustStore&) = delete;
   TrustStore& operator=(const TrustStore&) = delete;
   const rustls_root_cert_store* get() const { return store_; }
+  bool empty() const { return empty_; }
 
  private:
-  explicit TrustStore(const rustls_root_cert_store* store) : store_(store) {}
+  TrustStore(const rustls_root_cert_store* store, bool empty)
+      : store_(store), empty_(empty) {}
   const rustls_root_cert_store* store_;
+  bool empty_;
 };
 
 }

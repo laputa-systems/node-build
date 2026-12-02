@@ -33,6 +33,10 @@ std::optional<Error> CheckError(uint32_t code) {
   return MakeError(code);
 }
 
+uint32_t RejectUntrustedRoot(void*, const rustls_verify_server_cert_params*) {
+  return RUSTLS_RESULT_CERT_UNKNOWN_ISSUER;
+}
+
 struct Cursor {
   const uint8_t* data;
   size_t length;
@@ -76,22 +80,33 @@ ClientContext::~ClientContext() { rustls_client_config_free(config_); }
 
 std::unique_ptr<ClientContext> ClientContext::Create(
     const ClientContextOptions& options, Error* error) {
-  rustls_web_pki_server_cert_verifier_builder* verifier_builder =
-      rustls_web_pki_server_cert_verifier_builder_new(options.trusted_roots.get());
-  rustls_server_cert_verifier* verifier = nullptr;
-  rustls_result result = rustls_web_pki_server_cert_verifier_builder_build(verifier_builder,
-                                                             &verifier);
-  rustls_web_pki_server_cert_verifier_builder_free(verifier_builder);
-  if (result != RUSTLS_RESULT_OK) {
-    SetError(error, result);
-    return nullptr;
-  }
-
   rustls_client_config_builder* builder = rustls_client_config_builder_new();
-  rustls_client_config_builder_set_server_verifier(builder, verifier);
+  rustls_result result;
+  if (options.trusted_roots.empty()) {
+    result = rustls_client_config_builder_dangerous_set_certificate_verifier(
+        builder, RejectUntrustedRoot);
+    if (result != RUSTLS_RESULT_OK) {
+      rustls_client_config_builder_free(builder);
+      SetError(error, result);
+      return nullptr;
+    }
+  } else {
+    rustls_web_pki_server_cert_verifier_builder* verifier_builder =
+        rustls_web_pki_server_cert_verifier_builder_new(options.trusted_roots.get());
+    rustls_server_cert_verifier* verifier = nullptr;
+    result = rustls_web_pki_server_cert_verifier_builder_build(verifier_builder,
+                                                               &verifier);
+    rustls_web_pki_server_cert_verifier_builder_free(verifier_builder);
+    if (result != RUSTLS_RESULT_OK) {
+      rustls_client_config_builder_free(builder);
+      SetError(error, result);
+      return nullptr;
+    }
+    rustls_client_config_builder_set_server_verifier(builder, verifier);
+    rustls_server_cert_verifier_free(verifier);
+  }
   rustls_client_config_builder_set_enable_sni(
       builder, options.server_name_indication == ServerNameIndication::kSend);
-  rustls_server_cert_verifier_free(verifier);
   rustls_client_config_builder_set_record_server_cert_verdict(
       builder, options.server_verification == ServerVerification::kRecord);
   const rustls_client_config* config = nullptr;
