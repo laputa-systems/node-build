@@ -622,12 +622,12 @@ class ConfigureMarkerTest(unittest.TestCase):
 
     def test_recipe_fingerprint_binds_order_independent_recipe_and_patch_level(self):
         recipe = {"configure": ["--prefix=/usr"], "cflags": ["-g", "-O2"]}
-        serialized = b'{"patch_level": 3, "recipe": {"cflags": ["-g", "-O2"], "configure": ["--prefix=/usr"]}}'
+        serialized = b'{"patch_level": 4, "recipe": {"cflags": ["-g", "-O2"], "configure": ["--prefix=/usr"]}}'
         fingerprint = hashlib.sha256(serialized).hexdigest()
         self.assertEqual(node.recipe_fingerprint(recipe), fingerprint)
         self.assertEqual(node.recipe_fingerprint(dict(reversed(list(recipe.items())))), fingerprint)
         self.assertNotEqual(node.recipe_fingerprint({**recipe, "cflags": ["-g"]}), fingerprint)
-        with patch.object(node, "PATCH_LEVEL", 4):
+        with patch.object(node, "PATCH_LEVEL", 5):
             self.assertNotEqual(node.recipe_fingerprint(recipe), fingerprint)
 
     def test_configure_receipt_follows_only_a_successful_command(self):

@@ -1,0 +1,61 @@
+--- a/tools/gyp/pylib/gyp/generator/make.py
++++ b/tools/gyp/pylib/gyp/generator/make.py
+@@ -560,7 +560,8 @@ endef
+     + SPACE_REPLACEMENT
+     + """ characters.
+ define do_cmd
+-$(if $(or $(command_changed),$(prereq_changed)),
++$(if $(or $(command_changed),$(prereq_changed),$(missing_outputs_$@)),
++  @$(if $(action_stamp_$@),rm -f "$@")
+   @$(call exact_echo,  $($(quiet)cmd_$(1)))
+   @mkdir -p "$(call dirx,$@)" "$(dir $(depfile))"
+   $(if $(findstring flock,$(word %(flock_index)d,$(cmd_$1))),
+@@ -573,6 +574,7 @@ $(if $(or $(command_changed),$(prereq_changed)),
+   $(if $(and $(3), $(POSTBUILDS)),
+     $(call do_postbuilds)
+   )
++  @$(if $(action_stamp_$@),touch "$@")
+ )
+ endef
+ 
+@@ -2185,27 +2187,29 @@ $(obj).$(TOOLSET)/$(TARGET)/%%.o: $(obj)/%%%s FORCE_DO_CMD
+             # Regular rule, one output: Just write a simple rule.
+             self.WriteLn("{}: {}{}".format(outputs[0], " ".join(inputs), force_append))
+         else:
+-            # Regular rule, more than one output: Multiple outputs are tricky in
+-            # make. We will write three rules:
+-            # - All outputs depend on an intermediate file.
+-            # - Make .INTERMEDIATE depend on the intermediate.
+-            # - The intermediate file depends on the inputs and executes the
+-            #   actual command.
+-            # - The intermediate recipe will 'touch' the intermediate file.
+-            # - The multi-output rule will have an do-nothing recipe.
+-
+             # Hash the target name to avoid generating overlong filenames.
+             cmddigest = hashlib.sha256(
+                 (command or self.target).encode("utf-8")
+             ).hexdigest()
+             intermediate = "%s.intermediate" % cmddigest
++            if command and force:
++                intermediate = f"$(builddir)/{intermediate}"
+             self.WriteLn("{}: {}".format(" ".join(outputs), intermediate))
+             self.WriteLn("\t%s" % "@:")
+-            self.WriteLn("{}: {}".format(".INTERMEDIATE", intermediate))
++            if command and force:
++                self.WriteLn(f"all_deps += {intermediate}")
++                self.WriteLn(f"action_stamp_{intermediate} := 1")
++                missing = "".join(
++                    f"$(if $(wildcard {output}),,1)"
++                    for output in [intermediate, *outputs]
++                )
++                self.WriteLn(f"missing_outputs_{intermediate} = {missing}")
++            else:
++                self.WriteLn(f".INTERMEDIATE: {intermediate}")
++                actions.insert(0, "$(call do_cmd,touch)")
+             self.WriteLn(
+                 "{}: {}{}".format(intermediate, " ".join(inputs), force_append)
+             )
+-            actions.insert(0, "$(call do_cmd,touch)")
+ 
+         if actions:
+             for action in actions:
