@@ -212,8 +212,9 @@ the rustls provider and fails if none are supported.
 The client TLSWrap uses rustls for handshakes and records. During the transition,
 SecureContext's OpenSSL CA objects are copied into rustls, and peer DER is
 converted with Node's existing X.509 implementation; T5b removes that conversion.
-The client refuses CRLs, auxiliary CA trust restrictions and OCSP requests
-until their rustls paths are implemented. TLS keying-material export uses
+The client refuses CRLs and auxiliary CA trust restrictions until their rustls
+paths are implemented. On request, it exposes the server's OCSP staple to
+JavaScript; it does not validate that staple. TLS keying-material export uses
 rustls for both client and server connections. Retired client session import/export, PSK, trace, finished
 messages and renegotiation also report errors. Certificate chains returned to
 JavaScript currently contain the certificates sent by the peer; completing

@@ -1,0 +1,36 @@
+--- a/src/verify.rs
++++ b/src/verify.rs
+@@ -125,30 +125,33 @@
+     /// If and only if the signature is valid, return `Ok(HandshakeSignatureValid)`.
+     /// Otherwise, return an error -- rustls will send an alert and abort the
+     /// connection.
+     fn verify_tls13_signature(
+         &self,
+         message: &[u8],
+         cert: &CertificateDer<'_>,
+         dss: &DigitallySignedStruct,
+     ) -> Result<HandshakeSignatureValid, Error>;
+ 
+     /// Return the list of SignatureSchemes that this verifier will handle,
+     /// in `verify_tls12_signature` and `verify_tls13_signature` calls.
+     ///
+     /// This should be in priority order, with the most preferred first.
+     fn supported_verify_schemes(&self) -> Vec<SignatureScheme>;
++
++    /// Whether to request OCSP stapling from the server.
++    fn wants_ocsp_request(&self) -> bool { false }
+ 
+     /// Returns whether this verifier requires raw public keys as defined
+     /// in [RFC 7250](https://tools.ietf.org/html/rfc7250).
+     fn requires_raw_public_keys(&self) -> bool {
+         false
+     }
+ 
+     /// Return the [`DistinguishedName`]s of certificate authorities that this verifier trusts.
+     ///
+     /// If specified, will be sent as the [`certificate_authorities`] extension in ClientHello.
+     /// Note that this is only applicable to TLS 1.3.
+     ///
+     /// [`certificate_authorities`]: https://datatracker.ietf.org/doc/html/rfc8446#section-4.2.4
+     fn root_hint_subjects(&self) -> Option<&[DistinguishedName]> {
+         None

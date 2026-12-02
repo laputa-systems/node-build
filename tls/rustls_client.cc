@@ -227,6 +227,7 @@ std::unique_ptr<ClientContext> ClientContext::Create(
   }
   rustls_client_config_builder_set_enable_sni(
       builder, options.server_name_indication == ServerNameIndication::kSend);
+  rustls_client_config_builder_set_request_ocsp(builder, options.request_ocsp);
   rustls_client_config_builder_set_record_server_cert_verdict(
       builder, options.server_verification == ServerVerification::kRecord);
   const rustls_client_config* config = nullptr;
@@ -243,6 +244,13 @@ SessionCore::SessionCore(rustls_connection* connection,
                          ServerVerification server_verification,
                          SessionRole role)
     : connection_(connection), server_verification_(server_verification), role_(role) {}
+
+std::optional<std::vector<uint8_t>> SessionCore::OcspResponse() const {
+  rustls_slice_bytes response{};
+  if (rustls_connection_get_ocsp_response(connection_, &response) != RUSTLS_RESULT_OK)
+    return std::nullopt;
+  return std::vector<uint8_t>(response.data, response.data + response.len);
+}
 
 SessionCore::~SessionCore() {
   for (auto& line : key_log_) {

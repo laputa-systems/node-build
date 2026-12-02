@@ -55,7 +55,11 @@ RUSTLS_PATCHED_SHA256 = "1aee7a129145b5440864891503463b08cf0101cf26129209b8845f7
 RUSTLS_CLIENT_FILE = "src/client/hs.rs"
 RUSTLS_CLIENT_PATCH = Path("patches/rustls/0002-disable-unsolicited-ocsp.patch")
 RUSTLS_CLIENT_ORIGINAL_SHA256 = "bf1dbd6a981a0b71a1df8a357146debf8372c1e5907ecb62cc2b869dd3ba439a"
-RUSTLS_CLIENT_PATCHED_SHA256 = "c941d507ad12da3c4d6e3d3d438a41a437514563b71cdf165acad5eb9e8d563c"
+RUSTLS_CLIENT_PATCHED_SHA256 = "37f374e9fa3158e92859c7dd0cba1112e554719eb823a5d69322ea62bd818b24"
+RUSTLS_VERIFY_FILE = "src/verify.rs"
+RUSTLS_VERIFY_PATCH = Path("patches/rustls/0003-ocsp-verifier-option.patch")
+RUSTLS_VERIFY_ORIGINAL_SHA256 = "b663615e265fede551c613f20e187d08ce6975c9ab4465e5538add685ea75de7"
+RUSTLS_VERIFY_PATCHED_SHA256 = "4bd591022c9c6225ba4f3ddc9194e3854c480f6cc61f80531338f4267d3eaf88"
 WEBPKI_CRATE = "rustls-webpki-0.103.17"
 WEBPKI_PATCH = Path("patches/webpki/0001-direct-trust-usage.patch")
 WEBPKI_FILES = {
@@ -221,6 +225,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             (ARGON2_CRATE, ARGON2_FILE, ARGON2_PATCHED_SHA256, "Argon2"),
             (RUSTLS_CRATE, RUSTLS_FILE, RUSTLS_PATCHED_SHA256, "rustls"),
             (RUSTLS_CRATE, RUSTLS_CLIENT_FILE, RUSTLS_CLIENT_PATCHED_SHA256, "rustls client"),
+            (RUSTLS_CRATE, RUSTLS_VERIFY_FILE, RUSTLS_VERIFY_PATCHED_SHA256, "rustls verifier"),
         ):
             if name != crate or not patched:
                 continue
@@ -383,6 +388,9 @@ def patch_rustls(repo_root: Path, vendor: Path) -> None:
     patch_crate(repo_root, vendor, crate_name=RUSTLS_CRATE, source=RUSTLS_CLIENT_FILE,
                 patch=RUSTLS_CLIENT_PATCH, original=RUSTLS_CLIENT_ORIGINAL_SHA256,
                 result=RUSTLS_CLIENT_PATCHED_SHA256, label="rustls client")
+    patch_crate(repo_root, vendor, crate_name=RUSTLS_CRATE, source=RUSTLS_VERIFY_FILE,
+                patch=RUSTLS_VERIFY_PATCH, original=RUSTLS_VERIFY_ORIGINAL_SHA256,
+                result=RUSTLS_VERIFY_PATCHED_SHA256, label="rustls verifier")
 
 
 def patch_argon2(repo_root: Path, vendor: Path) -> None:
@@ -564,7 +572,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
     try:
         return tuple(f"--cfg=node_build_patch_{hashing.sha256_file(repo_root / path)}"
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
-                                  GRAVIOLA_RSA_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH))
+                                  GRAVIOLA_RSA_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH))
     except OSError as error:
         raise CryptoShimError(f"cannot hash crate patch: {error}") from error
 

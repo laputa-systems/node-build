@@ -65,6 +65,7 @@ struct ClientContextOptions {
   std::optional<std::vector<uint16_t>> cipher_suites;
   std::optional<IdentityPem> identity = std::nullopt;
   KeyLogging key_logging = KeyLogging::kDisabled;
+  bool request_ocsp = false;
 };
 
 class ClientContext {
@@ -137,6 +138,7 @@ class SessionCore {
   std::string AlpnProtocol() const;
   // Unset until the handshake completes.
   std::optional<CertificateVerdict> ServerCertVerdict() const;
+  std::optional<std::vector<uint8_t>> OcspResponse() const;
   // DER certificates presented by the server, end entity first. Views stay
   // valid until the next call that feeds, writes, reads, or closes.
   std::vector<std::span<const uint8_t>> PeerCertificates() const;

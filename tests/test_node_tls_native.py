@@ -213,6 +213,25 @@ class NodeTlsNativeTest(unittest.TestCase):
                         server.wait(timeout=10)
             self.assertIn("rustls-client-handshake", marker.read_text().splitlines())
 
+    def test_client_ocsp_response_with_reference_server(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        scratch_root = REPO_ROOT / ".work/tmp"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        fixtures = REPO_ROOT / "tests/fixtures/tls"
+        with tempfile.TemporaryDirectory(dir=scratch_root) as scratch:
+            marker = Path(scratch) / "marker"
+            env = {**os.environ, "GRAVIOLA_SHIM_MARKER": str(marker)}
+            env.pop("NODE_OPTIONS", None)
+            subprocess.run([reference, str(fixtures / "node-ocsp-server.js"),
+                            str(fixtures), str(binary)], check=True, timeout=30, env=env)
+            self.assertIn("rustls-client-handshake", marker.read_text().splitlines())
+
     def test_server_ocsp_stapling_with_reference_client(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",

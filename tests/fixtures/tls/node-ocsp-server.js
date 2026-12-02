@@ -18,9 +18,10 @@ async function check(version, request, provide) {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   for (let i = 1; i <= (provide ? 2 : 1); i++) {
-  const script = `const tls = require('tls'), assert = require('assert/strict');
-    const socket = tls.connect({host:'127.0.0.1',port:${server.address().port},rejectUnauthorized:false,requestOCSP:${request},minVersion:'${version}',maxVersion:'${version}'});
+  const script = `const tls = require('tls'), assert = require('assert/strict'), fs = require('fs');
+    const socket = tls.connect({host:'127.0.0.1',port:${server.address().port},servername:'localhost',ca:fs.readFileSync(${JSON.stringify(path.join(dir, 'ca.pem'))}),rejectUnauthorized:true,requestOCSP:${request},minVersion:'${version}',maxVersion:'${version}'});
     let seen = false; socket.on('OCSPResponse', value => { seen = true; assert.deepEqual(value, ${provide ? "Buffer.from('test ocsp response" + i + "')" : 'null'}); });
+    socket.on('secureConnect', () => { assert.equal(seen, ${request}); });
     socket.on('data', () => {}); socket.on('error', e => { throw e; });
     socket.on('close', () => { assert.equal(seen, ${request}); });`;
   await new Promise((resolve, reject) => {
