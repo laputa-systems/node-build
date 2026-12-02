@@ -7,7 +7,7 @@ from pathlib import Path
 
 from buildlib import hashing, locks
 
-from buildsys import inputs, recipes
+from buildsys import crypto_shim, inputs, recipes
 from buildsys.product import NODE_VERSION
 from buildsys.release import clean_build_revision
 
@@ -198,7 +198,7 @@ def source_record(item: locks.Input) -> dict:
 
 
 def write_receipt(
-    repo_root: Path, triple: str, recipe: dict, extra: dict, sources_lock_sha256: str,
+    repo_root: Path, triple: str, recipe: dict, link_recipe: dict, extra: dict, sources_lock_sha256: str,
 ) -> Path:
     from buildsys.targets import target_for_triple
 
@@ -211,7 +211,7 @@ def write_receipt(
         effective_env = {
             "CFLAGS": " ".join(recipe["cflags"]),
             "CXXFLAGS": " ".join(recipe["cflags"]),
-            "LDFLAGS": " ".join(recipe["ldflags"]),
+            "LDFLAGS": " ".join(link_recipe["ldflags"]),
         }
     else:
         toolchain_section = toolchain_lock["toolchain"]
@@ -221,6 +221,8 @@ def write_receipt(
             "CFLAGS": " ".join(recipe["cflags"]),
             "CXXFLAGS": " ".join(recipe["cflags"]),
         }
+        if "ldflags" in link_recipe:
+            effective_env["LDFLAGS"] = " ".join(link_recipe["ldflags"])
     receipt = {
         "node_version": NODE_VERSION,
         "target": triple,
@@ -249,19 +251,33 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
     sources_lock_sha256 = hashing.sha256_file(repo_root / "sources.lock.json")
     source_revision = clean_build_revision(repo_root)
     source = ensure_extracted(repo_root, triple)
+    link_recipe = recipe
+    shim: dict[str, str] | None = None
+    if crypto_shim.links_shim(triple):
+        try:
+            shim = crypto_shim.prepare(repo_root, source, triple)
+        except crypto_shim.CryptoShimError as error:
+            raise BuildError(f"crypto shim: {error}") from error
+        link_recipe = {**recipe, "ldflags": [*recipe.get("ldflags", []), shim["archive"]]}
     if needs_configure(source, repo_root, triple, recipe):
         run_configure(source, repo_root, triple, recipe)
-    run_make(source, recipe, jobs, work_dir(repo_root, triple) / "make.log")
+    run_make(source, link_recipe, jobs, work_dir(repo_root, triple) / "make.log")
     binary = built_node(source)
     applied = apply_product_patches(source, triple)
-    details = {
+    details: dict[str, object] = {
         "built_node": str(binary),
         "built_node_sha256": hashing.sha256_file(binary),
         "patches": applied,
     }
+    if shim is not None:
+        try:
+            applied.append(crypto_shim.patch_node(repo_root, source))
+        except crypto_shim.CryptoShimError as error:
+            raise BuildError(f"crypto shim: {error}") from error
+        details["crypto_shim"] = shim
     if source_revision is not None:
         if clean_build_revision(repo_root) != source_revision:
             raise BuildError("checkout changed during build; rebuild")
         details["source_revision"] = source_revision
-    write_receipt(repo_root, triple, recipe, details, sources_lock_sha256)
+    write_receipt(repo_root, triple, recipe, link_recipe, details, sources_lock_sha256)
     return binary

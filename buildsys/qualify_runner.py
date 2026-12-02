@@ -5,7 +5,7 @@ from pathlib import Path
 
 from buildlib import hashing
 
-from buildsys import inputs, relocate, smoke, validate_product
+from buildsys import crypto_shim, inputs, relocate, smoke, validate_product
 from buildsys.product import NODE_VERSION, archive_name
 
 
@@ -32,11 +32,12 @@ def qualify(repo_root: Path, triple: str) -> dict:
     inputs.safe_extract(archive, extracted.parent)
     if not (extracted / "bin" / "node").is_file():
         raise QualifyError(f"archive has no bin/node: {archive}")
+    forbidden = [str(repo_root / "build" / triple / "stage").encode(), *crypto_shim.leak_prefixes(repo_root)]
     findings = validate_product.validate_install_tree(
         extracted,
         wanted.machine,
         wanted.deployment_target,
-        [str(repo_root / "build" / triple / "stage").encode()],
+        forbidden,
         [str(node_driver.source_dir(repo_root)).encode()],
         family=wanted.family,
     )
@@ -54,7 +55,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
         extracted,
         work / "reloc-a",
         work / "reloc b with spaces",
-        [str(repo_root / "build" / triple / "stage").encode()],
+        forbidden,
         [str(node_driver.source_dir(repo_root)).encode()],
     )
     record = {

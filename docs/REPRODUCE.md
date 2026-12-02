@@ -44,6 +44,17 @@ build receipt):
 Application is idempotent, fails loudly on unexpected content, and forces
 reconfiguration through the recipe fingerprint.
 
+On macOS, `build` also applies `patches/node/0001-graviola-crypto-divert.patch`
+with exact context and no fuzz, and copies `crypto-shim/include/graviola_shim.h`
+into `deps/ncrypto`. A tree that holds a different revision of the patch fails
+and needs a clean build. The shim compiles offline with the pinned Rust
+toolchain from the crates `fetch` vendored into `build/crypto-shim/vendor`.
+The archive name carries its SHA-256 prefix and reaches the link through
+`LDFLAGS`, so a changed shim changes every link command. Make then relinks
+every executable, including V8's code generators, whose regenerated outputs
+recompile much of V8. The build receipt records the archive, its digest, and
+the patch digest.
+
 ## Independent reproduction
 
 ```sh

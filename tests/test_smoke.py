@@ -272,13 +272,21 @@ class SmokeSuiteTest(unittest.TestCase):
             patch.object(smoke, "CHECKS", ()),
             patch.object(smoke, "check_napi_addon", return_value="loaded") as addon,
             patch.object(smoke, "check_exclusions", side_effect=smoke.SmokeError("x" * 301)) as exclusions,
+            patch.object(smoke.crypto_vectors, "check", side_effect=smoke.crypto_vectors.VectorError("y" * 301)) as vectors,
         ):
             self.assertEqual(smoke.run_suite(node, install, headers, work, fixtures), [
                 smoke.SmokeFinding("napi-addon", True, "loaded"),
                 smoke.SmokeFinding("exclusions", False, "x" * 300),
+                smoke.SmokeFinding("crypto-divert", False, "y" * 300),
             ])
-        addon.assert_called_once_with(node, work, fixtures, headers, "aarch64-apple-darwin")
-        exclusions.assert_called_once_with(node, work, fixtures, install)
+            vectors.side_effect = None
+            vectors.return_value = "served"
+            self.assertEqual(smoke.run_suite(node, install, headers, work, fixtures)[-1],
+                             smoke.SmokeFinding("crypto-divert", True, "served"))
+        self.assertEqual((addon.call_count, exclusions.call_count, vectors.call_count), (2, 2, 2))
+        addon.assert_called_with(node, work, fixtures, headers, "aarch64-apple-darwin")
+        exclusions.assert_called_with(node, work, fixtures, install)
+        vectors.assert_called_with(node, work, fixtures)
 
 
 class InspectorSmokeTest(unittest.TestCase):

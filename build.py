@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from buildsys import bootstrap, node, package, qualify_runner, recipes
+from buildsys import bootstrap, crypto_shim, node, package, qualify_runner, recipes
 from buildsys import published_smoke as published_smoke_runner
 from buildsys import release as release_assembler
 from buildsys.targets import (
@@ -89,13 +89,18 @@ def cmd_fetch(args: argparse.Namespace) -> int:
         wanted = target_for_triple(args.target)
     except UnsupportedTargetError as error:
         return _fail(str(error))
-    _ = wanted
     try:
         cached = node.fetch_sources(REPO_ROOT)
     except node.BuildError as error:
         return _fail(str(error))
     for path in cached:
         print(f"cached: {path} (verified)")
+    if crypto_shim.links_shim(wanted.triple):
+        try:
+            vendored = crypto_shim.fetch(REPO_ROOT)
+        except crypto_shim.CryptoShimError as error:
+            return _fail(f"crypto shim: {error}")
+        print(f"vendored: {vendored} (verified against Cargo.lock and sources.lock.json)")
     return 0
 
 

@@ -47,7 +47,7 @@ network; compilation runs from verified cached inputs only.
 - `make lint` runs Ruff and ty. It passed in 0.67 s on the first macOS ARM64 run and 0.08 s warm.
 - `tests/test_controller.py` checks target selection, configure recipes, toolchain and source locks, input handling, and patch application. The macOS host probe requires the Xcode and SDK versions in `bootstrap.lock.json`.
 - `tests/test_release.py` checks assembly, checksums and clean-checkout requirements for the release workflow and `dl` consumer. The workflow checks built archives and published-asset layout.
-- `tests/test_product.py` and `tests/test_elf.py` cover Mach-O and ELF identity, relocation, and hardening checks. `make verify` checks the actual artifact. `tests/test_help_footer.py` covers the owned help footer.
+- `tests/test_product.py` and `tests/test_elf.py` cover Mach-O and ELF identity, relocation, and hardening checks. `make verify` checks the actual artifact. `tests/test_help_footer.py` covers the owned help footer. `tests/test_crypto_shim.py` covers the crypto shim locks, gates, patch application, and vector evaluation.
 - The full controller CLI argument and exit contract has no process-level test in `make test`. `tests/test_compare.py` exercises the result comparison logic. The native runtime comparison workload is described in [Performance](docs/PERFORMANCE.md).
 - `make build verify` and `make repro` are separate native artifact checks. The sealed controller checks need neither a complete Node build nor publication.
 
@@ -64,7 +64,10 @@ as scope.
 `buildsys/targets.py` owns the supported set, layered on `buildlib.targets`. `buildsys/product.py` owns
 archive and metadata naming. `buildsys/recipes.py` owns the per-target
 configure recipe and rejects banned flags (`-march=native`, `-ffast-math`,
-`--fully-static`, `--enable-thin-lto`). Locks verify bytes before use. Every lock file carries `schema_version` 1; `sources.lock.json` records the upstream inputs, `bootstrap.lock.json` the toolchain `doctor` checks, and `release-budgets.json` the per-target size ceilings.
+`--fully-static`, `--enable-thin-lto`). `buildsys/crypto_shim.py` owns the macOS Graviola crypto
+shim: crate pins, vendoring, closure and symbol gates, and the Node divert patch;
+`buildsys/crypto_vectors.py` owns the qualify vectors that prove which primitives it serves (see
+`docs/COMPATIBILITY.md`). Locks verify bytes before use. Every lock file carries `schema_version` 1; `sources.lock.json` records the upstream inputs, `bootstrap.lock.json` the toolchain `doctor` checks, and `release-budgets.json` the per-target size ceilings.
 
 ## Map
 

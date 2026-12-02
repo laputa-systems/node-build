@@ -11,7 +11,7 @@ from pathlib import Path
 
 from buildlib import elf, hashing, macho, release
 
-from buildsys import inputs, product, validate_product
+from buildsys import crypto_shim, inputs, product, validate_product
 from buildsys.node import configure_env as node_configure_env
 
 
@@ -138,7 +138,7 @@ def package(repo_root: Path, triple: str, source: Path) -> dict:
         install_root,
         wanted.machine,
         wanted.deployment_target,
-        [str(stage).encode()],
+        [str(stage).encode(), *crypto_shim.leak_prefixes(repo_root)],
         [str(source).encode()],
         family=wanted.family,
     )
