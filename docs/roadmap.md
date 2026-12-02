@@ -4,12 +4,15 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-Paused 2026-12-02 in the OpenSSL-free campaign before S0a/S0b wrote code. Resume with "resume the roadmap"; first make native iteration cheap (C/C++ compiler cache for node builds), then start S0a and S0b in parallel.
+Paused 2026-12-02 in the OpenSSL-free campaign before S0a/S0b wrote code. Resume with "resume the roadmap". **First priority: make kache effective for node builds**, improving kache (joshuarli/kache) as needed; then start S0a and S0b in parallel.
+
+kache state: `feat/kache-node-builds` (`aa20aed`, local, unit-tested) adds `build --cc-cache kache` / `make build CC_CACHE=kache` (kache shims first on `PATH`, `KACHE_BASE_DIR` at the node source; uncached builds and `reproduce` strip shims and reject kache in `CC`/`CXX`; receipt records `compiler_cache`). Measured with it on kache 2.0.0-rc.2: building libuv, openssl, cares, brotli and zlib gave 1,315 compiles and 1,315 passthroughs, all `unsupported flag(s): -mcpu=apple-m1`. Fix parked in kache as KACH-92 on `fix/cc-mcpu-captured-by-probe` (`e73a815`, pushed; classifies `-mcpu=` as probe-captured like `-march=`, fixture tests pass, `make check` not yet run). kache PR #202 repairs its `TODO.md` for the `todo` tool; merge when CI is green. Retry: finish KACH-92 (`make check`, PR, release, `sh ~/usr/sync tools kache`), rerun the two-worktree dependency proof, then a full node build cold and warm and close the remaining passthroughs with `kache stats --full`; merge `feat/kache-node-builds` into main and `product/openssl-free` once the warm build hits.
 
 Last accepted revision: `product/openssl-free` at `2e6f602` (pushed): policy decisions 1–12, rustls-ffi vendoring, T2a adapter, recording verifier, C1 diverts (qualify 19/19 on aarch64-apple-darwin), `doctor` Rust check. Controller suite green except `test_lock_matches_host` (host Xcode/SDK 27.2 vs lock 27.1/27.0).
 
 Parked branches:
 - `product/shim-relink` (`e97b03a`): stable shim archive name; relink only executables containing shim symbols. Unit-tested; native proof (full build, no-op rebuild, forced digest change relinks only node) was stopped for cost. Retry: run that proof, then merge. S0a absorbs it.
+- `feat/kache-node-builds` (`aa20aed`): see kache state above.
 - `product/s0a` (`1dbdbd7`): S0a start point (integration head merged with shim-relink); no work yet.
 - `spike/openssl-graviola` (`.work/wt/openssl-spike`): reference only, never merged.
 
