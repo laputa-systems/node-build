@@ -19,7 +19,7 @@ sys.path.insert(0, str(REPO_ROOT))
 from buildlib import hashing, macho, release
 
 import build
-from buildsys import package, product, recipes, targets, validate_product
+from buildsys import notices, package, product, recipes, targets, validate_product
 from buildsys import release as release_assembler
 from buildsys import reproduce as reproduce_runner
 from tests.test_elf import build_image
@@ -269,7 +269,14 @@ class PackageRecordTest(unittest.TestCase):
         self.node = self.stage / "bin" / "node"
         self.node.parent.mkdir(parents=True)
         self.node.write_bytes(b"fixture binary")
-        self.valid_receipt = json.dumps({"built_node_sha256": hashing.sha256_file(self.node)})
+        self.source_lock = self.root / "sources.lock.json"
+        self.source_lock.write_text("fixture source lock", encoding="utf-8")
+        self.valid_receipt = json.dumps({"built_node_sha256": hashing.sha256_file(self.node),
+                                         "sources_lock_sha256": hashing.sha256_file(self.source_lock),
+                                         "crypto_shim": {"dependency_closure": ["fixture-1.0.0"]}})
+        self.notices = self.enterContext(patch.object(notices, "collect", return_value={
+            "fixture-1.0.0/LICENSE": b"fixture notice", "README.txt": b"fixture record",
+        }))
         self.finding = validate_product.ProductFinding("fixture-layout", True, "present")
         self.hardening = {"deployment_target": "fixture target", "images": {"bin/node": {}}}
         self.install = self.enterContext(patch.object(package, "install_to_stage", return_value=self.stage))
@@ -303,6 +310,38 @@ class PackageRecordTest(unittest.TestCase):
         self.node.unlink()
         with self.assertRaisesRegex(package.PackageError, "installed node does not match build receipt"):
             package.package(self.root, TRIPLE, self.source)
+        self.assert_unpublished()
+
+    def test_requires_build_closure_and_unchanged_source_lock(self):
+        receipt = json.loads(self.valid_receipt)
+        for closure in (None, [], ["b", "a"], ["a", "a"], [1]):
+            receipt["crypto_shim"]["dependency_closure"] = closure
+            self.receipt.write_text(json.dumps(receipt), encoding="utf-8")
+            with self.subTest(closure=closure), self.assertRaisesRegex(package.PackageError, "closure"):
+                package.package(self.root, TRIPLE, self.source)
+        self.receipt.write_text(self.valid_receipt, encoding="utf-8")
+        self.source_lock.write_text("changed", encoding="utf-8")
+        with self.assertRaisesRegex(package.PackageError, "source lock does not match"):
+            package.package(self.root, TRIPLE, self.source)
+        self.install.assert_not_called()
+        self.assert_unpublished()
+
+    def test_refuses_notice_symlinks_in_install_tree(self):
+        self.receipt.write_text(self.valid_receipt, encoding="utf-8")
+        outside = self.root / "outside"
+        outside.mkdir()
+        (self.stage / "licenses").symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(package.PackageError, "notice path contains a symlink"):
+            package.package(self.root, TRIPLE, self.source)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assert_unpublished()
+
+    def test_refuses_to_publish_when_notice_validation_fails(self):
+        self.receipt.write_text(self.valid_receipt, encoding="utf-8")
+        self.notices.side_effect = notices.NoticeError("altered upstream notice")
+        with self.assertRaisesRegex(package.PackageError, "altered upstream notice"):
+            package.package(self.root, TRIPLE, self.source)
+        self.install.assert_not_called()
         self.assert_unpublished()
 
     def test_does_not_publish_after_a_failed_product_check_or_receipt_change(self):
@@ -366,6 +405,10 @@ class PackageRecordTest(unittest.TestCase):
             for relative in result["pruned"]:
                 dropped = f"{prefix}/{relative}"
                 self.assertFalse(any(name == dropped or name.startswith(f"{dropped}/") for name in members))
+            notice = image.extractfile(f"{prefix}/licenses/crypto/fixture-1.0.0/LICENSE")
+            assert notice is not None
+            with notice:
+                self.assertEqual(notice.read(), b"fixture notice")
             license_file = image.extractfile(f"{prefix}/LICENSE")
             assert license_file is not None
             with license_file:

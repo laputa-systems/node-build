@@ -5,7 +5,7 @@ from pathlib import Path
 
 from buildlib import hashing
 
-from buildsys import crypto_shim, inputs, relocate, smoke, validate_product
+from buildsys import crypto_shim, inputs, notices, relocate, smoke, validate_product
 from buildsys.product import NODE_VERSION, archive_name
 
 
@@ -32,6 +32,10 @@ def qualify(repo_root: Path, triple: str) -> dict:
     inputs.safe_extract(archive, extracted.parent)
     if not (extracted / "bin" / "node").is_file():
         raise QualifyError(f"archive has no bin/node: {archive}")
+    try:
+        notices.verify_packaged(repo_root, triple, extracted)
+    except notices.NoticeError as error:
+        raise QualifyError(f"crypto notices: {error}") from error
     forbidden = [str(repo_root / "build" / triple / "stage").encode(), *crypto_shim.leak_prefixes(repo_root)]
     findings = validate_product.validate_install_tree(
         extracted,
@@ -41,6 +45,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
         [str(node_driver.source_dir(repo_root)).encode()],
         family=wanted.family,
     )
+    findings.append(validate_product.ProductFinding("crypto-notices", True, "verified against build inputs"))
     smoke_work = work / "smoke-work"
     smoke_work.mkdir(parents=True, exist_ok=True)
     smoke_findings = smoke.run_suite(

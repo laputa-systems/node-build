@@ -63,3 +63,5 @@ gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_S
 `aarch64-unknown-linux-musl` on Linux arm64) into
 `$XDG_DATA_HOME/node-build/<tag>`, verifying `SHA256SUMS` before extraction and symlinking the
 result. The per-triple manifest carries the archive hash.
+
+Archives include `licenses/crypto/README.txt` and the referenced license and attribution files. The record covers the target-specific Rust normal/build dependency closure recorded when the shim was built, the Node-vendored LIEF notices including mbedTLS, and the OpenSSL object-table source license. Packaging verifies the cached source archives and rejects a missing or changed notice or a receipt without the closure. Qualification checks the extracted archive's notice files against those verified inputs. Rebuild older receipts before packaging. This record covers the inputs of the current build; it does not complete the campaign's remaining license review.

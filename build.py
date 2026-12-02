@@ -256,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "rustls-ffi":
         try:
-            archive = crypto_shim.build_archive(REPO_ROOT, "aarch64-apple-darwin")
+            archive, _ = crypto_shim.build_archive(REPO_ROOT, "aarch64-apple-darwin")
         except crypto_shim.CryptoShimError as error:
             return _fail(str(error))
         print(f"rustls-ffi: {archive}")

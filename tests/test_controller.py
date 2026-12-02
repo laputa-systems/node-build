@@ -429,6 +429,7 @@ SHIM_RECORD = {
     "node_patch": "patches/node/0001-graviola-crypto-divert.patch",
     "node_patch_sha256": "cd" * 32,
     "node_patch_status": "node patch: applied",
+    "dependency_closure": ["graviola-0.4.4", "rustls-ffi-0.15.7"],
 }
 
 
