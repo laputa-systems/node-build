@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -38,6 +39,14 @@ GRAVIOLA_STREAM_FILES = {
     "src/mid/aes_gcm.rs": ("9a1ae21d350f5fe9d172ad44d57ed7f8caa782ee39770c1080c4ab490714cafd", "7d08e4069856eada1c67065e942a6aa37db7e0f0414eb11b69d6b6875e1cd3ea"),
     "src/mid/chacha20poly1305.rs": ("0f511396fe44f0a24263f3207029d5c6328b221953edf5de7d51a0fd0513771e", "bb2fa378cdfe90ff9325a62cda5afc98e3671117b553a6974a76500305caf8b5"),
 }
+GRAVIOLA_RSA_PATCH = Path("patches/graviola/0003-rsa-oaep.patch")
+GRAVIOLA_RSA_OVERLAY = Path("overlays/graviola/src/high/oaep.rs")
+GRAVIOLA_RSA_OVERLAY_SHA256 = "2a50434237ac403078d75e8d34aec13f8cc147a83a1ea779db3ec755585f79fc"
+GRAVIOLA_MANIFEST_ORIGINAL_SHA256 = "23a0acffdcd91b281f67ec8f17f12fbb1f23222d7607e1aea67e9eb192b24912"
+GRAVIOLA_MANIFEST_PATCHED_SHA256 = "f2a61536af084be2b1b120127b9c4056a84fdd5a27fe9935fd78b13713ecd8d9"
+GRAVIOLA_MANIFEST_APPEND = '\n[dependencies.sha1]\nversion = "=0.11.0"\nfeatures = ["zeroize"]\ndefault-features = false\n\n[dependencies.subtle]\nversion = "=2.6.1"\ndefault-features = false\n'
+GRAVIOLA_RSA_FILES = {'src/high/mod.rs': ('f2f30e58f608b4d2101116d138fb7d31ba5f539e2cc3e36d0fa0aeb89b9ab752', '0b0f9cf0e3d8b1ad6916ecc71557a1430c5efa9b51ae9727bb58dcfd54928061'), 'src/high/rsa.rs': ('cbf6b79081d0a253c11fd1375beadee57137d27311b1557da542662dfc29d52b', 'ebd5ddcc4dc793b349cab0d4192dbb2df43c5913846d1171804577d34def19ca'), 'src/lib.rs': ('4dd5c0882f6ce8cefc81a90d0e3638ed12778a8d0604ff72a3cb6d4061cca6bc', '68e6f8e7a5c393c0d11475a53c2a0e58290d6f6bc85b3aa91a40412c6a480da2'), 'src/low/generic/blockwise.rs': ('727c08d02f17b7760f70d6e6a454e7f21d13506f1357b483819fdc001d36a932', 'd57cf764bd96b9a2b903cb5eed118264d8a7370a78c1dd6b480365e7dae255a6'), 'src/low/generic/zeroise.rs': ('65bf770b0a3a7e8e4292e2f087d2f90b759d749c9d47b2710b5cc988e1403e4e', 'f7c542db086c6056223300a6a0b313b95574d2d7d84f6a777d2658f42dba2be2'), 'src/low/posint.rs': ('bd64bd371e3b0fd84840c2ed95d1382cb7edc2ff543285efd7b5b68bee795eaf', '36e48feab69c9028a92fd0292de5c96d80789976df9851dc34b0f7e615be8f06'), 'src/mid/rsa_priv.rs': ('48756ef2736d3d5a70862e29220d007f2f5fda6f3c5c86af3288011fac747d0c', 'ffb17907c7263c04590e4b7ab1f08998668d3ae83bd6359bdb6271dfcd2cf325'), 'src/mid/rsa_pub.rs': ('c28bfc1987b75967e979fabb92e316c6361cb7a4b3c7f2de46ee6db2c00d82e4', '06e64cdbe47bfe17ef21de95631aa3adaf414110412ac54d5df087d51e5dc6a6'), 'src/mid/sha2.rs': ('184837a47c91a61812adc287ba03d0c3cb307389923b41514d31583ad4246b56', '763a06baa28870357ef657c10bf55b706f19a5defbca82e014f6018e6c07d9e3'), 'src/mid/sha3.rs': ('59118a78425d9c450fd83b579e15725940851517993c0ba3a9c14f5e2169f727', '4b92b92e50cd8828161d896d66cf003e24b0bfd5234674286d8c7e239788ac69')}
+
 WEBPKI_CRATE = "rustls-webpki-0.103.17"
 WEBPKI_PATCH = Path("patches/webpki/0001-direct-trust-usage.patch")
 WEBPKI_FILES = {
@@ -203,6 +212,8 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
         ):
             if name != crate or not patched:
                 continue
+            if name == GRAVIOLA_CRATE and source in GRAVIOLA_RSA_FILES:
+                result = GRAVIOLA_RSA_FILES[source][1]
             try:
                 actual = hashing.sha256_file(vendor / name / source)
             except OSError as error:
@@ -222,12 +233,24 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
         if name == GRAVIOLA_CRATE and patched:
             files = record.get("files")
             for source, (_, result) in GRAVIOLA_STREAM_FILES.items():
+                result = GRAVIOLA_RSA_FILES.get(source, (None, result))[1]
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
                     raise CryptoShimError(f"patched Graviola source unavailable: {error}") from error
                 if actual != result or not isinstance(files, dict) or files.get(source) != result:
                     raise CryptoShimError(f"patched Graviola source {source} does not match its pinned checksum")
+            rsa_results = {source: result for source, (_, result) in GRAVIOLA_RSA_FILES.items()}
+            if GRAVIOLA_RSA_FILES:
+                rsa_results.update({"Cargo.toml": GRAVIOLA_MANIFEST_PATCHED_SHA256,
+                                    "src/high/oaep.rs": GRAVIOLA_RSA_OVERLAY_SHA256})
+            for source, result in rsa_results.items():
+                try:
+                    actual = hashing.sha256_file(vendor / name / source)
+                except OSError as error:
+                    raise CryptoShimError(f"patched Graviola RSA source {source} unavailable: {error}") from error
+                if actual != result or files.get(source) != result:
+                    raise CryptoShimError(f"patched Graviola RSA source {source} does not match its pinned checksum")
 
 
 def patch_crate(repo_root: Path, vendor: Path, *, crate_name: str, source: str,
@@ -279,6 +302,43 @@ def patch_graviola_streaming(repo_root: Path, vendor: Path) -> None:
     except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
         raise CryptoShimError(f"cannot patch Graviola streaming: {error}") from error
 
+
+def patch_graviola_rsa(repo_root: Path, vendor: Path) -> None:
+    crate = vendor / GRAVIOLA_CRATE
+    record_path = crate / ".cargo-checksum.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        files = record["files"]
+        patch = repo_root / GRAVIOLA_RSA_PATCH
+        targets = {item.path for item in node_patches.parse_patch(patch.read_text(encoding="utf-8"))}
+        if targets != set(GRAVIOLA_RSA_FILES):
+            raise CryptoShimError("Graviola RSA patch targets differ from the pinned files")
+        for source, (original, _) in GRAVIOLA_RSA_FILES.items():
+            if hashing.sha256_file(crate / source) != original or files.get(source) != original:
+                raise CryptoShimError(f"original Graviola source {source} does not match its pinned checksum")
+        manifest = crate / "Cargo.toml"
+        if hashing.sha256_file(manifest) != GRAVIOLA_MANIFEST_ORIGINAL_SHA256 or files.get("Cargo.toml") != GRAVIOLA_MANIFEST_ORIGINAL_SHA256:
+            raise CryptoShimError("original Graviola manifest does not match its pinned checksum")
+        overlay = (repo_root / GRAVIOLA_RSA_OVERLAY).read_bytes()
+        if hashlib.sha256(overlay).hexdigest() != GRAVIOLA_RSA_OVERLAY_SHA256:
+            raise CryptoShimError("Graviola RSA overlay does not match its pinned checksum")
+        overlay_path = crate / "src/high/oaep.rs"
+        if overlay_path.exists() or "src/high/oaep.rs" in files:
+            raise CryptoShimError("Graviola RSA overlay target already exists")
+        node_patches.apply_patch(crate, patch)
+        for source, (_, result) in GRAVIOLA_RSA_FILES.items():
+            if hashing.sha256_file(crate / source) != result:
+                raise CryptoShimError(f"patched Graviola source {source} does not match its pinned checksum")
+            files[source] = result
+        manifest.write_text(manifest.read_text(encoding="utf-8") + GRAVIOLA_MANIFEST_APPEND, encoding="utf-8")
+        if hashing.sha256_file(manifest) != GRAVIOLA_MANIFEST_PATCHED_SHA256:
+            raise CryptoShimError("patched Graviola manifest does not match its pinned checksum")
+        files["Cargo.toml"] = GRAVIOLA_MANIFEST_PATCHED_SHA256
+        overlay_path.write_bytes(overlay)
+        files["src/high/oaep.rs"] = GRAVIOLA_RSA_OVERLAY_SHA256
+        record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+    except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
+        raise CryptoShimError(f"cannot patch Graviola RSA: {error}") from error
 
 def patch_webpki(repo_root: Path, vendor: Path) -> None:
     crate = vendor / WEBPKI_CRATE
@@ -417,6 +477,19 @@ def _source_replacement(vendor: Path) -> list[str]:
     ]
 
 
+def check_vendor_lock(build_lock_text: str, vendor_lock_text: str) -> None:
+    build = cargo_lock_packages(build_lock_text)
+    vendor = cargo_lock_packages(vendor_lock_text)
+    for package in build:
+        if package.get("name") == "graviola" and package.get("version") == "0.4.4":
+            deps = package.get("dependencies")
+            if not isinstance(deps, list) or "sha1" not in deps or "subtle" not in deps:
+                raise CryptoShimError("build lock does not include Graviola RSA dependencies")
+            package["dependencies"] = [dep for dep in deps if dep not in {"sha1", "subtle"}]
+    if build != vendor:
+        raise CryptoShimError("vendor lock differs from the pre-patch build lock")
+
+
 def fetch(repo_root: Path) -> Path:
     crate = repo_root / CRATE_DIR
     try:
@@ -424,6 +497,8 @@ def fetch(repo_root: Path) -> Path:
     except rustls.RustlsError as error:
         raise CryptoShimError(str(error)) from error
     cargo_lock_text = (crate / "Cargo.lock").read_text(encoding="utf-8")
+    vendor_lock_text = (crate / "Cargo.vendor.lock").read_text(encoding="utf-8")
+    check_vendor_lock(cargo_lock_text, vendor_lock_text)
     try:
         entries = check_locks(locks.load_sources(repo_root / "sources.lock.json"), cargo_lock_text)
     except locks.LockError as error:
@@ -433,13 +508,24 @@ def fetch(repo_root: Path) -> Path:
     if staging.exists():
         shutil.rmtree(staging)
     env = _cargo_env(repo_root)
+    plan = work_dir(repo_root) / "vendor-plan"
+    if plan.exists():
+        shutil.rmtree(plan)
+    shutil.copytree(crate, plan)
+    (plan / "Cargo.lock").write_text(vendor_lock_text, encoding="utf-8")
+    manifest = plan / "Cargo.toml"
+    contents = manifest.read_text(encoding="utf-8")
+    contents = contents.replace("../build/rustls/source/rustls-ffi-0.15.7",
+                                str(repo_root / "build/rustls/source/rustls-ffi-0.15.7"))
+    manifest.write_text(contents, encoding="utf-8")
     try:
-        _run(["cargo", "vendor", "--locked", "--versioned-dirs", "--manifest-path", str(crate / "Cargo.toml"),
-              str(staging)], crate, env, "cargo vendor")
+        _run(["cargo", "vendor", "--locked", "--versioned-dirs", "--manifest-path", str(manifest),
+              str(staging)], plan, env, "cargo vendor")
         check_vendor(staging, cargo_lock_text, patched=False)
         check_licenses(staging, entries)
         patch_graviola(repo_root, staging)
         patch_graviola_streaming(repo_root, staging)
+        patch_graviola_rsa(repo_root, staging)
         patch_argon2(repo_root, staging)
         patch_webpki(repo_root, staging)
         check_vendor(staging, cargo_lock_text)
@@ -455,7 +541,8 @@ def fetch(repo_root: Path) -> Path:
 def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
     try:
         return tuple(f"--cfg=node_build_patch_{hashing.sha256_file(repo_root / path)}"
-                     for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, ARGON2_PATCH, WEBPKI_PATCH))
+                     for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
+                                  GRAVIOLA_RSA_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH))
     except OSError as error:
         raise CryptoShimError(f"cannot hash crate patch: {error}") from error
 

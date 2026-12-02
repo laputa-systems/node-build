@@ -1,0 +1,120 @@
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -7129,16 +7129,67 @@
+   sig->len = len;
+   return true;
+ }
+ 
+ // ============================================================================
+ 
+ namespace {
+ 
++int ShimOaepDigest(const Digest& digest) {
++  if (digest.get() == nullptr) return 1;  // Node defaults OAEP to SHA-1.
++  switch (EVP_MD_get_type(digest.get())) {
++    case NID_sha1: return 1;
++    case NID_sha256: return 2;
++    case NID_sha384: return 3;
++    case NID_sha512: return 4;
++    case NID_sha3_256: return 5;
++    case NID_sha3_384: return 7;
++    case NID_sha3_512: return 6;
++    default: return 0;
++  }
++}
++
++DataPointer ShimRsaOaep(const EVPKeyPointer& key,
++                        const Cipher::CipherParams& params,
++                        const Buffer<const void> in,
++                        bool encrypt) {
++  if (!key || EVP_PKEY_base_id(key.get()) != EVP_PKEY_RSA) return {};
++  const int hash = ShimOaepDigest(params.digest);
++  const int mgf1 = params.mgf1_digest.get() == nullptr
++                       ? hash : ShimOaepDigest(params.mgf1_digest);
++  if (hash == 0 || mgf1 == 0) {
++    ERR_raise(ERR_LIB_EVP, ERR_R_UNSUPPORTED);
++    return {};
++  }
++  const int key_len = encrypt ? i2d_PublicKey(key.get(), nullptr)
++                              : i2d_PrivateKey(key.get(), nullptr);
++  const int out_cap = EVP_PKEY_get_size(key.get());
++  if (key_len <= 0 || out_cap <= 0 || out_cap > 1024) return {};
++  auto der = DataPointer::SecureAlloc(static_cast<size_t>(key_len));
++  auto output = DataPointer::Alloc(static_cast<size_t>(out_cap));
++  if (!der || !output) return {};
++  auto* cursor = static_cast<unsigned char*>(der.get());
++  const int written = encrypt ? i2d_PublicKey(key.get(), &cursor)
++                              : i2d_PrivateKey(key.get(), &cursor);
++  if (written != key_len) return {};
++  size_t output_len = 0;
++  if (!gshim_rsa_oaep(encrypt ? 1 : 0,
++                      static_cast<const uint8_t*>(der.get()), key_len,
++                      hash, mgf1,
++                      static_cast<const uint8_t*>(params.label.data), params.label.len,
++                      static_cast<const uint8_t*>(in.data), in.len,
++                      static_cast<uint8_t*>(output.get()), out_cap, &output_len)) {
++    ERR_raise(ERR_LIB_RSA, encrypt ? RSA_R_DATA_TOO_LARGE_FOR_KEY_SIZE
++                                   : RSA_R_OAEP_DECODING_ERROR);
++    return {};
++  }
++  return output.resize(output_len);
++}
++
+ using EVP_PKEY_cipher_init_t = int(EVP_PKEY_CTX* ctx);
+ using EVP_PKEY_cipher_t = int(EVP_PKEY_CTX* ctx,
+                               unsigned char* out,
+                               size_t* outlen,
+                               const unsigned char* in,
+                               size_t inlen);
+ 
+ template <EVP_PKEY_cipher_init_t init, EVP_PKEY_cipher_t cipher>
+@@ -7639,37 +7690,49 @@
+ #endif
+   return true;
+ #endif
+ }
+ 
+ DataPointer Rsa::encrypt(const EVPKeyPointer& key,
+                          const Rsa::CipherParams& params,
+                          const Buffer<const void> in) {
++  if (params.padding == RSA_PKCS1_OAEP_PADDING) {
++    return ShimRsaOaep(key, params, in, true);
++  }
+   if (!key) return {};
+   return RSA_Cipher<EVP_PKEY_encrypt_init, EVP_PKEY_encrypt>(key, params, in);
+ }
+ 
+ DataPointer Rsa::decrypt(const EVPKeyPointer& key,
+                          const Rsa::CipherParams& params,
+                          const Buffer<const void> in) {
++  if (params.padding == RSA_PKCS1_OAEP_PADDING) {
++    return ShimRsaOaep(key, params, in, false);
++  }
+   if (!key) return {};
+   return RSA_Cipher<EVP_PKEY_decrypt_init, EVP_PKEY_decrypt>(key, params, in);
+ }
+ 
+ DataPointer Cipher::encrypt(const EVPKeyPointer& key,
+                             const CipherParams& params,
+                             const Buffer<const void> in) {
++  if (params.padding == RSA_PKCS1_OAEP_PADDING) {
++    return ShimRsaOaep(key, params, in, true);
++  }
+   // public operation
+   return CipherImpl<EVP_PKEY_encrypt_init, EVP_PKEY_encrypt>(key, params, in);
+ }
+ 
+ DataPointer Cipher::decrypt(const EVPKeyPointer& key,
+                             const CipherParams& params,
+                             const Buffer<const void> in) {
++  if (params.padding == RSA_PKCS1_OAEP_PADDING) {
++    return ShimRsaOaep(key, params, in, false);
++  }
+   // private operation
+   return CipherImpl<EVP_PKEY_decrypt_init, EVP_PKEY_decrypt>(key, params, in);
+ }
+ 
+ DataPointer Cipher::sign(const EVPKeyPointer& key,
+                          const CipherParams& params,
+                          const Buffer<const void> in) {
+   // private operation
