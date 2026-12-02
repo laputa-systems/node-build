@@ -116,7 +116,8 @@ pub unsafe extern "C" fn gshim_rsa_import_der(
 }
 
 /// # Safety
-/// `key` must be a live handle. `out` and `out_len` must be writable and disjoint.
+/// `key` must be a live handle. `out` and aligned `out_len` must be writable,
+/// disjoint from each other and the key, and valid for the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_rsa_export_der(
     key: *const RsaKey, format: i32, out: *mut u8, out_cap: usize, out_len: *mut usize,
@@ -138,8 +139,10 @@ pub unsafe extern "C" fn gshim_rsa_export_der(
     };
     let length = encoded.ok().map(|bytes| bytes.len());
     if let Some(length) = length {
-        // SAFETY: the caller provides disjoint writable output buffers.
-        unsafe { core::ptr::copy_nonoverlapping(scratch.as_ptr(), out, length); *out_len = length; }
+        // SAFETY: the caller provides a disjoint writable output buffer.
+        unsafe { core::ptr::copy_nonoverlapping(scratch.as_ptr(), out, length); }
+        // SAFETY: out_len is writable and disjoint.
+        unsafe { *out_len = length; }
     }
     use zeroize::Zeroize;
     scratch.zeroize();
@@ -153,7 +156,8 @@ fn signature_digest(id: i32) -> Option<graviola::signing::rsa::SignatureDigest> 
 }
 
 /// # Safety
-/// The key must be live; inputs must be readable and output buffers writable and disjoint.
+/// The key must be live; inputs must be readable, and output buffers must be
+/// writable, aligned where required, and disjoint from each other and the inputs.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_rsa_sign_prehashed(
     key: *const RsaKey, digest: i32, padding: i32, salt_len: i32,
@@ -176,8 +180,10 @@ pub unsafe extern "C" fn gshim_rsa_sign_prehashed(
     };
     let length = signed.ok().map(|v| v.len());
     if let Some(length) = length {
-        // SAFETY: output and length pointers are writable and disjoint.
-        unsafe { core::ptr::copy_nonoverlapping(result.as_ptr(), out, length); *out_len = length; }
+        // SAFETY: the output buffer is writable and disjoint.
+        unsafe { core::ptr::copy_nonoverlapping(result.as_ptr(), out, length); }
+        // SAFETY: out_len is writable and disjoint.
+        unsafe { *out_len = length; }
     }
     use zeroize::Zeroize;
     result.zeroize();
