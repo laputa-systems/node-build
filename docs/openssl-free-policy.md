@@ -186,3 +186,20 @@ own decision. Nothing deferred ships as "openssl-free".
   vendored sources + lockfile entries, offline sealed build, all three
   targets qualified, `nm` zero-OpenSSL audit, license record, security
   review of the FFI boundary, and perf data for hot paths.
+
+### Trust-store source precedence
+
+An explicit `SecureContext` CA list replaces the defaults, including when the
+list is empty. Otherwise a store set by `tls.setDefaultCACertificates()`
+replaces all defaults, including extra certificates; an empty user list is an
+empty store. Without either override, the store uses the bundled roots, adds
+system roots when enabled, or uses OpenSSL's certificate file and directory
+instead when `--use-openssl-ca` is selected. Extra certificates are appended
+to any of those default combinations. The OpenSSL and system options are
+mutually exclusive.
+
+The standalone rustls builder accepts the selected source data as PEM; the
+Node integration must acquire and cache each source with Node's existing
+semantics, including warnings for an unreadable extra file, before calling it.
+A rustls parse error is returned to the caller. The builder does not yet wire
+these sources into `SecureContext`.
