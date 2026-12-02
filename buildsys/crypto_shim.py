@@ -239,7 +239,7 @@ def patch_graviola(repo_root: Path, vendor: Path) -> None:
                 result=GRAVIOLA_PATCHED_SHA256, label="Graviola")
 
 
-def patch_graviola_sources(repo_root: Path, vendor: Path, patch: Path, sources: dict, label: str) -> None:
+def patch_graviola_sources(repo_root: Path, vendor: Path, patch: Path, sources: dict[str, tuple[str, str]], label: str) -> None:
     crate = vendor / GRAVIOLA_CRATE
     record_path = crate / ".cargo-checksum.json"
     try:

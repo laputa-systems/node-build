@@ -256,6 +256,10 @@ class VendorTest(unittest.TestCase):
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
             self.assertEqual(before[2], after[2])
+            (root / crypto_shim.GRAVIOLA_ED25519_PATCH).write_text("changed", encoding="utf-8")
+            ed_changed = crypto_shim.patch_rustflags(root)
+            self.assertNotEqual(after[2], ed_changed[2])
+            self.assertEqual(after[3], ed_changed[3])
 
     def test_license_must_match_the_locked_manifest(self):
         entry = next(item for item in locks.load_sources(REPO_ROOT / "sources.lock.json").inputs
