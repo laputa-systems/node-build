@@ -1,0 +1,11 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -141,6 +141,8 @@
+ 
+         xor(chunk, &salt);
+     }
++    #[cfg(feature = "hmac")]
++    hmac::digest::zeroize::Zeroize::zeroize(salt.as_mut_slice());
+ }
+ 
+ /// Generic implementation of PBKDF2 algorithm which accepts an arbitrary keyed PRF.

@@ -1,0 +1,912 @@
+--- a/src/crypto/crypto_keys.h
++++ b/src/crypto/crypto_keys.h
+@@ -29,6 +29,13 @@
+ };
+ using OwnedRsaKey = std::unique_ptr<gshim_rsa_key, RsaKeyDeleter>;
+ 
++enum class OwnedPbeCipher : int {
++  None = 0,
++  Aes128Cbc = GSHIM_PBE_AES_128_CBC,
++  Aes192Cbc = GSHIM_PBE_AES_192_CBC,
++  Aes256Cbc = GSHIM_PBE_AES_256_CBC,
++};
++
+ enum KeyType {
+   kKeyTypeSecret,
+   kKeyTypePublic,
+@@ -58,6 +65,7 @@
+ 
+   static KeyObjectData CreateAsymmetric(KeyType type,
+                                         ncrypto::EVPKeyPointer&& pkey);
++
+   static KeyObjectData CreateEd25519(KeyType type, OwnedEd25519Key key);
+   static KeyObjectData CreateRsa(KeyType type, OwnedRsaKey key);
+   const gshim_rsa_key* GetRsa() const;
+@@ -98,6 +106,11 @@
+   static v8::Maybe<ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig>
+   GetPrivateKeyEncodingFromJs(const v8::FunctionCallbackInfo<v8::Value>& args,
+                               unsigned int* offset,
++                              KeyEncodingContext context,
++                              OwnedPbeCipher* owned_cipher);
++  static v8::Maybe<ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig>
++  GetPrivateKeyEncodingFromJs(const v8::FunctionCallbackInfo<v8::Value>& args,
++                              unsigned int* offset,
+                               KeyEncodingContext context);
+ 
+   bool ToEncodedPublicKey(
+@@ -105,6 +118,11 @@
+       const ncrypto::EVPKeyPointer::PublicKeyEncodingConfig& config,
+       v8::Local<v8::Value>* out);
+ 
++  bool ToEncodedPrivateKey(
++      Environment* env,
++      const ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig& config,
++      v8::Local<v8::Value>* out,
++      OwnedPbeCipher owned_cipher);
+   bool ToEncodedPrivateKey(
+       Environment* env,
+       const ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig& config,
+@@ -215,7 +233,8 @@
+   v8::MaybeLocal<v8::Value> ExportPublicKey(
+       const ncrypto::EVPKeyPointer::PublicKeyEncodingConfig& config) const;
+   v8::MaybeLocal<v8::Value> ExportPrivateKey(
+-      const ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig& config) const;
++      const ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig& config,
++      OwnedPbeCipher owned_cipher) const;
+ 
+   KeyObjectHandle(Environment* env,
+                   v8::Local<v8::Object> wrap);
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -16,6 +16,8 @@
+ #include "threadpoolwork-inl.h"
+ #include "util-inl.h"
+ #include "v8.h"
++
++#include <openssl/pkcs12.h>
+ 
+ #include <string_view>
+ 
+@@ -57,7 +59,8 @@
+   CHECK(args[0]->IsString());
+   const Utf8Value name(args.GetIsolate(), args[0]);
+   const auto* algorithm = KeyAlgorithm::FromName(*name);
+-  args.GetReturnValue().Set(algorithm != nullptr && algorithm->isAvailable());
++  args.GetReturnValue().Set(algorithm != nullptr &&
++                            (algorithm == &KeyAlgorithm::ED25519 || algorithm->isAvailable()));
+ }
+ 
+ Maybe<EVPKeyPointer::AsymmetricKeyEncodingConfig> GetKeyFormatAndTypeFromJs(
+@@ -284,6 +287,22 @@
+   }
+   const auto public_bytes =
+       ByteSource::FromEncodedString(env, public_value.As<String>());
++  if (strcmp(*name, "Ed25519") == 0) {
++    if (public_bytes.size() != 32 ||
++        (type == kKeyTypePrivate && private_bytes.size() != 32)) {
++      THROW_ERR_CRYPTO_INVALID_JWK(env, invalid_key);
++      return {};
++    }
++    OwnedEd25519Key owned(type == kKeyTypePrivate
++        ? gshim_ed25519_private_raw(private_bytes.data<const uint8_t>(),
++                                    public_bytes.data<const uint8_t>())
++        : gshim_ed25519_public_raw(public_bytes.data<const uint8_t>()));
++    if (!owned) {
++      THROW_ERR_CRYPTO_INVALID_JWK(env, invalid_key);
++      return {};
++    }
++    return KeyObjectData::CreateEd25519(type, std::move(owned));
++  }
+   auto pkey = EVPKeyPointer::NewRawJwk(
+       *algorithm,
+       {public_bytes.data<const unsigned char>(), public_bytes.size()},
+@@ -299,6 +318,29 @@
+                             const KeyObjectData& key,
+                             Local<Object> target,
+                             bool handleRsaPss) {
++  if (auto owned = key.GetEd25519()) {
++    auto public_data = ncrypto::DataPointer::Alloc(32);
++    if (!gshim_ed25519_export(owned, GSHIM_ED25519_PUBLIC_RAW,
++                              public_data.get<uint8_t>(), 32)) return false;
++    Local<Value> public_value;
++    if (!StringBytes::Encode(env->isolate(), public_data.get<const char>(), 32,
++                             BASE64URL).ToLocal(&public_value)) return false;
++    auto context = env->context();
++    if (!target->DefineOwnProperty(context, env->jwk_kty_string(), env->jwk_okp_string()).FromMaybe(false) ||
++        !target->DefineOwnProperty(context, env->jwk_crv_string(), OneByteString(env->isolate(), "Ed25519")).FromMaybe(false) ||
++        !target->DefineOwnProperty(context, env->jwk_x_string(), public_value).FromMaybe(false)) return false;
++    if (key.GetKeyType() == kKeyTypePrivate) {
++      auto raw = ncrypto::DataPointer::Alloc(32);
++      auto* raw_data = raw.get<uint8_t>();
++      if (!gshim_ed25519_export(owned, GSHIM_ED25519_PRIVATE_RAW, raw_data, 32)) return false;
++      ByteSource private_data = ByteSource::Allocated(raw.release());
++      Local<Value> private_value;
++      return StringBytes::Encode(env->isolate(), private_data.data<const char>(), 32,
++                                 BASE64URL).ToLocal(&private_value) &&
++             target->DefineOwnProperty(context, env->jwk_d_string(), private_value).FromMaybe(false);
++    }
++    return true;
++  }
+   const auto& pkey = key.GetAsymmetricKey();
+   const auto* algorithm = pkey.getAlgorithm();
+   if (algorithm == &KeyAlgorithm::RSA ||
+@@ -347,14 +389,265 @@
+   return false;
+ }
+ 
++MaybeLocal<Value> ExportEncryptedEd25519(
++    Environment* env,
++    const KeyObjectData& key,
++    const EVPKeyPointer::PrivateKeyEncodingConfig& config,
++    OwnedPbeCipher cipher) {
++  if (config.type != EVPKeyPointer::PKEncodingType::PKCS8 ||
++      (config.format != EVPKeyPointer::PKFormatType::DER &&
++       config.format != EVPKeyPointer::PKFormatType::PEM) ||
++      cipher == OwnedPbeCipher::None || !config.passphrase.has_value()) {
++    THROW_ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(env);
++    return {};
++  }
++  const auto& passphrase = *config.passphrase;
++  std::unique_ptr<gshim_pbe_encrypted_key, decltype(&gshim_pbe_encrypted_free)> encoded(
++      gshim_ed25519_export_encrypted(key.GetEd25519(), static_cast<int>(cipher),
++                                     passphrase.get<const uint8_t>(), passphrase.size()),
++      gshim_pbe_encrypted_free);
++  if (!encoded) {
++    THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to encode Ed25519 key");
++    return {};
++  }
++  size_t length = 0;
++  const uint8_t* der = gshim_pbe_encrypted_data(encoded.get(), &length);
++  if (!der) {
++    THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to encode Ed25519 key");
++    return {};
++  }
++  if (config.format == EVPKeyPointer::PKFormatType::DER)
++    return Buffer::Copy(env, reinterpret_cast<const char*>(der), length);
++  Local<Value> encoded64;
++  if (!StringBytes::Encode(env->isolate(), reinterpret_cast<const char*>(der), length, BASE64)
++           .ToLocal(&encoded64)) return {};
++  Utf8Value base64(env->isolate(), encoded64);
++  std::string pem = "-----BEGIN ENCRYPTED PRIVATE KEY-----\n";
++  const std::string_view data(*base64, base64.length());
++  for (size_t offset = 0; offset < data.size(); offset += 64) {
++    pem.append(data.substr(offset, 64));
++    pem.push_back('\n');
++  }
++  pem.append("-----END ENCRYPTED PRIVATE KEY-----\n");
++  return String::NewFromUtf8(env->isolate(), pem.c_str(), NewStringType::kNormal,
++                             static_cast<int>(pem.size()));
++}
++
++std::optional<OwnedPbeCipher> OwnedPbeCipherFromName(std::string_view name) {
++  ncrypto::CaseInsensitiveNameEqual equal;
++  if (equal(name, "aes-128-cbc") || equal(name, "aes128") || name == "2.16.840.1.101.3.4.1.2")
++    return OwnedPbeCipher::Aes128Cbc;
++  if (equal(name, "aes-192-cbc") || equal(name, "aes192") || name == "2.16.840.1.101.3.4.1.22")
++    return OwnedPbeCipher::Aes192Cbc;
++  if (equal(name, "aes-256-cbc") || equal(name, "aes256") || name == "2.16.840.1.101.3.4.1.42")
++    return OwnedPbeCipher::Aes256Cbc;
++  return std::nullopt;
++}
++
++MaybeLocal<Value> ExportEd25519(Environment* env,
++                                     const KeyObjectData& key,
++                                     const EVPKeyPointer::AsymmetricKeyEncodingConfig& config,
++                                     bool private_key) {
++  const auto expected = private_key ? EVPKeyPointer::PKEncodingType::PKCS8
++                                    : EVPKeyPointer::PKEncodingType::SPKI;
++  if (config.type != expected ||
++      (config.format != EVPKeyPointer::PKFormatType::DER &&
++       config.format != EVPKeyPointer::PKFormatType::PEM)) {
++    THROW_ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(env);
++    return {};
++  }
++  size_t length = private_key ? 48 : 44;
++  auto allocation = ncrypto::DataPointer::Alloc(length);
++  int format = private_key ? GSHIM_ED25519_PRIVATE_PKCS8 : GSHIM_ED25519_PUBLIC_SPKI;
++  if (!gshim_ed25519_export(key.GetEd25519(), format, allocation.get<uint8_t>(), length)) {
++    THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to export Ed25519 key");
++    return {};
++  }
++  ByteSource bytes = ByteSource::Allocated(allocation.release());
++  if (config.format == EVPKeyPointer::PKFormatType::DER)
++    return Buffer::Copy(env, bytes.data<const char>(), length);
++  Local<Value> encoded;
++  if (!StringBytes::Encode(env->isolate(), bytes.data<const char>(), length, BASE64)
++           .ToLocal(&encoded)) return {};
++  auto* isolate = env->isolate();
++  Local<String> prefix = OneByteString(isolate, private_key ? "-----BEGIN PRIVATE KEY-----\n"
++                                                            : "-----BEGIN PUBLIC KEY-----\n");
++  Local<String> suffix = OneByteString(isolate, private_key ? "\n-----END PRIVATE KEY-----\n"
++                                                            : "\n-----END PUBLIC KEY-----\n");
++  return String::Concat(isolate, String::Concat(isolate, prefix, encoded.As<String>()), suffix);
++}
++
++enum class PemKeyKind {
++  None, PrivatePkcs8, EncryptedPkcs8, RsaPrivate, EcPrivate,
++  PublicSpki, RsaPublic, Certificate,
++};
++
++struct PemKeyEnvelope {
++  PemKeyKind kind = PemKeyKind::None;
++  ncrypto::DataPointer data;
++  ncrypto::DataPointer header;
++};
++
++// DataPointer clears each decoded PEM buffer, including skipped blocks.
++PemKeyEnvelope ReadPemKeyEnvelope(
++    const ncrypto::Buffer<const unsigned char>& input, bool private_key) {
++  auto bio = BIOPointer::New(input.data, input.len);
++  if (!bio) return {};
++  PemKeyEnvelope public_key, rsa_public, certificate;
++  for (;;) {
++    char* name = nullptr;
++    char* header = nullptr;
++    unsigned char* bytes = nullptr;
++    long length = 0;
++    if (PEM_read_bio(bio.get(), &name, &header, &bytes, &length) != 1) break;
++    ncrypto::DataPointer owned_name(name, strlen(name) + 1);
++    ncrypto::DataPointer owned_header(header, header ? strlen(header) + 1 : 0);
++    ncrypto::DataPointer owned_data(bytes, static_cast<size_t>(length));
++    const std::string_view label(name);
++    PemKeyKind kind = PemKeyKind::None;
++    if (private_key) {
++      if (label == "PRIVATE KEY") kind = PemKeyKind::PrivatePkcs8;
++      else if (label == "ENCRYPTED PRIVATE KEY") kind = PemKeyKind::EncryptedPkcs8;
++      else if (label == "RSA PRIVATE KEY") kind = PemKeyKind::RsaPrivate;
++      else if (label == "EC PRIVATE KEY") kind = PemKeyKind::EcPrivate;
++      if (kind != PemKeyKind::None)
++        return {kind, std::move(owned_data), std::move(owned_header)};
++    } else if (label == "PUBLIC KEY" && public_key.kind == PemKeyKind::None) {
++      public_key = {PemKeyKind::PublicSpki, std::move(owned_data), std::move(owned_header)};
++    } else if (label == "RSA PUBLIC KEY" && rsa_public.kind == PemKeyKind::None) {
++      rsa_public = {PemKeyKind::RsaPublic, std::move(owned_data), std::move(owned_header)};
++    } else if (label == "CERTIFICATE" && certificate.kind == PemKeyKind::None) {
++      certificate = {PemKeyKind::Certificate, std::move(owned_data), std::move(owned_header)};
++    }
++  }
++  if (public_key.kind != PemKeyKind::None) return public_key;
++  if (rsa_public.kind != PemKeyKind::None) return rsa_public;
++  return certificate;
++}
++
++std::optional<KeyObjectData> TryImportEd25519(
++    Environment* env,
++    const EVPKeyPointer::PrivateKeyEncodingConfig& config,
++    const ncrypto::Buffer<const unsigned char>& input,
++    bool private_key) {
++  ClearErrorOnReturn clear_errors;
++  ncrypto::DataPointer pem_data;
++  ncrypto::Buffer<const unsigned char> der = input;
++  bool encrypted = false;
++  if (config.format == EVPKeyPointer::PKFormatType::PEM) {
++    auto envelope = ReadPemKeyEnvelope(input, private_key);
++    if (envelope.kind == PemKeyKind::PrivatePkcs8 ||
++        envelope.kind == PemKeyKind::EncryptedPkcs8 ||
++        envelope.kind == PemKeyKind::PublicSpki) {
++      encrypted = envelope.kind == PemKeyKind::EncryptedPkcs8;
++      pem_data = std::move(envelope.data);
++    } else if (envelope.kind == PemKeyKind::Certificate) {
++      auto& certificate_data = envelope.data;
++      std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> cert(
++          gshim_x509_new(certificate_data.get<const uint8_t>(), certificate_data.size()),
++          gshim_x509_free);
++      if (!cert) return std::nullopt;
++      gshim_x509_value* raw_value = nullptr;
++      if (gshim_x509_get(cert.get(), GSHIM_X509_SPKI_DER, &raw_value) != GSHIM_X509_PRESENT)
++        return std::nullopt;
++      std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> value(
++          raw_value, gshim_x509_value_free);
++      size_t length = 0;
++      const uint8_t* spki = gshim_x509_value_data(value.get(), &length);
++      if (!spki) return std::nullopt;
++      gshim_ed25519_key* raw_key = nullptr;
++      const int status = gshim_ed25519_public_spki(spki, length, &raw_key);
++      if (status == 0) return std::nullopt;
++      OwnedEd25519Key key(raw_key);
++      if (status != 1 || !key) {
++        THROW_ERR_INVALID_ARG_VALUE(env, "Invalid certificate public key");
++        return KeyObjectData();
++      }
++      return KeyObjectData::CreateEd25519(kKeyTypePublic, std::move(key));
++    } else {
++      return std::nullopt;
++    }
++    der = {pem_data.get<const unsigned char>(), pem_data.size()};
++  } else if (config.format != EVPKeyPointer::PKFormatType::DER) {
++    return std::nullopt;
++  }
++  if (der.len > static_cast<size_t>(LONG_MAX)) return std::nullopt;
++  const unsigned char* cursor = der.data;
++  if (!private_key) {
++    gshim_ed25519_key* raw = nullptr;
++    const int status = gshim_ed25519_public_spki(der.data, der.len, &raw);
++    if (status == 0) return std::nullopt;
++    OwnedEd25519Key key(raw);
++    if (status != 1 || !key) {
++      THROW_ERR_INVALID_ARG_VALUE(env, "Invalid key data");
++      return KeyObjectData();
++    }
++    return KeyObjectData::CreateEd25519(kKeyTypePublic, std::move(key));
++  }
++  ncrypto::PKCS8Pointer info(d2i_PKCS8_PRIV_KEY_INFO(nullptr, &cursor, static_cast<long>(der.len)));
++  if (!info && (encrypted || config.format == EVPKeyPointer::PKFormatType::DER) &&
++      config.passphrase.has_value()) {
++    cursor = der.data;
++    std::unique_ptr<X509_SIG, decltype(&X509_SIG_free)> encrypted_key(
++        d2i_X509_SIG(nullptr, &cursor, static_cast<long>(der.len)), X509_SIG_free);
++    if (encrypted_key) {
++      const auto& passphrase = *config.passphrase;
++      gshim_ed25519_key* raw = nullptr;
++      const int status = gshim_ed25519_private_encrypted_der(
++          der.data, der.len, passphrase.get<const uint8_t>(), passphrase.size(), &raw);
++      OwnedEd25519Key key(raw);
++      if (status == 1 && key)
++        return KeyObjectData::CreateEd25519(kKeyTypePrivate, std::move(key));
++      if (status == -1) {
++        THROW_ERR_INVALID_ARG_VALUE(env, "Invalid encrypted key data");
++        return KeyObjectData();
++      }
++      // Other algorithms and unsupported encryption remain on the legacy route.
++      return std::nullopt;
++    }
++  }
++  if (!info) return std::nullopt;
++  const ASN1_OBJECT* algorithm = nullptr;
++  const unsigned char* private_data = nullptr;
++  int private_length = 0;
++  bool is_ed = PKCS8_pkey_get0(&algorithm, &private_data, &private_length, nullptr, info.get()) &&
++               OBJ_obj2nid(algorithm) == NID_ED25519;
++  if (!is_ed) {
++    if (private_data) OPENSSL_cleanse(const_cast<unsigned char*>(private_data), private_length);
++    return std::nullopt;
++  }
++  int length = i2d_PKCS8_PRIV_KEY_INFO(info.get(), nullptr);
++  auto encoded = length > 0 ? ncrypto::DataPointer::Alloc(length) : ncrypto::DataPointer();
++  unsigned char* out = encoded.get<unsigned char>();
++  bool encoded_ok = encoded && i2d_PKCS8_PRIV_KEY_INFO(info.get(), &out) == length;
++  if (private_data) OPENSSL_cleanse(const_cast<unsigned char*>(private_data), private_length);
++  OwnedEd25519Key key(encoded_ok ? gshim_ed25519_private_der(encoded.get<const uint8_t>(), length) : nullptr);
++  if (!key) {
++    THROW_ERR_INVALID_ARG_VALUE(env, "Invalid key data");
++    return KeyObjectData();
++  }
++  return KeyObjectData::CreateEd25519(kKeyTypePrivate, std::move(key));
++}
++
++KeyObjectData ImportParsedKey(Environment* env,
++                              KeyType type,
++                              EVPKeyPointer&& pkey) {
++  auto data = KeyObjectData::CreateAsymmetric(type, std::move(pkey));
++  if (!data) THROW_ERR_INVALID_ARG_VALUE(env, "Invalid key data");
++  return data;
++}
++
+ KeyObjectData TryParsePrivateKey(
+     Environment* env,
+     const EVPKeyPointer::PrivateKeyEncodingConfig& config,
+     const ncrypto::Buffer<const unsigned char>& buffer) {
++  if (config.format == EVPKeyPointer::PKFormatType::PEM ||
++      config.type == EVPKeyPointer::PKEncodingType::PKCS8) {
++    if (auto direct = TryImportEd25519(env, config, buffer, true)) return std::move(*direct);
++  }
+   auto res = EVPKeyPointer::TryParsePrivateKey(config, buffer);
+   if (res) {
+-    return KeyObjectData::CreateAsymmetric(KeyType::kKeyTypePrivate,
+-                                           std::move(res.value));
++    return ImportParsedKey(env, KeyType::kKeyTypePrivate, std::move(res.value));
+   }
+ 
+   if (res.error.value() == EVPKeyPointer::PKParseError::NEED_PASSPHRASE) {
+@@ -418,6 +711,13 @@
+     return ExportJWKInner(
+         env, addRefWithType(KeyType::kKeyTypePublic), *out, false);
+   } else if (config.format == EVPKeyPointer::PKFormatType::RAW_PUBLIC) {
++    if (GetEd25519()) {
++      auto allocation = ncrypto::DataPointer::Alloc(32);
++      CHECK(gshim_ed25519_export(GetEd25519(), GSHIM_ED25519_PUBLIC_RAW,
++                                 allocation.get<uint8_t>(), 32));
++      ByteSource bytes = ByteSource::Allocated(allocation.release());
++      return Buffer::Copy(env, bytes.data<const char>(), 32).ToLocal(out);
++    }
+     const auto& pkey = GetAsymmetricKey();
+     const auto* algorithm = pkey.getAlgorithm();
+     if (algorithm == &KeyAlgorithm::EC) {
+@@ -455,6 +755,7 @@
+         .ToLocal(out);
+   }
+ 
++  if (GetEd25519()) return ExportEd25519(env, *this, config, false).ToLocal(out);
+   return WritePublicKey(env, GetAsymmetricKey(), config).ToLocal(out);
+ }
+ 
+@@ -462,6 +763,14 @@
+     Environment* env,
+     const EVPKeyPointer::PrivateKeyEncodingConfig& config,
+     Local<Value>* out) {
++  return ToEncodedPrivateKey(env, config, out, OwnedPbeCipher::None);
++}
++
++bool KeyObjectData::ToEncodedPrivateKey(
++    Environment* env,
++    const EVPKeyPointer::PrivateKeyEncodingConfig& config,
++    Local<Value>* out,
++    OwnedPbeCipher owned_cipher) {
+   CHECK(key_type_ != KeyType::kKeyTypeSecret);
+   if (config.output_key_object) {
+     return KeyObjectHandle::Create(env,
+@@ -472,6 +781,13 @@
+     return ExportJWKInner(
+         env, addRefWithType(KeyType::kKeyTypePrivate), *out, false);
+   } else if (config.format == EVPKeyPointer::PKFormatType::RAW_PRIVATE) {
++    if (GetEd25519()) {
++      auto allocation = ncrypto::DataPointer::Alloc(32);
++      CHECK(gshim_ed25519_export(GetEd25519(), GSHIM_ED25519_PRIVATE_RAW,
++                                 allocation.get<uint8_t>(), 32));
++      ByteSource bytes = ByteSource::Allocated(allocation.release());
++      return Buffer::Copy(env, bytes.data<const char>(), 32).ToLocal(out);
++    }
+     const auto& pkey = GetAsymmetricKey();
+     const auto* algorithm = pkey.getAlgorithm();
+     if (algorithm == &KeyAlgorithm::EC) {
+@@ -497,6 +813,13 @@
+     return Buffer::Copy(env, raw_data.get<const char>(), raw_data.size())
+         .ToLocal(out);
+   } else if (config.format == EVPKeyPointer::PKFormatType::RAW_SEED) {
++    if (GetEd25519()) {
++      auto allocation = ncrypto::DataPointer::Alloc(32);
++      CHECK(gshim_ed25519_export(GetEd25519(), GSHIM_ED25519_PRIVATE_RAW,
++                                 allocation.get<uint8_t>(), 32));
++      ByteSource bytes = ByteSource::Allocated(allocation.release());
++      return Buffer::Copy(env, bytes.data<const char>(), 32).ToLocal(out);
++    }
+     const auto& pkey = GetAsymmetricKey();
+     auto raw_data = pkey.rawSeed();
+     if (!raw_data) {
+@@ -513,6 +836,11 @@
+         .ToLocal(out);
+   }
+ 
++  if (GetEd25519()) {
++    if (owned_cipher != OwnedPbeCipher::None)
++      return ExportEncryptedEd25519(env, *this, config, owned_cipher).ToLocal(out);
++    return ExportEd25519(env, *this, config, true).ToLocal(out);
++  }
+   return WritePrivateKey(env, GetAsymmetricKey(), config).ToLocal(out);
+ }
+ 
+@@ -521,7 +849,17 @@
+     const FunctionCallbackInfo<Value>& args,
+     unsigned int* offset,
+     KeyEncodingContext context) {
++  return GetPrivateKeyEncodingFromJs(args, offset, context, nullptr);
++}
++
++Maybe<EVPKeyPointer::PrivateKeyEncodingConfig>
++KeyObjectData::GetPrivateKeyEncodingFromJs(
++    const FunctionCallbackInfo<Value>& args,
++    unsigned int* offset,
++    KeyEncodingContext context,
++    OwnedPbeCipher* owned_cipher) {
+   Environment* env = Environment::GetCurrent(args);
++  if (owned_cipher) *owned_cipher = OwnedPbeCipher::None;
+ 
+   EVPKeyPointer::PrivateKeyEncodingConfig config;
+   if (!GetKeyFormatAndTypeFromJs(args, offset, context).To(&config)) {
+@@ -544,10 +882,19 @@
+     if (context != kKeyContextInput) {
+       if (args[*offset]->IsString()) {
+         Utf8Value cipher_name(env->isolate(), args[*offset]);
+-        config.cipher = ncrypto::Cipher::FromNameForKeyEncoding(*cipher_name);
+-        if (!config.cipher) {
+-          THROW_ERR_CRYPTO_UNKNOWN_CIPHER(env);
+-          return Nothing<EVPKeyPointer::PrivateKeyEncodingConfig>();
++        if (owned_cipher) {
++          auto cipher = OwnedPbeCipherFromName(std::string_view(*cipher_name, cipher_name.length()));
++          if (!cipher) {
++            THROW_ERR_CRYPTO_UNKNOWN_CIPHER(env);
++            return Nothing<EVPKeyPointer::PrivateKeyEncodingConfig>();
++          }
++          *owned_cipher = *cipher;
++        } else {
++          config.cipher = ncrypto::Cipher::FromNameForKeyEncoding(*cipher_name);
++          if (!config.cipher) {
++            THROW_ERR_CRYPTO_UNKNOWN_CIPHER(env);
++            return Nothing<EVPKeyPointer::PrivateKeyEncodingConfig>();
++          }
+         }
+         needs_passphrase = true;
+       } else {
+@@ -558,7 +905,8 @@
+     }
+ 
+     if (IsAnyBufferSource(args[*offset])) {
+-      CHECK_IMPLIES(context != kKeyContextInput, config.cipher);
++      CHECK_IMPLIES(context != kKeyContextInput, config.cipher ||
++                    (owned_cipher && *owned_cipher != OwnedPbeCipher::None));
+       ArrayBufferOrViewContents<char> passphrase(args[*offset]);
+       if (!passphrase.CheckSizeInt32()) [[unlikely]] {
+         THROW_ERR_OUT_OF_RANGE(env, "passphrase is too big");
+@@ -662,6 +1010,21 @@
+     return KeyObjectData::CreateAsymmetric(target_type, std::move(pkey));
+   }
+ 
++  if (strcmp(key_type_name, "ed25519") == 0) {
++    if (key_data_len != 32) {
++      throw_invalid();
++      return {};
++    }
++    OwnedEd25519Key key(target_type == kKeyTypePublic
++        ? gshim_ed25519_public_raw(key_data)
++        : gshim_ed25519_private_seed(key_data));
++    if (!key) {
++      throw_invalid();
++      return {};
++    }
++    return KeyObjectData::CreateEd25519(target_type, std::move(key));
++  }
++
+   const ncrypto::Buffer<const unsigned char> buffer{
+       .data = key_data,
+       .len = key_data_len,
+@@ -823,7 +1186,7 @@
+     };
+     auto res = EVPKeyPointer::TryLoadPrivateKeyFromStore(config);
+     if (res) {
+-      return CreateAsymmetric(KeyType::kKeyTypePrivate, std::move(res.value));
++      return ImportParsedKey(env, KeyType::kKeyTypePrivate, std::move(res.value));
+     }
+     switch (res.error.value()) {
+       case EVPKeyPointer::PKParseError::NEED_PASSPHRASE:
+@@ -969,12 +1332,16 @@
+         .len = data.size(),
+     };
+ 
++    if (config.format == EVPKeyPointer::PKFormatType::PEM ||
++        config.type == EVPKeyPointer::PKEncodingType::SPKI) {
++      if (auto direct = TryImportEd25519(env, config, buffer, false)) return std::move(*direct);
++    }
+     if (config.format == EVPKeyPointer::PKFormatType::PEM) {
+       // For PEM, we can easily determine whether it is a public or private key
+       // by looking for the respective PEM tags.
+       auto res = EVPKeyPointer::TryParsePublicKeyPEM(buffer);
+       if (res) {
+-        return CreateAsymmetric(kKeyTypePublic, std::move(res.value));
++        return ImportParsedKey(env, kKeyTypePublic, std::move(res.value));
+       }
+ 
+       if (res.error.value() == EVPKeyPointer::PKParseError::NOT_RECOGNIZED) {
+@@ -1006,7 +1373,7 @@
+     if (is_public(config, buffer)) {
+       auto res = EVPKeyPointer::TryParsePublicKey(config, buffer);
+       if (res) {
+-        return CreateAsymmetric(KeyType::kKeyTypePublic, std::move(res.value));
++        return ImportParsedKey(env, KeyType::kKeyTypePublic, std::move(res.value));
+       }
+ 
+       ThrowCryptoError(
+@@ -1028,7 +1395,7 @@
+ 
+ namespace {
+ bool IsRetiredKey(const KeyObjectData& data) {
+-  if (!data || data.GetKeyType() == kKeyTypeSecret) return false;
++  if (!data || data.GetKeyType() == kKeyTypeSecret || data.GetEd25519()) return false;
+   const auto& key = data.GetAsymmetricKey();
+   if (key.isA(KeyAlgorithm::DH) || key.isA("DHX") ||
+       key.isA(KeyAlgorithm::DSA) || key.isA(KeyAlgorithm::SM2) ||
+@@ -1094,7 +1461,7 @@
+   MarkPopErrorOnReturn mark_pop_error_on_return;
+   switch (ret) {
+     case ParseKeyResult::kParseKeyOk: {
+-      return CreateAsymmetric(type, std::move(pkey));
++      return ImportParsedKey(env, type, std::move(pkey));
+     }
+     case ParseKeyResult::kParseKeyNeedPassphrase: {
+       THROW_ERR_MISSING_PASSPHRASE(env,
+@@ -1187,6 +1554,7 @@
+ KeyObjectData KeyObjectData::CreateAsymmetric(KeyType key_type,
+                                               EVPKeyPointer&& pkey) {
+   CHECK(pkey);
++  if (pkey.isA(KeyAlgorithm::ED25519)) return {};
+   return KeyObjectData(key_type, std::move(pkey));
+ }
+ 
+@@ -1435,6 +1803,18 @@
+     case kKeyTypePublic:
+       // Fall through
+     case kKeyTypePrivate: {
++      if (key.GetEd25519() || key2.GetEd25519()) {
++        if (!key.GetEd25519() || !key2.GetEd25519()) { ret = false; break; }
++        auto left_allocation = ncrypto::DataPointer::Alloc(32);
++        auto right_allocation = ncrypto::DataPointer::Alloc(32);
++        int format = key_type == kKeyTypePrivate ? GSHIM_ED25519_PRIVATE_RAW : GSHIM_ED25519_PUBLIC_RAW;
++        CHECK(gshim_ed25519_export(key.GetEd25519(), format, left_allocation.get<uint8_t>(), 32));
++        CHECK(gshim_ed25519_export(key2.GetEd25519(), format, right_allocation.get<uint8_t>(), 32));
++        ByteSource left = ByteSource::Allocated(left_allocation.release());
++        ByteSource right = ByteSource::Allocated(right_allocation.release());
++        ret = CRYPTO_memcmp(left.data(), right.data(), 32) == 0;
++        break;
++      }
+       ClearErrorOnReturn clear_error_on_return;
+       EVP_PKEY* pkey = key.GetAsymmetricKey().get();
+       EVP_PKEY* pkey2 = key2.GetAsymmetricKey().get();
+@@ -1473,12 +1853,17 @@
+     return;
+   }
+ 
++  if (data.GetEd25519()) {
++    args.GetReturnValue().Set(args[0]);
++    return;
++  }
+   if (GetAsymmetricKeyDetail(env, data, args[0].As<Object>())) [[likely]] {
+     args.GetReturnValue().Set(args[0]);
+   }
+ }
+ 
+ Local<Value> KeyObjectHandle::GetAsymmetricKeyType() const {
++  if (data_.GetEd25519()) return OneByteString(env()->isolate(), "ed25519");
+   const char* name = data_.GetAsymmetricKey().getKeyTypeName();
+   if (name == nullptr) return Undefined(env()->isolate());
+   return OneByteString(
+@@ -1494,6 +1879,7 @@
+ }
+ 
+ bool KeyObjectHandle::CheckEcKeyData() const {
++  if (data_.GetEd25519()) return false;
+   MarkPopErrorOnReturn mark_pop_error_on_return;
+ 
+   const auto& key = data_.GetAsymmetricKey();
+@@ -1551,13 +1937,15 @@
+ 
+   CHECK_EQ(type, kKeyTypePrivate);
+   EVPKeyPointer::PrivateKeyEncodingConfig config;
++  OwnedPbeCipher owned_cipher = OwnedPbeCipher::None;
++  OwnedPbeCipher* owned_cipher_out = key->Data().GetEd25519() ? &owned_cipher : nullptr;
+   if (!KeyObjectData::GetPrivateKeyEncodingFromJs(
+-           args, &offset, kKeyContextExport)
++           args, &offset, kKeyContextExport, owned_cipher_out)
+            .To(&config)) {
+     return;
+   }
+   CHECK_EQ(offset, static_cast<unsigned int>(args.Length()));
+-  if (key->ExportPrivateKey(config).ToLocal(&result)) [[likely]] {
++  if (key->ExportPrivateKey(config, owned_cipher).ToLocal(&result)) [[likely]] {
+     args.GetReturnValue().Set(result);
+   }
+ }
+@@ -1570,11 +1958,18 @@
+ 
+ MaybeLocal<Value> KeyObjectHandle::ExportPublicKey(
+     const EVPKeyPointer::PublicKeyEncodingConfig& config) const {
++  if (data_.GetEd25519()) return ExportEd25519(env(), data_, config, false);
+   return WritePublicKey(env(), data_.GetAsymmetricKey(), config);
+ }
+ 
+ MaybeLocal<Value> KeyObjectHandle::ExportPrivateKey(
+-    const EVPKeyPointer::PrivateKeyEncodingConfig& config) const {
++    const EVPKeyPointer::PrivateKeyEncodingConfig& config,
++    OwnedPbeCipher owned_cipher) const {
++  if (data_.GetEd25519()) {
++    if (owned_cipher != OwnedPbeCipher::None)
++      return ExportEncryptedEd25519(env(), data_, config, owned_cipher);
++    return ExportEd25519(env(), data_, config, true);
++  }
+   return WritePrivateKey(env(), data_.GetAsymmetricKey(), config);
+ }
+ 
+@@ -1587,6 +1982,15 @@
+   const KeyObjectData& data = key->Data();
+   CHECK_NE(data.GetKeyType(), kKeyTypeSecret);
+ 
++  if (auto owned = data.GetEd25519()) {
++    auto raw = ncrypto::DataPointer::Alloc(32);
++    CHECK(gshim_ed25519_export(owned, GSHIM_ED25519_PUBLIC_RAW, raw.get<uint8_t>(), 32));
++    ByteSource bytes = ByteSource::Allocated(raw.release());
++    args.GetReturnValue().Set(Buffer::Copy(env, bytes.data<const char>(), 32)
++                                  .FromMaybe(Local<Value>()));
++    return;
++  }
++
+   const auto& pkey = data.GetAsymmetricKey();
+ 
+   const bool is_raw_supported = pkey.supportsRawPublic();
+@@ -1609,10 +2013,19 @@
+     const v8::FunctionCallbackInfo<v8::Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   KeyObjectHandle* key;
+   ASSIGN_OR_RETURN_UNWRAP(&key, args.This());
+ 
+   const KeyObjectData& data = key->Data();
+   CHECK_EQ(data.GetKeyType(), kKeyTypePrivate);
++
++  if (auto owned = data.GetEd25519()) {
++    auto raw = ncrypto::DataPointer::Alloc(32);
++    CHECK(gshim_ed25519_export(owned, GSHIM_ED25519_PRIVATE_RAW, raw.get<uint8_t>(), 32));
++    ByteSource bytes = ByteSource::Allocated(raw.release());
++    args.GetReturnValue().Set(Buffer::Copy(env, bytes.data<const char>(), 32)
++                                  .FromMaybe(Local<Value>()));
++    return;
++  }
+ 
+   const auto& pkey = data.GetAsymmetricKey();
+ 
+@@ -1714,10 +2127,19 @@
+ void KeyObjectHandle::RawSeed(const v8::FunctionCallbackInfo<v8::Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   KeyObjectHandle* key;
+   ASSIGN_OR_RETURN_UNWRAP(&key, args.This());
+ 
+   const KeyObjectData& data = key->Data();
+   CHECK_EQ(data.GetKeyType(), kKeyTypePrivate);
++
++  if (auto owned = data.GetEd25519()) {
++    auto raw = ncrypto::DataPointer::Alloc(32);
++    CHECK(gshim_ed25519_export(owned, GSHIM_ED25519_PRIVATE_RAW, raw.get<uint8_t>(), 32));
++    ByteSource bytes = ByteSource::Allocated(raw.release());
++    args.GetReturnValue().Set(Buffer::Copy(env, bytes.data<const char>(), 32)
++                                  .FromMaybe(Local<Value>()));
++    return;
++  }
+ 
+   const auto& pkey = data.GetAsymmetricKey();
+ 
+--- a/src/crypto/crypto_keygen.h
++++ b/src/crypto/crypto_keygen.h
+@@ -210,6 +210,8 @@
+ };
+ 
+ // A Base KeyGenTraits for Key Pair generation algorithms.
++struct NamedKeyPairGenTraits;
++
+ template <typename KeyPairAlgorithmTraits>
+ struct KeyPairGenTraits final {
+   using AdditionalParameters =
+@@ -237,11 +239,16 @@
+ 
+     if (mode == kCryptoJobWebCrypto) return v8::JustVoid();
+ 
++    OwnedPbeCipher* owned_cipher = nullptr;
++    if constexpr (std::is_same_v<KeyPairAlgorithmTraits, NamedKeyPairGenTraits>) {
++      if (params->params.algorithm == &ncrypto::KeyAlgorithm::ED25519)
++        owned_cipher = &params->owned_pbe_cipher;
++    }
+     if (!KeyObjectData::GetPublicKeyEncodingFromJs(
+              args, offset, kKeyContextGenerate)
+              .To(&params->public_key_encoding) ||
+         !KeyObjectData::GetPrivateKeyEncodingFromJs(
+-             args, offset, kKeyContextGenerate)
++             args, offset, kKeyContextGenerate, owned_cipher)
+              .To(&params->private_key_encoding)) {
+       return v8::Nothing<void>();
+     }
+@@ -252,6 +259,15 @@
+   static KeyGenJobStatus DoKeyGen(
+       Environment* env,
+       AdditionalParameters* params) {
++    if constexpr (std::is_same_v<KeyPairAlgorithmTraits, NamedKeyPairGenTraits>) {
++      if (params->params.algorithm == &ncrypto::KeyAlgorithm::ED25519) {
++        OwnedEd25519Key key(gshim_ed25519_generate());
++        if (!key) return KeyGenJobStatus::FAILED;
++        params->key = KeyObjectData::CreateEd25519(KeyType::kKeyTypePrivate,
++                                                  std::move(key));
++        return KeyGenJobStatus::OK;
++      }
++    }
+     ncrypto::EVPKeyCtxPointer ctx = KeyPairAlgorithmTraits::Setup(params);
+ 
+     if (!ctx)
+@@ -276,7 +292,7 @@
+     if (!params->key.ToEncodedPublicKey(
+             env, params->public_key_encoding, &keys[0]) ||
+         !params->key.ToEncodedPrivateKey(
+-            env, params->private_key_encoding, &keys[1])) {
++            env, params->private_key_encoding, &keys[1], params->owned_pbe_cipher)) {
+       return {};
+     }
+     return v8::Array::New(env->isolate(), keys, arraysize(keys));
+@@ -320,6 +336,7 @@
+   ncrypto::EVPKeyPointer::PublicKeyEncodingConfig public_key_encoding;
+   ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig private_key_encoding;
+   KeyObjectData key;
++  OwnedPbeCipher owned_pbe_cipher = OwnedPbeCipher::None;
+   AlgorithmParams params;
+ 
+   KeyPairGenConfig() = default;
+@@ -330,6 +347,7 @@
+             std::forward<ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig>(
+                 other.private_key_encoding)),
+         key(std::move(other.key)),
++        owned_pbe_cipher(other.owned_pbe_cipher),
+         params(std::move(other.params)) {}
+ 
+   KeyPairGenConfig& operator=(KeyPairGenConfig&& other) noexcept {
+--- a/src/crypto/crypto_keygen.cc
++++ b/src/crypto/crypto_keygen.cc
+@@ -60,7 +60,7 @@
+   if (algorithm == nullptr || (!algorithm->isOkp() && !algorithm->isPqc()) ||
+       (mode != kCryptoJobWebCrypto &&
+        (std::string_view(*name, name.length()) != algorithm->keyTypeName() ||
+-        !algorithm->isAvailable()))) {
++        (algorithm != &ncrypto::KeyAlgorithm::ED25519 && !algorithm->isAvailable())))) {
+     THROW_ERR_INVALID_ARG_VALUE(
+         Environment::GetCurrent(args),
+         "The argument 'type' must be a supported key type. Received '%s'",
+--- a/src/crypto/crypto_sig.cc
++++ b/src/crypto/crypto_sig.cc
+@@ -456,6 +456,7 @@
+   auto data = KeyObjectData::GetPrivateKeyFromJs(args, &offset, true);
+   if (!data) [[unlikely]]
+     return;
++  if (data.GetEd25519()) return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+   const auto& key = data.GetAsymmetricKey();
+   if (!key) [[unlikely]]
+     return;
+@@ -574,6 +575,7 @@
+   auto data = KeyObjectData::GetPublicOrPrivateKeyFromJs(args, &offset);
+   if (!data) [[unlikely]]
+     return;
++  if (data.GetEd25519()) return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+   const auto& key = data.GetAsymmetricKey();
+   if (!key) [[unlikely]]
+     return;
+@@ -687,8 +689,10 @@
+   }
+   if (args[offset + 9]->IsUint32()) {  // Padding
+     params->flags |= SignConfiguration::kHasPadding;
+-    params->padding =
+-        GetPaddingFromJS(params->key.GetAsymmetricKey(), args[offset + 9]);
++    if (!params->key.GetEd25519()) {
++      params->padding =
++          GetPaddingFromJS(params->key.GetAsymmetricKey(), args[offset + 9]);
++    }
+   }
+ 
+   if (args[offset + 10]->IsUint32()) {  // DSA Encoding
+@@ -719,8 +723,9 @@
+     }
+     // If this is an EC key (assuming ECDSA) we need to convert the
+     // the signature from WebCrypto format into DER format...
+-    const auto& akey = params->key.GetAsymmetricKey();
+-    if (UseP1363Encoding(akey, params->dsa_encoding)) {
++    if (!params->key.GetEd25519() &&
++        UseP1363Encoding(params->key.GetAsymmetricKey(), params->dsa_encoding)) {
++      const auto& akey = params->key.GetAsymmetricKey();
+       params->signature = ConvertSignatureToDER(akey, signature.ToByteSource());
+     } else {
+       params->signature = IsCryptoJobAsync(mode) ? signature.ToCopy()
+@@ -736,6 +741,25 @@
+                             ByteSource* out,
+                             CryptoJobMode mode,
+                             CryptoErrorStore* errors) {
++  if (const auto* key = params.key.GetEd25519()) {
++    if (params.digest) {
++      errors->SetNodeErrorCode("ERR_CRYPTO_UNSUPPORTED_OPERATION");
++      return false;
++    }
++    if (params.mode == SignConfiguration::Mode::Sign) {
++      auto result = DataPointer::Alloc(64);
++      if (!gshim_ed25519_sign(key, params.data.data<const uint8_t>(), params.data.size(),
++                              result.get<uint8_t>())) return false;
++      *out = ByteSource::Allocated(result.release());
++    } else {
++      auto result = DataPointer::Alloc(1);
++      result.get<uint8_t>()[0] = gshim_ed25519_verify(
++          key, params.data.data<const uint8_t>(), params.data.size(),
++          params.signature.data<const uint8_t>(), params.signature.size());
++      *out = ByteSource::Allocated(result.release());
++    }
++    return true;
++  }
+   const auto& key = params.key.GetAsymmetricKey();
+ 
+   bool has_context = (params.flags & SignConfiguration::kHasContextString &&
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -957,6 +957,7 @@
+   auto data = KeyObjectData::GetPublicOrPrivateKeyFromJs(
+       args, &offset, operation == PublicKeyCipher::kPrivate);
+   if (!data) return;
++  if (data.GetEd25519()) return THROW_ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(env);
+   const auto& pkey = data.GetAsymmetricKey();
+   if (!pkey) return;
+ 

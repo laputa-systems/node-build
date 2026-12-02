@@ -9,6 +9,7 @@
 
 #include "rustls_client.h"
 #include "rustls_server.h"
+#include "rustls_identity.h"
 #include "trust_store.h"
 
 std::string Read(const char* path) {
@@ -68,9 +69,11 @@ int main(int argc, char** argv) {
       node_rustls::ProtocolVersions::kTls12And13, std::nullopt};
   client_options.key_logging = node_rustls::KeyLogging::kEnabled;
   auto client_config = node_rustls::ClientContext::Create(client_options, &error);
-  assert(!node_rustls::ServerContext::Create({cert, wrong_key, {}, node_rustls::ProtocolVersions::kTls12And13, std::nullopt}, &error));
+  assert(!node_rustls::CertifiedIdentity::Create({cert, wrong_key}, &error));
+  auto identity = node_rustls::CertifiedIdentity::Create({cert, key}, &error);
+  assert(identity);
   node_rustls::ServerContextOptions server_options{
-      cert, key, {"http/1.1"}, node_rustls::ProtocolVersions::kTls13, std::vector<uint16_t>{0x1302}};
+      *identity, {"http/1.1"}, node_rustls::ProtocolVersions::kTls13, std::vector<uint16_t>{0x1302}};
   server_options.key_logging = node_rustls::KeyLogging::kEnabled;
   auto server_config = node_rustls::ServerContext::Create(server_options, &error);
   assert(client_config && server_config);
@@ -182,7 +185,7 @@ int main(int argc, char** argv) {
   auto client_roots = node_rustls::TrustStore::Build(client_sources, &error);
   assert(client_roots);
   node_rustls::ServerContextOptions strict_options{
-      cert, key, {}, node_rustls::ProtocolVersions::kTls12And13, std::nullopt,
+      *identity, {}, node_rustls::ProtocolVersions::kTls12And13, std::nullopt,
       node_rustls::ClientAuthentication{*client_roots,
                                         node_rustls::ClientCertificateRequirement::kRequired}};
   auto strict_server = node_rustls::ServerContext::Create(strict_options, &error);
@@ -190,7 +193,7 @@ int main(int argc, char** argv) {
   node_rustls::ClientContextOptions with_identity{
       *roots, node_rustls::ServerVerification::kEnforce,
       node_rustls::ServerNameIndication::kSend, node_rustls::ProtocolVersions::kTls12And13,
-      std::nullopt, node_rustls::IdentityPem{client_cert, client_key}};
+      std::nullopt, node_rustls::EncodedIdentity{client_cert, client_key}};
   auto authenticated_client = node_rustls::ClientContext::Create(with_identity, &error);
   assert(authenticated_client);
   auto authenticated = node_rustls::ClientSession::Create(*authenticated_client, {"localhost", {}}, &error);

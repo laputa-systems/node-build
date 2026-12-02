@@ -10,6 +10,7 @@
 
 #include "rustls_client.h"
 #include "rustls_server.h"
+#include "rustls_identity.h"
 #include "trust_store.h"
 
 std::string Read(const std::string& path) {
@@ -43,9 +44,11 @@ int main(int argc, char** argv) {
       *roots, node_rustls::ServerVerification::kEnforce,
       node_rustls::ServerNameIndication::kSend,
       node_rustls::ProtocolVersions::kTls12And13, std::nullopt};
+  auto identity = node_rustls::CertifiedIdentity::Create(
+      {verify_server ? selected_cert : good_cert, verify_server ? selected_key : good_key}, &error);
+  if (!identity) { std::cout << "config " << error.code << '\n'; return 0; }
   node_rustls::ServerContextOptions server_options{
-      verify_server ? selected_cert : good_cert,
-      verify_server ? selected_key : good_key, {},
+      *identity, {},
       node_rustls::ProtocolVersions::kTls12And13, std::nullopt};
   if (const char* version = std::getenv("NODE_CRL_TLS_VERSION")) {
     auto selected = std::string(version) == "TLSv1.2"
@@ -59,7 +62,7 @@ int main(int argc, char** argv) {
                                                 : node_rustls::ServerVerification::kEnforce;
     client_options.crls = crls;
   } else {
-    client_options.identity = node_rustls::IdentityPem{selected_cert, selected_key};
+    client_options.identity = node_rustls::EncodedIdentity{selected_cert, selected_key};
     server_options.client_authentication.emplace(
         *roots, record ? node_rustls::ClientCertificateRequirement::kRecord
                        : node_rustls::ClientCertificateRequirement::kRequired, crls);

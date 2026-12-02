@@ -41,6 +41,65 @@ enum {
   GSHIM_ARGON2ID = 3,
 };
 
+typedef struct gshim_ed25519_key gshim_ed25519_key;
+typedef struct gshim_pbe_encrypted_key gshim_pbe_encrypted_key;
+typedef struct gshim_pbe_decrypted_key gshim_pbe_decrypted_key;
+
+enum {
+  GSHIM_PBE_AES_128_CBC = 1,
+  GSHIM_PBE_AES_192_CBC = 2,
+  GSHIM_PBE_AES_256_CBC = 3,
+};
+
+enum {
+  GSHIM_ED25519_PUBLIC_RAW = 1,
+  GSHIM_ED25519_PRIVATE_RAW = 2,
+  GSHIM_ED25519_PUBLIC_SPKI = 3,
+  GSHIM_ED25519_PRIVATE_PKCS8 = 4,
+};
+
+/* DER inputs use PKCS#8 for private keys and SPKI for public keys. Raw inputs
+ * are 32 bytes. A private raw input must include its matching public key.
+ * Export buffers must be exactly 32, 44, or 48 bytes for raw, SPKI, or PKCS#8.
+ * The public-only handle contains no private key and cannot sign or export it.
+ * Output buffers must not overlap the key or any input buffer. A handle must
+ * remain live while in use and be freed exactly once after all uses complete.
+ * Public imports require canonical nonidentity prime-order points; this is
+ * stricter than implementations that accept other encoded group elements.
+ * PKCS#8 public components, when present, must match the private seed. */
+gshim_ed25519_key* gshim_ed25519_generate(void);
+gshim_ed25519_key* gshim_ed25519_private_der(const uint8_t* der, size_t len);
+gshim_ed25519_key* gshim_ed25519_public_der(const uint8_t* der, size_t len);
+/* SPKI classification returns 1 for Ed25519, 0 for another algorithm,
+ * and -1 for malformed or invalid input. The key slot must not alias der. */
+int gshim_ed25519_public_spki(const uint8_t* der, size_t len, gshim_ed25519_key** key);
+gshim_ed25519_key* gshim_ed25519_private_seed(const uint8_t* seed);
+gshim_ed25519_key* gshim_ed25519_private_raw(const uint8_t* seed, const uint8_t* public_key);
+gshim_ed25519_key* gshim_ed25519_public_raw(const uint8_t* public_key);
+gshim_ed25519_key* gshim_ed25519_public_only(const gshim_ed25519_key* key);
+int gshim_ed25519_export(const gshim_ed25519_key* key, int format, uint8_t* out, size_t out_len);
+int gshim_ed25519_sign(const gshim_ed25519_key* key, const uint8_t* message, size_t len, uint8_t* signature);
+int gshim_ed25519_verify(const gshim_ed25519_key* key, const uint8_t* message, size_t len, const uint8_t* signature, size_t signature_len);
+void gshim_ed25519_free(gshim_ed25519_key* key);
+/* The encrypted DER span belongs to its handle and remains valid until freed.
+ * Passwords are byte strings and may be empty or contain zero bytes.
+ * Encrypted import returns 1 for an Ed25519 key, 0 for another key type,
+ * -1 for invalid input or password, and -2 for an unsupported encoding.
+ * The key slot must not alias either input range. */
+int gshim_ed25519_private_encrypted_der(const uint8_t* der, size_t der_len, const uint8_t* password, size_t password_len, gshim_ed25519_key** key);
+/* Generic decrypt: 1 success, -1 invalid input/password, -2 unsupported.
+ * The borrowed plaintext span remains live until its handle is freed; freeing
+ * zeroizes it. The output slot must not alias the inputs. */
+int gshim_pbe_decrypt_pkcs8(const uint8_t* der, size_t der_len, const uint8_t* password, size_t password_len, gshim_pbe_decrypted_key** out);
+const uint8_t* gshim_pbe_decrypted_data(const gshim_pbe_decrypted_key* decoded, size_t* length);
+void gshim_pbe_decrypted_free(gshim_pbe_decrypted_key* decoded);
+/* Encrypt borrowed PKCS#8 DER. Caller must clear its plaintext buffer.
+ * Returned ciphertext uses the encrypted-data/free functions below. */
+gshim_pbe_encrypted_key* gshim_pbe_encrypt_pkcs8(const uint8_t* der, size_t der_len, int cipher, const uint8_t* password, size_t password_len);
+gshim_pbe_encrypted_key* gshim_ed25519_export_encrypted(const gshim_ed25519_key* key, int cipher, const uint8_t* password, size_t password_len);
+const uint8_t* gshim_pbe_encrypted_data(const gshim_pbe_encrypted_key* encoded, size_t* length);
+void gshim_pbe_encrypted_free(gshim_pbe_encrypted_key* encoded);
+
 typedef struct gshim_digest gshim_digest;
 typedef struct gshim_hmac gshim_hmac;
 typedef struct gshim_aead gshim_aead;
@@ -229,6 +288,14 @@ int gshim_argon2(int algorithm,
                   const uint8_t* secret, size_t secret_len,
                   const uint8_t* data, size_t data_len,
                   uint8_t* out, size_t out_len);
+
+typedef struct gshim_rsa_key gshim_rsa_key;
+
+/* The DER input is PKCS#1; is_private is exactly 0 or 1. */
+gshim_rsa_key* gshim_rsa_import_pkcs1(int is_private, const uint8_t* der, size_t len);
+/* Returns a separately owned public-only handle. */
+gshim_rsa_key* gshim_rsa_public_only(const gshim_rsa_key* key);
+void gshim_rsa_free(gshim_rsa_key* key);
 
 /* OAEP: encrypt 1 uses PKCS#1 public DER; encrypt 0 uses PKCS#1 private DER.
  * Hash identifiers: 1 SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512,

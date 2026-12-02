@@ -1262,6 +1262,136 @@
       "target": "aarch64-unknown-linux-musl",
       "license": "MIT",
       "purpose": "Pinned native ELF final linker"
+    },
+    {
+      "name": "crate-aead-0.6.1",
+      "version": "0.6.1",
+      "url": "https://static.crates.io/crates/aead/aead-0.6.1.crate",
+      "sha256": "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99",
+      "size": 18672,
+      "role": "crate",
+      "license": "MIT OR Apache-2.0",
+      "purpose": "Locked Rust dependency aead"
+    },
+    {
+      "name": "crate-aes-gcm-0.11.1",
+      "version": "0.11.1",
+      "url": "https://static.crates.io/crates/aes-gcm/aes-gcm-0.11.1.crate",
+      "sha256": "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f",
+      "size": 155976,
+      "role": "crate",
+      "license": "Apache-2.0 OR MIT",
+      "purpose": "Locked Rust dependency aes-gcm"
+    },
+    {
+      "name": "crate-block-padding-0.4.2",
+      "version": "0.4.2",
+      "url": "https://static.crates.io/crates/block-padding/block-padding-0.4.2.crate",
+      "sha256": "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b",
+      "size": 9764,
+      "role": "crate",
+      "license": "MIT OR Apache-2.0",
+      "purpose": "Locked Rust dependency block-padding"
+    },
+    {
+      "name": "crate-const-oid-0.10.3",
+      "version": "0.10.3",
+      "url": "https://static.crates.io/crates/const-oid/const-oid-0.10.3.crate",
+      "sha256": "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a",
+      "size": 61984,
+      "role": "crate",
+      "license": "Apache-2.0 OR MIT",
+      "purpose": "Locked Rust dependency const-oid"
+    },
+    {
+      "name": "crate-ctr-0.10.1",
+      "version": "0.10.1",
+      "url": "https://static.crates.io/crates/ctr/ctr-0.10.1.crate",
+      "sha256": "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21",
+      "size": 20379,
+      "role": "crate",
+      "license": "MIT OR Apache-2.0",
+      "purpose": "Locked Rust dependency ctr"
+    },
+    {
+      "name": "crate-der-0.8.3",
+      "version": "0.8.3",
+      "url": "https://static.crates.io/crates/der/der-0.8.3.crate",
+      "sha256": "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004",
+      "size": 126204,
+      "role": "crate",
+      "license": "Apache-2.0 OR MIT",
+      "purpose": "Locked Rust dependency der"
+    },
+    {
+      "name": "crate-ghash-0.6.0",
+      "version": "0.6.0",
+      "url": "https://static.crates.io/crates/ghash/ghash-0.6.0.crate",
+      "sha256": "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5",
+      "size": 10780,
+      "role": "crate",
+      "license": "Apache-2.0 OR MIT",
+      "purpose": "Locked Rust dependency ghash"
+    },
+    {
+      "name": "crate-pkcs5-0.8.1",
+      "version": "0.8.1",
+      "url": "https://static.crates.io/crates/pkcs5/pkcs5-0.8.1.crate",
+      "sha256": "63d440a804ec8d6fafbb6b84471e013286658d373248927692ab3366686220ca",
+      "size": 49232,
+      "role": "crate",
+      "license": "Apache-2.0 OR MIT",
+      "purpose": "Locked Rust dependency pkcs5"
+    },
+    {
+      "name": "crate-pkcs8-0.11.0",
+      "version": "0.11.0",
+      "url": "https://static.crates.io/crates/pkcs8/pkcs8-0.11.0.crate",
+      "sha256": "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7",
+      "size": 34863,
+      "role": "crate",
+      "license": "Apache-2.0 OR MIT",
+      "purpose": "Locked Rust dependency pkcs8"
+    },
+    {
+      "name": "crate-polyval-0.7.3",
+      "version": "0.7.3",
+      "url": "https://static.crates.io/crates/polyval/polyval-0.7.3.crate",
+      "sha256": "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd",
+      "size": 26284,
+      "role": "crate",
+      "license": "Apache-2.0 OR MIT",
+      "purpose": "Locked Rust dependency polyval"
+    },
+    {
+      "name": "crate-rand_core-0.10.1",
+      "version": "0.10.1",
+      "url": "https://static.crates.io/crates/rand_core/rand_core-0.10.1.crate",
+      "sha256": "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69",
+      "size": 22833,
+      "role": "crate",
+      "license": "MIT OR Apache-2.0",
+      "purpose": "Locked Rust dependency rand_core"
+    },
+    {
+      "name": "crate-spki-0.8.1",
+      "version": "0.8.1",
+      "url": "https://static.crates.io/crates/spki/spki-0.8.1.crate",
+      "sha256": "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9",
+      "size": 20374,
+      "role": "crate",
+      "license": "Apache-2.0 OR MIT",
+      "purpose": "Locked Rust dependency spki"
+    },
+    {
+      "name": "crate-universal-hash-0.6.1",
+      "version": "0.6.1",
+      "url": "https://static.crates.io/crates/universal-hash/universal-hash-0.6.1.crate",
+      "sha256": "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96",
+      "size": 9478,
+      "role": "crate",
+      "license": "MIT OR Apache-2.0",
+      "purpose": "Locked Rust dependency universal-hash"
     }
   ]
 }

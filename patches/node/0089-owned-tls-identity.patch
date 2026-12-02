@@ -1,0 +1,287 @@
+--- a/src/crypto/crypto_keys.h
++++ b/src/crypto/crypto_keys.h
+@@ -65,6 +65,11 @@
+ 
+   static KeyObjectData CreateAsymmetric(KeyType type,
+                                         ncrypto::EVPKeyPointer&& pkey);
++
++  // Returns nullopt for non-Ed25519 PEM; an empty value indicates a thrown error.
++  static std::optional<KeyObjectData> TryImportEd25519PrivatePem(
++      Environment* env, const ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig& config,
++      const ncrypto::Buffer<const unsigned char>& input);
+ 
+   static KeyObjectData CreateEd25519(KeyType type, OwnedEd25519Key key);
+   static KeyObjectData CreateRsa(KeyType type, OwnedRsaKey key);
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -18,6 +18,7 @@
+ #include "v8.h"
+ 
+ #include <openssl/pkcs12.h>
++#include <openssl/proverr.h>
+ 
+ #include <string_view>
+ 
+@@ -529,7 +530,8 @@
+     Environment* env,
+     const EVPKeyPointer::PrivateKeyEncodingConfig& config,
+     const ncrypto::Buffer<const unsigned char>& input,
+-    bool private_key) {
++    bool private_key,
++    bool tls_errors = false) {
+   ClearErrorOnReturn clear_errors;
+   ncrypto::DataPointer pem_data;
+   ncrypto::Buffer<const unsigned char> der = input;
+@@ -599,7 +601,11 @@
+       if (status == 1 && key)
+         return KeyObjectData::CreateEd25519(kKeyTypePrivate, std::move(key));
+       if (status == -1) {
+-        THROW_ERR_INVALID_ARG_VALUE(env, "Invalid encrypted key data");
++        if (tls_errors) {
++          ThrowCryptoError(env, ERR_PACK(ERR_LIB_PROV, 0, PROV_R_BAD_DECRYPT), "PEM_read_bio_PrivateKey");
++        } else {
++          THROW_ERR_INVALID_ARG_VALUE(env, "Invalid encrypted key data");
++        }
+         return KeyObjectData();
+       }
+       // Other algorithms and unsupported encryption remain on the legacy route.
+@@ -695,6 +701,12 @@
+   THROW_ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(env);
+ }
+ }  // namespace
++
++std::optional<KeyObjectData> KeyObjectData::TryImportEd25519PrivatePem(
++    Environment* env, const EVPKeyPointer::PrivateKeyEncodingConfig& config,
++    const ncrypto::Buffer<const unsigned char>& input) {
++  return TryImportEd25519(env, config, input, true, true);
++}
+ 
+ bool KeyObjectData::ToEncodedPublicKey(
+     Environment* env,
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -54,6 +54,7 @@
+   static SecureContext* Create(Environment* env);
+ 
+   const ncrypto::SSLCtxPointer& ctx() const { return ctx_; }
++  const KeyObjectData* rustls_owned_key() const { return owned_key_ ? &*owned_key_ : nullptr; }
+   // True if CA certificates were added with addCACert(), as opposed to the
+   // context relying on the default root store.
+   bool has_own_ca() const { return has_own_ca_; }
+@@ -169,6 +170,7 @@
+   void Reset();
+ 
+  private:
++  std::optional<KeyObjectData> owned_key_;
+   ncrypto::SSLCtxPointer ctx_;
+   ncrypto::X509Pointer cert_;
+   ncrypto::X509Pointer issuer_;
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -21,6 +21,7 @@
+ #include <openssl/rand.h>
+ #include <openssl/x509.h>
+ #include <openssl/x509v3.h>
++#include <openssl/x509err.h>
+ #ifdef __APPLE__
+ #include <Security/Security.h>
+ #endif
+@@ -1792,6 +1793,7 @@
+ }
+ 
+ inline void SecureContext::Reset() {
++  owned_key_.reset();
+   if (ctx_ != nullptr) {
+     env()->external_memory_accounter()->Decrease(env()->isolate(),
+                                                  kExternalSize);
+@@ -1913,6 +1915,7 @@
+     }
+   }
+ 
++  if (sc->ctx_) sc->Reset();
+   sc->ctx_.reset(method);
+   if (!sc->ctx_) {
+     return ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_new");
+@@ -1992,6 +1995,20 @@
+   rustls_server_cache_ = std::move(context);
+ }
+ 
++static bool OwnedEd25519MatchesCertificate(SSL_CTX* context, const gshim_ed25519_key* key) {
++  X509* cert = SSL_CTX_get0_certificate(context);
++  if (!cert) return true;
++  X509_PUBKEY* spki = X509_get_X509_PUBKEY(cert);
++  if (!spki) return false;
++  int length = i2d_X509_PUBKEY(spki, nullptr);
++  if (length != 44) return false;
++  std::array<uint8_t, 44> actual{}, expected{};
++  unsigned char* cursor = actual.data();
++  return i2d_X509_PUBKEY(spki, &cursor) == length &&
++         gshim_ed25519_export(key, GSHIM_ED25519_PUBLIC_SPKI, expected.data(), expected.size()) &&
++         actual == expected;
++}
++
+ Maybe<void> SecureContext::UseKey(Environment* env, const KeyObjectData& key) {
+   if (key.GetKeyType() != KeyType::kKeyTypePrivate) {
+     THROW_ERR_CRYPTO_INVALID_KEYTYPE(env);
+@@ -1999,11 +2016,25 @@
+   }
+ 
+   ClearErrorOnReturn clear_error_on_return;
++  if (const auto* owned = key.GetEd25519()) {
++    if (!OwnedEd25519MatchesCertificate(ctx_.get(), owned)) {
++      ERR_raise(ERR_LIB_X509, X509_R_KEY_VALUES_MISMATCH);
++      ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_PrivateKey");
++      return Nothing<void>();
++    }
++    owned_key_ = key.addRef();
++    return JustVoid();
++  }
++  if (key.GetRsa()) {
++    THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Owned RSA TLS identities are not available");
++    return Nothing<void>();
++  }
+   if (!SSL_CTX_use_PrivateKey(ctx_.get(), key.GetAsymmetricKey().get())) {
+     ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_PrivateKey");
+     return Nothing<void>();
+   }
+ 
++  owned_key_.reset();
+   return JustVoid();
+ }
+ 
+@@ -2022,8 +2053,31 @@
+   ByteSource passphrase;
+   if (args[1]->IsString())
+     passphrase = ByteSource::FromString(env, args[1].As<String>());
++
++  char* pem = nullptr;
++  long length = BIO_get_mem_data(bio.get(), &pem);
++  if (length >= 0 && pem != nullptr) {
++    ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig config(
++        false, ncrypto::EVPKeyPointer::PKFormatType::PEM, ncrypto::EVPKeyPointer::PKEncodingType::PKCS8);
++    if (args[1]->IsString()) {
++      config.passphrase = ncrypto::DataPointer::Copy({passphrase.data(), passphrase.size()});
++    }
++    auto parsed = KeyObjectData::TryImportEd25519PrivatePem(
++        env, config, {reinterpret_cast<const unsigned char*>(pem), static_cast<size_t>(length)});
++    if (parsed) {
++      if (!*parsed) return;
++      const auto* owned = parsed->GetEd25519();
++      if (owned && OwnedEd25519MatchesCertificate(sc->ctx_.get(), owned)) {
++        sc->UseKey(env, *parsed);
++        return;
++      }
++      // SSL_CTX may hold other certificate slots. Its legacy loader selects
++      // the matching slot and reports mismatches without discarding them.
++    }
++  }
+   switch (UsePrivateKey(sc->ctx_.get(), bio, &passphrase)) {
+     case PrivateKeyResult::kSuccess:
++      sc->owned_key_.reset();
+       break;
+     case PrivateKeyResult::kParseError:
+       return ThrowCryptoError(env, ERR_get_error(), "PEM_read_bio_PrivateKey");
+@@ -2109,6 +2163,10 @@
+           ctx_.get(), std::move(bio), &cert_, &issuer_) == 0) {
+     ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_certificate_chain");
+     return Nothing<void>();
++  }
++  if (owned_key_ && owned_key_->GetEd25519() &&
++      !OwnedEd25519MatchesCertificate(ctx_.get(), owned_key_->GetEd25519())) {
++    owned_key_.reset();
+   }
+   return JustVoid();
+ }
+@@ -2722,6 +2780,7 @@
+ }
+ 
+ void SecureContext::MemoryInfo(MemoryTracker* tracker) const {
++  if (owned_key_) tracker->TrackField("owned_key", &*owned_key_);
+   tracker->TrackFieldWithSize("ctx", ctx_ ? kSizeOf_SSL_CTX : 0);
+   tracker->TrackFieldWithSize("cert", cert_ ? kSizeOf_X509 : 0);
+   tracker->TrackFieldWithSize("issuer", issuer_ ? kSizeOf_X509 : 0);
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -392,13 +392,22 @@
+   static std::unique_ptr<EncodedTlsIdentity> Create(SecureContext* sc) {
+     SSL_CTX* context = sc->ctx().get();
+     X509* cert = SSL_CTX_get0_certificate(context);
+-    EVP_PKEY* key = SSL_CTX_get0_privatekey(context);
+-    if (!cert || !key) return nullptr;
++    const KeyObjectData* owned = sc->rustls_owned_key();
++    EVP_PKEY* key = owned ? nullptr : SSL_CTX_get0_privatekey(context);
++    if (!cert || (!owned && !key)) return nullptr;
+     auto identity = std::unique_ptr<EncodedTlsIdentity>(new EncodedTlsIdentity());
+     if (!identity->certificate_ || !identity->key_ ||
+-        PEM_write_bio_X509(identity->certificate_.get(), cert) != 1 ||
+-        PEM_write_bio_PrivateKey(identity->key_.get(), key, nullptr, nullptr, 0, nullptr, nullptr) != 1)
++        PEM_write_bio_X509(identity->certificate_.get(), cert) != 1) return nullptr;
++    if (owned) {
++      const auto* ed25519 = owned->GetEd25519();
++      if (!ed25519) return nullptr;
++      identity->key_der_ = ncrypto::DataPointer::Alloc(48);
++      if (!identity->key_der_ ||
++          !gshim_ed25519_export(ed25519, GSHIM_ED25519_PRIVATE_PKCS8,
++                                identity->key_der_.get<uint8_t>(), 48)) return nullptr;
++    } else if (PEM_write_bio_PrivateKey(identity->key_.get(), key, nullptr, nullptr, 0, nullptr, nullptr) != 1) {
+       return nullptr;
++    }
+     STACK_OF(X509)* chain = nullptr;
+     SSL_CTX_get0_chain_certs(context, &chain);
+     for (int i = 0; i < sk_X509_num(chain); i++) {
+@@ -419,11 +428,16 @@
+     }
+   }
+ 
+-  node_rustls::IdentityPem pem() const {
++  node_rustls::EncodedIdentity pem() const {
+     char* cert_data = nullptr;
+     char* key_data = nullptr;
+     long cert_len = BIO_get_mem_data(certificate_.get(), &cert_data);
+     long key_len = BIO_get_mem_data(key_.get(), &key_data);
++    if (key_der_) {
++      return {std::string_view(cert_data, cert_len),
++              std::string_view(key_der_.get<const char>(), key_der_.size()),
++              node_rustls::PrivateKeyEncoding::kPkcs8Der};
++    }
+     return {std::string_view(cert_data, cert_len), std::string_view(key_data, key_len)};
+   }
+ 
+@@ -431,6 +445,7 @@
+   EncodedTlsIdentity() : certificate_(BIO_new(BIO_s_mem())), key_(BIO_new(BIO_s_mem())) {}
+   ncrypto::BIOPointer certificate_;
+   ncrypto::BIOPointer key_;
++  ncrypto::DataPointer key_der_;
+ };
+ 
+ struct RustlsRestrictions {
+@@ -741,7 +756,8 @@
+   if (!store) return false;
+   node_rustls::Error error;
+   std::unique_ptr<EncodedTlsIdentity> identity;
+-  if (SSL_CTX_get0_certificate(sc_->ctx().get()) || SSL_CTX_get0_privatekey(sc_->ctx().get())) {
++  if (SSL_CTX_get0_certificate(sc_->ctx().get()) || SSL_CTX_get0_privatekey(sc_->ctx().get()) ||
++      sc_->rustls_owned_key()) {
+     identity = EncodedTlsIdentity::Create(sc_.get());
+     if (!identity) {
+       RustlsError({RUSTLS_RESULT_INVALID_PARAMETER, "Cannot encode TLS client identity", false});
+@@ -756,7 +772,7 @@
+                  "No supported TLS versions", false});
+     return false;
+   }
+-  std::optional<node_rustls::IdentityPem> client_identity;
++  std::optional<node_rustls::EncodedIdentity> client_identity;
+   if (identity) client_identity = identity->pem();
+   rustls_context_ = node_rustls::ClientContext::Create(
+       {*store, node_rustls::ServerVerification::kRecord, sni,
+@@ -833,8 +849,8 @@
+   rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+-        {pem.certificate, pem.private_key, rustls_alpn_, restrictions->versions,
+-         restrictions->ciphers, client_auth, keylog, identity_owner->session_timeout_seconds(), ocsp_response,
++        {*verified_identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
++         client_auth, keylog, identity_owner->session_timeout_seconds(), ocsp_response,
+          identity_owner->prefer_server_cipher_order()}, &error);
+     if (!rustls_server_context_) {
+       RustlsError(error);

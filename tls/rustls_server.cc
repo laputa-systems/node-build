@@ -97,9 +97,7 @@ ServerContext::~ServerContext() { rustls_server_config_free(config_); }
 
 std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions& options,
                                                       Error* error) {
-  auto identity = CertifiedIdentity::Create({options.certificate_pem, options.private_key_pem}, error);
-  if (!identity) return nullptr;
-  const rustls_certified_key* key = identity->get();
+  const rustls_certified_key* key = options.identity.get();
   rustls_result result;
   const rustls_certified_key* stapled_key = nullptr;
   if (!options.ocsp_response.empty()) {

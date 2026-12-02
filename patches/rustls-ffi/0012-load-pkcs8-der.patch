@@ -1,0 +1,58 @@
+--- a/src/crypto_provider.rs
++++ b/src/crypto_provider.rs
+@@ -8,7 +8,7 @@
+ #[cfg(feature = "ring")]
+ use rustls::crypto::ring;
+ use rustls::crypto::{CryptoProvider, hpke};
+-use rustls::pki_types::PrivateKeyDer;
++use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+ use rustls::pki_types::pem::PemObject;
+ use rustls::sign::SigningKey;
+ 
+@@ -384,6 +384,31 @@
+     }
+ }
+ 
++/// Load a PKCS#8 DER signing key. The caller retains its input buffer.
++/// On success, the caller owns the output and must free it.
++#[no_mangle]
++pub extern "C" fn rustls_default_crypto_provider_load_pkcs8_der(
++    private_key: *const u8,
++    private_key_len: size_t,
++    signing_key_out: *mut *mut rustls_signing_key,
++) -> rustls_result {
++    ffi_panic_boundary! {
++        let provider = match get_default_or_install_from_crate_features() {
++            Some(provider) => provider,
++            None => return rustls_result::NoDefaultCryptoProvider,
++        };
++        let private_key = try_slice!(private_key, private_key_len);
++        let signing_key_out = try_mut_from_ptr_ptr!(signing_key_out);
++        let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(private_key.to_vec()));
++        let key = match provider.key_provider.load_private_key(der) {
++            Ok(key) => key,
++            Err(e) => return map_error(e),
++        };
++        set_boxed_mut_ptr(signing_key_out, key);
++        rustls_result::Ok
++    }
++}
++
+ /// Write `len` bytes of cryptographically secure random data to `buff` using the crypto provider.
+ ///
+ /// `buff` must point to a buffer of at least `len` bytes. The caller maintains ownership
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -2457,6 +2457,12 @@
+                                               size_t private_key_len,
+                                               struct rustls_signing_key **signing_key_out);
+ 
++/** Load a PKCS#8 DER signing key; the caller retains its input. The caller
++ * owns the returned signing key and must free it on success. */
++rustls_result rustls_default_crypto_provider_load_pkcs8_der(const uint8_t *private_key,
++                                                    size_t private_key_len,
++                                                    struct rustls_signing_key **signing_key_out);
++
+ /**
+  * Write `len` bytes of cryptographically secure random data to `buff` using the crypto provider.
+  *
