@@ -129,6 +129,8 @@ class VendorTest(unittest.TestCase):
 
 class ClosureTest(unittest.TestCase):
     TREE = """graviola-node-shim v0.1.0 (/crypto-shim)
+├── aes v0.9.4
+├── cbc v0.2.1
 ├── graviola v0.4.4
 │   ├── cfg-if v1.0.5
 │   └── getrandom v0.4.3
@@ -144,6 +146,8 @@ class ClosureTest(unittest.TestCase):
 │   ├── salsa20 v0.11.0
 │   └── sha2 v0.11.1
 ├── sha2 v0.11.1 (*)
+├── subtle v2.6.1
+├── zeroize v1.9.2
 └── rustls-ffi v0.15.7
     └── rustls-graviola v0.4.0
 """
@@ -168,7 +172,7 @@ class SymbolTest(unittest.TestCase):
         source = (REPO_ROOT / crypto_shim.CRATE_DIR / "src" / "lib.rs").read_text(encoding="utf-8")
         exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
         self.assertEqual(sorted(exported), self.declared)
-        self.assertEqual(len(self.declared), 23)
+        self.assertEqual(len(self.declared), 28)
 
     def nm(self, names, extra: str = "") -> str:
         lines = ["graviola_node_shim.o:"]
@@ -349,10 +353,11 @@ class NodePatchTest(unittest.TestCase):
                             break
             self.assertEqual(wanted, set())
             source = root / f"node-v{entry.version}"
-            patch = REPO_ROOT / crypto_shim.NODE_PATCH
-            self.assertTrue(node_patches.apply_patch(source, patch).endswith(": applied"))
-            self.assertTrue(node_patches.apply_patch(source, patch).endswith(": already applied"))
-            self.assertIn("gshim_aead_final", (source / "deps/ncrypto/ncrypto.cc").read_text(encoding="utf-8"))
+            self.assertTrue(node_patches._apply_series(REPO_ROOT, source).endswith(": applied"))
+            self.assertTrue(node_patches._apply_series(REPO_ROOT, source).endswith(": already applied"))
+            ncrypto = (source / "deps/ncrypto/ncrypto.cc").read_text(encoding="utf-8")
+            self.assertIn("gshim_aead_final", ncrypto)
+            self.assertIn("gshim_cbc_update", ncrypto)
 
 
 class RecipeTest(unittest.TestCase):
@@ -395,6 +400,7 @@ class VectorEvaluationTest(unittest.TestCase):
             "sha256", "sha384", "sha512", "sha3-256", "sha3-512",
             "hmac-sha256", "hmac-sha384", "hmac-sha512",
             "aes-128-gcm", "aes-256-gcm", "chacha20-poly1305",
+            "aes-128-cbc", "aes-192-cbc", "aes-256-cbc",
             "pbkdf2-sha256", "pbkdf2-sha384", "pbkdf2-sha512", "hkdf-sha256", "hkdf-sha512", "scrypt",
         })
         self.assertIsInstance(self.expected["random-bytes"], crypto_vectors.ServedRandom)

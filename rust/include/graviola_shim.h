@@ -7,7 +7,7 @@
 /*
  * C ABI of the graviola-node-shim static library.
  *
- * Every int-returning function returns 1 on success and 0 on failure; a
+ * Except gshim_cbc_final, int-returning functions return 1 on success and 0 on failure; a
  * failure never falls back to another implementation. A pointer argument
  * paired with a zero length may be NULL. Handles come from the matching
  * *_new function and are released with the matching *_free function, which
@@ -35,6 +35,7 @@ enum {
 typedef struct gshim_digest gshim_digest;
 typedef struct gshim_hmac gshim_hmac;
 typedef struct gshim_aead gshim_aead;
+typedef struct gshim_cbc gshim_cbc;
 
 /* Returns NULL for an algorithm the shim does not serve. */
 gshim_digest* gshim_digest_new(int alg);
@@ -83,6 +84,16 @@ int gshim_aead_final(gshim_aead* aead,
 /* Encryption only, after final. */
 int gshim_aead_get_tag(const gshim_aead* aead, uint8_t* out, size_t out_len);
 void gshim_aead_free(gshim_aead* aead);
+
+/* Input, output, handle, and out_len must not overlap; output may be uninitialized. */
+gshim_cbc* gshim_cbc_new(int encrypt, const uint8_t* key, size_t key_len,
+                         const uint8_t* iv, size_t iv_len);
+int gshim_cbc_set_padding(gshim_cbc* cbc, int padding);
+int gshim_cbc_update(gshim_cbc* cbc, const uint8_t* data, size_t len,
+                     uint8_t* out, size_t out_cap, size_t* out_len);
+/* Returns 2 for invalid padding and 3 for incomplete blocks. */
+int gshim_cbc_final(gshim_cbc* cbc, uint8_t* out, size_t out_cap, size_t* out_len);
+void gshim_cbc_free(gshim_cbc* cbc);
 
 int gshim_random_fill(uint8_t* out, size_t len);
 

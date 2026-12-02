@@ -157,6 +157,40 @@ async function main() {
                                  key, chachaPlain);
   });
 
+  const cbcIv = hex('000102030405060708090a0b0c0d0e0f');
+  const cbcPlain = hex('6bc1bee22e409f96e93d7e117393172a');
+  for (const [bits, keyHex, firstBlock] of [
+    [128, '2b7e151628aed2a6abf7158809cf4f3c', '7649abac8119b246cee98e9b12e9197d'],
+    [192, '8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b', '4f021db243bc633d7178183a9fa071e8'],
+    [256, '603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4', 'f58c4c04d6e5f1ba779eabfb5f7bfbd6'],
+  ]) {
+    const key = hex(keyHex);
+    const algorithm = `aes-${bits}-cbc`;
+    await run(`${algorithm}-stream`, () => {
+      const cipher = crypto.createCipheriv(algorithm, key, cbcIv).setAutoPadding(false);
+      const first = cipher.update(cbcPlain.subarray(0, 7));
+      const second = cipher.update(cbcPlain.subarray(7));
+      if (first.length !== 0 || second.length !== 16) throw new Error('incorrect update lengths');
+      return Buffer.concat([first, second, cipher.final()]);
+    });
+    await run(`${algorithm}-decrypt`, () => {
+      const cipher = crypto.createDecipheriv(algorithm, key, cbcIv).setAutoPadding(false);
+      return Buffer.concat([cipher.update(hex(firstBlock)), cipher.final()]);
+    });
+    await run(`${algorithm}-subtle`, async () => {
+      const imported = await crypto.subtle.importKey('raw', key, 'AES-CBC', false, ['encrypt', 'decrypt']);
+      const sealed = await crypto.subtle.encrypt({ name: 'AES-CBC', iv: cbcIv }, imported, cbcPlain);
+      const opened = await crypto.subtle.decrypt({ name: 'AES-CBC', iv: cbcIv }, imported, sealed);
+      if (!Buffer.from(opened).equals(cbcPlain)) throw new Error('incorrect CBC plaintext');
+      return sealed;
+    });
+    await run(`${algorithm}-bad-padding`, () => {
+      const cipher = crypto.createDecipheriv(algorithm, key, cbcIv);
+      cipher.update(hex(firstBlock));
+      return cipher.final();
+    });
+  }
+
   await run('random-bytes', () => crypto.randomBytes(64));
   await run('random-subtle', () => crypto.getRandomValues(new Uint8Array(64)));
 

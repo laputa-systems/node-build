@@ -1,4 +1,8 @@
+mod cbc;
+#[cfg(test)]
+mod cbc_tests;
 use rustls_ffi as _;
+use zeroize::Zeroize;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -753,4 +757,87 @@ pub unsafe extern "C" fn gshim_scrypt(
         record_service("scrypt");
     }
     status(ok)
+}
+
+/// # Safety
+/// Nonempty key and IV point to readable bytes for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_cbc_new(
+    encrypt: i32, key: *const u8, key_len: usize, iv: *const u8, iv_len: usize,
+) -> *mut cbc::Cbc {
+    // SAFETY: the caller provides readable key bytes.
+    let Some(key) = (unsafe { input(key, key_len) }) else { return std::ptr::null_mut() };
+    // SAFETY: the caller provides readable IV bytes.
+    let Some(iv) = (unsafe { input(iv, iv_len) }) else { return std::ptr::null_mut() };
+    if encrypt != 0 && encrypt != 1 { return std::ptr::null_mut(); }
+    let Some(cbc) = cbc::Cbc::new(encrypt == 1, key, iv) else { return std::ptr::null_mut() };
+    record_service(match key_len { 16 => "aes-128-cbc", 24 => "aes-192-cbc", _ => "aes-256-cbc" });
+    Box::into_raw(Box::new(cbc))
+}
+
+/// # Safety
+/// The handle is live, exclusively borrowed, and came from `gshim_cbc_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_cbc_set_padding(cbc: *mut cbc::Cbc, padding: i32) -> i32 {
+    // SAFETY: the caller provides a live, exclusive handle.
+    let Some(cbc) = (unsafe { handle(cbc) }) else { return 0 };
+    if padding != 0 && padding != 1 { return 0; }
+    status(cbc.set_padding(padding == 1))
+}
+
+/// # Safety
+/// The handle is live and exclusive. Input is readable; output is writable for
+/// `out_cap` bytes. `out_len` is writable and does not alias input or output.
+/// Input, output and the handle do not overlap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_cbc_update(
+    cbc: *mut cbc::Cbc, data: *const u8, len: usize, out: *mut u8, out_cap: usize, out_len: *mut usize,
+) -> i32 {
+    // SAFETY: the caller provides a live, exclusive handle.
+    let Some(cbc) = (unsafe { handle(cbc) }) else { return 0 };
+    // SAFETY: the caller provides readable, nonoverlapping input.
+    let Some(data) = (unsafe { input(data, len) }) else { return 0 };
+    if out_len.is_null() || out.is_null() || out_cap > isize::MAX as usize ||
+        out_cap < len.saturating_add(16) { return 0; }
+    let Some(mut result) = cbc.update(data) else { return 0 };
+    // SAFETY: output has at least result.len() writable bytes and does not overlap result.
+    unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), out, result.len()) };
+    // SAFETY: out_len is writable and does not alias input, output, or the handle.
+    unsafe { out_len.write(result.len()) };
+    result.zeroize();
+    1
+}
+
+/// # Safety
+/// The handle is live and exclusive. Output is writable for `out_cap` bytes;
+/// `out_len` is writable and does not alias output or the handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_cbc_final(
+    cbc: *mut cbc::Cbc, out: *mut u8, out_cap: usize, out_len: *mut usize,
+) -> i32 {
+    // SAFETY: the caller provides a live, exclusive handle.
+    let Some(cbc) = (unsafe { handle(cbc) }) else { return 0 };
+    if out_len.is_null() || out.is_null() || out_cap > isize::MAX as usize || out_cap < 16 { return 0; }
+    // SAFETY: out_len is writable and does not alias output or the handle.
+    unsafe { out_len.write(0) };
+    let mut result = match cbc.finish() {
+        Ok(result) => result,
+        Err(cbc::FinalError::Padding) => return 2,
+        Err(cbc::FinalError::Length) => return 3,
+        Err(cbc::FinalError::Finished) => return 0,
+    };
+    // SAFETY: output has at least 16 writable bytes and does not overlap result.
+    unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), out, result.len()) };
+    // SAFETY: out_len is writable and does not alias output or the handle.
+    unsafe { out_len.write(result.len()) };
+    result.zeroize();
+    1
+}
+
+/// # Safety
+/// The handle is null or an unreleased handle from `gshim_cbc_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_cbc_free(cbc: *mut cbc::Cbc) {
+    // SAFETY: the caller passes null or an unreleased handle from gshim_cbc_new.
+    unsafe { release(cbc) }
 }

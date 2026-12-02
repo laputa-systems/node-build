@@ -20,11 +20,10 @@ built-in SQLite.
 - **Deployment floor 26.0** (upstream supports 13.5+). Older macOS versions
   are unsupported and untested, never partially claimed.
 
-## Crypto served by Graviola (aarch64-apple-darwin)
+## Crypto served by the Rust shim (aarch64-apple-darwin)
 
 On macOS the `node:crypto` and WebCrypto entry points below call
-`rust` (Graviola 0.4.4 plus the RustCrypto `pbkdf2`, `scrypt`, and
-`hkdf` crates) through `patches/node/0001-graviola-crypto-divert.patch`.
+`rust` (Graviola 0.4.4 and RustCrypto) through the numbered Node patches.
 A diverted call that the shim cannot serve throws; it never falls back to
 OpenSSL.
 
@@ -33,6 +32,7 @@ OpenSSL.
 | `createHash`, `crypto.hash`, `subtle.digest`, `createSign` digests | SHA-256/384/512, SHA3-256/512 | every other digest except SHA-1 and MD5 (`ERR_OSSL_EVP_UNSUPPORTED`) |
 | `createHmac`, WebCrypto HMAC | HMAC-SHA-256/384/512 | every other digest except SHA-1 and MD5 |
 | `createCipheriv`/`createDecipheriv`, WebCrypto AES-GCM and ChaCha20-Poly1305 | AES-128/256-GCM and ChaCha20-Poly1305 with a 12-byte nonce and 16-byte tag | AES-192-GCM, any other GCM IV length, any other tag length |
+| `createCipheriv`/`createDecipheriv`, WebCrypto AES-CBC | AES-128/192/256-CBC with PKCS#7 padding or disabled padding | invalid padding and incomplete blocks |
 | `pbkdf2`, `hkdf`, WebCrypto PBKDF2/HKDF | SHA-256/384/512 PRFs | every other PRF except SHA-1 and MD5 |
 | `scrypt` | parameters OpenSSL's scrypt accepts | parameters OpenSSL rejects (`ERR_CRYPTO_INVALID_SCRYPT_PARAMS`) |
 | `randomBytes`, `getRandomValues`, `randomUUID`, V8 entropy | system CSPRNG | — |
@@ -40,7 +40,7 @@ OpenSSL.
 SHA-1 and MD5 stay on OpenSSL in these entry points because
 `setSecureContext` hashes TLS session IDs with SHA-1. Everything outside the
 table also stays on OpenSSL: TLS, signatures and other asymmetric operations,
-X.509, non-GCM ciphers, `crypto.createMac`, KMAC, Argon2, and OpenSSL's
+X.509, other ciphers, `crypto.createMac`, KMAC, Argon2, and OpenSSL's
 internal hashing and randomness. The Linux targets do not link the shim.
 
 Behavior that differs from upstream:

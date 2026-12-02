@@ -870,6 +870,36 @@
       "role": "crate",
       "license": "Apache-2.0 OR MIT",
       "purpose": "Locked Rust dependency zeroize"
+    },
+    {
+      "name": "crate-aes-0.9.4",
+      "version": "0.9.4",
+      "url": "https://static.crates.io/crates/aes/aes-0.9.4.crate",
+      "sha256": "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1",
+      "size": 113378,
+      "role": "crate",
+      "license": "MIT OR Apache-2.0",
+      "purpose": "Locked Rust dependency aes"
+    },
+    {
+      "name": "crate-cbc-0.2.1",
+      "version": "0.2.1",
+      "url": "https://static.crates.io/crates/cbc/cbc-0.2.1.crate",
+      "sha256": "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896",
+      "size": 25642,
+      "role": "crate",
+      "license": "MIT OR Apache-2.0",
+      "purpose": "Locked Rust dependency cbc"
+    },
+    {
+      "name": "crate-cpubits-0.1.1",
+      "version": "0.1.1",
+      "url": "https://static.crates.io/crates/cpubits/cpubits-0.1.1.crate",
+      "sha256": "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae",
+      "size": 10261,
+      "role": "crate",
+      "license": "MIT OR Apache-2.0",
+      "purpose": "Locked Rust dependency cpubits"
     }
   ]
 }

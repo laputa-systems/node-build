@@ -1,0 +1,94 @@
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -1,3 +1,4 @@
++#include <openssl/proverr.h>
+ #include "ncrypto.h"
+ #include <openssl/asn1.h>
+ #include <openssl/bn.h>
+@@ -5987,7 +5988,8 @@
+ CipherCtxPointer::CipherCtxPointer(EVP_CIPHER_CTX* ctx) : ctx_(ctx) {}
+ 
+ CipherCtxPointer::CipherCtxPointer(CipherCtxPointer&& other) noexcept
+-    : ctx_(other.release()), shim_(std::move(other.shim_)) {}
++    : ctx_(other.release()), shim_(std::move(other.shim_)),
++      cbc_(std::move(other.cbc_)) {}
+ 
+ CipherCtxPointer& CipherCtxPointer::operator=(
+     CipherCtxPointer&& other) noexcept {
+@@ -6003,6 +6005,7 @@
+ void CipherCtxPointer::reset(EVP_CIPHER_CTX* ctx) {
+   ctx_.reset(ctx);
+   shim_.reset();
++  cbc_.reset();
+ }
+ 
+ EVP_CIPHER_CTX* CipherCtxPointer::release() {
+@@ -6081,6 +6084,7 @@
+ 
+ bool CipherCtxPointer::setPadding(bool padding) {
+   if (!ctx_) return false;
++  if (cbc_) return gshim_cbc_set_padding(cbc_.get(), padding ? 1 : 0) == 1;
+   return EVP_CIPHER_CTX_set_padding(ctx_.get(), padding);
+ }
+ 
+@@ -6167,8 +6171,23 @@
+                             const unsigned char* iv) {
+   if (!ctx_) return false;
+   shim_.reset();
++  cbc_.reset();
+   const EVP_CIPHER* type =
+       cipher ? cipher.get() : GetCipherCtxCipher(ctx_.get());
++  const int nid = type == nullptr ? NID_undef : EVP_CIPHER_get_nid(type);
++  const bool cbc = nid == NID_aes_128_cbc || nid == NID_aes_192_cbc ||
++                   nid == NID_aes_256_cbc;
++  if (cbc && (key != nullptr || iv != nullptr)) {
++    if (cipher && EVP_CipherInit_ex(ctx_.get(), cipher, nullptr, nullptr,
++                                    nullptr, encrypt ? 1 : 0) != 1) return false;
++    const int key_len = EVP_CIPHER_CTX_get_key_length(ctx_.get());
++    const int iv_len = EVP_CIPHER_CTX_get_iv_length(ctx_.get());
++    if (key == nullptr || iv == nullptr || key_len <= 0 || iv_len != 16)
++      return RefuseUnserved();
++    cbc_.reset(gshim_cbc_new(encrypt ? 1 : 0, key,
++                              static_cast<size_t>(key_len), iv, 16));
++    return cbc_ ? true : RefuseUnserved();
++  }
+   if (!IsDivertedAeadFamily(type) || (key == nullptr && iv == nullptr)) {
+     return EVP_CipherInit_ex(
+                ctx_.get(), cipher, nullptr, key, iv, encrypt ? 1 : 0) == 1;
+@@ -6203,6 +6222,26 @@
+                               int* out_len,
+                               bool finalize) {
+   if (!ctx_) return false;
++  if (cbc_) {
++    size_t written = 0;
++    if (finalize) {
++      const size_t capacity = *out_len > 0 ? static_cast<size_t>(*out_len) : 0;
++      *out_len = 0;
++      const int result = gshim_cbc_final(cbc_.get(), out, capacity, &written);
++      if (result != 1) {
++        if (result == 2) ERR_raise(ERR_LIB_PROV, PROV_R_BAD_DECRYPT);
++        if (result == 3) ERR_raise(ERR_LIB_PROV, PROV_R_WRONG_FINAL_BLOCK_LENGTH);
++        return false;
++      }
++    } else {
++      if (in.len > static_cast<size_t>(INT_MAX) - 16) return false;
++      *out_len = 0;
++      if (gshim_cbc_update(cbc_.get(), in.data, in.len, out, in.len + 16,
++                           &written) != 1) return false;
++    }
++    *out_len = static_cast<int>(written);
++    return true;
++  }
+   if (shim_) {
+     if (finalize) {
+       const size_t capacity = *out_len > 0 ? static_cast<size_t>(*out_len) : 0;
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -1109,6 +1109,7 @@
+  private:
+   DeleteFnPtr<EVP_CIPHER_CTX, EVP_CIPHER_CTX_free> ctx_;
+   DeleteFnPtr<gshim_aead, gshim_aead_free> shim_;
++  DeleteFnPtr<gshim_cbc, gshim_cbc_free> cbc_;
+ };
+ 
+ // Known key algorithms are identified by provider names, never synthetic NIDs.

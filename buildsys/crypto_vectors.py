@@ -119,6 +119,18 @@ def refused(code: str | None, *tags: str) -> Refused:
 def expectations() -> dict[str, Expectation]:
     data = pattern()
     expected: dict[str, Expectation] = {
+        "aes-128-cbc-stream": served("aes-128-cbc", "7649abac8119b246cee98e9b12e9197d"),
+        "aes-192-cbc-stream": served("aes-192-cbc", "4f021db243bc633d7178183a9fa071e8"),
+        "aes-256-cbc-stream": served("aes-256-cbc", "f58c4c04d6e5f1ba779eabfb5f7bfbd6"),
+        "aes-128-cbc-decrypt": served("aes-128-cbc", "6bc1bee22e409f96e93d7e117393172a"),
+        "aes-192-cbc-decrypt": served("aes-192-cbc", "6bc1bee22e409f96e93d7e117393172a"),
+        "aes-256-cbc-decrypt": served("aes-256-cbc", "6bc1bee22e409f96e93d7e117393172a"),
+        "aes-128-cbc-subtle": served("aes-128-cbc", "7649abac8119b246cee98e9b12e9197d8964e0b149c10b7b682e6e39aaeb731c"),
+        "aes-192-cbc-subtle": served("aes-192-cbc", "4f021db243bc633d7178183a9fa071e8a647f1643b94812a175a13c8fa2014b2"),
+        "aes-256-cbc-subtle": served("aes-256-cbc", "f58c4c04d6e5f1ba779eabfb5f7bfbd6485a5c81519cf378fa36d42b8547edc0"),
+        "aes-128-cbc-bad-padding": refused("ERR_OSSL_BAD_DECRYPT", "aes-128-cbc"),
+        "aes-192-cbc-bad-padding": refused("ERR_OSSL_BAD_DECRYPT", "aes-192-cbc"),
+        "aes-256-cbc-bad-padding": refused("ERR_OSSL_BAD_DECRYPT", "aes-256-cbc"),
         "sha256-abc": served("sha256", SHA256_ABC),
         "sha384-abc": served("sha384", SHA384_ABC),
         "sha512-abc": served("sha512", (
