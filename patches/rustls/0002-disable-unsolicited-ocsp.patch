@@ -1,0 +1,20 @@
+--- a/src/client/hs.rs
++++ b/src/client/hs.rs
+@@ -29,7 +29,7 @@
+ use crate::msgs::base::Payload;
+ use crate::msgs::enums::{Compression, ExtensionType};
+ use crate::msgs::handshake::{
+-    CertificateStatusRequest, ClientExtensions, ClientExtensionsInput, ClientHelloPayload,
++    ClientExtensions, ClientExtensionsInput, ClientHelloPayload,
+     ClientSessionTicket, ClientTicketRequest, EncryptedClientHello, HandshakeMessagePayload,
+     HandshakePayload, HelloRetryRequest, KeyShareEntry, ProtocolName, PskKeyExchangeModes, Random,
+     ServerNamePayload, SessionId, SupportedEcPointFormats, SupportedProtocolVersions,
+@@ -230,7 +230,7 @@
+                 .supported_verify_schemes(),
+         ),
+         extended_master_secret_request: Some(()),
+-        certificate_status_request: Some(CertificateStatusRequest::build_ocsp()),
++        certificate_status_request: None,
+         protocols: extra_exts.protocols.clone(),
+         ..Default::default()
+     });
