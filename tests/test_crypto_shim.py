@@ -286,17 +286,19 @@ class VendorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
             for path in (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH, crypto_shim.GRAVIOLA_RSA_PATCH,
-                         crypto_shim.GRAVIOLA_RSA_OVERLAY, crypto_shim.ARGON2_PATCH):
+                         crypto_shim.GRAVIOLA_RSA_OVERLAY, crypto_shim.ARGON2_PATCH, crypto_shim.WEBPKI_PATCH):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("original", encoding="utf-8")
             before = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
             after = crypto_shim.patch_rustflags(root)
-            self.assertEqual(len(before), 5)
+            self.assertEqual(len(before), 6)
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
             self.assertEqual(before[2], after[2])
+            (root / crypto_shim.WEBPKI_PATCH).write_text("changed", encoding="utf-8")
+            self.assertNotEqual(after, crypto_shim.patch_rustflags(root))
 
     def test_license_must_match_the_locked_manifest(self):
         entry = next(item for item in locks.load_sources(REPO_ROOT / "sources.lock.json").inputs
@@ -646,7 +648,7 @@ class VectorEvaluationTest(unittest.TestCase):
         served = {tag for item in self.expected.values() if isinstance(item, crypto_vectors.Served) for tag in item.tags}
         self.assertEqual(served, {
             "sha1", "md5", "hmac-sha1", "hmac-md5", "pbkdf2-sha1", "hkdf-sha1",
-            "sha256", "sha384", "sha512", "sha3-256", "sha3-512",
+            "sha256", "sha384", "sha512", "sha3-256", "sha3-384", "sha3-512",
             "hmac-sha256", "hmac-sha384", "hmac-sha512",
             "aes-128-gcm", "aes-256-gcm", "chacha20-poly1305",
             "aes-128-cbc", "aes-192-cbc", "aes-256-cbc", "argon2d", "argon2i", "argon2id", "rsa-oaep",

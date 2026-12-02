@@ -218,3 +218,10 @@ are implemented. Retired client session import/export, PSK, trace, finished
 messages and renegotiation also report errors. Certificate chains returned to
 JavaScript currently contain the certificates sent by the peer; completing
 issuer chains from the trust store remains part of T5b.
+
+An exact trusted CA certificate may also serve as the server certificate when
+it is self-issued, its self-signature verifies, and its time, server usage and
+hostname checks pass. This is stricter than Node's OpenSSL verifier, which
+accepts a directly trusted self-signed certificate with a bad self-signature.
+A CA certificate issued by another trusted CA is still rejected when presented
+as a server leaf; webpki does not support that Node/OpenSSL behavior.

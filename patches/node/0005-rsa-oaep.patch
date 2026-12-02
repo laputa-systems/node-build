@@ -1,6 +1,6 @@
 --- a/deps/ncrypto/ncrypto.cc
 +++ b/deps/ncrypto/ncrypto.cc
-@@ -7129,16 +7129,66 @@
+@@ -7129,16 +7129,67 @@
    sig->len = len;
    return true;
  }
@@ -17,6 +17,7 @@
 +    case NID_sha384: return 3;
 +    case NID_sha512: return 4;
 +    case NID_sha3_256: return 5;
++    case NID_sha3_384: return 7;
 +    case NID_sha3_512: return 6;
 +    default: return 0;
 +  }
@@ -67,7 +68,7 @@
                                size_t inlen);
  
  template <EVP_PKEY_cipher_init_t init, EVP_PKEY_cipher_t cipher>
-@@ -7639,37 +7689,49 @@
+@@ -7639,37 +7690,49 @@
  #endif
    return true;
  #endif

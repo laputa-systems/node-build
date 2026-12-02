@@ -14,6 +14,7 @@ std::unique_ptr<TrustStore> TrustStore::Build(const TrustSources& sources,
   auto* builder = rustls_root_cert_store_builder_new();
   rustls_result result = RUSTLS_RESULT_OK;
   bool empty = true;
+  std::vector<std::string> direct_trust_pem;
   auto add = [&](const std::vector<std::string_view>& certs) {
     for (std::string_view pem : certs) {
       if (pem.empty()) continue;
@@ -21,6 +22,7 @@ std::unique_ptr<TrustStore> TrustStore::Build(const TrustSources& sources,
           builder, reinterpret_cast<const uint8_t*>(pem.data()), pem.size(), true);
       if (result != RUSTLS_RESULT_OK) return;
       empty = false;
+      direct_trust_pem.emplace_back(pem);
     }
   };
   if (sources.context_ca) {
@@ -53,7 +55,7 @@ std::unique_ptr<TrustStore> TrustStore::Build(const TrustSources& sources,
     }
     return nullptr;
   }
-  return std::unique_ptr<TrustStore>(new TrustStore(store, empty));
+  return std::unique_ptr<TrustStore>(new TrustStore(store, empty, std::move(direct_trust_pem)));
 }
 
 }

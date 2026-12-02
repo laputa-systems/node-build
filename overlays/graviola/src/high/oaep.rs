@@ -5,7 +5,7 @@ use crate::high::hash::{Hash, HashContext, Sha256, Sha384, Sha512};
 use crate::high::rsa::{SigningKey, VerifyingKey};
 use crate::low::{self, Entry, PosInt};
 use crate::mid::rng::{RandomSource, SystemRandom};
-use crate::mid::sha3::{Sha3_256Context, Sha3_512Context};
+use crate::mid::sha3::{Sha3_256Context, Sha3_384Context, Sha3_512Context};
 use crate::mid::rsa_pub::MAX_PUBLIC_MODULUS_BYTES;
 use sha1::Digest;
 use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
@@ -24,6 +24,8 @@ pub enum OaepDigest {
     Sha512,
     /// SHA3-256.
     Sha3_256,
+    /// SHA3-384.
+    Sha3_384,
     /// SHA3-512.
     Sha3_512,
 }
@@ -33,7 +35,7 @@ impl OaepDigest {
         match self {
             Self::Sha1 => 20,
             Self::Sha256 | Self::Sha3_256 => 32,
-            Self::Sha384 => 48,
+            Self::Sha384 | Self::Sha3_384 => 48,
             Self::Sha512 | Self::Sha3_512 => 64,
         }
     }
@@ -73,6 +75,13 @@ impl OaepDigest {
                 for part in parts { ctx.update(part); }
                 let mut digest = ctx.finish();
                 output[..32].copy_from_slice(&digest);
+                low::zeroise(&mut digest);
+            }
+            Self::Sha3_384 => {
+                let mut ctx = Sha3_384Context::new();
+                for part in parts { ctx.update(part); }
+                let mut digest = ctx.finish();
+                output[..48].copy_from_slice(&digest);
                 low::zeroise(&mut digest);
             }
             Self::Sha3_512 => {

@@ -1635,7 +1635,7 @@
              self.nblocks = self.nblocks.saturating_add(blocks.len() / Self::BLOCK_SZ);
 --- a/src/mid/sha3.rs
 +++ b/src/mid/sha3.rs
-@@ -207,80 +207,86 @@
+@@ -247,80 +247,86 @@
  
      /// Fallback for [`sha3_shake256_8x_one_block`], using the general-purpose keccak-f muxes.
      fn one_shot_fallback<const N: usize>(
@@ -1722,7 +1722,7 @@
              true => output,
              false => {
                  let chunk = Ord::min(R - *buffer_offset, output.len());
-@@ -392,126 +398,128 @@
+@@ -432,126 +438,128 @@
              &self.states,
              output,
              SHAKE_128_R_BYTES..SHAKE_128_R_BYTES * 2,

@@ -27,7 +27,7 @@ GRAVIOLA_CRATE = "graviola-0.4.4"
 GRAVIOLA_FILE = "src/mid/sha3.rs"
 GRAVIOLA_PATCH = Path("patches/graviola/0001-sha3-copy.patch")
 GRAVIOLA_ORIGINAL_SHA256 = "212db37775cc314d8c357965259490fe8b3ddc55665b77496ffd504aa5fa0ece"
-GRAVIOLA_PATCHED_SHA256 = "b569c8067050e390bef00a5ce0379ec50468df089a93fbe233a90d2b1d10daab"
+GRAVIOLA_PATCHED_SHA256 = "59118a78425d9c450fd83b579e15725940851517993c0ba3a9c14f5e2169f727"
 GRAVIOLA_STREAM_PATCH = Path("patches/graviola/0002-streaming-aead.patch")
 GRAVIOLA_STREAM_FILES = {
     "src/lib.rs": ("2bce98acc0f8e7ed0c20f25841ec1d6ed71bd44fc62232371223bb8f8d82cadc", "4dd5c0882f6ce8cefc81a90d0e3638ed12778a8d0604ff72a3cb6d4061cca6bc"),
@@ -41,11 +41,18 @@ GRAVIOLA_STREAM_FILES = {
 }
 GRAVIOLA_RSA_PATCH = Path("patches/graviola/0003-rsa-oaep.patch")
 GRAVIOLA_RSA_OVERLAY = Path("overlays/graviola/src/high/oaep.rs")
-GRAVIOLA_RSA_OVERLAY_SHA256 = "3cb7dbeaa929dc00ed3b6899b208d6c9d8bf07dc383d1bfff9c38a2a048de70c"
+GRAVIOLA_RSA_OVERLAY_SHA256 = "2a50434237ac403078d75e8d34aec13f8cc147a83a1ea779db3ec755585f79fc"
 GRAVIOLA_MANIFEST_ORIGINAL_SHA256 = "23a0acffdcd91b281f67ec8f17f12fbb1f23222d7607e1aea67e9eb192b24912"
 GRAVIOLA_MANIFEST_PATCHED_SHA256 = "f2a61536af084be2b1b120127b9c4056a84fdd5a27fe9935fd78b13713ecd8d9"
 GRAVIOLA_MANIFEST_APPEND = '\n[dependencies.sha1]\nversion = "=0.11.0"\nfeatures = ["zeroize"]\ndefault-features = false\n\n[dependencies.subtle]\nversion = "=2.6.1"\ndefault-features = false\n'
-GRAVIOLA_RSA_FILES = {'src/high/mod.rs': ('f2f30e58f608b4d2101116d138fb7d31ba5f539e2cc3e36d0fa0aeb89b9ab752', '0b0f9cf0e3d8b1ad6916ecc71557a1430c5efa9b51ae9727bb58dcfd54928061'), 'src/high/rsa.rs': ('cbf6b79081d0a253c11fd1375beadee57137d27311b1557da542662dfc29d52b', 'ebd5ddcc4dc793b349cab0d4192dbb2df43c5913846d1171804577d34def19ca'), 'src/lib.rs': ('4dd5c0882f6ce8cefc81a90d0e3638ed12778a8d0604ff72a3cb6d4061cca6bc', '68e6f8e7a5c393c0d11475a53c2a0e58290d6f6bc85b3aa91a40412c6a480da2'), 'src/low/generic/blockwise.rs': ('727c08d02f17b7760f70d6e6a454e7f21d13506f1357b483819fdc001d36a932', 'd57cf764bd96b9a2b903cb5eed118264d8a7370a78c1dd6b480365e7dae255a6'), 'src/low/generic/zeroise.rs': ('65bf770b0a3a7e8e4292e2f087d2f90b759d749c9d47b2710b5cc988e1403e4e', 'f7c542db086c6056223300a6a0b313b95574d2d7d84f6a777d2658f42dba2be2'), 'src/low/posint.rs': ('bd64bd371e3b0fd84840c2ed95d1382cb7edc2ff543285efd7b5b68bee795eaf', '36e48feab69c9028a92fd0292de5c96d80789976df9851dc34b0f7e615be8f06'), 'src/mid/rsa_priv.rs': ('48756ef2736d3d5a70862e29220d007f2f5fda6f3c5c86af3288011fac747d0c', 'ffb17907c7263c04590e4b7ab1f08998668d3ae83bd6359bdb6271dfcd2cf325'), 'src/mid/rsa_pub.rs': ('c28bfc1987b75967e979fabb92e316c6361cb7a4b3c7f2de46ee6db2c00d82e4', '06e64cdbe47bfe17ef21de95631aa3adaf414110412ac54d5df087d51e5dc6a6'), 'src/mid/sha2.rs': ('184837a47c91a61812adc287ba03d0c3cb307389923b41514d31583ad4246b56', '763a06baa28870357ef657c10bf55b706f19a5defbca82e014f6018e6c07d9e3'), 'src/mid/sha3.rs': ('b569c8067050e390bef00a5ce0379ec50468df089a93fbe233a90d2b1d10daab', '1ade029e363690ae88c88546bec291b966fddf62cf5050d871417245cb086e45')}
+GRAVIOLA_RSA_FILES = {'src/high/mod.rs': ('f2f30e58f608b4d2101116d138fb7d31ba5f539e2cc3e36d0fa0aeb89b9ab752', '0b0f9cf0e3d8b1ad6916ecc71557a1430c5efa9b51ae9727bb58dcfd54928061'), 'src/high/rsa.rs': ('cbf6b79081d0a253c11fd1375beadee57137d27311b1557da542662dfc29d52b', 'ebd5ddcc4dc793b349cab0d4192dbb2df43c5913846d1171804577d34def19ca'), 'src/lib.rs': ('4dd5c0882f6ce8cefc81a90d0e3638ed12778a8d0604ff72a3cb6d4061cca6bc', '68e6f8e7a5c393c0d11475a53c2a0e58290d6f6bc85b3aa91a40412c6a480da2'), 'src/low/generic/blockwise.rs': ('727c08d02f17b7760f70d6e6a454e7f21d13506f1357b483819fdc001d36a932', 'd57cf764bd96b9a2b903cb5eed118264d8a7370a78c1dd6b480365e7dae255a6'), 'src/low/generic/zeroise.rs': ('65bf770b0a3a7e8e4292e2f087d2f90b759d749c9d47b2710b5cc988e1403e4e', 'f7c542db086c6056223300a6a0b313b95574d2d7d84f6a777d2658f42dba2be2'), 'src/low/posint.rs': ('bd64bd371e3b0fd84840c2ed95d1382cb7edc2ff543285efd7b5b68bee795eaf', '36e48feab69c9028a92fd0292de5c96d80789976df9851dc34b0f7e615be8f06'), 'src/mid/rsa_priv.rs': ('48756ef2736d3d5a70862e29220d007f2f5fda6f3c5c86af3288011fac747d0c', 'ffb17907c7263c04590e4b7ab1f08998668d3ae83bd6359bdb6271dfcd2cf325'), 'src/mid/rsa_pub.rs': ('c28bfc1987b75967e979fabb92e316c6361cb7a4b3c7f2de46ee6db2c00d82e4', '06e64cdbe47bfe17ef21de95631aa3adaf414110412ac54d5df087d51e5dc6a6'), 'src/mid/sha2.rs': ('184837a47c91a61812adc287ba03d0c3cb307389923b41514d31583ad4246b56', '763a06baa28870357ef657c10bf55b706f19a5defbca82e014f6018e6c07d9e3'), 'src/mid/sha3.rs': ('59118a78425d9c450fd83b579e15725940851517993c0ba3a9c14f5e2169f727', '4b92b92e50cd8828161d896d66cf003e24b0bfd5234674286d8c7e239788ac69')}
+
+WEBPKI_CRATE = "rustls-webpki-0.103.17"
+WEBPKI_PATCH = Path("patches/webpki/0001-direct-trust-usage.patch")
+WEBPKI_FILES = {
+    "src/end_entity.rs": ("e92e3e7e892f75e6684a7a9b941eacfa8b57b33e0d2f5d29480142b4cb5ada45", "63c8978e1a1bde4107e48eacbc75c1d0db0a96f5373e734f08b6eff55efe842b"),
+    "src/verify_cert.rs": ("45e6206915970575822fb8bd14244c40d8c42da92b2ed36d9c4943d4d599c6e3", "5e9068480157f40c7f6fcb824da2a14735a9395347ab6e92473e77e1fb0bf7b5"),
+}
 ARGON2_CRATE = "argon2-0.6.0"
 ARGON2_FILE = "src/lib.rs"
 ARGON2_PATCH = Path("patches/argon2/0001-associated-data.patch")
@@ -214,6 +221,15 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             files = record.get("files")
             if actual != result or not isinstance(files, dict) or files.get(source) != actual:
                 raise CryptoShimError(f"patched {label} source does not match its pinned checksum")
+        if name == WEBPKI_CRATE and patched:
+            files = record.get("files")
+            for source, (_, result) in WEBPKI_FILES.items():
+                try:
+                    actual = hashing.sha256_file(vendor / name / source)
+                except OSError as error:
+                    raise CryptoShimError(f"patched webpki source unavailable: {error}") from error
+                if actual != result or not isinstance(files, dict) or files.get(source) != result:
+                    raise CryptoShimError(f"patched webpki source {source} does not match its pinned checksum")
         if name == GRAVIOLA_CRATE and patched:
             files = record.get("files")
             for source, (_, result) in GRAVIOLA_STREAM_FILES.items():
@@ -323,6 +339,29 @@ def patch_graviola_rsa(repo_root: Path, vendor: Path) -> None:
         record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
     except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
         raise CryptoShimError(f"cannot patch Graviola RSA: {error}") from error
+
+def patch_webpki(repo_root: Path, vendor: Path) -> None:
+    crate = vendor / WEBPKI_CRATE
+    record_path = crate / ".cargo-checksum.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or not isinstance(record.get("files"), dict):
+            raise CryptoShimError("original webpki checksum record is invalid")
+        patch_path = repo_root / WEBPKI_PATCH
+        targets = {item.path for item in node_patches.parse_patch(patch_path.read_text(encoding="utf-8"))}
+        if targets != set(WEBPKI_FILES):
+            raise CryptoShimError("webpki patch targets differ from the pinned files")
+        for source, (original, _) in WEBPKI_FILES.items():
+            if hashing.sha256_file(crate / source) != original or record["files"].get(source) != original:
+                raise CryptoShimError(f"original webpki source {source} does not match its pinned checksum")
+        node_patches.apply_patch(crate, patch_path)
+        for source, (_, result) in WEBPKI_FILES.items():
+            if hashing.sha256_file(crate / source) != result:
+                raise CryptoShimError(f"patched webpki source {source} does not match its pinned checksum")
+            record["files"][source] = result
+        record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+    except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
+        raise CryptoShimError(f"cannot patch webpki: {error}") from error
 
 
 def patch_argon2(repo_root: Path, vendor: Path) -> None:
@@ -488,6 +527,7 @@ def fetch(repo_root: Path) -> Path:
         patch_graviola_streaming(repo_root, staging)
         patch_graviola_rsa(repo_root, staging)
         patch_argon2(repo_root, staging)
+        patch_webpki(repo_root, staging)
         check_vendor(staging, cargo_lock_text)
     except CryptoShimError:
         shutil.rmtree(staging, ignore_errors=True)
@@ -501,7 +541,8 @@ def fetch(repo_root: Path) -> Path:
 def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
     try:
         return tuple(f"--cfg=node_build_patch_{hashing.sha256_file(repo_root / path)}"
-                     for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH, GRAVIOLA_RSA_OVERLAY, ARGON2_PATCH))
+                     for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
+                                  GRAVIOLA_RSA_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH))
     except OSError as error:
         raise CryptoShimError(f"cannot hash crate patch: {error}") from error
 

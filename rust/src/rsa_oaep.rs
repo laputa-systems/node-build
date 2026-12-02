@@ -9,6 +9,7 @@ fn digest(id: i32) -> Option<OaepDigest> {
         4 => Some(OaepDigest::Sha512),
         5 => Some(OaepDigest::Sha3_256),
         6 => Some(OaepDigest::Sha3_512),
+        7 => Some(OaepDigest::Sha3_384),
         _ => None,
     }
 }

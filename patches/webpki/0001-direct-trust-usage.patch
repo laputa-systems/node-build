@@ -1,0 +1,48 @@
+--- a/src/end_entity.rs
++++ b/src/end_entity.rs
+@@ -121,6 +121,34 @@
+         .build_chain(self, time, verify_path)
+     }
+ 
++    /// Checks server authentication usage on a certificate already matched exactly to a trusted anchor.
++    pub fn verify_direct_trust_server_usage(
++        &self,
++        supported_sig_algs: &[&dyn SignatureVerificationAlgorithm],
++    ) -> Result<(), Error> {
++        if !crate::public_values_eq(self.inner.issuer, self.inner.subject) {
++            return Err(Error::UnknownIssuer);
++        }
++        signed_data::verify_signed_data(
++            supported_sig_algs, self.inner.spki, &self.inner.signed_data,
++            &mut verify_cert::Budget::default(),
++        )?;
++        untrusted::read_all_optional(self.inner.eku, Error::BadDer, |input| {
++            verify_cert::check_eku(input, &crate::KeyUsage::server_auth())
++        })?;
++        if let Some(input) = self.inner.key_usage {
++            let bits = input.read_all(Error::BadDer, |reader| {
++                crate::der::expect_tag(reader, crate::der::Tag::BitString)
++            })?;
++            let flags = crate::der::bit_string_flags(bits)?;
++            if !flags.bit_set(0) && !flags.bit_set(2) && !flags.bit_set(4) {
++                #[allow(deprecated)]
++                return Err(Error::RequiredEkuNotFound);
++            }
++        }
++        Ok(())
++    }
++
+     /// Verifies that the certificate is valid for the given Subject Name.
+     pub fn verify_is_valid_for_subject_name(
+         &self,
+--- a/src/verify_cert.rs
++++ b/src/verify_cert.rs
+@@ -398,7 +398,7 @@
+     Ok(())
+ }
+ 
+-fn check_eku(
++pub(crate) fn check_eku(
+     input: Option<&mut untrusted::Reader<'_>>,
+     eku: &impl ExtendedKeyUsageValidator,
+ ) -> Result<(), Error> {
