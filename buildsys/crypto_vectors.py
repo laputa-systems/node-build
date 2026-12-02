@@ -194,6 +194,9 @@ def expectations() -> dict[str, Expectation]:
         "argon2id-async": served("argon2id", "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"),
         "argon2id-subtle": served("argon2id", "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"),
         "argon2id-long-data": served("argon2id", "0406a6c97aa1a139edd5fc0f6629758294ff915e397de0a4f01d969c4e051029"),
+        "aes-128-gcm-stream": served("aes-128-gcm", GCM128_SEALED),
+        "aes-256-gcm-stream": served("aes-256-gcm", GCM256_SEALED),
+        "chacha20-poly1305-stream": served("chacha20-poly1305", CHACHA_SEALED),
         "sha256-abc": served("sha256", SHA256_ABC),
         "sha384-abc": served("sha384", SHA384_ABC),
         "sha512-abc": served("sha512", (

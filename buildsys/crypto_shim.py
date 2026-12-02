@@ -26,6 +26,17 @@ GRAVIOLA_FILE = "src/mid/sha3.rs"
 GRAVIOLA_PATCH = Path("patches/graviola/0001-sha3-copy.patch")
 GRAVIOLA_ORIGINAL_SHA256 = "212db37775cc314d8c357965259490fe8b3ddc55665b77496ffd504aa5fa0ece"
 GRAVIOLA_PATCHED_SHA256 = "b569c8067050e390bef00a5ce0379ec50468df089a93fbe233a90d2b1d10daab"
+GRAVIOLA_STREAM_PATCH = Path("patches/graviola/0002-streaming-aead.patch")
+GRAVIOLA_STREAM_FILES = {
+    "src/lib.rs": ("2bce98acc0f8e7ed0c20f25841ec1d6ed71bd44fc62232371223bb8f8d82cadc", "4dd5c0882f6ce8cefc81a90d0e3638ed12778a8d0604ff72a3cb6d4061cca6bc"),
+    "src/low/aarch64/ghash.rs": ("0980dd7d7f129b644327608c36d94c4036ad5a83b2807b5a631d2068ef63d7c8", "ddbe5f579c068ac1e67e6925d85ebd6b9809b1f2fc2f833cd7a101e3af603240"),
+    "src/low/generic/blockwise.rs": ("976dedf22bf826a062267391c5b8d7a928479287bf5b274c05bb6d53576dc2c8", "727c08d02f17b7760f70d6e6a454e7f21d13506f1357b483819fdc001d36a932"),
+    "src/low/generic/ghash.rs": ("6cc8c80a913216941ef4d25885e43e16705045ed8181aee733ba41dafd6de07c", "d1d0b11addd5245985f71a12390a23885fc23617a383f90bbcf6875ca5b9523e"),
+    "src/low/generic/poly1305.rs": ("54b9bfa2fc68b38d9880259d8bf82e320590a50cd6c929f42aab15feb57366e3", "f93771b515e5a2bf358a06b4659065cc6f2609d2df7ec85a8d9d439a117a41f5"),
+    "src/low/x86_64/ghash.rs": ("670e04d54b4f8fd2ce93ab8c5abf9369c449dc8a5a4def9598032f290e99205c", "cf6a2c35e21f54495521c416ac632fb5734297454068f46ce082b4cce139bfb8"),
+    "src/mid/aes_gcm.rs": ("9a1ae21d350f5fe9d172ad44d57ed7f8caa782ee39770c1080c4ab490714cafd", "7d08e4069856eada1c67065e942a6aa37db7e0f0414eb11b69d6b6875e1cd3ea"),
+    "src/mid/chacha20poly1305.rs": ("0f511396fe44f0a24263f3207029d5c6328b221953edf5de7d51a0fd0513771e", "bb2fa378cdfe90ff9325a62cda5afc98e3671117b553a6974a76500305caf8b5"),
+}
 ARGON2_CRATE = "argon2-0.6.0"
 ARGON2_FILE = "src/lib.rs"
 ARGON2_PATCH = Path("patches/argon2/0001-associated-data.patch")
@@ -180,6 +191,15 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             files = record.get("files")
             if actual != result or not isinstance(files, dict) or files.get(source) != actual:
                 raise CryptoShimError(f"patched {label} source does not match its pinned checksum")
+        if name == GRAVIOLA_CRATE and patched:
+            files = record.get("files")
+            for source, (_, result) in GRAVIOLA_STREAM_FILES.items():
+                try:
+                    actual = hashing.sha256_file(vendor / name / source)
+                except OSError as error:
+                    raise CryptoShimError(f"patched Graviola source unavailable: {error}") from error
+                if actual != result or not isinstance(files, dict) or files.get(source) != result:
+                    raise CryptoShimError(f"patched Graviola source {source} does not match its pinned checksum")
 
 
 def patch_crate(repo_root: Path, vendor: Path, *, crate_name: str, source: str,
@@ -206,6 +226,30 @@ def patch_graviola(repo_root: Path, vendor: Path) -> None:
     patch_crate(repo_root, vendor, crate_name=GRAVIOLA_CRATE, source=GRAVIOLA_FILE,
                 patch=GRAVIOLA_PATCH, original=GRAVIOLA_ORIGINAL_SHA256,
                 result=GRAVIOLA_PATCHED_SHA256, label="Graviola")
+
+
+def patch_graviola_streaming(repo_root: Path, vendor: Path) -> None:
+    crate = vendor / GRAVIOLA_CRATE
+    record_path = crate / ".cargo-checksum.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or not isinstance(record.get("files"), dict):
+            raise CryptoShimError("original Graviola checksum record is invalid")
+        patch_path = repo_root / GRAVIOLA_STREAM_PATCH
+        targets = {item.path for item in node_patches.parse_patch(patch_path.read_text(encoding="utf-8"))}
+        if targets != set(GRAVIOLA_STREAM_FILES):
+            raise CryptoShimError("Graviola streaming patch targets differ from the pinned files")
+        for source, (original, _) in GRAVIOLA_STREAM_FILES.items():
+            if hashing.sha256_file(crate / source) != original or record["files"].get(source) != original:
+                raise CryptoShimError(f"original Graviola source {source} does not match its pinned checksum")
+        node_patches.apply_patch(crate, patch_path)
+        for source, (_, result) in GRAVIOLA_STREAM_FILES.items():
+            if hashing.sha256_file(crate / source) != result:
+                raise CryptoShimError(f"patched Graviola source {source} does not match its pinned checksum")
+            record["files"][source] = result
+        record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+    except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
+        raise CryptoShimError(f"cannot patch Graviola streaming: {error}") from error
 
 
 def patch_argon2(repo_root: Path, vendor: Path) -> None:
@@ -330,6 +374,7 @@ def fetch(repo_root: Path) -> Path:
         check_vendor(staging, cargo_lock_text, patched=False)
         check_licenses(staging, entries)
         patch_graviola(repo_root, staging)
+        patch_graviola_streaming(repo_root, staging)
         patch_argon2(repo_root, staging)
         check_vendor(staging, cargo_lock_text)
     except CryptoShimError:
@@ -339,6 +384,14 @@ def fetch(repo_root: Path) -> Path:
         shutil.rmtree(vendor)
     staging.rename(vendor)
     return vendor
+
+
+def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
+    try:
+        return tuple(f"--cfg=node_build_patch_{hashing.sha256_file(repo_root / path)}"
+                     for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, ARGON2_PATCH))
+    except OSError as error:
+        raise CryptoShimError(f"cannot hash crate patch: {error}") from error
 
 
 def build_archive(repo_root: Path, triple: str) -> Path:
@@ -369,6 +422,7 @@ def build_archive(repo_root: Path, triple: str) -> Path:
         f"--remap-path-prefix={vendor}=/vendor",
         f"--remap-path-prefix={crate}=/rust",
         f"--remap-path-prefix={rustls.work_dir(repo_root)}=/rustls",
+        *patch_rustflags(repo_root),
     ]
     if cpu is not None:
         rustflags.append(f"-Ctarget-cpu={cpu}")

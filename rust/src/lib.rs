@@ -9,6 +9,8 @@ mod digest_tests;
 mod argon2_tests;
 mod x509;
 mod x509_oids;
+#[cfg(test)]
+mod aead_tests;
 use rustls_ffi as _;
 use zeroize::Zeroize;
 use sha1::{Digest, Sha1};
@@ -437,54 +439,62 @@ enum AeadCipher {
     ChaCha20Poly1305(ChaCha20Poly1305),
 }
 
+enum AeadEncryptor {
+    AesGcm(Box<graviola::aead::AesGcmEncryptor>),
+    ChaCha20Poly1305(Box<graviola::aead::ChaCha20Poly1305Encryptor>),
+}
+
+impl AeadCipher {
+    fn into_encryptor(self, nonce: &[u8; NONCE_LEN], aad: &[u8]) -> Option<AeadEncryptor> {
+        match self {
+            Self::AesGcm(cipher) => Some(AeadEncryptor::AesGcm(Box::new((*cipher).into_encryptor(nonce, aad).ok()?))),
+            Self::ChaCha20Poly1305(cipher) => Some(AeadEncryptor::ChaCha20Poly1305(Box::new(cipher.into_encryptor(nonce, aad).ok()?))),
+        }
+    }
+
+    fn open(&self, nonce: &[u8; NONCE_LEN], aad: &[u8], data: &mut [u8], tag: &[u8; TAG_LEN]) -> bool {
+        match self {
+            Self::AesGcm(cipher) => cipher.decrypt(nonce, aad, data, tag).is_ok(),
+            Self::ChaCha20Poly1305(cipher) => cipher.decrypt(nonce, aad, data, tag).is_ok(),
+        }
+    }
+}
+
+impl AeadEncryptor {
+    fn update(&mut self, data: &mut [u8]) -> bool {
+        match self {
+            Self::AesGcm(cipher) => cipher.update(data).is_ok(),
+            Self::ChaCha20Poly1305(cipher) => cipher.update(data).is_ok(),
+        }
+    }
+
+    fn finish(self) -> [u8; TAG_LEN] {
+        match self {
+            Self::AesGcm(cipher) => cipher.finish(),
+            Self::ChaCha20Poly1305(cipher) => cipher.finish(),
+        }
+    }
+}
+
 enum AeadStage {
-    Encrypting,
-    Decrypting { tag: Option<[u8; TAG_LEN]> },
+    EncryptPending(AeadCipher),
+    Encrypting(AeadEncryptor),
+    Decrypting { cipher: AeadCipher, tag: Option<[u8; TAG_LEN]> },
     Encrypted { tag: [u8; TAG_LEN] },
     Finished,
 }
 
 pub struct AeadHandle {
-    cipher: AeadCipher,
     nonce: [u8; NONCE_LEN],
     aad: Vec<u8>,
     data: Vec<u8>,
     stage: AeadStage,
 }
 
-impl AeadHandle {
-    fn buffering(&self) -> bool {
-        matches!(self.stage, AeadStage::Encrypting | AeadStage::Decrypting { .. })
-    }
-
-    fn seal(&self, inout: &mut [u8]) -> [u8; TAG_LEN] {
-        let mut tag = [0u8; TAG_LEN];
-        match &self.cipher {
-            AeadCipher::AesGcm(cipher) => cipher.encrypt(&self.nonce, &self.aad, inout, &mut tag),
-            AeadCipher::ChaCha20Poly1305(cipher) => cipher.encrypt(&self.nonce, &self.aad, inout, &mut tag),
-        }
-        tag
-    }
-
-    fn open(&self, inout: &mut [u8], tag: &[u8; TAG_LEN]) -> bool {
-        match &self.cipher {
-            AeadCipher::AesGcm(cipher) => cipher.decrypt(&self.nonce, &self.aad, inout, tag).is_ok(),
-            AeadCipher::ChaCha20Poly1305(cipher) => cipher.decrypt(&self.nonce, &self.aad, inout, tag).is_ok(),
-        }
-    }
-
-    fn wipe(&mut self) {
-        self.data.fill(0);
-        self.aad.fill(0);
-        core::hint::black_box((&self.data, &self.aad));
-        self.data.clear();
-        self.aad.clear();
-    }
-}
-
 impl Drop for AeadHandle {
     fn drop(&mut self) {
-        self.wipe();
+        self.data.zeroize();
+        self.aad.zeroize();
     }
 }
 
@@ -500,16 +510,10 @@ pub unsafe extern "C" fn gshim_aead_new(
     nonce_len: usize,
 ) -> *mut AeadHandle {
     // SAFETY: the caller passes `key_len` readable bytes.
-    let Some(key) = (unsafe { input(key, key_len) }) else {
-        return core::ptr::null_mut();
-    };
+    let Some(key) = (unsafe { input(key, key_len) }) else { return core::ptr::null_mut() };
     // SAFETY: the caller passes `nonce_len` readable bytes.
-    let Some(nonce) = (unsafe { input(nonce, nonce_len) }) else {
-        return core::ptr::null_mut();
-    };
-    let Ok(nonce) = <[u8; NONCE_LEN]>::try_from(nonce) else {
-        return core::ptr::null_mut();
-    };
+    let Some(nonce) = (unsafe { input(nonce, nonce_len) }) else { return core::ptr::null_mut() };
+    let Ok(nonce) = <[u8; NONCE_LEN]>::try_from(nonce) else { return core::ptr::null_mut() };
     let (cipher, name) = match (alg, key.len()) {
         (1, 16) => (AeadCipher::AesGcm(Box::new(AesGcm::new(key))), "aes-128-gcm"),
         (2, 32) => (AeadCipher::AesGcm(Box::new(AesGcm::new(key))), "aes-256-gcm"),
@@ -519,52 +523,83 @@ pub unsafe extern "C" fn gshim_aead_new(
         },
         _ => return core::ptr::null_mut(),
     };
-    let stage = if encrypt != 0 { AeadStage::Encrypting } else { AeadStage::Decrypting { tag: None } };
+    let stage = if encrypt != 0 { AeadStage::EncryptPending(cipher) }
+                else { AeadStage::Decrypting { cipher, tag: None } };
     record_service(name);
-    Box::into_raw(Box::new(AeadHandle { cipher, nonce, aad: Vec::new(), data: Vec::new(), stage }))
+    Box::into_raw(Box::new(AeadHandle { nonce, aad: Vec::new(), data: Vec::new(), stage }))
 }
 
 /// # Safety
-/// `graviola_shim.h` contract: a live handle and `len` readable bytes.
+/// The handle is live and exclusive; nonempty data is readable and does not overlap it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_aead_aad(aead: *mut AeadHandle, data: *const u8, len: usize) -> i32 {
     // SAFETY: the caller passes null or a live, unaliased AEAD handle.
     let Some(aead) = (unsafe { handle(aead) }) else { return 0 };
     // SAFETY: the caller passes `len` readable bytes.
     let Some(data) = (unsafe { input(data, len) }) else { return 0 };
-    if !aead.buffering() || !aead.data.is_empty() {
+    if !matches!(aead.stage, AeadStage::EncryptPending(_) | AeadStage::Decrypting { .. }) || !aead.data.is_empty() {
         return 0;
     }
+    if aead.aad.try_reserve(data.len()).is_err() { return 0; }
     aead.aad.extend_from_slice(data);
     1
 }
 
 /// # Safety
-/// `graviola_shim.h` contract: a live handle and `len` readable bytes.
+/// The handle is live and exclusive. Input is readable and output is writable
+/// for their specified lengths; they and the writable length slot do not overlap.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gshim_aead_update(aead: *mut AeadHandle, data: *const u8, len: usize) -> i32 {
+pub unsafe extern "C" fn gshim_aead_update(
+    aead: *mut AeadHandle, data: *const u8, len: usize,
+    out: *mut u8, out_cap: usize, out_len: *mut usize,
+) -> i32 {
     // SAFETY: the caller passes null or a live, unaliased AEAD handle.
     let Some(aead) = (unsafe { handle(aead) }) else { return 0 };
     // SAFETY: the caller passes `len` readable bytes.
     let Some(data) = (unsafe { input(data, len) }) else { return 0 };
-    if !aead.buffering() {
-        return 0;
+    if out_len.is_null() || out_cap > isize::MAX as usize { return 0; }
+    // SAFETY: the caller provides a writable, nonoverlapping length slot.
+    unsafe { out_len.write(0) };
+    if matches!(aead.stage, AeadStage::Decrypting { .. }) {
+        if aead.data.try_reserve(data.len()).is_err() { return 0; }
+        aead.data.extend_from_slice(data);
+        return 1;
     }
-    aead.data.extend_from_slice(data);
+    if !matches!(aead.stage, AeadStage::EncryptPending(_) | AeadStage::Encrypting(_)) { return 0; }
+    if data.is_empty() { return 1; }
+    if out.is_null() || out_cap < len { return 0; }
+    let mut result = Vec::new();
+    if result.try_reserve_exact(len).is_err() { return 0; }
+    result.extend_from_slice(data);
+    let stage = std::mem::replace(&mut aead.stage, AeadStage::Finished);
+    let mut encryptor = match stage {
+        AeadStage::EncryptPending(cipher) => match cipher.into_encryptor(&aead.nonce, &aead.aad) {
+            Some(cipher) => cipher,
+            None => { result.zeroize(); return 0; }
+        },
+        AeadStage::Encrypting(cipher) => cipher,
+        _ => { result.zeroize(); return 0; }
+    };
+    if !encryptor.update(&mut result) { result.zeroize(); return 0; }
+    // SAFETY: output has at least len writable bytes and does not overlap result.
+    unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), out, len) };
+    // SAFETY: the caller provides a writable, nonoverlapping length slot.
+    unsafe { out_len.write(len) };
+    result.zeroize();
+    aead.stage = AeadStage::Encrypting(encryptor);
     1
 }
 
 /// # Safety
-/// `graviola_shim.h` contract: null or a live handle.
+/// The handle is null or live and not mutably borrowed.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_aead_pending(aead: *const AeadHandle) -> usize {
     // SAFETY: the caller passes null or a live AEAD handle.
-    let aead = unsafe { shared(aead) };
-    aead.map_or(0, |aead| aead.data.len())
+    unsafe { shared(aead) }.map_or(0, |aead| aead.data.len())
 }
 
 /// # Safety
-/// `graviola_shim.h` contract: a live handle and `tag_len` readable bytes.
+/// The handle is live and exclusive; nonempty tag bytes are readable and do not overlap it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_aead_set_tag(aead: *mut AeadHandle, tag: *const u8, tag_len: usize) -> i32 {
     // SAFETY: the caller passes null or a live, unaliased AEAD handle.
@@ -573,68 +608,62 @@ pub unsafe extern "C" fn gshim_aead_set_tag(aead: *mut AeadHandle, tag: *const u
     let Some(tag) = (unsafe { input(tag, tag_len) }) else { return 0 };
     let Ok(tag) = <[u8; TAG_LEN]>::try_from(tag) else { return 0 };
     match &mut aead.stage {
-        AeadStage::Decrypting { tag: slot } => {
-            *slot = Some(tag);
-            1
-        }
-        AeadStage::Encrypting | AeadStage::Encrypted { .. } | AeadStage::Finished => 0,
+        AeadStage::Decrypting { tag: slot, .. } => { *slot = Some(tag); 1 }
+        _ => 0,
     }
 }
 
 /// # Safety
-/// `graviola_shim.h` contract: a live handle, `out_cap` writable bytes and a
-/// writable length slot.
+/// The handle is live and exclusive, output is writable for `out_cap` bytes,
+/// and the writable length slot does not overlap output or the handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_aead_final(
-    aead: *mut AeadHandle,
-    out: *mut u8,
-    out_cap: usize,
-    out_len: *mut usize,
+    aead: *mut AeadHandle, out: *mut u8, out_cap: usize, out_len: *mut usize,
 ) -> i32 {
     // SAFETY: the caller passes null or a live, unaliased AEAD handle.
     let Some(aead) = (unsafe { handle(aead) }) else { return 0 };
-    // SAFETY: the caller passes `out_cap` writable bytes.
-    let Some(out) = (unsafe { output(out, out_cap) }) else { return 0 };
-    // SAFETY: the caller passes null or a writable, aligned length slot.
-    let Some(written) = (unsafe { out_len.as_mut() }) else { return 0 };
-    let pending = aead.data.len();
-    if pending > out.len() {
-        return 0;
+    if out_len.is_null() || out_cap > isize::MAX as usize || aead.data.len() > out_cap ||
+       (!aead.data.is_empty() && out.is_null()) { return 0; }
+    // SAFETY: the caller provides a writable, nonoverlapping length slot.
+    unsafe { out_len.write(0) };
+    let stage = std::mem::replace(&mut aead.stage, AeadStage::Finished);
+    match stage {
+        AeadStage::EncryptPending(cipher) => {
+            let Some(encryptor) = cipher.into_encryptor(&aead.nonce, &aead.aad) else { return 0 };
+            aead.stage = AeadStage::Encrypted { tag: encryptor.finish() };
+        }
+        AeadStage::Encrypting(cipher) => {
+            aead.stage = AeadStage::Encrypted { tag: cipher.finish() };
+        }
+        AeadStage::Decrypting { cipher, tag: Some(tag) } => {
+            let ok = cipher.open(&aead.nonce, &aead.aad, &mut aead.data, &tag);
+            if !ok { aead.data.zeroize(); aead.aad.zeroize(); return 0; }
+            let written = aead.data.len();
+            if written != 0 {
+                // SAFETY: the caller provides writable nonoverlapping output with sufficient capacity.
+                unsafe { std::ptr::copy_nonoverlapping(aead.data.as_ptr(), out, written) };
+            }
+            // SAFETY: the caller provides a writable, nonoverlapping length slot.
+            unsafe { out_len.write(written) };
+            aead.data.zeroize();
+        }
+        _ => return 0,
     }
-    let inout = &mut out[..pending];
-    let ok = match aead.stage {
-        AeadStage::Encrypting => {
-            inout.copy_from_slice(&aead.data);
-            let tag = aead.seal(inout);
-            aead.stage = AeadStage::Encrypted { tag };
-            true
-        }
-        AeadStage::Decrypting { tag: Some(tag) } => {
-            inout.copy_from_slice(&aead.data);
-            let opened = aead.open(inout, &tag);
-            aead.stage = AeadStage::Finished;
-            opened
-        }
-        AeadStage::Decrypting { tag: None } | AeadStage::Encrypted { .. } | AeadStage::Finished => {
-            return 0;
-        }
-    };
-    aead.wipe();
-    *written = if ok { pending } else { 0 };
-    status(ok)
+    aead.aad.zeroize();
+    1
 }
 
 /// # Safety
-/// `graviola_shim.h` contract: a live handle and `out_len` writable bytes.
+/// The handle is live; output is writable for `out_len` bytes and does not overlap it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_aead_get_tag(aead: *const AeadHandle, out: *mut u8, out_len: usize) -> i32 {
     // SAFETY: the caller passes null or a live AEAD handle.
     let Some(aead) = (unsafe { shared(aead) }) else { return 0 };
-    // SAFETY: the caller passes `out_len` writable bytes.
-    let Some(out) = (unsafe { output(out, out_len) }) else { return 0 };
+    if out.is_null() || out_len != TAG_LEN { return 0; }
     match &aead.stage {
-        AeadStage::Encrypted { tag } if out.len() == TAG_LEN => {
-            out.copy_from_slice(tag);
+        AeadStage::Encrypted { tag } => {
+            // SAFETY: the caller provides writable output for TAG_LEN bytes and it does not overlap the handle.
+            unsafe { std::ptr::copy_nonoverlapping(tag.as_ptr(), out, TAG_LEN) };
             1
         }
         _ => 0,
@@ -642,7 +671,7 @@ pub unsafe extern "C" fn gshim_aead_get_tag(aead: *const AeadHandle, out: *mut u
 }
 
 /// # Safety
-/// `graviola_shim.h` contract: null or a handle not yet released.
+/// The handle is null or an unreleased handle from `gshim_aead_new`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_aead_free(aead: *mut AeadHandle) {
     // SAFETY: the caller passes null or an unreleased handle from gshim_aead_new.
