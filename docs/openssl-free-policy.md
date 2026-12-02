@@ -216,7 +216,9 @@ uncompressed P-256 or P-384 point, or a canonical positive RSA key use owned
 inspection. `toLegacyObject()` uses the same path for supported keys. Supported
 peer certificates, direct DER and single-certificate PEM inputs use owned
 handles. Operations that still require OpenSSL restore its object on demand.
-Ambiguous PEM, unsupported inputs and worker deserialization use eager conversion.
+Admitted snapshots retain owned handles across structured cloning and worker transfer.
+Ambiguous PEM and unsupported inputs use eager conversion. `checkIP()` uses owned
+inspection for supported IP alternative names and delegates ambiguous encodings to OpenSSL.
 Self-issued error classification compares exact subject and issuer encodings
 first and uses OpenSSL for other comparisons.
 The client refuses CRLs and auxiliary CA trust restrictions. With `requestOCSP`

@@ -68,7 +68,7 @@ def version_certificate(value):
     return tlv(0x30, tlv(0x30, version + der[version_end:tbs_end]) + der[tbs_end:])
 
 
-def malformed_san_certificate():
+def san_certificate(value, duplicate=False):
     pem = (REPO_ROOT / "tests/fixtures/test-cert.pem").read_bytes()
     der = base64.b64decode(b"".join(pem.splitlines()[1:-1]))
     _, outer, _ = read_tlv(der, 0)
@@ -87,7 +87,10 @@ def malformed_san_certificate():
         _, content, end = read_tlv(der, cursor)
         _, oid_start, oid_end = read_tlv(der, content)
         if der[oid_start:oid_end] == b"\x55\x1d\x11":
-            rewritten.append(tlv(0x30, tlv(0x06, b"\x55\x1d\x11") + tlv(0x04, b"\x30\x00")))
+            extension = tlv(0x30, tlv(0x06, b"\x55\x1d\x11") + tlv(0x04, value))
+            rewritten.append(extension)
+            if duplicate:
+                rewritten.append(extension)
         else:
             rewritten.append(der[cursor:end])
         cursor = end
@@ -152,8 +155,15 @@ class NodeX509NativeTest(unittest.TestCase):
             unknown.write_bytes(unknown_signature_certificate())
             paths.append(unknown)
             malformed = Path(directory) / "malformed-san.cer"
-            malformed.write_bytes(malformed_san_certificate())
+            malformed.write_bytes(san_certificate(b"\x30\x00"))
             paths.append(malformed)
+            ipv6_san = tlv(0x30, tlv(0x87, b"\x00" * 15 + b"\x01"))
+            ipv6 = Path(directory) / "ipv6-san.cer"
+            ipv6.write_bytes(san_certificate(ipv6_san))
+            paths.append(ipv6)
+            duplicate = Path(directory) / "duplicate-san.cer"
+            duplicate.write_bytes(san_certificate(ipv6_san, duplicate=True))
+            paths.append(duplicate)
             for index, value in enumerate((None, b"\x00", b"\x01", b"\x02", b"\x03", b"\xff")):
                 version = Path(directory) / f"version-{index}.cer"
                 version.write_bytes(version_certificate(value))
@@ -177,6 +187,22 @@ class NodeX509NativeTest(unittest.TestCase):
                 outputs.append(result.stdout.splitlines())
             self.assertGreaterEqual(len(outputs[0]), 80)
             self.assertEqual(outputs[0], outputs[1])
+            ip_marker = Path(directory) / "ipv6-marker"
+            ip_env = env.copy()
+            ip_env["GRAVIOLA_SHIM_MARKER"] = str(ip_marker)
+            subprocess.run(
+                [str(candidate), "-e", "const c=new(require('crypto').X509Certificate)(require('fs').readFileSync(process.argv[1]));if(c.checkIP('::1')!=='::1')process.exitCode=1", str(ipv6)],
+                capture_output=True, text=True, check=True, timeout=30, env=ip_env,
+            )
+            self.assertEqual(ip_marker.read_text().splitlines().count("x509:check-ip"), 1)
+            duplicate_marker = Path(directory) / "duplicate-marker"
+            duplicate_env = env.copy()
+            duplicate_env["GRAVIOLA_SHIM_MARKER"] = str(duplicate_marker)
+            subprocess.run(
+                [str(candidate), "-e", "const c=new(require('crypto').X509Certificate)(require('fs').readFileSync(process.argv[1]));if(c.checkIP('::1')!==undefined)process.exitCode=1", str(duplicate)],
+                capture_output=True, text=True, check=True, timeout=30, env=duplicate_env,
+            )
+            self.assertNotIn("x509:check-ip", duplicate_marker.read_text().splitlines())
             marks = set(marker.read_text().splitlines())
             self.assertTrue({f"x509:{field}" for field in (1, 2, 3, 4, 6, 7, 8)} <= marks)
             self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:time", "x509:extensions", "x509:tbs", "x509:subject-name", "x509:issuer-name", "x509:signature", "x509:version", "x509:pem", "sha1", "sha256", "sha512"} <= marks)
@@ -199,7 +225,7 @@ class NodeX509NativeTest(unittest.TestCase):
                 "const c=new(require('crypto').X509Certificate)(require('fs').readFileSync(process.argv[1]));"
                 "for(let i=0;i<3;i++){void c.subject;void c.issuer;void c.subjectName;"
                 "void c.extensions;void c.signature;void c.tbs;void c.ca;}"
-                "void c.toLegacyObject();"
+                "void c.toLegacyObject();void c.checkIP('127.0.0.1');void c.checkIP('::1');"
             )
             subprocess.run(
                 [str(candidate), "-e", script, str(REPO_ROOT / "tests/fixtures/test-cert.pem")],
@@ -209,6 +235,7 @@ class NodeX509NativeTest(unittest.TestCase):
             self.assertEqual(marks.count("x509:input"), 1)
             self.assertEqual(marks.count("x509:new"), 3)
             self.assertEqual(marks.count("x509:spki"), 1)
+            self.assertEqual(marks.count("x509:check-ip"), 2)
 
     def test_direct_input_precedence_matches_reference(self):
         candidate = Path(os.environ.get(

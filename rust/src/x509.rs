@@ -1241,6 +1241,21 @@ mod tests {
     }
 
     #[test]
+    fn ip_matching_requires_decodable_unique_san() {
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let mut cert = super::certificate_envelope(&pem.contents).unwrap();
+        assert_eq!(super::check_ip(&cert, &[127, 0, 0, 1]), Ok(true));
+        assert_eq!(super::check_ip(&cert, &[127, 0, 0, 2]), Ok(false));
+        assert!(super::check_ip(&cert, &[127, 0, 0]).is_err());
+        let extension = cert.extensions.iter().find(|entry| entry.oid == "2.5.29.17").unwrap();
+        cert.extensions.push(super::CertificateExtension { oid: extension.oid.clone(), critical: extension.critical, value: extension.value.clone() });
+        assert!(super::check_ip(&cert, &[127, 0, 0, 1]).is_err());
+        cert.extensions.pop();
+        cert.extensions.iter_mut().find(|entry| entry.oid == "2.5.29.17").unwrap().value = b"\x30\x00".to_vec();
+        assert!(super::check_ip(&cert, &[127, 0, 0, 1]).is_err());
+    }
+
+    #[test]
     fn direct_input_admission_preserves_pem_precedence() {
         let pem = include_bytes!("../../tests/fixtures/test-cert.pem");
         let decoded = x509_parser::pem::Pem::iter_from_buffer(pem).next().unwrap().unwrap();
@@ -2367,6 +2382,35 @@ pub unsafe extern "C" fn gshim_x509_peer_eligible(cert: *const X509Handle) -> i3
     if !peer_eligible(cert) { return 0; }
     super::record_service("x509:eligible");
     1
+}
+
+fn check_ip(cert: &X509Handle, ip: &[u8]) -> Result<bool, ()> {
+    if !matches!(ip.len(), 4 | 16) { return Err(()); }
+    let mut extensions = cert.extensions.iter().filter(|extension| extension.oid == "2.5.29.17");
+    let Some(extension) = extensions.next() else { return Ok(false) };
+    if extensions.next().is_some() || subject_alt_name(&extension.value).is_none() { return Err(()); }
+    let mut encoded = content(&extension.value, 0x30).ok_or(())?;
+    while !encoded.is_empty() {
+        let tag = *encoded.first().ok_or(())?;
+        if !matches!(tag, 0x81 | 0x82 | 0x86 | 0x87) { return Err(()); }
+        take(&mut encoded, tag).ok_or(())?;
+    }
+    let (rest, names) = x509_parser::extensions::SubjectAlternativeName::from_der(&extension.value).map_err(|_| ())?;
+    if !rest.is_empty() { return Err(()); }
+    Ok(names.general_names.iter().any(|name| matches!(name, GeneralName::IPAddress(value) if *value == ip)))
+}
+
+/// # Safety
+/// `cert` is live and `ip` is `len` readable bytes for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_check_ip(cert: *const X509Handle, ip: *const u8, len: usize) -> i32 {
+    // SAFETY: caller supplies null or a live handle.
+    let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
+    // SAFETY: the input is readable under the caller's contract.
+    let Some(ip) = (unsafe { super::input(ip, len) }) else { return -1 };
+    let Ok(matched) = check_ip(cert, ip) else { return -1 };
+    super::record_service("x509:check-ip");
+    i32::from(matched)
 }
 
 /// # Safety
