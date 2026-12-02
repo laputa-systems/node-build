@@ -26,6 +26,13 @@
 6. Crypto patch discipline: keep spike-style minimal diverts; restructure
    `CipherBase` etc. only when the TLS port forces it. Rationale: smaller
    diffs, easier review, pattern already proven three times over.
+7. Relaxed server verification: port, not retire.
+   `rejectUnauthorized: false` and a JavaScript `checkServerIdentity`
+   are served by a patched rustls-ffi verifier that runs full webpki
+   verification, records the chain and name verdicts on the connection,
+   and lets the handshake continue. Handshake signatures stay enforced.
+   Rationale: `rejectUnauthorized: false` is too widely used to break;
+   rustls-ffi 0.15.7 aborts the handshake on any certificate failure.
 
 ## Principles (non-negotiable)
 
