@@ -203,7 +203,11 @@ class NodeX509NativeTest(unittest.TestCase):
     def test_p384_peer_details_use_owned_der(self):
         self.check_named_peer("p384", "x509:p384")
 
-    def check_named_peer(self, algorithm, service):
+    def test_self_issued_name_canonicalization_fallback(self):
+        self.check_named_peer("ed25519", "x509:spki", "mixed-name")
+
+    def check_named_peer(self, algorithm, service, variant=""):
+
         candidate = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
             str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
@@ -225,7 +229,7 @@ class NodeX509NativeTest(unittest.TestCase):
             env.pop("NODE_OPTIONS", None)
             env.pop("GRAVIOLA_SHIM_MARKER", None)
             subprocess.run(
-                [reference, str(REPO_ROOT / "tests/fixtures/x509/signed.js"), str(der), str(key), algorithm],
+                [reference, str(REPO_ROOT / "tests/fixtures/x509/signed.js"), str(der), str(key), algorithm, variant],
                 capture_output=True, text=True, check=True, timeout=30, env=env,
             )
             cert.write_text(ssl.DER_cert_to_PEM_cert(der.read_bytes()))
@@ -251,32 +255,40 @@ class NodeX509NativeTest(unittest.TestCase):
                     outputs.append(result.stdout)
                 self.assertEqual(outputs[0], outputs[1])
                 strict_results = []
+                strict_marker = root / "strict-marker"
                 for binary in (reference, candidate):
+                    strict_env = env.copy()
+                    if binary == candidate:
+                        strict_env["GRAVIOLA_SHIM_MARKER"] = str(strict_marker)
                     result = subprocess.run(
                         [str(binary), str(REPO_ROOT / "tests/fixtures/x509/ed-peer-client.js"), str(port), "strict"],
-                        capture_output=True, text=True, check=True, timeout=30, env=env,
+                        capture_output=True, text=True, check=True, timeout=30, env=strict_env,
                     )
                     strict_results.append(result.stdout)
                 self.assertEqual(strict_results, ["DEPTH_ZERO_SELF_SIGNED_CERT\n"] * 2)
-                trusted_results = []
-                for binary in (reference, candidate):
-                    result = subprocess.run(
-                        [str(binary), str(REPO_ROOT / "tests/fixtures/x509/ed-peer-client.js"), str(port), "trusted", str(cert)],
-                        capture_output=True, text=True, check=True, timeout=30, env=env,
-                    )
-                    trusted_results.append(result.stdout)
-                self.assertEqual(trusted_results[0], trusted_results[1])
-                bad_host_results = []
-                for binary in (reference, candidate):
-                    result = subprocess.run(
-                        [str(binary), str(REPO_ROOT / "tests/fixtures/x509/ed-peer-client.js"), str(port), "bad-host", str(cert)],
-                        capture_output=True, text=True, check=True, timeout=30, env=env,
-                    )
-                    bad_host_results.append(result.stdout)
-                self.assertEqual(bad_host_results, ["ERR_TLS_CERT_ALTNAME_INVALID\n"] * 2)
+                strict_marks = strict_marker.read_text().splitlines()
+                self.assertIn("x509:subject-der", strict_marks)
+                self.assertIn("x509:issuer-der", strict_marks)
+                if not variant:
+                    trusted_results = []
+                    for binary in (reference, candidate):
+                        result = subprocess.run(
+                            [str(binary), str(REPO_ROOT / "tests/fixtures/x509/ed-peer-client.js"), str(port), "trusted", str(cert)],
+                            capture_output=True, text=True, check=True, timeout=30, env=env,
+                        )
+                        trusted_results.append(result.stdout)
+                    self.assertEqual(trusted_results[0], trusted_results[1])
+                    bad_host_results = []
+                    for binary in (reference, candidate):
+                        result = subprocess.run(
+                            [str(binary), str(REPO_ROOT / "tests/fixtures/x509/ed-peer-client.js"), str(port), "bad-host", str(cert)],
+                            capture_output=True, text=True, check=True, timeout=30, env=env,
+                        )
+                        bad_host_results.append(result.stdout)
+                    self.assertEqual(bad_host_results, ["ERR_TLS_CERT_ALTNAME_INVALID\n"] * 2)
                 marks = marker.read_text().splitlines()
                 self.assertGreaterEqual(marks.count(service), 2)
-                self.assertEqual(marks.count("x509:new"), marks.count("x509:spki"))
+                self.assertEqual(marks.count("x509:new"), marks.count("x509:spki") + marks.count("x509:subject-der"))
             finally:
                 if server.poll() is None:
                     server.terminate()

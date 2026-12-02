@@ -214,7 +214,9 @@ SecureContext's OpenSSL CA objects are copied into rustls. Legacy peer details
 for byte-identical DER with an SPKI that normalizes to Ed25519, a validated
 uncompressed P-256 or P-384 point, or a supported positive canonical RSA key
 use owned inspection. Other peer details and X509Certificate handles still use Node's existing X.509
-conversion. T5b must remove the remaining conversion.
+conversion. Self-issued error classification uses owned inspection when the
+subject and issuer encodings match exactly; other comparisons still use OpenSSL.
+T5b must remove the remaining conversion.
 The client refuses CRLs, auxiliary CA trust restrictions, client certificates,
 key logging, OCSP requests and keying-material export until their rustls paths
 are implemented. Retired client session import/export, PSK, trace, finished

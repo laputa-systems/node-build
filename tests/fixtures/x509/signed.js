@@ -12,7 +12,9 @@ function tlv(tag, bytes) {
 }
 const seq = (...items) => tlv(0x30, Buffer.concat(items));
 const algorithm = Buffer.from(p384 ? '300a06082a8648ce3d040303' : '300506032b6570', 'hex');
-const name = seq(tlv(0x31, seq(Buffer.from('0603550403', 'hex'), tlv(0x0c, Buffer.from('example.test')))));
+const makeName = (value) => seq(tlv(0x31, seq(Buffer.from('0603550403', 'hex'), tlv(0x0c, Buffer.from(value)))));
+const name = makeName('example.test');
+const issuer = process.argv[5] === 'mixed-name' ? makeName('EXAMPLE.TEST') : name;
 const validity = seq(tlv(0x17, Buffer.from('260101000000Z')), tlv(0x17, Buffer.from('300101000000Z')));
 const spki = publicKey.export({ format: 'der', type: 'spki' });
 const extension = (oid, value) => seq(tlv(0x06, oid), tlv(0x04, value));
@@ -20,10 +22,11 @@ const san = extension(Buffer.from('551d11', 'hex'), seq(tlv(0x82, Buffer.from('e
 const eku = extension(Buffer.from('551d25', 'hex'), seq(tlv(0x06, Buffer.from('2b06010505070301', 'hex'))));
 const aia = extension(Buffer.from('2b06010505070101', 'hex'), seq(seq(tlv(0x06, Buffer.from('2b06010505073001', 'hex')), tlv(0x86, Buffer.from('https://ocsp.example.test/')))));
 const extensions = tlv(0xa3, seq(san, eku, aia));
-const tbs = seq(Buffer.from('a003020102020101', 'hex'), algorithm, name, validity, name, spki, extensions);
+const tbs = seq(Buffer.from('a003020102020101', 'hex'), algorithm, issuer, validity, name, spki, extensions);
 const signature = crypto.sign(digest, tbs, privateKey);
 const der = seq(tbs, algorithm, tlv(0x03, Buffer.concat([Buffer.from([0]), signature])));
 const certificate = new crypto.X509Certificate(der);
+if (process.argv[5] === 'mixed-name') assert.notDeepEqual(certificate.subjectName.raw, certificate.issuerName.raw);
 assert.equal(certificate.verify(publicKey), true);
 assert.equal(crypto.verify(digest, tbs, publicKey, signature), true);
 const altered = Buffer.from(tbs);

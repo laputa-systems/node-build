@@ -2070,7 +2070,7 @@ pub unsafe extern "C" fn gshim_x509_get(cert: *const X509Handle, field: i32, val
     *value = Box::into_raw(Box::new(X509Value { bytes }));
     let service = match field {
         1 => "x509:1", 2 => "x509:2", 3 => "x509:3", 4 => "x509:4",
-        6 => "x509:6", 7 => "x509:7", 8 => "x509:8", 14 => "x509:spki", 15 => "x509:tbs", 16..=21 => "x509:signature", 22 => "x509:p256", 23 | 24 => "x509:rsa", 25 => "x509:p384", _ => "x509:other",
+        6 => "x509:6", 7 => "x509:7", 8 => "x509:8", 12 => "x509:subject-der", 13 => "x509:issuer-der", 14 => "x509:spki", 15 => "x509:tbs", 16..=21 => "x509:signature", 22 => "x509:p256", 23 | 24 => "x509:rsa", 25 => "x509:p384", _ => "x509:other",
     };
     super::record_service(service);
     1
