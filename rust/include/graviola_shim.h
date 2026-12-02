@@ -254,6 +254,8 @@ enum {
 gshim_rsa_key* gshim_rsa_import_der(int format, const uint8_t* der, size_t len);
 int gshim_rsa_export_der(const gshim_rsa_key* key, int format,
                          uint8_t* out, size_t out_cap, size_t* out_len);
+/* Returns public modulus bit length and exponent for either key type. */
+int gshim_rsa_public_details(const gshim_rsa_key* key, uint32_t* bits, uint32_t* exponent);
 /* Returns a separately owned public-only handle. */
 gshim_rsa_key* gshim_rsa_public_only(const gshim_rsa_key* key);
 void gshim_rsa_free(gshim_rsa_key* key);

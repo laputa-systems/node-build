@@ -216,3 +216,38 @@ pub unsafe extern "C" fn gshim_rsa_verify_prehashed(
     };
     i32::from(result.is_ok())
 }
+
+/// # Safety
+/// `key` must be a live handle. `bits` and `exponent` must be aligned,
+/// writable, mutually disjoint and disjoint from the key for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_public_details(
+    key: *const RsaKey, bits: *mut u32, exponent: *mut u32,
+) -> i32 {
+    if bits.is_null() || exponent.is_null() { return 0; }
+    // SAFETY: the caller retains a live key handle.
+    let Some(key) = (unsafe { super::shared(key) }) else { return 0 };
+    let public = match &key.material {
+        RsaMaterial::Public(key) => Arc::clone(key),
+        RsaMaterial::Private(key) => Arc::new(key.public_key()),
+    };
+    let mut der = [0u8; 1100];
+    let Ok(der) = public.to_pkcs1_der(&mut der) else { return 0 };
+    let Some((0x30, sequence, [])) = crate::x509::tlv(der) else { return 0 };
+    let Some((0x02, modulus, rest)) = crate::x509::tlv(sequence) else { return 0 };
+    let Some((0x02, public_exponent, [])) = crate::x509::tlv(rest) else { return 0 };
+    let Some(first_nonzero) = modulus.iter().position(|&byte| byte != 0) else { return 0 };
+    let modulus = &modulus[first_nonzero..];
+    let first = modulus[0];
+    let bit_length = modulus.len() * 8 - first.leading_zeros() as usize;
+    let mut value = 0u32;
+    for &byte in public_exponent.iter().skip_while(|&&byte| byte == 0) {
+        let Some(next) = value.checked_mul(256).and_then(|n| n.checked_add(u32::from(byte))) else { return 0 };
+        value = next;
+    }
+    // SAFETY: the caller provides aligned, writable, disjoint output pointers.
+    unsafe { *bits = bit_length as u32; }
+    // SAFETY: the caller provides aligned, writable, disjoint output pointers.
+    unsafe { *exponent = value; }
+    1
+}

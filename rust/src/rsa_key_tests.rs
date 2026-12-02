@@ -10,6 +10,10 @@ fn import_and_public_projection_own_independent_handles() {
     // SAFETY: private is live and retained for the call.
     let public = unsafe { gshim_rsa_public_only(private) };
     assert!(!public.is_null());
+    let (mut bits, mut exponent) = (0, 0);
+    // SAFETY: the handle and disjoint output pointers are valid.
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_public_details(public, &mut bits, &mut exponent) }, 1);
+    assert_eq!((bits, exponent), (2048, 65537));
     // SAFETY: public is a live handle.
     assert!(matches!(unsafe { &*public }.material, RsaMaterial::Public(_)));
     // SAFETY: public is live and retained for the call.
