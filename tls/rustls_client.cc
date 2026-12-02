@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <utility>
 
 #include "rustls_ffi.h"
 #include "trust_store.h"
@@ -33,6 +34,19 @@ std::optional<Error> CheckError(uint32_t code) {
 uint32_t RejectUntrustedRoot(void*, const rustls_verify_server_cert_params*) {
   return RUSTLS_RESULT_CERT_UNKNOWN_ISSUER;
 }
+
+thread_local SessionCore* active_key_log_session = nullptr;
+
+class KeyLogScope {
+ public:
+  explicit KeyLogScope(SessionCore* session) : previous_(active_key_log_session) {
+    active_key_log_session = session;
+  }
+  ~KeyLogScope() { active_key_log_session = previous_; }
+
+ private:
+  SessionCore* previous_;
+};
 
 struct Cursor {
   const uint8_t* data;
@@ -68,6 +82,25 @@ rustls_io_result AppendChunk(void* userdata,
 }
 
 }  // namespace
+
+void RecordRustlsKeyLog(rustls_str label, const uint8_t* client_random,
+                        size_t client_random_len, const uint8_t* secret, size_t secret_len) {
+  if (!active_key_log_session) return;
+  static constexpr char hex[] = "0123456789abcdef";
+  std::string line(label.data, label.len);
+  line.reserve(label.len + 3 + 2 * (client_random_len + secret_len));
+  auto append = [&](const uint8_t* data, size_t length) {
+    line.push_back(' ');
+    for (size_t i = 0; i < length; i++) {
+      line.push_back(hex[data[i] >> 4]);
+      line.push_back(hex[data[i] & 0xf]);
+    }
+  };
+  append(client_random, client_random_len);
+  append(secret, secret_len);
+  line.push_back('\n');
+  active_key_log_session->RecordKeyLog(std::move(line));
+}
 
 Error ErrorFromRustls(uint32_t code) {
   return Error{code, ErrorText(code), rustls_result_is_cert_error(code)};
@@ -175,6 +208,14 @@ std::unique_ptr<ClientContext> ClientContext::Create(
       return nullptr;
     }
   }
+  if (options.key_logging == KeyLogging::kEnabled) {
+    result = rustls_client_config_builder_set_key_log(builder, RecordRustlsKeyLog, nullptr);
+    if (result != RUSTLS_RESULT_OK) {
+      rustls_client_config_builder_free(builder);
+      SetError(error, result);
+      return nullptr;
+    }
+  }
   rustls_client_config_builder_set_enable_sni(
       builder, options.server_name_indication == ServerNameIndication::kSend);
   rustls_client_config_builder_set_record_server_cert_verdict(
@@ -194,7 +235,13 @@ SessionCore::SessionCore(rustls_connection* connection,
                          SessionRole role)
     : connection_(connection), server_verification_(server_verification), role_(role) {}
 
-SessionCore::~SessionCore() { rustls_connection_free(connection_); }
+SessionCore::~SessionCore() {
+  for (auto& line : key_log_) {
+    volatile char* data = line.data();
+    for (size_t i = 0; i < line.size(); i++) data[i] = 0;
+  }
+  rustls_connection_free(connection_);
+}
 
 ClientSession::ClientSession(rustls_connection* connection,
                              ServerVerification server_verification)
@@ -281,6 +328,7 @@ bool SessionCore::Pump() {
 }
 
 bool SessionCore::Process() {
+  KeyLogScope key_log_scope(this);
   rustls_result result = rustls_connection_process_new_packets(connection_);
   DrainEncrypted();
   if (result != RUSTLS_RESULT_OK) {
@@ -345,6 +393,7 @@ bool SessionCore::WritePlaintext(const uint8_t* data,
                                    size_t* accepted) {
   *accepted = 0;
   if (failed_) return false;
+  KeyLogScope key_log_scope(this);
   while (*accepted < length) {
     size_t count = 0;
     rustls_result result = rustls_connection_write(
@@ -389,6 +438,10 @@ ReadResult SessionCore::ReadPlaintext(uint8_t* buffer,
       return ReadResult::kWantRead;
     }
   }
+}
+
+std::vector<std::string> SessionCore::TakeKeyLog() {
+  return std::exchange(key_log_, {});
 }
 
 void SessionCore::SendCloseNotify() {

@@ -14,6 +14,7 @@
 struct rustls_client_config;
 struct rustls_connection;
 struct rustls_crypto_provider;
+struct rustls_str;
 
 namespace node_rustls {
 
@@ -39,6 +40,10 @@ class TrustStore;
 
 enum class ServerNameIndication { kSend, kOmit };
 enum class ProtocolVersions { kTls12And13, kTls12, kTls13 };
+enum class KeyLogging { kDisabled, kEnabled };
+
+void RecordRustlsKeyLog(rustls_str label, const uint8_t* client_random,
+                        size_t client_random_len, const uint8_t* secret, size_t secret_len);
 
 uint32_t ConfigureCryptoProvider(const std::optional<std::vector<uint16_t>>& ciphers,
                                  const rustls_crypto_provider** provider);
@@ -56,6 +61,7 @@ struct ClientContextOptions {
   ProtocolVersions protocol_versions = ProtocolVersions::kTls12And13;
   std::optional<std::vector<uint16_t>> cipher_suites;
   std::optional<IdentityPem> identity = std::nullopt;
+  KeyLogging key_logging = KeyLogging::kDisabled;
 };
 
 class ClientContext {
@@ -128,6 +134,8 @@ class SessionCore {
   std::vector<std::span<const uint8_t>> PeerCertificates() const;
 
   const Error* error() const { return failed_ ? &error_ : nullptr; }
+  void RecordKeyLog(std::string line) { key_log_.push_back(std::move(line)); }
+  std::vector<std::string> TakeKeyLog();
 
  protected:
   SessionCore(rustls_connection* connection,
@@ -153,6 +161,7 @@ class SessionCore {
   bool handshake_done_reported_ = false;
   bool failed_ = false;
   Error error_;
+  std::vector<std::string> key_log_;
 };
 
 class ClientSession final : public SessionCore {

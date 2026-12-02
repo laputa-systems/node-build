@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <fstream>
 #include <iterator>
@@ -61,12 +62,17 @@ int main(int argc, char** argv) {
   node_rustls::Error error;
   auto roots = node_rustls::TrustStore::Build(sources, &error);
   assert(roots);
-  auto client_config = node_rustls::ClientContext::Create(
-      {*roots, node_rustls::ServerVerification::kEnforce,
-       node_rustls::ServerNameIndication::kSend,
-       node_rustls::ProtocolVersions::kTls12And13, std::nullopt}, &error);
+  node_rustls::ClientContextOptions client_options{
+      *roots, node_rustls::ServerVerification::kEnforce,
+      node_rustls::ServerNameIndication::kSend,
+      node_rustls::ProtocolVersions::kTls12And13, std::nullopt};
+  client_options.key_logging = node_rustls::KeyLogging::kEnabled;
+  auto client_config = node_rustls::ClientContext::Create(client_options, &error);
   assert(!node_rustls::ServerContext::Create({cert, wrong_key, {}, node_rustls::ProtocolVersions::kTls12And13, std::nullopt}, &error));
-  auto server_config = node_rustls::ServerContext::Create({cert, key, {"http/1.1"}, node_rustls::ProtocolVersions::kTls13, std::vector<uint16_t>{0x1302}}, &error);
+  node_rustls::ServerContextOptions server_options{
+      cert, key, {"http/1.1"}, node_rustls::ProtocolVersions::kTls13, std::vector<uint16_t>{0x1302}};
+  server_options.key_logging = node_rustls::KeyLogging::kEnabled;
+  auto server_config = node_rustls::ServerContext::Create(server_options, &error);
   assert(client_config && server_config);
   auto client = node_rustls::ClientSession::Create(*client_config, {"localhost", {"http/1.1"}}, &error);
   auto server = node_rustls::ServerSession::Create(*server_config, &error);
@@ -82,6 +88,13 @@ int main(int argc, char** argv) {
   assert(server->ProtocolVersion() == 0x0304);
   assert(server->CipherSuiteName() == "TLS13_AES_256_GCM_SHA384");
   assert(client->AlpnProtocol() == "http/1.1");
+  auto client_log = client->TakeKeyLog();
+  auto server_log = server->TakeKeyLog();
+  assert(!client_log.empty() && !server_log.empty());
+  std::sort(client_log.begin(), client_log.end());
+  std::sort(server_log.begin(), server_log.end());
+  assert(client_log == server_log);
+  assert(client->TakeKeyLog().empty() && server->TakeKeyLog().empty());
   std::string data(100000, 'x');
   size_t written = 0;
   assert(server->WritePlaintext(reinterpret_cast<const uint8_t*>(data.data()), data.size(), &written));

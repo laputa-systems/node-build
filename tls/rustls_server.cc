@@ -47,6 +47,8 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
       rustls_client_cert_verifier_free(verifier);
     }
   }
+  if (result == RUSTLS_RESULT_OK && options.key_logging == KeyLogging::kEnabled)
+    result = rustls_server_config_builder_set_key_log(builder, RecordRustlsKeyLog, nullptr);
   if (result == RUSTLS_RESULT_OK && !options.alpn_protocols.empty()) {
     std::vector<rustls_slice_bytes> protocols;
     for (const auto& protocol : options.alpn_protocols)

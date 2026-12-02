@@ -28,6 +28,7 @@ struct ServerContextOptions {
   ProtocolVersions protocol_versions = ProtocolVersions::kTls12And13;
   std::optional<std::vector<uint16_t>> cipher_suites;
   std::optional<ClientAuthentication> client_authentication = std::nullopt;
+  KeyLogging key_logging = KeyLogging::kDisabled;
 };
 
 class ServerContext {
