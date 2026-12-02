@@ -70,6 +70,7 @@ struct ClientContextOptions {
   KeyLogging key_logging = KeyLogging::kDisabled;
   bool request_ocsp = false;
   std::vector<std::string_view> crls = {};
+  uint32_t max_send_fragment = 16384;
 };
 
 class ClientContext {
@@ -135,6 +136,7 @@ class SessionCore {
       std::span<uint8_t> output, std::string_view label,
       std::optional<std::span<const uint8_t>> context) const;
 
+  bool SetMaxSendFragment(size_t length);
   void SendCloseNotify();
 
   bool IsHandshaking() const;

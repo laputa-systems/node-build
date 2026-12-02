@@ -1,0 +1,135 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -755,28 +755,34 @@
+     RustlsError({RUSTLS_RESULT_BUILDER_INCOMPATIBLE_TLS_VERSIONS,
+                  "No supported TLS versions", false});
+     return false;
+   }
+   std::optional<node_rustls::EncodedIdentity> client_identity;
+   if (identity) client_identity = identity->pem();
+-  rustls_context_ = node_rustls::ClientContext::Create(
+-      {*store, node_rustls::ServerVerification::kRecord, sni,
+-       restrictions->versions, restrictions->ciphers, client_identity,
+-       rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
+-                              : node_rustls::KeyLogging::kDisabled,
+-       rustls_ocsp_request_enabled_}, &error);
++  node_rustls::ClientContextOptions context_options{
++      *store, node_rustls::ServerVerification::kRecord, sni,
++      restrictions->versions, restrictions->ciphers, client_identity,
++      rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
++                             : node_rustls::KeyLogging::kDisabled,
++      rustls_ocsp_request_enabled_};
++  context_options.max_send_fragment = rustls_max_send_fragment_;
++  rustls_context_ = node_rustls::ClientContext::Create(context_options, &error);
+   if (!rustls_context_) {
+     RustlsError(error);
+     return false;
+   }
+   node_rustls::ClientSessionOptions options;
+   options.server_name = servername_.empty() ? "localhost" : servername_;
+   options.alpn_protocols = rustls_alpn_;
+   rustls_session_ = node_rustls::ClientSession::Create(*rustls_context_, options, &error);
+   if (!rustls_session_) {
+     RustlsError(error);
++    return false;
++  }
++  if (!rustls_session_->SetMaxSendFragment(rustls_max_send_fragment_)) {
++    RustlsError({RUSTLS_RESULT_BAD_MAX_FRAGMENT_SIZE, "Invalid TLS fragment size", false});
+     return false;
+   }
+   DrainRustls();
+   return true;
+ }
+ 
+@@ -829,30 +835,39 @@
+       std::string(pem.certificate), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+       rustls_request_cert_, rustls_reject_unauthorized_, identity_owner->session_timeout_seconds(),
+       identity_owner->prefer_server_cipher_order()};
+   rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+         {*verified_identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
+          client_auth, keylog, identity_owner->session_timeout_seconds(), ocsp_response,
+          identity_owner->prefer_server_cipher_order()}, &error);
+     if (!rustls_server_context_) {
+       RustlsError(error);
+       return false;
+     }
+     sc_->CacheRustlsServerContext(std::move(cache_key), rustls_server_context_);
+   }
++  auto sized_context = rustls_server_context_->WithMaxSendFragment(rustls_max_send_fragment_, &error);
++  if (!sized_context) {
++    RustlsError(error);
++    return false;
++  }
+   if (rustls_acceptor_) {
+     rustls_session_ = node_rustls::ServerSession::CreateAccepted(
+-        *rustls_acceptor_, *rustls_server_context_, &error);
++        *rustls_acceptor_, *sized_context, &error);
+   } else {
+-    rustls_session_ = node_rustls::ServerSession::Create(*rustls_server_context_, &error);
++    rustls_session_ = node_rustls::ServerSession::Create(*sized_context, &error);
+   }
+   if (!rustls_session_) {
+     ReportRustlsAcceptorError(error);
++    return false;
++  }
++  if (!rustls_session_->SetMaxSendFragment(rustls_max_send_fragment_)) {
++    RustlsError({RUSTLS_RESULT_BAD_MAX_FRAGMENT_SIZE, "Invalid TLS fragment size", false});
+     return false;
+   }
+   rustls_acceptor_.reset();
+   DrainRustls();
+   return NotifyRustlsHandshakeStart();
+ }
+@@ -2399,19 +2415,27 @@
+ #ifdef SSL_set_max_send_fragment
+ void TLSWrap::SetMaxSendFragment(const FunctionCallbackInfo<Value>& args) {
+   CHECK(args.Length() >= 1 && args[0]->IsNumber());
+   Environment* env = Environment::GetCurrent(args);
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS max send fragment are not supported");
+   int val;
+-  if (args[0]->Int32Value(env->context()).To(&val)) {
+-    int32_t ret = SSL_set_max_send_fragment(w->ssl_.get(), val);
+-    args.GetReturnValue().Set(ret);
+-  }
+-}
++  if (!args[0]->Int32Value(env->context()).To(&val)) return;
++  if (val < 512 || val > 16384) {
++    args.GetReturnValue().Set(0);
++    return;
++  }
++  auto effective = std::min(w->rustls_max_send_fragment_, static_cast<uint32_t>(val));
++  if (w->rustls_session_ && !w->rustls_session_->SetMaxSendFragment(effective)) {
++    args.GetReturnValue().Set(0);
++    return;
++  }
++  w->rustls_max_send_fragment_ = effective;
++  args.GetReturnValue().Set(1);
++}
++
+ #endif  // SSL_set_max_send_fragment
+ 
+ void TLSWrap::Initialize(
+     Local<Object> target,
+     Local<Value> unused,
+     Local<Context> context,
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -282,12 +282,13 @@
+   std::unique_ptr<node_rustls::ServerAcceptor> rustls_acceptor_;
+   std::optional<node_rustls::Error> rustls_pending_error_;
+   bool rustls_sni_callback_enabled_ = false;
+   bool rustls_alpn_callback_done_ = false;
+   bool rustls_server_handshake_started_ = false;
+   std::unique_ptr<node_rustls::SessionCore> rustls_session_;
++  uint32_t rustls_max_send_fragment_ = 16384;
+   std::vector<std::string> rustls_alpn_;
+   size_t rustls_pending_offset_ = 0;
+   bool rustls_handshake_callback_running_ = false;
+   bool rustls_keylog_enabled_ = false;
+   bool rustls_request_cert_ = false;
+   bool rustls_ocsp_request_enabled_ = false;

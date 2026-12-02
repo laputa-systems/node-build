@@ -64,6 +64,7 @@ class ServerContext {
   ~ServerContext();
   ServerContext(const ServerContext&) = delete;
   ServerContext& operator=(const ServerContext&) = delete;
+  std::unique_ptr<ServerContext> WithMaxSendFragment(size_t length, Error* error) const;
   const rustls_server_config* config() const { return config_; }
 
  private:

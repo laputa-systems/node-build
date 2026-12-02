@@ -246,7 +246,11 @@ non-null values with the unsupported-operation code. An update rejected for
 one of these options leaves the existing server context in use.
 On a live socket, `renegotiate()` returns false and delivers
 `ERR_TLS_RENEGOTIATION_UNSUPPORTED` to its callback on the next tick.
-Retired client session import/export also reports errors. Certificate chains returned to
+`setMaxSendFragment()` controls the rustls record fragmenter on both roles.
+A later larger value does not raise a previously reduced record split size,
+matching Node's OpenSSL behavior. Server connections share ticket keys when
+they use different fragment limits. Retired client session import/export also
+reports errors. Certificate chains returned to
 JavaScript currently contain the certificates sent by the peer; completing
 issuer chains from the trust store remains part of T5b.
 

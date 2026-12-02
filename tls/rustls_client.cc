@@ -241,6 +241,12 @@ std::unique_ptr<ClientContext> ClientContext::Create(
       return nullptr;
     }
   }
+  result = rustls_client_config_builder_set_max_send_fragment(builder, options.max_send_fragment);
+  if (result != RUSTLS_RESULT_OK) {
+    rustls_client_config_builder_free(builder);
+    SetError(error, result);
+    return nullptr;
+  }
   rustls_client_config_builder_set_enable_sni(
       builder, options.server_name_indication == ServerNameIndication::kSend);
   rustls_client_config_builder_set_request_ocsp(builder, options.request_ocsp);
@@ -266,6 +272,10 @@ std::optional<std::vector<uint8_t>> SessionCore::OcspResponse() const {
   if (rustls_connection_get_ocsp_response(connection_, &response) != RUSTLS_RESULT_OK)
     return std::nullopt;
   return std::vector<uint8_t>(response.data, response.data + response.len);
+}
+
+bool SessionCore::SetMaxSendFragment(size_t length) {
+  return rustls_connection_set_max_send_fragment(connection_, length) == RUSTLS_RESULT_OK;
 }
 
 SessionCore::~SessionCore() {

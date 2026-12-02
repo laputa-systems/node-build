@@ -93,6 +93,16 @@ std::vector<std::string> ServerAcceptor::OfferedAlpn() const {
 
 std::vector<uint8_t> ServerAcceptor::TakeAlert() { return std::move(alert_); }
 
+std::unique_ptr<ServerContext> ServerContext::WithMaxSendFragment(size_t length, Error* error) const {
+  const rustls_server_config* config = nullptr;
+  auto result = rustls_server_config_clone_with_max_send_fragment(config_, length, &config);
+  if (result != RUSTLS_RESULT_OK) {
+    if (error) *error = ErrorFromRustls(result);
+    return nullptr;
+  }
+  return std::unique_ptr<ServerContext>(new ServerContext(config));
+}
+
 ServerContext::~ServerContext() { rustls_server_config_free(config_); }
 
 std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions& options,

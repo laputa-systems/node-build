@@ -91,6 +91,10 @@ RUSTLS_VERIFY_FILE = "src/verify.rs"
 RUSTLS_VERIFY_PATCH = Path("patches/rustls/0003-ocsp-verifier-option.patch")
 RUSTLS_VERIFY_ORIGINAL_SHA256 = "b663615e265fede551c613f20e187d08ce6975c9ab4465e5538add685ea75de7"
 RUSTLS_VERIFY_PATCHED_SHA256 = "4bd591022c9c6225ba4f3ddc9194e3854c480f6cc61f80531338f4267d3eaf88"
+RUSTLS_FRAGMENT_FILE = "src/common_state.rs"
+RUSTLS_FRAGMENT_PATCH = Path("patches/rustls/0004-dynamic-fragment-size.patch")
+RUSTLS_FRAGMENT_ORIGINAL_SHA256 = "f47f795cd2f8b393971e9896dfbf69c38d78aef9610797cc4534d61b0c16491f"
+RUSTLS_FRAGMENT_PATCHED_SHA256 = "c2ea4bad7ffa8ffd56557d2ba9f61089593539006795250aa289046da3751eef"
 WEBPKI_CRATE = "rustls-webpki-0.103.17"
 WEBPKI_PATCH = Path("patches/webpki/0001-direct-trust-usage.patch")
 WEBPKI_CRL_PATCH = Path("patches/webpki/0002-crl-selection-and-time.patch")
@@ -265,6 +269,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             (RUSTLS_CRATE, RUSTLS_FILE, RUSTLS_PATCHED_SHA256, "rustls"),
             (RUSTLS_CRATE, RUSTLS_CLIENT_FILE, RUSTLS_CLIENT_PATCHED_SHA256, "rustls client"),
             (RUSTLS_CRATE, RUSTLS_VERIFY_FILE, RUSTLS_VERIFY_PATCHED_SHA256, "rustls verifier"),
+            (RUSTLS_CRATE, RUSTLS_FRAGMENT_FILE, RUSTLS_FRAGMENT_PATCHED_SHA256, "rustls fragment size"),
             (PKCS5_CRATE, PKCS5_FILE, PKCS5_PATCHED_SHA256, "PKCS5"),
 
             *((RUSTLS_GRAVIOLA_CRATE, source, result, "rustls-graviola") for source, (_, result) in RUSTLS_GRAVIOLA_FILES.items()),
@@ -466,6 +471,9 @@ def patch_rustls(repo_root: Path, vendor: Path) -> None:
     patch_crate(repo_root, vendor, crate_name=RUSTLS_CRATE, source=RUSTLS_VERIFY_FILE,
                 patch=RUSTLS_VERIFY_PATCH, original=RUSTLS_VERIFY_ORIGINAL_SHA256,
                 result=RUSTLS_VERIFY_PATCHED_SHA256, label="rustls verifier")
+    patch_crate(repo_root, vendor, crate_name=RUSTLS_CRATE, source=RUSTLS_FRAGMENT_FILE,
+                patch=RUSTLS_FRAGMENT_PATCH, original=RUSTLS_FRAGMENT_ORIGINAL_SHA256,
+                result=RUSTLS_FRAGMENT_PATCHED_SHA256, label="rustls fragment size")
 
 
 def patch_rustls_graviola(repo_root: Path, vendor: Path) -> None:
@@ -697,7 +705,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
                                   GRAVIOLA_RSA_KEYS_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH,
                                   PKCS5_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH,
-                                  RUSTLS_GRAVIOLA_PATCH,
+                                  RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH,
 
                                   *(entry[2] for entry in PBE_SECRET_PATCHES)))
     except OSError as error:
