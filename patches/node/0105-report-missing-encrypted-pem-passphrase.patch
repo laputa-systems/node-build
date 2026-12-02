@@ -1,0 +1,49 @@
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -621,6 +621,31 @@
+   return certificate;
+ }
+ 
++void ThrowPemPassphraseRequired(Environment* env) {
++  auto* isolate = env->isolate();
++  auto interrupted = FIXED_ONE_BYTE_STRING(
++      isolate, "error:07880109:common libcrypto routines::interrupted or cancelled");
++  Local<Value> stack[] = {
++      FIXED_ONE_BYTE_STRING(isolate, "error:04800068:PEM routines::bad password read"),
++      interrupted,
++      FIXED_ONE_BYTE_STRING(isolate, "error:1C80009F:Provider routines::unable to get passphrase"),
++      interrupted,
++      interrupted,
++  };
++  auto error = v8::Exception::Error(interrupted).As<Object>();
++  auto context = env->context();
++  if (error->CreateDataProperty(context, env->openssl_error_stack(),
++                                Array::New(isolate, stack, std::size(stack))).IsNothing() ||
++      error->CreateDataProperty(context, env->library_string(),
++                                FIXED_ONE_BYTE_STRING(isolate, "common libcrypto routines")).IsNothing() ||
++      error->CreateDataProperty(context, env->reason_string(),
++                                FIXED_ONE_BYTE_STRING(isolate, "interrupted or cancelled")).IsNothing() ||
++      error->CreateDataProperty(context, env->code_string(),
++                                FIXED_ONE_BYTE_STRING(isolate, "ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED")).IsNothing())
++    return;
++  isolate->ThrowException(error);
++}
++
+ std::optional<KeyObjectData> TryImportRsa(
+     Environment* env,
+     const EVPKeyPointer::PrivateKeyEncodingConfig& config,
+@@ -647,7 +672,13 @@
+       case PemKeyKind::RsaPublic: format = GSHIM_RSA_PUBLIC_PKCS1; break;
+       case PemKeyKind::EncryptedPkcs8: {
+         if (!config.passphrase.has_value()) {
+-          THROW_ERR_MISSING_PASSPHRASE(env, "Passphrase required for encrypted key");
++          if (gshim_key_classify_der(GSHIM_RSA_PRIVATE_PKCS8,
++                                     envelope.data.get<const uint8_t>(),
++                                     envelope.data.size()) == GSHIM_KEY_ENCRYPTED_PKCS8) {
++            ThrowPemPassphraseRequired(env);
++          } else {
++            THROW_ERR_MISSING_PASSPHRASE(env, "Passphrase required for encrypted key");
++          }
+           return KeyObjectData();
+         }
+         const auto& password = *config.passphrase;

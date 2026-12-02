@@ -31,6 +31,17 @@ for (const format of ['der', 'pem']) {
   }
   const data = privateKey.export({ format, type: 'pkcs8', cipher: 'aes-256-cbc', passphrase: password });
   assert(crypto.createPrivateKey({ key: data, format, type: 'pkcs8', passphrase: password }).equals(privateKey));
+  const encrypted = { key: data, format, type: 'pkcs8' };
+  for (const open of [crypto.createPrivateKey, crypto.createPublicKey,
+    (key) => crypto.sign('sha256', message, key)]) {
+    assert.throws(() => open(encrypted), (error) => {
+      assert.equal(error.code, format === 'pem' ?
+        'ERR_OSSL_CRYPTO_INTERRUPTED_OR_CANCELLED' : 'ERR_MISSING_PASSPHRASE');
+      console.log(JSON.stringify([error.name, error.message, error.code,
+        error.library, error.reason, error.opensslErrorStack]));
+      return true;
+    });
+  }
 }
 const publicDer = publicKey.export({ format: 'der', type: 'pkcs1' });
 assert.throws(() => crypto.createPublicKey({ key: publicDer.subarray(0, -1), format: 'der', type: 'pkcs1' }), { name: 'Error' });
