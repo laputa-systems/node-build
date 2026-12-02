@@ -1013,23 +1013,28 @@ pub extern "C" fn gshim_ed25519_generate() -> *mut keys::Ed25519Key {
 }
 
 /// # Safety
-/// `der` addresses a readable range. `key` is writable and does not alias it.
+/// For a non-null `der` with `0 < len <= isize::MAX`, `der` must point to
+/// `len` readable bytes in one allocation, unmodified for the call. A non-null
+/// `key` must be aligned and writable for one key pointer and disjoint from `der`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_ed25519_private_pkcs8(
     der: *const u8, len: usize, key: *mut *mut keys::Ed25519Key,
 ) -> i32 {
-    // SAFETY: the caller supplies a readable range and a writable, disjoint slot.
-    let (Some(der), Some(key)) = (unsafe { input(der, len) }, unsafe { key.as_mut() }) else { return -1 };
-    *key = core::ptr::null_mut();
-    match keys::Ed25519Key::import_private_pkcs8(der) {
+    let Some(slot) = core::ptr::NonNull::new(key) else { return -1 };
+    // SAFETY: nonempty, in-range input is readable and remains unchanged during import.
+    let parsed = unsafe { input(der, len) }.ok_or(keys::PrivateKeyError::InvalidKey)
+        .and_then(keys::Ed25519Key::import_private_pkcs8);
+    let (status, value) = match parsed {
         Ok(value) => {
             record_service("ed25519-import-private-der");
-            *key = Box::into_raw(Box::new(value));
-            1
+            (1, Box::into_raw(Box::new(value)))
         }
-        Err(keys::PrivateKeyError::InvalidKey) => -1,
-        Err(keys::PrivateKeyError::InvalidVersion) => -2,
-    }
+        Err(keys::PrivateKeyError::InvalidKey) => (-1, core::ptr::null_mut()),
+        Err(keys::PrivateKeyError::InvalidVersion) => (-2, core::ptr::null_mut()),
+    };
+    // SAFETY: the caller provides an aligned, writable slot disjoint from the input.
+    unsafe { slot.write(value) };
+    status
 }
 
 /// # Safety

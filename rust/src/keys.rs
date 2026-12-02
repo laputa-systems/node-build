@@ -238,6 +238,22 @@ mod tests {
     }
 
     #[test]
+    fn private_pkcs8_import_initializes_the_output_slot_on_error() {
+        for (data, length) in [
+            (core::ptr::null(), 0),
+            (core::ptr::null(), 1),
+            (SEED.as_ptr(), usize::MAX),
+            (SEED.as_ptr(), SEED.len()),
+        ] {
+            let mut slot = core::mem::MaybeUninit::uninit();
+            // SAFETY: the in-range, non-null input borrows SEED. The output is aligned and disjoint.
+            assert_eq!(unsafe { crate::gshim_ed25519_private_pkcs8(data, length, slot.as_mut_ptr()) }, -1);
+            // SAFETY: a non-null output slot was initialized even on failure.
+            assert!(unsafe { slot.assume_init() }.is_null());
+        }
+    }
+
+    #[test]
     fn ffi_public_projection_cannot_sign_or_export_private_material() {
         use crate::{gshim_ed25519_export, gshim_ed25519_free, gshim_ed25519_private_raw,
                     gshim_ed25519_public_only, gshim_ed25519_sign, gshim_ed25519_verify};
