@@ -72,6 +72,44 @@ Error ErrorFromRustls(uint32_t code) {
   return Error{code, ErrorText(code), rustls_result_is_cert_error(code)};
 }
 
+uint32_t ConfigureCryptoProvider(const std::optional<std::vector<uint16_t>>& ciphers,
+                                 const rustls_crypto_provider** out) {
+  const rustls_crypto_provider* provider = rustls_crypto_provider_default();
+  if (!provider) return RUSTLS_RESULT_NO_DEFAULT_CRYPTO_PROVIDER;
+  if (!ciphers) {
+    *out = provider;
+    return RUSTLS_RESULT_OK;
+  }
+  std::vector<const rustls_supported_ciphersuite*> suites;
+  for (uint16_t wanted : *ciphers) {
+    for (size_t i = 0; i < rustls_crypto_provider_ciphersuites_len(provider); i++) {
+      const auto* suite = rustls_crypto_provider_ciphersuites_get(provider, i);
+      if (rustls_supported_ciphersuite_get_suite(suite) == wanted) {
+        suites.push_back(suite);
+        break;
+      }
+    }
+  }
+  if (suites.empty()) {
+    rustls_crypto_provider_free(provider);
+    return RUSTLS_RESULT_INVALID_PARAMETER;
+  }
+  auto* builder = rustls_crypto_provider_builder_new_with_base(provider);
+  rustls_result result = rustls_crypto_provider_builder_set_cipher_suites(
+      builder, suites.data(), suites.size());
+  if (result == RUSTLS_RESULT_OK)
+    result = rustls_crypto_provider_builder_build(builder, out);
+  rustls_crypto_provider_builder_free(builder);
+  rustls_crypto_provider_free(provider);
+  return result;
+}
+
+std::vector<uint16_t> ProtocolVersionList(ProtocolVersions versions) {
+  if (versions == ProtocolVersions::kTls12) return {RUSTLS_TLS_VERSION_TLSV1_2};
+  if (versions == ProtocolVersions::kTls13) return {RUSTLS_TLS_VERSION_TLSV1_3};
+  return {RUSTLS_TLS_VERSION_TLSV1_3, RUSTLS_TLS_VERSION_TLSV1_2};
+}
+
 ClientContext::ClientContext(const rustls_client_config* config,
                              ServerVerification server_verification)
     : config_(config), server_verification_(server_verification) {}
@@ -84,52 +122,15 @@ std::unique_ptr<ClientContext> ClientContext::Create(
   rustls_result result;
   if (options.protocol_versions != ProtocolVersions::kTls12And13 || options.cipher_suites) {
     rustls_client_config_builder_free(builder);
-    const rustls_crypto_provider* provider = rustls_crypto_provider_default();
-    if (provider == nullptr) {
-      SetError(error, RUSTLS_RESULT_NO_DEFAULT_CRYPTO_PROVIDER);
+    const rustls_crypto_provider* provider = nullptr;
+    uint32_t provider_result = ConfigureCryptoProvider(options.cipher_suites, &provider);
+    if (provider_result != RUSTLS_RESULT_OK) {
+      SetError(error, provider_result);
       return nullptr;
     }
-    if (options.cipher_suites) {
-      std::vector<const rustls_supported_ciphersuite*> suites;
-      for (uint16_t wanted : *options.cipher_suites) {
-        for (size_t i = 0; i < rustls_crypto_provider_ciphersuites_len(provider); i++) {
-          const auto* suite = rustls_crypto_provider_ciphersuites_get(provider, i);
-          if (rustls_supported_ciphersuite_get_suite(suite) == wanted) {
-            suites.push_back(suite);
-            break;
-          }
-        }
-      }
-      if (suites.empty()) {
-        rustls_crypto_provider_free(provider);
-        SetError(error, RUSTLS_RESULT_INVALID_PARAMETER);
-        return nullptr;
-      }
-      auto* provider_builder = rustls_crypto_provider_builder_new_with_base(provider);
-      result = rustls_crypto_provider_builder_set_cipher_suites(
-          provider_builder, suites.data(), suites.size());
-      const rustls_crypto_provider* filtered = nullptr;
-      if (result == RUSTLS_RESULT_OK)
-        result = rustls_crypto_provider_builder_build(provider_builder, &filtered);
-      rustls_crypto_provider_builder_free(provider_builder);
-      rustls_crypto_provider_free(provider);
-      if (result != RUSTLS_RESULT_OK) {
-        SetError(error, result);
-        return nullptr;
-      }
-      provider = filtered;
-    }
-    const uint16_t versions[] = {RUSTLS_TLS_VERSION_TLSV1_3, RUSTLS_TLS_VERSION_TLSV1_2};
-    const uint16_t* selected = versions;
-    size_t count = 2;
-    if (options.protocol_versions == ProtocolVersions::kTls12) {
-      selected++;
-      count = 1;
-    } else if (options.protocol_versions == ProtocolVersions::kTls13) {
-      count = 1;
-    }
+    auto versions = ProtocolVersionList(options.protocol_versions);
     builder = nullptr;
-    result = rustls_client_config_builder_new_custom(provider, selected, count, &builder);
+    result = rustls_client_config_builder_new_custom(provider, versions.data(), versions.size(), &builder);
     rustls_crypto_provider_free(provider);
     if (result != RUSTLS_RESULT_OK) {
       SetError(error, result);

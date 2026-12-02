@@ -42,8 +42,8 @@ int main(int argc, char** argv) {
       {*roots, node_rustls::ServerVerification::kEnforce,
        node_rustls::ServerNameIndication::kSend,
        node_rustls::ProtocolVersions::kTls12And13, std::nullopt}, &error);
-  assert(!node_rustls::ServerContext::Create({cert, wrong_key, {}}, &error));
-  auto server_config = node_rustls::ServerContext::Create({cert, key, {"http/1.1"}}, &error);
+  assert(!node_rustls::ServerContext::Create({cert, wrong_key, {}, node_rustls::ProtocolVersions::kTls12And13, std::nullopt}, &error));
+  auto server_config = node_rustls::ServerContext::Create({cert, key, {"http/1.1"}, node_rustls::ProtocolVersions::kTls13, std::vector<uint16_t>{0x1302}}, &error);
   assert(client_config && server_config);
   auto client = node_rustls::ClientSession::Create(*client_config, {"localhost", {"http/1.1"}}, &error);
   auto server = node_rustls::ServerSession::Create(*server_config, &error);
@@ -56,6 +56,8 @@ int main(int argc, char** argv) {
   assert(!client->IsHandshaking() && !server->IsHandshaking());
   assert(server->ServerName() == "localhost");
   assert(server->AlpnProtocol() == "http/1.1");
+  assert(server->ProtocolVersion() == 0x0304);
+  assert(server->CipherSuiteName() == "TLS13_AES_256_GCM_SHA384");
   assert(client->AlpnProtocol() == "http/1.1");
   std::string data(100000, 'x');
   size_t written = 0;

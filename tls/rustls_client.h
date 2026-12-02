@@ -13,6 +13,7 @@
 
 struct rustls_client_config;
 struct rustls_connection;
+struct rustls_crypto_provider;
 
 namespace node_rustls {
 
@@ -38,6 +39,10 @@ class TrustStore;
 
 enum class ServerNameIndication { kSend, kOmit };
 enum class ProtocolVersions { kTls12And13, kTls12, kTls13 };
+
+uint32_t ConfigureCryptoProvider(const std::optional<std::vector<uint16_t>>& ciphers,
+                                 const rustls_crypto_provider** provider);
+std::vector<uint16_t> ProtocolVersionList(ProtocolVersions versions);
 
 struct ClientContextOptions {
   const TrustStore& trusted_roots;

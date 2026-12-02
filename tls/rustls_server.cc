@@ -25,6 +25,25 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     return nullptr;
   }
   auto* builder = rustls_server_config_builder_new();
+  if (options.protocol_versions != ProtocolVersions::kTls12And13 || options.cipher_suites) {
+    rustls_server_config_builder_free(builder);
+    const rustls_crypto_provider* provider = nullptr;
+    uint32_t provider_result = ConfigureCryptoProvider(options.cipher_suites, &provider);
+    if (provider_result != RUSTLS_RESULT_OK) {
+      rustls_certified_key_free(key);
+      if (error) *error = ErrorFromRustls(provider_result);
+      return nullptr;
+    }
+    auto versions = ProtocolVersionList(options.protocol_versions);
+    builder = nullptr;
+    result = rustls_server_config_builder_new_custom(provider, versions.data(), versions.size(), &builder);
+    rustls_crypto_provider_free(provider);
+    if (result != RUSTLS_RESULT_OK) {
+      rustls_certified_key_free(key);
+      if (error) *error = ErrorFromRustls(result);
+      return nullptr;
+    }
+  }
   result = rustls_server_config_builder_set_certified_keys(builder, &key, 1);
   rustls_certified_key_free(key);
   if (result == RUSTLS_RESULT_OK && !options.alpn_protocols.empty()) {
