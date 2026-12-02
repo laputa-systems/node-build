@@ -130,7 +130,7 @@
    const auto& pkey = key.GetAsymmetricKey();
    const auto* algorithm = pkey.getAlgorithm();
    if (algorithm == &KeyAlgorithm::RSA ||
-@@ -347,14 +389,245 @@
+@@ -347,14 +389,265 @@
    return false;
  }
  
@@ -222,6 +222,54 @@
 +  return String::Concat(isolate, String::Concat(isolate, prefix, encoded.As<String>()), suffix);
 +}
 +
++enum class PemKeyKind {
++  None, PrivatePkcs8, EncryptedPkcs8, RsaPrivate, EcPrivate,
++  PublicSpki, RsaPublic, Certificate,
++};
++
++struct PemKeyEnvelope {
++  PemKeyKind kind = PemKeyKind::None;
++  ncrypto::DataPointer data;
++  ncrypto::DataPointer header;
++};
++
++// DataPointer clears each decoded PEM buffer, including skipped blocks.
++PemKeyEnvelope ReadPemKeyEnvelope(
++    const ncrypto::Buffer<const unsigned char>& input, bool private_key) {
++  auto bio = BIOPointer::New(input.data, input.len);
++  if (!bio) return {};
++  PemKeyEnvelope public_key, rsa_public, certificate;
++  for (;;) {
++    char* name = nullptr;
++    char* header = nullptr;
++    unsigned char* bytes = nullptr;
++    long length = 0;
++    if (PEM_read_bio(bio.get(), &name, &header, &bytes, &length) != 1) break;
++    ncrypto::DataPointer owned_name(name, strlen(name) + 1);
++    ncrypto::DataPointer owned_header(header, header ? strlen(header) + 1 : 0);
++    ncrypto::DataPointer owned_data(bytes, static_cast<size_t>(length));
++    const std::string_view label(name);
++    PemKeyKind kind = PemKeyKind::None;
++    if (private_key) {
++      if (label == "PRIVATE KEY") kind = PemKeyKind::PrivatePkcs8;
++      else if (label == "ENCRYPTED PRIVATE KEY") kind = PemKeyKind::EncryptedPkcs8;
++      else if (label == "RSA PRIVATE KEY") kind = PemKeyKind::RsaPrivate;
++      else if (label == "EC PRIVATE KEY") kind = PemKeyKind::EcPrivate;
++      if (kind != PemKeyKind::None)
++        return {kind, std::move(owned_data), std::move(owned_header)};
++    } else if (label == "PUBLIC KEY" && public_key.kind == PemKeyKind::None) {
++      public_key = {PemKeyKind::PublicSpki, std::move(owned_data), std::move(owned_header)};
++    } else if (label == "RSA PUBLIC KEY" && rsa_public.kind == PemKeyKind::None) {
++      rsa_public = {PemKeyKind::RsaPublic, std::move(owned_data), std::move(owned_header)};
++    } else if (label == "CERTIFICATE" && certificate.kind == PemKeyKind::None) {
++      certificate = {PemKeyKind::Certificate, std::move(owned_data), std::move(owned_header)};
++    }
++  }
++  if (public_key.kind != PemKeyKind::None) return public_key;
++  if (rsa_public.kind != PemKeyKind::None) return rsa_public;
++  return certificate;
++}
++
 +std::optional<KeyObjectData> TryImportEd25519(
 +    Environment* env,
 +    const EVPKeyPointer::PrivateKeyEncodingConfig& config,
@@ -232,42 +280,14 @@
 +  ncrypto::Buffer<const unsigned char> der = input;
 +  bool encrypted = false;
 +  if (config.format == EVPKeyPointer::PKFormatType::PEM) {
-+    auto bio = BIOPointer::New(input.data, input.len);
-+    if (!bio) return std::nullopt;
-+    ncrypto::DataPointer public_data, certificate_data;
-+    bool rsa_public = false;
-+    for (;;) {
-+      char* name = nullptr;
-+      char* header = nullptr;
-+      unsigned char* bytes = nullptr;
-+      long length = 0;
-+      if (PEM_read_bio(bio.get(), &name, &header, &bytes, &length) != 1) break;
-+      ncrypto::DataPointer owned_name(name, strlen(name) + 1);
-+      ncrypto::DataPointer owned_header(header, header ? strlen(header) + 1 : 0);
-+      ncrypto::DataPointer owned_data(bytes, static_cast<size_t>(length));
-+      const std::string_view label(name);
-+      if (private_key) {
-+        if (label == "PRIVATE KEY" || label == "ENCRYPTED PRIVATE KEY") {
-+          encrypted = label == "ENCRYPTED PRIVATE KEY";
-+          pem_data = std::move(owned_data);
-+          break;
-+        }
-+        if (label == "RSA PRIVATE KEY" || label == "EC PRIVATE KEY") return std::nullopt;
-+      } else if (label == "PUBLIC KEY" && !public_data) {
-+        public_data = std::move(owned_data);
-+      } else if (label == "RSA PUBLIC KEY") {
-+        rsa_public = true;
-+      } else if (label == "CERTIFICATE" && !certificate_data) {
-+        certificate_data = std::move(owned_data);
-+      }
-+    }
-+    if (private_key) {
-+      if (!pem_data) return std::nullopt;
-+    } else if (public_data) {
-+      pem_data = std::move(public_data);
-+    } else if (rsa_public) {
-+      return std::nullopt;
-+    } else if (certificate_data) {
++    auto envelope = ReadPemKeyEnvelope(input, private_key);
++    if (envelope.kind == PemKeyKind::PrivatePkcs8 ||
++        envelope.kind == PemKeyKind::EncryptedPkcs8 ||
++        envelope.kind == PemKeyKind::PublicSpki) {
++      encrypted = envelope.kind == PemKeyKind::EncryptedPkcs8;
++      pem_data = std::move(envelope.data);
++    } else if (envelope.kind == PemKeyKind::Certificate) {
++      auto& certificate_data = envelope.data;
 +      std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> cert(
 +          gshim_x509_new(certificate_data.get<const uint8_t>(), certificate_data.size()),
 +          gshim_x509_free);
@@ -378,7 +398,7 @@
    }
  
    if (res.error.value() == EVPKeyPointer::PKParseError::NEED_PASSPHRASE) {
-@@ -418,6 +691,13 @@
+@@ -418,6 +711,13 @@
      return ExportJWKInner(
          env, addRefWithType(KeyType::kKeyTypePublic), *out, false);
    } else if (config.format == EVPKeyPointer::PKFormatType::RAW_PUBLIC) {
@@ -392,7 +412,7 @@
      const auto& pkey = GetAsymmetricKey();
      const auto* algorithm = pkey.getAlgorithm();
      if (algorithm == &KeyAlgorithm::EC) {
-@@ -455,6 +735,7 @@
+@@ -455,6 +755,7 @@
          .ToLocal(out);
    }
  
@@ -400,7 +420,7 @@
    return WritePublicKey(env, GetAsymmetricKey(), config).ToLocal(out);
  }
  
-@@ -462,6 +743,14 @@
+@@ -462,6 +763,14 @@
      Environment* env,
      const EVPKeyPointer::PrivateKeyEncodingConfig& config,
      Local<Value>* out) {
@@ -415,7 +435,7 @@
    CHECK(key_type_ != KeyType::kKeyTypeSecret);
    if (config.output_key_object) {
      return KeyObjectHandle::Create(env,
-@@ -472,6 +761,13 @@
+@@ -472,6 +781,13 @@
      return ExportJWKInner(
          env, addRefWithType(KeyType::kKeyTypePrivate), *out, false);
    } else if (config.format == EVPKeyPointer::PKFormatType::RAW_PRIVATE) {
@@ -429,7 +449,7 @@
      const auto& pkey = GetAsymmetricKey();
      const auto* algorithm = pkey.getAlgorithm();
      if (algorithm == &KeyAlgorithm::EC) {
-@@ -497,6 +793,13 @@
+@@ -497,6 +813,13 @@
      return Buffer::Copy(env, raw_data.get<const char>(), raw_data.size())
          .ToLocal(out);
    } else if (config.format == EVPKeyPointer::PKFormatType::RAW_SEED) {
@@ -443,7 +463,7 @@
      const auto& pkey = GetAsymmetricKey();
      auto raw_data = pkey.rawSeed();
      if (!raw_data) {
-@@ -513,6 +816,11 @@
+@@ -513,6 +836,11 @@
          .ToLocal(out);
    }
  
@@ -455,7 +475,7 @@
    return WritePrivateKey(env, GetAsymmetricKey(), config).ToLocal(out);
  }
  
-@@ -521,7 +829,17 @@
+@@ -521,7 +849,17 @@
      const FunctionCallbackInfo<Value>& args,
      unsigned int* offset,
      KeyEncodingContext context) {
@@ -473,7 +493,7 @@
  
    EVPKeyPointer::PrivateKeyEncodingConfig config;
    if (!GetKeyFormatAndTypeFromJs(args, offset, context).To(&config)) {
-@@ -544,10 +862,19 @@
+@@ -544,10 +882,19 @@
      if (context != kKeyContextInput) {
        if (args[*offset]->IsString()) {
          Utf8Value cipher_name(env->isolate(), args[*offset]);
@@ -497,7 +517,7 @@
          }
          needs_passphrase = true;
        } else {
-@@ -558,7 +885,8 @@
+@@ -558,7 +905,8 @@
      }
  
      if (IsAnyBufferSource(args[*offset])) {
@@ -507,7 +527,7 @@
        ArrayBufferOrViewContents<char> passphrase(args[*offset]);
        if (!passphrase.CheckSizeInt32()) [[unlikely]] {
          THROW_ERR_OUT_OF_RANGE(env, "passphrase is too big");
-@@ -662,6 +990,21 @@
+@@ -662,6 +1010,21 @@
      return KeyObjectData::CreateAsymmetric(target_type, std::move(pkey));
    }
  
@@ -529,7 +549,7 @@
    const ncrypto::Buffer<const unsigned char> buffer{
        .data = key_data,
        .len = key_data_len,
-@@ -823,7 +1166,7 @@
+@@ -823,7 +1186,7 @@
      };
      auto res = EVPKeyPointer::TryLoadPrivateKeyFromStore(config);
      if (res) {
@@ -538,7 +558,7 @@
      }
      switch (res.error.value()) {
        case EVPKeyPointer::PKParseError::NEED_PASSPHRASE:
-@@ -969,12 +1312,16 @@
+@@ -969,12 +1332,16 @@
          .len = data.size(),
      };
  
@@ -556,7 +576,7 @@
        }
  
        if (res.error.value() == EVPKeyPointer::PKParseError::NOT_RECOGNIZED) {
-@@ -1006,7 +1353,7 @@
+@@ -1006,7 +1373,7 @@
      if (is_public(config, buffer)) {
        auto res = EVPKeyPointer::TryParsePublicKey(config, buffer);
        if (res) {
@@ -565,7 +585,7 @@
        }
  
        ThrowCryptoError(
-@@ -1028,7 +1375,7 @@
+@@ -1028,7 +1395,7 @@
  
  namespace {
  bool IsRetiredKey(const KeyObjectData& data) {
@@ -574,7 +594,7 @@
    const auto& key = data.GetAsymmetricKey();
    if (key.isA(KeyAlgorithm::DH) || key.isA("DHX") ||
        key.isA(KeyAlgorithm::DSA) || key.isA(KeyAlgorithm::SM2) ||
-@@ -1094,7 +1441,7 @@
+@@ -1094,7 +1461,7 @@
    MarkPopErrorOnReturn mark_pop_error_on_return;
    switch (ret) {
      case ParseKeyResult::kParseKeyOk: {
@@ -583,7 +603,7 @@
      }
      case ParseKeyResult::kParseKeyNeedPassphrase: {
        THROW_ERR_MISSING_PASSPHRASE(env,
-@@ -1187,6 +1534,7 @@
+@@ -1187,6 +1554,7 @@
  KeyObjectData KeyObjectData::CreateAsymmetric(KeyType key_type,
                                                EVPKeyPointer&& pkey) {
    CHECK(pkey);
@@ -591,7 +611,7 @@
    return KeyObjectData(key_type, std::move(pkey));
  }
  
-@@ -1435,6 +1783,18 @@
+@@ -1435,6 +1803,18 @@
      case kKeyTypePublic:
        // Fall through
      case kKeyTypePrivate: {
@@ -610,7 +630,7 @@
        ClearErrorOnReturn clear_error_on_return;
        EVP_PKEY* pkey = key.GetAsymmetricKey().get();
        EVP_PKEY* pkey2 = key2.GetAsymmetricKey().get();
-@@ -1473,12 +1833,17 @@
+@@ -1473,12 +1853,17 @@
      return;
    }
  
@@ -628,7 +648,7 @@
    const char* name = data_.GetAsymmetricKey().getKeyTypeName();
    if (name == nullptr) return Undefined(env()->isolate());
    return OneByteString(
-@@ -1494,6 +1859,7 @@
+@@ -1494,6 +1879,7 @@
  }
  
  bool KeyObjectHandle::CheckEcKeyData() const {
@@ -636,7 +656,7 @@
    MarkPopErrorOnReturn mark_pop_error_on_return;
  
    const auto& key = data_.GetAsymmetricKey();
-@@ -1551,13 +1917,15 @@
+@@ -1551,13 +1937,15 @@
  
    CHECK_EQ(type, kKeyTypePrivate);
    EVPKeyPointer::PrivateKeyEncodingConfig config;
@@ -654,7 +674,7 @@
      args.GetReturnValue().Set(result);
    }
  }
-@@ -1570,11 +1938,18 @@
+@@ -1570,11 +1958,18 @@
  
  MaybeLocal<Value> KeyObjectHandle::ExportPublicKey(
      const EVPKeyPointer::PublicKeyEncodingConfig& config) const {
@@ -674,7 +694,7 @@
    return WritePrivateKey(env(), data_.GetAsymmetricKey(), config);
  }
  
-@@ -1587,6 +1962,15 @@
+@@ -1587,6 +1982,15 @@
    const KeyObjectData& data = key->Data();
    CHECK_NE(data.GetKeyType(), kKeyTypeSecret);
  
@@ -690,7 +710,7 @@
    const auto& pkey = data.GetAsymmetricKey();
  
    const bool is_raw_supported = pkey.supportsRawPublic();
-@@ -1613,6 +1997,15 @@
+@@ -1613,6 +2017,15 @@
  
    const KeyObjectData& data = key->Data();
    CHECK_EQ(data.GetKeyType(), kKeyTypePrivate);
@@ -706,7 +726,7 @@
  
    const auto& pkey = data.GetAsymmetricKey();
  
-@@ -1718,6 +2111,15 @@
+@@ -1718,6 +2131,15 @@
  
    const KeyObjectData& data = key->Data();
    CHECK_EQ(data.GetKeyType(), kKeyTypePrivate);
