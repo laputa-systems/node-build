@@ -1,0 +1,18 @@
+'use strict';
+const fs = require('node:fs');
+const https = require('node:https');
+const path = require('node:path');
+const dir = process.argv[2];
+const read = (name) => fs.readFileSync(path.join(dir, name));
+function makeServer(options = {}) {
+  return https.createServer({ cert: read('server.pem'), key: read('server-key.pem'), ...options },
+                            (req, res) => res.end(req.socket.isSessionReused() ? 'resumed' : 'full'));
+}
+const first = makeServer();
+const second = makeServer();
+const relaxed = makeServer({ requestCert: true, rejectUnauthorized: false, ca: read('client-ca.pem') });
+first.listen(0, '127.0.0.1', () => second.listen(0, '127.0.0.1', () =>
+  relaxed.listen(0, '127.0.0.1', () => {
+    process.stdout.write(`${first.address().port} ${second.address().port} ${relaxed.address().port}\n`);
+  })));
+process.on('SIGTERM', () => first.close(() => second.close(() => relaxed.close(() => process.exit(0)))));

@@ -1,0 +1,162 @@
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -200,7 +200,7 @@
+ 
+   static void SSLInfoCallback(const SSL* ssl_, int where, int ret);
+   void InitSSL();
+-  std::unique_ptr<node_rustls::TrustStore> BuildRustlsRoots();
++  std::unique_ptr<node_rustls::TrustStore> BuildRustlsRoots(std::string* pem = nullptr);
+   bool StartRustls();
+   bool StartRustlsServer();
+   void DrainRustls();
+@@ -327,7 +327,7 @@
+   ncrypto::SSLSessionPointer next_sess_;
+   ncrypto::SSLPointer ssl_;
+   std::unique_ptr<node_rustls::ClientContext> rustls_context_;
+-  std::unique_ptr<node_rustls::ServerContext> rustls_server_context_;
++  std::shared_ptr<node_rustls::ServerContext> rustls_server_context_;
+   std::unique_ptr<node_rustls::SessionCore> rustls_session_;
+   std::vector<std::string> rustls_alpn_;
+   size_t rustls_pending_offset_ = 0;
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -22,6 +22,7 @@
+ #include "crypto/crypto_tls.h"
+ #include "crypto/crypto_x509.h"
+ #include "crypto/rustls/trust_store.h"
++#include "crypto/rustls/rustls_identity.h"
+ #include "crypto/rustls/node_peer_certificate.h"
+ #include "crypto/rustls/rustls_ffi.h"
+ #include <cstdio>
+@@ -729,7 +730,7 @@
+   }
+ }
+ 
+-std::unique_ptr<node_rustls::TrustStore> TLSWrap::BuildRustlsRoots() {
++std::unique_ptr<node_rustls::TrustStore> TLSWrap::BuildRustlsRoots(std::string* pem_out) {
+   X509_STORE* source = SSL_CTX_get_cert_store(sc_->ctx().get());
+   ncrypto::BIOPointer pem(BIO_new(BIO_s_mem()));
+   if (!pem || X509_STORE_lock(source) != 1) {
+@@ -796,6 +797,7 @@
+     return nullptr;
+   }
+   std::string roots(data == nullptr ? "" : data, static_cast<size_t>(length));
++  if (pem_out) *pem_out = roots;
+   node_rustls::TrustSources sources;
+   sources.bundled = {roots};
+   node_rustls::Error error;
+@@ -863,22 +865,36 @@
+     return false;
+   }
+   std::unique_ptr<node_rustls::TrustStore> roots;
++  std::string client_roots_pem;
+   std::optional<node_rustls::ClientAuthentication> client_auth;
+   if (rustls_request_cert_) {
+-    roots = BuildRustlsRoots();
++    roots = BuildRustlsRoots(&client_roots_pem);
+     if (!roots) return false;
+     client_auth.emplace(node_rustls::ClientAuthentication{
+         *roots, node_rustls::ClientCertificateRequirement::kRequired});
+   }
+   auto pem = identity->pem();
+-  rustls_server_context_ = node_rustls::ServerContext::Create(
+-      {pem.certificate, pem.private_key, rustls_alpn_, restrictions->versions,
+-       restrictions->ciphers, client_auth,
+-       rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
+-                              : node_rustls::KeyLogging::kDisabled}, &error);
+-  if (!rustls_server_context_) {
++  auto verified_identity = node_rustls::CertifiedIdentity::Create(pem, &error);
++  if (!verified_identity) {
+     RustlsError(error);
+     return false;
++  }
++  auto keylog = rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
++                                       : node_rustls::KeyLogging::kDisabled;
++  node_rustls::ServerContextCacheKey cache_key{
++      std::string(pem.certificate), std::move(client_roots_pem), sc_->session_id_context(),
++      rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
++      rustls_request_cert_};
++  rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
++  if (!rustls_server_context_) {
++    rustls_server_context_ = node_rustls::ServerContext::Create(
++        {pem.certificate, pem.private_key, rustls_alpn_, restrictions->versions,
++         restrictions->ciphers, client_auth, keylog}, &error);
++    if (!rustls_server_context_) {
++      RustlsError(error);
++      return false;
++    }
++    sc_->CacheRustlsServerContext(std::move(cache_key), rustls_server_context_);
+   }
+   rustls_session_ = node_rustls::ServerSession::Create(*rustls_server_context_, &error);
+   if (!rustls_session_) {
+@@ -2519,7 +2535,7 @@
+ void TLSWrap::IsSessionReused(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  bool yes = w->is_client() ? false : SSL_session_reused(w->ssl_.get());
++  bool yes = w->rustls_session_ && w->rustls_session_->IsResumed();
+   args.GetReturnValue().Set(yes);
+ }
+ 
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -6,6 +6,7 @@
+ #include "base_object.h"
+ #include "crypto/crypto_keys.h"
+ #include "crypto/crypto_util.h"
++#include "crypto/rustls/rustls_server.h"
+ #include "env.h"
+ #include "memory_tracker.h"
+ #include "v8.h"
+@@ -55,6 +56,10 @@
+   // context relying on the default root store.
+   bool has_own_ca() const { return has_own_ca_; }
+   bool uses_openssl_paths() const { return uses_openssl_paths_; }
++  std::shared_ptr<node_rustls::ServerContext> FindRustlsServerContext(
++      const node_rustls::ServerContextCacheKey& key) const;
++  void CacheRustlsServerContext(node_rustls::ServerContextCacheKey key,
++                                std::shared_ptr<node_rustls::ServerContext> context);
+   const std::string& session_id_context() const { return session_id_context_; }
+ 
+   // Non-const ctx() that allows for non-default initialization of
+@@ -211,6 +216,8 @@
+   std::vector<CompressedCertData> compressed_certs_;
+ #endif
+   bool uses_openssl_paths_ = false;
++  std::optional<node_rustls::ServerContextCacheKey> rustls_server_cache_key_;
++  std::shared_ptr<node_rustls::ServerContext> rustls_server_cache_;
+ };
+ 
+ }  // namespace crypto
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1761,6 +1761,8 @@
+   issuer_.reset();
+   has_own_ca_ = false;
+   uses_openssl_paths_ = false;
++  rustls_server_cache_key_.reset();
++  rustls_server_cache_.reset();
+ }
+ 
+ SecureContext::~SecureContext() {
+@@ -1939,6 +1941,20 @@
+   SSL_CTX_set_tlsext_servername_callback(ctx_.get(), cb);
+ }
+ 
++std::shared_ptr<node_rustls::ServerContext> SecureContext::FindRustlsServerContext(
++    const node_rustls::ServerContextCacheKey& key) const {
++  if (rustls_server_cache_key_ && *rustls_server_cache_key_ == key)
++    return rustls_server_cache_;
++  return {};
++}
++
++void SecureContext::CacheRustlsServerContext(
++    node_rustls::ServerContextCacheKey key,
++    std::shared_ptr<node_rustls::ServerContext> context) {
++  rustls_server_cache_key_ = std::move(key);
++  rustls_server_cache_ = std::move(context);
++}
++
+ Maybe<void> SecureContext::UseKey(Environment* env, const KeyObjectData& key) {
+   if (key.GetKeyType() != KeyType::kKeyTypePrivate) {
+     THROW_ERR_CRYPTO_INVALID_KEYTYPE(env);

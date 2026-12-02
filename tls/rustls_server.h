@@ -1,0 +1,74 @@
+#ifndef NODE_BUILD_TLS_RUSTLS_SERVER_H_
+#define NODE_BUILD_TLS_RUSTLS_SERVER_H_
+
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "rustls_client.h"
+
+struct rustls_server_config;
+
+namespace node_rustls {
+
+class TrustStore;
+
+enum class ClientCertificateRequirement { kRequired, kOptional, kRecord };
+
+struct ClientAuthentication {
+  const TrustStore& roots;
+  ClientCertificateRequirement requirement;
+};
+
+struct ServerContextCacheKey {
+  std::string certificate;
+  std::string client_roots;
+  std::string session_id_context;
+  std::vector<std::string> alpn_protocols;
+  std::vector<uint16_t> cipher_suites;
+  ProtocolVersions protocol_versions;
+  KeyLogging key_logging;
+  bool client_authentication;
+  bool reject_unauthorized;
+  bool operator==(const ServerContextCacheKey&) const = default;
+};
+
+struct ServerContextOptions {
+  std::string_view certificate_pem;
+  std::string_view private_key_pem;
+  std::vector<std::string> alpn_protocols;
+  ProtocolVersions protocol_versions = ProtocolVersions::kTls12And13;
+  std::optional<std::vector<uint16_t>> cipher_suites;
+  std::optional<ClientAuthentication> client_authentication = std::nullopt;
+  KeyLogging key_logging = KeyLogging::kDisabled;
+};
+
+class ServerContext {
+ public:
+  static std::unique_ptr<ServerContext> Create(const ServerContextOptions& options,
+                                                Error* error);
+  ~ServerContext();
+  ServerContext(const ServerContext&) = delete;
+  ServerContext& operator=(const ServerContext&) = delete;
+  const rustls_server_config* config() const { return config_; }
+
+ private:
+  explicit ServerContext(const rustls_server_config* config) : config_(config) {}
+  const rustls_server_config* config_;
+};
+
+class ServerSession final : public SessionCore {
+ public:
+  static std::unique_ptr<ServerSession> Create(const ServerContext& context, Error* error);
+  std::string ServerName() const;
+  std::optional<Error> ClientCertificateError() const;
+
+ private:
+  explicit ServerSession(rustls_connection* connection)
+      : SessionCore(connection, ServerVerification::kEnforce, SessionRole::kServer) {}
+};
+
+}
+
+#endif

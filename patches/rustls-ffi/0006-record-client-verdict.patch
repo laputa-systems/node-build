@@ -1,0 +1,322 @@
+--- a/src/verdict.rs
++++ b/src/verdict.rs
+@@ -138,3 +138,110 @@
+         self.inner.root_hint_subjects()
+     }
+ }
++
++thread_local! {
++    static PENDING_CLIENT_VERDICTS: RefCell<Vec<Option<rustls_result>>> =
++        const { RefCell::new(Vec::new()) };
++}
++
++pub(crate) struct ClientVerdictScope {
++    depth: usize,
++}
++
++impl ClientVerdictScope {
++    pub(crate) fn enter() -> Self {
++        let depth = PENDING_CLIENT_VERDICTS.with_borrow_mut(|frames| {
++            frames.push(None);
++            frames.len()
++        });
++        Self { depth }
++    }
++
++    pub(crate) fn finish(self) -> Option<rustls_result> {
++        PENDING_CLIENT_VERDICTS.with_borrow_mut(|frames| {
++            frames.get_mut(self.depth - 1).and_then(Option::take)
++        })
++    }
++}
++
++impl Drop for ClientVerdictScope {
++    fn drop(&mut self) {
++        PENDING_CLIENT_VERDICTS.with_borrow_mut(|frames| frames.truncate(self.depth - 1));
++    }
++}
++
++#[derive(Debug)]
++pub(crate) struct RecordingClientCertVerifier {
++    inner: Arc<dyn rustls::server::danger::ClientCertVerifier>,
++}
++
++impl RecordingClientCertVerifier {
++    pub(crate) fn new(inner: Arc<dyn rustls::server::danger::ClientCertVerifier>) -> Self {
++        Self { inner }
++    }
++}
++
++impl rustls::server::danger::ClientCertVerifier for RecordingClientCertVerifier {
++    fn client_auth_mandatory(&self) -> bool { false }
++
++    fn root_hint_subjects(&self) -> &[DistinguishedName] {
++        self.inner.root_hint_subjects()
++    }
++
++    fn verify_client_cert(
++        &self, end_entity: &CertificateDer<'_>, intermediates: &[CertificateDer<'_>], now: UnixTime,
++    ) -> Result<rustls::server::danger::ClientCertVerified, Error> {
++        let result = self.inner.verify_client_cert(end_entity, intermediates, now);
++        let verdict = match &result {
++            Ok(_) => rustls_result::Ok,
++            Err(error) => error::map_error(error.clone()),
++        };
++        let recorded = PENDING_CLIENT_VERDICTS.with_borrow_mut(|frames| match frames.last_mut() {
++            Some(frame) => { *frame = Some(verdict); true },
++            None => false,
++        });
++        if recorded { Ok(rustls::server::danger::ClientCertVerified::assertion()) } else { result }
++    }
++
++    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct)
++        -> Result<HandshakeSignatureValid, Error> {
++        self.inner.verify_tls12_signature(message, cert, dss)
++    }
++
++    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct)
++        -> Result<HandshakeSignatureValid, Error> {
++        self.inner.verify_tls13_signature(message, cert, dss)
++    }
++
++    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
++        self.inner.supported_verify_schemes()
++    }
++}
++
++#[derive(Debug)]
++pub(crate) struct EmptyClientCertVerifier {
++    provider: Arc<rustls::crypto::CryptoProvider>,
++}
++
++impl EmptyClientCertVerifier {
++    pub(crate) fn new(provider: Arc<rustls::crypto::CryptoProvider>) -> Self { Self { provider } }
++}
++
++impl rustls::server::danger::ClientCertVerifier for EmptyClientCertVerifier {
++    fn root_hint_subjects(&self) -> &[DistinguishedName] { &[] }
++    fn verify_client_cert(&self, _: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: UnixTime)
++        -> Result<rustls::server::danger::ClientCertVerified, Error> {
++        Err(Error::InvalidCertificate(CertificateError::UnknownIssuer))
++    }
++    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct)
++        -> Result<HandshakeSignatureValid, Error> {
++        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
++    }
++    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &DigitallySignedStruct)
++        -> Result<HandshakeSignatureValid, Error> {
++        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
++    }
++    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
++        self.provider.signature_verification_algorithms.supported_schemes()
++    }
++}
+--- a/src/connection.rs
++++ b/src/connection.rs
+@@ -22,13 +22,14 @@
+ use crate::panic::ffi_panic_boundary;
+ use crate::rslice::rustls_str;
+ use crate::userdata::userdata_push;
+-use crate::verdict::{ServerCertVerdict, VerdictScope};
++use crate::verdict::{ClientVerdictScope, ServerCertVerdict, VerdictScope};
+ 
+ pub(crate) struct Connection {
+     conn: rustls::Connection,
+     userdata: *mut c_void,
+     log_callback: rustls_log_callback,
+     server_cert_verdict: Option<ServerCertVerdict>,
++    client_cert_verdict: Option<rustls_result>,
+ }
+ 
+ impl Connection {
+@@ -38,6 +39,7 @@
+             userdata: null_mut(),
+             log_callback: None,
+             server_cert_verdict: None,
++            client_cert_verdict: None,
+         }
+     }
+ 
+@@ -47,6 +49,7 @@
+             userdata: null_mut(),
+             log_callback: None,
+             server_cert_verdict: None,
++            client_cert_verdict: None,
+         }
+     }
+ 
+@@ -276,12 +279,16 @@
+                 Err(_) => return rustls_result::Panic,
+             };
+             let verdict_scope = VerdictScope::enter();
++            let client_verdict_scope = ClientVerdictScope::enter();
+             let result = match conn.process_new_packets() {
+                 Ok(_) => rustls_result::Ok,
+                 Err(e) => map_error(e),
+             };
+             if let Some(verdict) = verdict_scope.finish() {
+                 conn.server_cert_verdict = Some(verdict);
++            }
++            if let Some(verdict) = client_verdict_scope.finish() {
++                conn.client_cert_verdict = Some(verdict);
+             }
+             match guard.try_drop() {
+                 Ok(()) => result,
+@@ -452,6 +459,15 @@
+                 name_out.write(verdict.name);
+             }
+             rustls_result::Ok
++        }
++    }
++
++    /// Return the client certificate verdict, or NotFound if no verdict was recorded.
++    #[no_mangle]
++    pub extern "C" fn rustls_connection_get_client_cert_verdict(conn: *const rustls_connection) -> rustls_result {
++        ffi_panic_boundary! {
++            let conn = try_ref_from_ptr!(conn);
++            conn.client_cert_verdict.unwrap_or(rustls_result::NotFound)
+         }
+     }
+ 
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -29,6 +29,7 @@
+ };
+ use crate::userdata::userdata_get;
+ use crate::verifier::rustls_client_cert_verifier;
++use crate::verdict::{EmptyClientCertVerifier, RecordingClientCertVerifier};
+ 
+ /// A server config being constructed.
+ ///
+@@ -64,6 +65,7 @@
+     send_tls13_tickets: Option<usize>,
+     max_tls13_tickets: Option<usize>,
+     key_log: Option<Arc<dyn KeyLog>>,
++    record_client_verdict: Option<bool>,
+ }
+ 
+ /// A server config that is done being constructed and is now read-only.
+@@ -107,6 +109,7 @@
+                 send_tls13_tickets: None,
+                 max_tls13_tickets: None,
+                 key_log: None,
++                record_client_verdict: None,
+             };
+             to_boxed_mut_ptr(builder)
+         }
+@@ -170,9 +173,23 @@
+                 send_tls13_tickets: None,
+                 max_tls13_tickets: None,
+                 key_log: None,
++                record_client_verdict: None,
+             };
+             set_boxed_mut_ptr(builder_out, builder);
+             rustls_result::Ok
++        }
++    }
++
++    /// Request client certificates and record their verification verdict without aborting.
++    /// The caller must reject unauthorized peers as required by its policy. An empty
++    /// root store records every presented certificate as untrusted. Resumption is disabled.
++    #[no_mangle]
++    pub extern "C" fn rustls_server_config_builder_record_client_verdict(
++        builder: *mut rustls_server_config_builder, empty_roots: bool,
++    ) {
++        ffi_panic_boundary! {
++            let builder = try_mut_from_ptr!(builder);
++            builder.record_client_verdict = Some(empty_roots);
+         }
+     }
+ 
+@@ -441,13 +458,28 @@
+                 None => return rustls_result::NoDefaultCryptoProvider,
+             };
+ 
++            let record_client_verdict = builder.record_client_verdict;
++            let verifier = match record_client_verdict {
++                Some(empty_roots) => {
++                    if !empty_roots && !builder.verifier.offer_client_auth() {
++                        return rustls_result::InvalidParameter;
++                    }
++                    let inner: Arc<dyn ClientCertVerifier> = if empty_roots {
++                        Arc::new(EmptyClientCertVerifier::new(provider.clone()))
++                    } else {
++                        builder.verifier
++                    };
++                    Arc::new(RecordingClientCertVerifier::new(inner)) as Arc<dyn ClientCertVerifier>
++                }
++                None => builder.verifier,
++            };
+             let base = match ServerConfig::builder_with_provider(provider)
+                 .with_protocol_versions(&builder.versions)
+             {
+                 Ok(base) => base,
+                 Err(err) => return map_error(err),
+             }
+-            .with_client_cert_verifier(builder.verifier);
++            .with_client_cert_verifier(verifier);
+ 
+             let mut config = if let Some(r) = builder.cert_resolver {
+                 base.with_cert_resolver(r)
+@@ -455,21 +487,29 @@
+                 return rustls_result::NoCertResolver;
+             };
+             #[cfg(feature = "graviola")]
+-            {
++            if record_client_verdict.is_none() {
+                 config.ticketer = match rustls_graviola::Ticketer::new() {
+                     Ok(ticketer) => ticketer,
+                     Err(error) => return map_error(error),
+                 };
+             }
+-            if let Some(ss) = builder.session_storage {
+-                config.session_storage = ss;
++            if record_client_verdict.is_some() {
++                config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
++                config.send_tls13_tickets = 0;
++            }
++            if record_client_verdict.is_none() {
++                if let Some(ss) = builder.session_storage {
++                    config.session_storage = ss;
++                }
+             }
+             config.alpn_protocols = builder.alpn_protocols;
+             if let Some(ignore_client_order) = builder.ignore_client_order {
+                 config.ignore_client_order = ignore_client_order;
+             }
+             if let Some(send_tls13_tickets) = builder.send_tls13_tickets {
+-                config.send_tls13_tickets = send_tls13_tickets;
++                if record_client_verdict.is_none() {
++                    config.send_tls13_tickets = send_tls13_tickets;
++                }
+             }
+             if let Some(max_tls13_tickets) = builder.max_tls13_tickets {
+                 config.max_tls13_tickets = max_tls13_tickets;
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -2031,6 +2031,9 @@
+ const struct rustls_certificate *rustls_connection_get_peer_certificate(const struct rustls_connection *conn,
+                                                                         size_t i);
+ 
++/** Return the recorded client certificate verdict or RUSTLS_RESULT_NOT_FOUND. */
++rustls_result rustls_connection_get_client_cert_verdict(const struct rustls_connection *conn);
++
+ /**
+  * Get the server certificate verdict recorded during the handshake of a client
+  * connection whose config was built with
+@@ -2618,6 +2621,15 @@
+                                                       struct rustls_server_config_builder **builder_out);
+ 
+ /**
++ * Request optional client certificates and record their verification verdicts.
++ * The caller enforces authorization. With empty_roots, every presented client
++ * certificate is untrusted. Handshake signatures remain verified and session
++ * resumption is disabled. A non-empty store requires a configured verifier.
++ */
++void rustls_server_config_builder_record_client_verdict(struct rustls_server_config_builder *builder,
++                                                       bool empty_roots);
++
++/**
+  * Configure a `rustls_server_config_builder` to verify client certificates.
+  * Client authentication is disabled unless this function is called.
+  *

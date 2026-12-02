@@ -4,9 +4,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <utility>
 
 #include "rustls_ffi.h"
 #include "trust_store.h"
+#include "rustls_identity.h"
 
 namespace node_rustls {
 
@@ -19,23 +21,32 @@ std::string ErrorText(uint32_t code) {
   return std::string(buffer, length);
 }
 
-Error MakeError(uint32_t code) {
-  return Error{code, ErrorText(code), rustls_result_is_cert_error(code)};
-}
-
 void SetError(Error* error, uint32_t code) {
   if (error == nullptr) return;
-  *error = MakeError(code);
+  *error = ErrorFromRustls(code);
 }
 
 std::optional<Error> CheckError(uint32_t code) {
   if (code == RUSTLS_RESULT_OK) return std::nullopt;
-  return MakeError(code);
+  return ErrorFromRustls(code);
 }
 
 uint32_t RejectUntrustedRoot(void*, const rustls_verify_server_cert_params*) {
   return RUSTLS_RESULT_CERT_UNKNOWN_ISSUER;
 }
+
+thread_local SessionCore* active_key_log_session = nullptr;
+
+class KeyLogScope {
+ public:
+  explicit KeyLogScope(SessionCore* session) : previous_(active_key_log_session) {
+    active_key_log_session = session;
+  }
+  ~KeyLogScope() { active_key_log_session = previous_; }
+
+ private:
+  SessionCore* previous_;
+};
 
 struct Cursor {
   const uint8_t* data;
@@ -72,6 +83,67 @@ rustls_io_result AppendChunk(void* userdata,
 
 }  // namespace
 
+void RecordRustlsKeyLog(rustls_str label, const uint8_t* client_random,
+                        size_t client_random_len, const uint8_t* secret, size_t secret_len) {
+  if (!active_key_log_session) return;
+  static constexpr char hex[] = "0123456789abcdef";
+  std::string line(label.data, label.len);
+  line.reserve(label.len + 3 + 2 * (client_random_len + secret_len));
+  auto append = [&](const uint8_t* data, size_t length) {
+    line.push_back(' ');
+    for (size_t i = 0; i < length; i++) {
+      line.push_back(hex[data[i] >> 4]);
+      line.push_back(hex[data[i] & 0xf]);
+    }
+  };
+  append(client_random, client_random_len);
+  append(secret, secret_len);
+  line.push_back('\n');
+  active_key_log_session->RecordKeyLog(std::move(line));
+}
+
+Error ErrorFromRustls(uint32_t code) {
+  return Error{code, ErrorText(code), rustls_result_is_cert_error(code)};
+}
+
+uint32_t ConfigureCryptoProvider(const std::optional<std::vector<uint16_t>>& ciphers,
+                                 const rustls_crypto_provider** out) {
+  const rustls_crypto_provider* provider = rustls_crypto_provider_default();
+  if (!provider) return RUSTLS_RESULT_NO_DEFAULT_CRYPTO_PROVIDER;
+  if (!ciphers) {
+    *out = provider;
+    return RUSTLS_RESULT_OK;
+  }
+  std::vector<const rustls_supported_ciphersuite*> suites;
+  for (uint16_t wanted : *ciphers) {
+    for (size_t i = 0; i < rustls_crypto_provider_ciphersuites_len(provider); i++) {
+      const auto* suite = rustls_crypto_provider_ciphersuites_get(provider, i);
+      if (rustls_supported_ciphersuite_get_suite(suite) == wanted) {
+        suites.push_back(suite);
+        break;
+      }
+    }
+  }
+  if (suites.empty()) {
+    rustls_crypto_provider_free(provider);
+    return RUSTLS_RESULT_INVALID_PARAMETER;
+  }
+  auto* builder = rustls_crypto_provider_builder_new_with_base(provider);
+  rustls_result result = rustls_crypto_provider_builder_set_cipher_suites(
+      builder, suites.data(), suites.size());
+  if (result == RUSTLS_RESULT_OK)
+    result = rustls_crypto_provider_builder_build(builder, out);
+  rustls_crypto_provider_builder_free(builder);
+  rustls_crypto_provider_free(provider);
+  return result;
+}
+
+std::vector<uint16_t> ProtocolVersionList(ProtocolVersions versions) {
+  if (versions == ProtocolVersions::kTls12) return {RUSTLS_TLS_VERSION_TLSV1_2};
+  if (versions == ProtocolVersions::kTls13) return {RUSTLS_TLS_VERSION_TLSV1_3};
+  return {RUSTLS_TLS_VERSION_TLSV1_3, RUSTLS_TLS_VERSION_TLSV1_2};
+}
+
 ClientContext::ClientContext(const rustls_client_config* config,
                              ServerVerification server_verification)
     : config_(config), server_verification_(server_verification) {}
@@ -84,52 +156,15 @@ std::unique_ptr<ClientContext> ClientContext::Create(
   rustls_result result;
   if (options.protocol_versions != ProtocolVersions::kTls12And13 || options.cipher_suites) {
     rustls_client_config_builder_free(builder);
-    const rustls_crypto_provider* provider = rustls_crypto_provider_default();
-    if (provider == nullptr) {
-      SetError(error, RUSTLS_RESULT_NO_DEFAULT_CRYPTO_PROVIDER);
+    const rustls_crypto_provider* provider = nullptr;
+    uint32_t provider_result = ConfigureCryptoProvider(options.cipher_suites, &provider);
+    if (provider_result != RUSTLS_RESULT_OK) {
+      SetError(error, provider_result);
       return nullptr;
     }
-    if (options.cipher_suites) {
-      std::vector<const rustls_supported_ciphersuite*> suites;
-      for (uint16_t wanted : *options.cipher_suites) {
-        for (size_t i = 0; i < rustls_crypto_provider_ciphersuites_len(provider); i++) {
-          const auto* suite = rustls_crypto_provider_ciphersuites_get(provider, i);
-          if (rustls_supported_ciphersuite_get_suite(suite) == wanted) {
-            suites.push_back(suite);
-            break;
-          }
-        }
-      }
-      if (suites.empty()) {
-        rustls_crypto_provider_free(provider);
-        SetError(error, RUSTLS_RESULT_INVALID_PARAMETER);
-        return nullptr;
-      }
-      auto* provider_builder = rustls_crypto_provider_builder_new_with_base(provider);
-      result = rustls_crypto_provider_builder_set_cipher_suites(
-          provider_builder, suites.data(), suites.size());
-      const rustls_crypto_provider* filtered = nullptr;
-      if (result == RUSTLS_RESULT_OK)
-        result = rustls_crypto_provider_builder_build(provider_builder, &filtered);
-      rustls_crypto_provider_builder_free(provider_builder);
-      rustls_crypto_provider_free(provider);
-      if (result != RUSTLS_RESULT_OK) {
-        SetError(error, result);
-        return nullptr;
-      }
-      provider = filtered;
-    }
-    const uint16_t versions[] = {RUSTLS_TLS_VERSION_TLSV1_3, RUSTLS_TLS_VERSION_TLSV1_2};
-    const uint16_t* selected = versions;
-    size_t count = 2;
-    if (options.protocol_versions == ProtocolVersions::kTls12) {
-      selected++;
-      count = 1;
-    } else if (options.protocol_versions == ProtocolVersions::kTls13) {
-      count = 1;
-    }
+    auto versions = ProtocolVersionList(options.protocol_versions);
     builder = nullptr;
-    result = rustls_client_config_builder_new_custom(provider, selected, count, &builder);
+    result = rustls_client_config_builder_new_custom(provider, versions.data(), versions.size(), &builder);
     rustls_crypto_provider_free(provider);
     if (result != RUSTLS_RESULT_OK) {
       SetError(error, result);
@@ -168,6 +203,28 @@ std::unique_ptr<ClientContext> ClientContext::Create(
       return nullptr;
     }
   }
+  if (options.identity) {
+    auto identity = CertifiedIdentity::Create(*options.identity, error);
+    if (!identity) {
+      rustls_client_config_builder_free(builder);
+      return nullptr;
+    }
+    const rustls_certified_key* key = identity->get();
+    result = rustls_client_config_builder_set_certified_key(builder, &key, 1);
+    if (result != RUSTLS_RESULT_OK) {
+      rustls_client_config_builder_free(builder);
+      SetError(error, result);
+      return nullptr;
+    }
+  }
+  if (options.key_logging == KeyLogging::kEnabled) {
+    result = rustls_client_config_builder_set_key_log(builder, RecordRustlsKeyLog, nullptr);
+    if (result != RUSTLS_RESULT_OK) {
+      rustls_client_config_builder_free(builder);
+      SetError(error, result);
+      return nullptr;
+    }
+  }
   rustls_client_config_builder_set_enable_sni(
       builder, options.server_name_indication == ServerNameIndication::kSend);
   rustls_client_config_builder_set_record_server_cert_verdict(
@@ -182,11 +239,22 @@ std::unique_ptr<ClientContext> ClientContext::Create(
       new ClientContext(config, options.server_verification));
 }
 
+SessionCore::SessionCore(rustls_connection* connection,
+                         ServerVerification server_verification,
+                         SessionRole role)
+    : connection_(connection), server_verification_(server_verification), role_(role) {}
+
+SessionCore::~SessionCore() {
+  for (auto& line : key_log_) {
+    volatile char* data = line.data();
+    for (size_t i = 0; i < line.size(); i++) data[i] = 0;
+  }
+  rustls_connection_free(connection_);
+}
+
 ClientSession::ClientSession(rustls_connection* connection,
                              ServerVerification server_verification)
-    : connection_(connection), server_verification_(server_verification) {}
-
-ClientSession::~ClientSession() { rustls_connection_free(connection_); }
+    : SessionCore(connection, server_verification, SessionRole::kClient) {}
 
 std::unique_ptr<ClientSession> ClientSession::Create(
     const ClientContext& context,
@@ -224,7 +292,7 @@ std::unique_ptr<ClientSession> ClientSession::Create(
   return session;
 }
 
-bool ClientSession::ReceiveEncrypted(const uint8_t* data, size_t length) {
+bool SessionCore::ReceiveEncrypted(const uint8_t* data, size_t length) {
   if (failed_) return false;
   if (eof_received_ || length == 0) return true;
   incoming_.insert(incoming_.end(), data, data + length);
@@ -232,13 +300,13 @@ bool ClientSession::ReceiveEncrypted(const uint8_t* data, size_t length) {
   return !failed_;
 }
 
-void ClientSession::ReceiveEof() {
+void SessionCore::ReceiveEof() {
   if (eof_received_) return;
   eof_received_ = true;
   Pump();
 }
 
-bool ClientSession::Pump() {
+bool SessionCore::Pump() {
   bool progress = false;
   size_t consumed = 0;
   while (!failed_ && consumed < incoming_.size()) {
@@ -268,7 +336,8 @@ bool ClientSession::Pump() {
   return progress;
 }
 
-bool ClientSession::Process() {
+bool SessionCore::Process() {
+  KeyLogScope key_log_scope(this);
   rustls_result result = rustls_connection_process_new_packets(connection_);
   DrainEncrypted();
   if (result != RUSTLS_RESULT_OK) {
@@ -280,13 +349,14 @@ bool ClientSession::Process() {
     const char* marker = std::getenv("GRAVIOLA_SHIM_MARKER");
     if (marker != nullptr && marker[0] != '\0') {
       std::ofstream output(marker, std::ios::app);
-      output << "rustls-client-handshake\n";
+      output << (role_ == SessionRole::kClient ? "rustls-client-handshake\n"
+                                               : "rustls-server-handshake\n");
     }
   }
   return true;
 }
 
-void ClientSession::DrainEncrypted() {
+void SessionCore::DrainEncrypted() {
   while (rustls_connection_wants_write(connection_)) {
     size_t before = outgoing_.size();
     size_t count = 0;
@@ -300,7 +370,7 @@ void ClientSession::DrainEncrypted() {
   }
 }
 
-size_t ClientSession::PeekEncrypted(std::span<const uint8_t>* views,
+size_t SessionCore::PeekEncrypted(std::span<const uint8_t>* views,
                                     size_t count) const {
   size_t filled = 0;
   size_t offset = outgoing_offset_;
@@ -312,7 +382,7 @@ size_t ClientSession::PeekEncrypted(std::span<const uint8_t>* views,
   return filled;
 }
 
-void ClientSession::ConsumeEncrypted(size_t length) {
+void SessionCore::ConsumeEncrypted(size_t length) {
   length = std::min(length, outgoing_size_);
   outgoing_size_ -= length;
   while (length > 0) {
@@ -327,11 +397,12 @@ void ClientSession::ConsumeEncrypted(size_t length) {
   }
 }
 
-bool ClientSession::WritePlaintext(const uint8_t* data,
+bool SessionCore::WritePlaintext(const uint8_t* data,
                                    size_t length,
                                    size_t* accepted) {
   *accepted = 0;
   if (failed_) return false;
+  KeyLogScope key_log_scope(this);
   while (*accepted < length) {
     size_t count = 0;
     rustls_result result = rustls_connection_write(
@@ -347,7 +418,7 @@ bool ClientSession::WritePlaintext(const uint8_t* data,
   return true;
 }
 
-ReadResult ClientSession::ReadPlaintext(uint8_t* buffer,
+ReadResult SessionCore::ReadPlaintext(uint8_t* buffer,
                                         size_t capacity,
                                         size_t* length) {
   *length = 0;
@@ -378,32 +449,40 @@ ReadResult ClientSession::ReadPlaintext(uint8_t* buffer,
   }
 }
 
-void ClientSession::SendCloseNotify() {
+std::vector<std::string> SessionCore::TakeKeyLog() {
+  return std::exchange(key_log_, {});
+}
+
+void SessionCore::SendCloseNotify() {
   rustls_connection_send_close_notify(connection_);
   DrainEncrypted();
 }
 
-bool ClientSession::IsHandshaking() const {
+bool SessionCore::IsHandshaking() const {
   return rustls_connection_is_handshaking(connection_);
 }
 
-bool ClientSession::TakeHandshakeDone() {
+bool SessionCore::IsResumed() const {
+  return rustls_connection_handshake_kind(connection_) == RUSTLS_HANDSHAKE_KIND_RESUMED;
+}
+
+bool SessionCore::TakeHandshakeDone() {
   if (!handshake_done_ || handshake_done_reported_) return false;
   handshake_done_reported_ = true;
   return true;
 }
 
-uint16_t ClientSession::ProtocolVersion() const {
+uint16_t SessionCore::ProtocolVersion() const {
   return rustls_connection_get_protocol_version(connection_);
 }
 
-std::string ClientSession::CipherSuiteName() const {
+std::string SessionCore::CipherSuiteName() const {
   rustls_str name =
       rustls_connection_get_negotiated_ciphersuite_name(connection_);
   return std::string(name.data, name.len);
 }
 
-std::string ClientSession::AlpnProtocol() const {
+std::string SessionCore::AlpnProtocol() const {
   const uint8_t* protocol = nullptr;
   size_t length = 0;
   rustls_connection_get_alpn_protocol(connection_, &protocol, &length);
@@ -411,7 +490,7 @@ std::string ClientSession::AlpnProtocol() const {
   return std::string(reinterpret_cast<const char*>(protocol), length);
 }
 
-std::optional<CertificateVerdict> ClientSession::ServerCertVerdict() const {
+std::optional<CertificateVerdict> SessionCore::ServerCertVerdict() const {
   if (!handshake_done_) return std::nullopt;
   if (server_verification_ == ServerVerification::kEnforce)
     return CertificateVerdict{};
@@ -426,7 +505,7 @@ std::optional<CertificateVerdict> ClientSession::ServerCertVerdict() const {
   return CertificateVerdict{CheckError(chain), CheckError(name)};
 }
 
-std::vector<std::span<const uint8_t>> ClientSession::PeerCertificates() const {
+std::vector<std::span<const uint8_t>> SessionCore::PeerCertificates() const {
   std::vector<std::span<const uint8_t>> chain;
   for (size_t i = 0;; i++) {
     const rustls_certificate* certificate =
@@ -443,10 +522,10 @@ std::vector<std::span<const uint8_t>> ClientSession::PeerCertificates() const {
   return chain;
 }
 
-void ClientSession::Fail(uint32_t code) {
+void SessionCore::Fail(uint32_t code) {
   if (failed_) return;
   failed_ = true;
-  error_ = MakeError(code);
+  error_ = ErrorFromRustls(code);
 }
 
 }  // namespace node_rustls

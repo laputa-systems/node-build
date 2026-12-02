@@ -23,7 +23,7 @@ class AdapterError(Exception):
     pass
 
 
-ADAPTER_SOURCES = ("tls/rustls_client.cc", "tls/trust_store.cc")
+ADAPTER_SOURCES = ("tls/rustls_client.cc", "tls/rustls_identity.cc", "tls/trust_store.cc")
 DRIVER_SOURCE = "tests/tls/loopback.cc"
 FIXTURES = Path("tests") / "fixtures" / "tls"
 RUN_TIMEOUT = 60

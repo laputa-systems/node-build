@@ -1,0 +1,159 @@
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -204,6 +204,7 @@
+   bool StartRustls();
+   bool StartRustlsServer();
+   void DrainRustls();
++  void EmitRustlsKeyLog();
+   void ReadRustls();
+   void WriteRustls();
+   void RustlsError(const node_rustls::Error& error);
+@@ -331,6 +332,7 @@
+   std::vector<std::string> rustls_alpn_;
+   size_t rustls_pending_offset_ = 0;
+   bool rustls_handshake_callback_running_ = false;
++  bool rustls_keylog_enabled_ = false;
+   bool rustls_request_cert_ = false;
+   bool rustls_reject_unauthorized_ = false;
+   v8::Global<v8::ArrayBufferView> ocsp_response_;
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -156,23 +156,6 @@
+              : ClientHelloResult::kRetry;
+ }
+ 
+-void KeylogCallback(const SSL* s, const char* line) {
+-  TLSWrap* w = static_cast<TLSWrap*>(SSL_get_app_data(s));
+-  Environment* env = w->env();
+-  HandleScope handle_scope(env->isolate());
+-  Context::Scope context_scope(env->context());
+-
+-  const size_t size = strlen(line);
+-  Local<Value> line_bf = Buffer::Copy(env, line, 1 + size)
+-      .FromMaybe(Local<Value>());
+-  if (line_bf.IsEmpty()) [[unlikely]]
+-    return;
+-
+-  char* data = Buffer::Data(line_bf);
+-  data[size] = '\n';
+-  w->MakeCallback(env->onkeylog_string(), 1, &line_bf);
+-}
+-
+ int NewSessionCallback(SSL* s, SSL_SESSION* sess) {
+   TLSWrap* w = static_cast<TLSWrap*>(SSL_get_app_data(s));
+   Environment* env = w->env();
+@@ -845,7 +828,9 @@
+   if (identity) client_identity = identity->pem();
+   rustls_context_ = node_rustls::ClientContext::Create(
+       {*store, node_rustls::ServerVerification::kRecord, sni,
+-       restrictions->versions, restrictions->ciphers, client_identity}, &error);
++       restrictions->versions, restrictions->ciphers, client_identity,
++       rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
++                              : node_rustls::KeyLogging::kDisabled}, &error);
+   if (!rustls_context_) {
+     RustlsError(error);
+     return false;
+@@ -888,7 +873,9 @@
+   auto pem = identity->pem();
+   rustls_server_context_ = node_rustls::ServerContext::Create(
+       {pem.certificate, pem.private_key, rustls_alpn_, restrictions->versions,
+-       restrictions->ciphers, client_auth}, &error);
++       restrictions->ciphers, client_auth,
++       rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
++                              : node_rustls::KeyLogging::kDisabled}, &error);
+   if (!rustls_server_context_) {
+     RustlsError(error);
+     return false;
+@@ -922,6 +909,21 @@
+       consumed += views[i].size();
+     }
+     rustls_session_->ConsumeEncrypted(consumed);
++  }
++}
++
++void TLSWrap::EmitRustlsKeyLog() {
++  if (!rustls_session_) return;
++  auto lines = rustls_session_->TakeKeyLog();
++  BaseObjectPtr<TLSWrap> strong_ref{this};
++  HandleScope scope(env()->isolate());
++  Context::Scope context_scope(env()->context());
++  for (auto& line : lines) {
++    Local<Value> buffer;
++    if (rustls_session_ && Buffer::Copy(env(), line.data(), line.size()).ToLocal(&buffer))
++      MakeCallback(env()->onkeylog_string(), 1, &buffer);
++    volatile char* bytes = line.data();
++    for (size_t i = 0; i < line.size(); i++) bytes[i] = 0;
+   }
+ }
+ 
+@@ -999,6 +1001,7 @@
+     rustls_pending_offset_ = 0;
+   }
+   DrainRustls();
++  EmitRustlsKeyLog();
+ }
+ 
+ void TLSWrap::Start(const FunctionCallbackInfo<Value>& args) {
+@@ -1705,11 +1708,14 @@
+       bool ok = rustls_session_->ReceiveEncrypted(
+           reinterpret_cast<const uint8_t*>(data), available);
+       NodeBIO::FromBIO(enc_in_)->Read(nullptr, available);
+-      if (!ok) {
+-        node_rustls::Error error = *rustls_session_->error();
+-        DrainRustls();
++      std::optional<node_rustls::Error> error;
++      if (!ok) error = *rustls_session_->error();
++      DrainRustls();
++      EmitRustlsKeyLog();
++      if (!rustls_session_) return;
++      if (error) {
+         EncOut();
+-        RustlsError(error);
++        RustlsError(*error);
+         return;
+       }
+       data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
+@@ -1828,9 +1834,9 @@
+ void TLSWrap::EnableKeylogCallback(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* wrap;
+   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+-  if (wrap->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS client key logging is not supported");
+-  CHECK(wrap->sc_);
+-  wrap->sc_->SetKeylogCallback(KeylogCallback);
++  if (wrap->flags_.started)
++    return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS key logging must be enabled before the handshake");
++  wrap->rustls_keylog_enabled_ = true;
+ }
+ 
+ // Check required capabilities were not excluded from the OpenSSL build:
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -38,7 +38,6 @@
+ class SecureContext final : public BaseObject {
+  public:
+   using GetSessionCb = SSL_SESSION* (*)(SSL*, const unsigned char*, int, int*);
+-  using KeylogCb = void (*)(const SSL*, const char*);
+   using NewSessionCb = int (*)(SSL*, SSL_SESSION*);
+   using SelectSNIContextCb = int (*)(SSL*, int*, void*);
+ 
+@@ -86,7 +85,6 @@
+   ncrypto::SSLPointer CreateSSL();
+ 
+   void SetGetSessionCallback(GetSessionCb cb);
+-  void SetKeylogCallback(KeylogCb cb);
+   void SetNewSessionCallback(NewSessionCb cb);
+   void SetSelectSNIContextCallback(SelectSNIContextCb cb);
+ 
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1939,10 +1939,6 @@
+   SSL_CTX_set_tlsext_servername_callback(ctx_.get(), cb);
+ }
+ 
+-void SecureContext::SetKeylogCallback(KeylogCb cb) {
+-  SSL_CTX_set_keylog_callback(ctx_.get(), cb);
+-}
+-
+ Maybe<void> SecureContext::UseKey(Environment* env, const KeyObjectData& key) {
+   if (key.GetKeyType() != KeyType::kKeyTypePrivate) {
+     THROW_ERR_CRYPTO_INVALID_KEYTYPE(env);

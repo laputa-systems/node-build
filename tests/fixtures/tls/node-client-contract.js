@@ -173,10 +173,12 @@ async function run() {
       result = await request(port, {
         ca, servername: 'localhost', cert: read('server.pem'), key: read('server-key.pem'),
       });
-      assert.match(result.error.message, /client certificates are not supported/);
+      assert.equal(result.body, payload);
     }
     const marks = fs.readFileSync(marker, 'utf8').split('\n');
-    assert.ok(marks.filter((line) => line === 'rustls-client-handshake').length >= 18);
+    assert.ok(marks.filter((line) => line === 'rustls-client-handshake').length >= 19);
+    if (process.env.NODE_RUSTLS_SERVER_CONTRACT === '1')
+      assert.ok(marks.filter((line) => line === 'rustls-server-handshake').length >= 10);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
