@@ -221,7 +221,9 @@ and `getPeerFinished()`. TLS trace requests throw `ERR_CRYPTO_UNSUPPORTED_OPERAT
 from socket and server constructors or from a live socket’s `enableTrace()`.
 Client and server constructors reject external PSK callbacks and identity hints
 with the same unsupported-operation code. TLS session tickets still work.
-Retired client session import/export and renegotiation also report errors. Certificate chains returned to
+On a live socket, `renegotiate()` returns false and delivers
+`ERR_TLS_RENEGOTIATION_UNSUPPORTED` to its callback on the next tick.
+Retired client session import/export also reports errors. Certificate chains returned to
 JavaScript currently contain the certificates sent by the peer; completing
 issuer chains from the trust store remains part of T5b.
 

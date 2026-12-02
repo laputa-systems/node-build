@@ -28,6 +28,15 @@ server.on('secureConnection', (socket) => {
 });
 
 function checkRetiredSocketMethods(socket) {
+  let returned = false;
+  let calls = 0;
+  assert.equal(socket.renegotiate({ requestCert: true }, (error) => {
+    assert.equal(returned, true);
+    assert.equal(error.code, 'ERR_TLS_RENEGOTIATION_UNSUPPORTED');
+    calls++;
+  }), false);
+  returned = true;
+  socket.once('close', () => assert.equal(calls, 1));
   assert.throws(() => socket.enableTrace(), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
   for (const method of ['getFinished', 'getPeerFinished']) {
     assert.throws(() => socket[method](), { code: 'ERR_CRYPTO_OPERATION_FAILED' });
