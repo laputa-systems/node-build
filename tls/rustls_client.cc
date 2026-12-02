@@ -336,6 +336,13 @@ bool SessionCore::Pump() {
   return progress;
 }
 
+uint32_t SessionCore::AcceptServerConnection(rustls_accepted* accepted,
+                                                const rustls_server_config* config,
+                                                rustls_accepted_alert** alert) {
+  KeyLogScope key_log_scope(this);
+  return rustls_accepted_into_connection(accepted, config, &connection_, alert);
+}
+
 bool SessionCore::Process() {
   KeyLogScope key_log_scope(this);
   rustls_result result = rustls_connection_process_new_packets(connection_);

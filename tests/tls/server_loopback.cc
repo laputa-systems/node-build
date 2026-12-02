@@ -74,6 +74,43 @@ int main(int argc, char** argv) {
   server_options.key_logging = node_rustls::KeyLogging::kEnabled;
   auto server_config = node_rustls::ServerContext::Create(server_options, &error);
   assert(client_config && server_config);
+  node_rustls::ServerAcceptor invalid_hello;
+  const uint8_t malformed[] = {0x16, 0x03, 0x03, 0x00, 0x04, 0xff, 0x00, 0x00, 0x00};
+  size_t malformed_consumed = 0;
+  assert(!invalid_hello.Receive(malformed, &malformed_consumed, &error));
+  assert(malformed_consumed == sizeof(malformed));
+  assert(error.code != 0);
+  auto fragmented_client_config = node_rustls::ClientContext::Create(client_options, &error);
+  auto fragmented_server_config = node_rustls::ServerContext::Create(server_options, &error);
+  assert(fragmented_client_config && fragmented_server_config);
+  auto fragmented = node_rustls::ClientSession::Create(
+      *fragmented_client_config, {"localhost", {"h2", "http/1.1"}}, &error);
+  assert(fragmented);
+  std::span<const uint8_t> hello_chunks[16];
+  size_t hello_count = fragmented->PeekEncrypted(hello_chunks, 16);
+  assert(hello_count != 0);
+  node_rustls::ServerAcceptor acceptor;
+  size_t hello_size = 0;
+  for (size_t i = 0; i < hello_count; i++) {
+    for (uint8_t byte : hello_chunks[i]) {
+      size_t consumed = 0;
+      assert(acceptor.Receive({&byte, 1}, &consumed, &error));
+      assert(consumed == 1);
+      hello_size++;
+    }
+  }
+  fragmented->ConsumeEncrypted(hello_size);
+  assert(acceptor.ready());
+  assert(acceptor.ServerName() == "localhost");
+  assert((acceptor.OfferedAlpn() == std::vector<std::string>{"h2", "http/1.1"}));
+  auto accepted = node_rustls::ServerSession::CreateAccepted(acceptor, *fragmented_server_config, &error);
+  assert(accepted && TryHandshake(*fragmented, *accepted));
+  assert(accepted->AlpnProtocol() == "http/1.1");
+  auto fragmented_client_log = fragmented->TakeKeyLog();
+  auto fragmented_server_log = accepted->TakeKeyLog();
+  std::sort(fragmented_client_log.begin(), fragmented_client_log.end());
+  std::sort(fragmented_server_log.begin(), fragmented_server_log.end());
+  assert(!fragmented_client_log.empty() && fragmented_client_log == fragmented_server_log);
   auto client = node_rustls::ClientSession::Create(*client_config, {"localhost", {"http/1.1"}}, &error);
   auto server = node_rustls::ServerSession::Create(*server_config, &error);
   assert(client && server);

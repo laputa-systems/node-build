@@ -240,7 +240,8 @@ relaxed mode rustls records the client certificate verification result and
 continues only after verifying the handshake signature. Node exposes the result
 through `authorized` and `authorizationError`. A certificate that both has
 the wrong purpose and an unknown issuer reports `INVALID_PURPOSE`, whereas
-OpenSSL reports the unknown issuer first. Certificate selection, ALPN callbacks,
+OpenSSL reports the unknown issuer first. Server ALPN callbacks select from the
+parsed ClientHello before rustls completes the handshake. Certificate selection
 and session callbacks are not wired yet and fail explicitly. The remaining
 T3a and T3b gates must pass before the server path is qualified.
 
