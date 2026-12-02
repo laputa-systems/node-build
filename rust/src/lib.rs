@@ -7,6 +7,8 @@ use md5::Md5;
 mod digest_tests;
 #[cfg(test)]
 mod argon2_tests;
+mod x509;
+mod x509_oids;
 use rustls_ffi as _;
 use zeroize::Zeroize;
 use sha1::{Digest, Sha1};

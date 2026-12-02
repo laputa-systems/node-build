@@ -162,7 +162,7 @@ own decision. Nothing deferred ships as "openssl-free".
 | QUIC (`--experimental-quic`), DTLS | Retire (decision 11) | Not compiled by any recipe; rustls-ffi has no API |
 | ECH | Not applicable (decision 11) | Node exposes no ECH API |
 | CRL/OCSP | Defer | Verifier options exist; product stance undecided |
-| `X509Certificate` field access | Sub-decision | Needs a vetted X.509 parser (new dep) or getter retirement |
+| `X509Certificate` field access | Port | x509-parser 0.16 without `verify`; owned printers and acceptance parity remain in progress |
 | Inspector over TLS contexts | Evaluate | Confirm linkage, not just the configure flag |
 
 ## Open questions (decided 2026-12-02; see decision log — kept for rationale)
