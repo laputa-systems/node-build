@@ -61,5 +61,5 @@ class ServerLoopbackTest(unittest.TestCase):
                                 "client-ca.pem", "client.pem", "client-key.pem")),
             ], check=True, timeout=60, env={**os.environ, "GRAVIOLA_SHIM_MARKER": str(marker)})
             marks = marker.read_text().splitlines()
-            self.assertGreaterEqual(marks.count("rustls-client-handshake"), 3)
-            self.assertEqual(marks.count("rustls-server-handshake"), 4)
+            self.assertGreaterEqual(marks.count("rustls-client-handshake"), 4)
+            self.assertEqual(marks.count("rustls-server-handshake"), 5)

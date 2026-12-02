@@ -1,10 +1,93 @@
 #include "rustls_server.h"
 
+#include <algorithm>
+#include <cstring>
+
 #include "rustls_ffi.h"
 #include "rustls_identity.h"
 #include "trust_store.h"
 
 namespace node_rustls {
+
+namespace {
+
+struct AcceptorInput {
+  std::span<const uint8_t> bytes;
+  size_t consumed = 0;
+};
+
+rustls_io_result ReadAcceptorInput(void* userdata, uint8_t* buffer, size_t length,
+                                   size_t* out) noexcept {
+  auto* input = static_cast<AcceptorInput*>(userdata);
+  size_t count = std::min(length, input->bytes.size() - input->consumed);
+  if (count != 0) std::memcpy(buffer, input->bytes.data() + input->consumed, count);
+  input->consumed += count;
+  *out = count;
+  return 0;
+}
+
+rustls_io_result WriteAcceptedAlert(void* userdata, const uint8_t* buffer, size_t length,
+                                    size_t* out) noexcept {
+  auto* bytes = static_cast<std::vector<uint8_t>*>(userdata);
+  bytes->insert(bytes->end(), buffer, buffer + length);
+  *out = length;
+  return 0;
+}
+
+bool CaptureAcceptedAlert(rustls_accepted_alert* alert, std::vector<uint8_t>* bytes) {
+  if (alert == nullptr) return true;
+  size_t count;
+  rustls_io_result result;
+  do {
+    count = 0;
+    result = rustls_accepted_alert_write_tls(alert, WriteAcceptedAlert, bytes, &count);
+  } while (result == 0 && count != 0);
+  rustls_accepted_alert_free(alert);
+  return result == 0;
+}
+
+}
+
+ServerAcceptor::ServerAcceptor() : acceptor_(rustls_acceptor_new()) {}
+
+ServerAcceptor::~ServerAcceptor() {
+  rustls_accepted_free(accepted_);
+  rustls_acceptor_free(acceptor_);
+}
+
+bool ServerAcceptor::Receive(std::span<const uint8_t> input, size_t* consumed, Error* error) {
+  AcceptorInput cursor{input};
+  size_t count = 0;
+  auto io = rustls_acceptor_read_tls(acceptor_, ReadAcceptorInput, &cursor, &count);
+  *consumed = cursor.consumed;
+  if (io != 0) {
+    if (error) *error = ErrorFromRustls(RUSTLS_RESULT_IO);
+    return false;
+  }
+  rustls_accepted_alert* alert = nullptr;
+  auto result = rustls_acceptor_accept(acceptor_, &accepted_, &alert);
+  if (result == RUSTLS_RESULT_OK || result == RUSTLS_RESULT_ACCEPTOR_NOT_READY) return true;
+  bool captured = CaptureAcceptedAlert(alert, &alert_);
+  if (error) *error = ErrorFromRustls(captured ? result : RUSTLS_RESULT_IO);
+  return false;
+}
+
+std::string ServerAcceptor::ServerName() const {
+  auto name = rustls_accepted_server_name(accepted_);
+  return name.data ? std::string(name.data, name.len) : std::string();
+}
+
+std::vector<std::string> ServerAcceptor::OfferedAlpn() const {
+  std::vector<std::string> protocols;
+  for (size_t i = 0;; i++) {
+    auto protocol = rustls_accepted_alpn(accepted_, i);
+    if (protocol.len == 0) break;
+    protocols.emplace_back(reinterpret_cast<const char*>(protocol.data), protocol.len);
+  }
+  return protocols;
+}
+
+std::vector<uint8_t> ServerAcceptor::TakeAlert() { return std::move(alert_); }
 
 ServerContext::~ServerContext() { rustls_server_config_free(config_); }
 
@@ -86,6 +169,20 @@ std::unique_ptr<ServerSession> ServerSession::Create(const ServerContext& contex
     return nullptr;
   }
   auto session = std::unique_ptr<ServerSession>(new ServerSession(connection));
+  session->DrainEncrypted();
+  return session;
+}
+
+std::unique_ptr<ServerSession> ServerSession::CreateAccepted(
+    ServerAcceptor& acceptor, const ServerContext& context, Error* error) {
+  auto session = std::unique_ptr<ServerSession>(new ServerSession(nullptr));
+  rustls_accepted_alert* alert = nullptr;
+  auto result = session->AcceptServerConnection(acceptor.accepted_, context.config(), &alert);
+  if (result != RUSTLS_RESULT_OK) {
+    bool captured = CaptureAcceptedAlert(alert, &acceptor.alert_);
+    if (error) *error = ErrorFromRustls(captured ? result : RUSTLS_RESULT_IO);
+    return nullptr;
+  }
   session->DrainEncrypted();
   return session;
 }

@@ -9,6 +9,8 @@
 #include "rustls_client.h"
 
 struct rustls_server_config;
+struct rustls_acceptor;
+struct rustls_accepted;
 
 namespace node_rustls {
 
@@ -58,9 +60,30 @@ class ServerContext {
   const rustls_server_config* config_;
 };
 
+class ServerAcceptor {
+ public:
+  ServerAcceptor();
+  ~ServerAcceptor();
+  ServerAcceptor(const ServerAcceptor&) = delete;
+  ServerAcceptor& operator=(const ServerAcceptor&) = delete;
+  bool Receive(std::span<const uint8_t> input, size_t* consumed, Error* error);
+  bool ready() const { return accepted_ != nullptr; }
+  std::string ServerName() const;
+  std::vector<std::string> OfferedAlpn() const;
+  std::vector<uint8_t> TakeAlert();
+
+ private:
+  friend class ServerSession;
+  rustls_acceptor* acceptor_;
+  rustls_accepted* accepted_ = nullptr;
+  std::vector<uint8_t> alert_;
+};
+
 class ServerSession final : public SessionCore {
  public:
   static std::unique_ptr<ServerSession> Create(const ServerContext& context, Error* error);
+  static std::unique_ptr<ServerSession> CreateAccepted(
+      ServerAcceptor& acceptor, const ServerContext& context, Error* error);
   std::string ServerName() const;
   std::optional<Error> ClientCertificateError() const;
 

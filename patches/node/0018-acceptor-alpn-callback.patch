@@ -1,0 +1,207 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -25,6 +25,7 @@
+ #include "crypto/rustls/rustls_identity.h"
+ #include "crypto/rustls/node_peer_certificate.h"
+ #include "crypto/rustls/rustls_ffi.h"
++#include <algorithm>
+ #include <cstdio>
+ #include "async_wrap-inl.h"
+ #include "crypto/crypto_bio.h"
+@@ -898,11 +899,18 @@
+     }
+     sc_->CacheRustlsServerContext(std::move(cache_key), rustls_server_context_);
+   }
+-  rustls_session_ = node_rustls::ServerSession::Create(*rustls_server_context_, &error);
++  if (rustls_acceptor_) {
++    rustls_session_ = node_rustls::ServerSession::CreateAccepted(
++        *rustls_acceptor_, *rustls_server_context_, &error);
++  } else {
++    rustls_session_ = node_rustls::ServerSession::Create(*rustls_server_context_, &error);
++  }
+   if (!rustls_session_) {
+-    RustlsError(error);
++    ReportRustlsAcceptorError(error);
+     return false;
+   }
++  rustls_acceptor_.reset();
++  DrainRustls();
+   flags_.started = true;
+   HandleScope scope(env()->isolate());
+   Context::Scope context_scope(env()->context());
+@@ -913,6 +921,57 @@
+     MakeCallback(callback.As<Function>(), 1, value);
+   }
+   return rustls_session_ != nullptr;
++}
++
++void TLSWrap::ReportRustlsAcceptorError(const node_rustls::Error& error) {
++  auto alert = rustls_acceptor_ ? rustls_acceptor_->TakeAlert() : std::vector<uint8_t>{};
++  if (alert.empty()) {
++    RustlsError(error);
++    return;
++  }
++  rustls_pending_error_ = error;
++  NodeBIO::FromBIO(enc_out_)->Write(reinterpret_cast<const char*>(alert.data()), alert.size());
++  EncOut();
++}
++
++bool TLSWrap::SelectRustlsAlpn() {
++  auto protocols = rustls_acceptor_->OfferedAlpn();
++  if (protocols.empty()) return true;
++  std::vector<uint8_t> encoded;
++  for (const auto& protocol : protocols) {
++    encoded.push_back(static_cast<uint8_t>(protocol.size()));
++    encoded.insert(encoded.end(), protocol.begin(), protocol.end());
++  }
++  HandleScope scope(env()->isolate());
++  Context::Scope context_scope(env()->context());
++  Local<Value> input;
++  if (!Buffer::Copy(env(), reinterpret_cast<const char*>(encoded.data()), encoded.size())
++           .ToLocal(&input)) return false;
++  Local<Value> selected;
++  BaseObjectPtr<TLSWrap> strong_ref{this};
++  if (!MakeCallback(env()->alpn_callback_string(), 1, &input).ToLocal(&selected) ||
++      !ssl_ || !rustls_acceptor_ || underlying_stream()->IsClosing()) return false;
++  if (selected->IsUndefined()) {
++    std::string unavailable(255, '\0');
++    for (size_t candidate = 0; candidate <= protocols.size(); candidate++) {
++      unavailable[0] = static_cast<char>(candidate & 0xff);
++      unavailable[1] = static_cast<char>((candidate >> 8) & 0xff);
++      if (std::find(protocols.begin(), protocols.end(), unavailable) == protocols.end()) {
++        rustls_alpn_ = {std::move(unavailable)};
++        return true;
++      }
++    }
++    return false;
++  }
++  uint32_t offset;
++  if (!selected->Uint32Value(env()->context()).To(&offset) || offset >= encoded.size()) return false;
++  size_t cursor = 0;
++  while (cursor < encoded.size() && cursor < offset) cursor += 1 + encoded[cursor];
++  if (cursor != offset) return false;
++  size_t length = encoded[offset];
++  if (length == 0 || offset + 1 + length > encoded.size()) return false;
++  rustls_alpn_ = {std::string(reinterpret_cast<const char*>(encoded.data() + offset + 1), length)};
++  return true;
+ }
+ 
+ void TLSWrap::DrainRustls() {
+@@ -949,6 +1008,11 @@
+   HandleScope handle_scope(env()->isolate());
+   Context::Scope context_scope(env()->context());
+   Local<Value> err = Exception::Error(OneByteString(env()->isolate(), error.message));
++  if (error.code == RUSTLS_RESULT_ALERT_NO_APPLICATION_PROTOCOL) {
++    Local<Object> object;
++    if (!err->ToObject(env()->context()).ToLocal(&object) ||
++        !Set(env(), object, env()->code_string(), "EPROTO")) return;
++  }
+   MakeCallback(env()->onerror_string(), 1, &err);
+ }
+ 
+@@ -1152,6 +1216,12 @@
+   Debug(this, "Writing %zu buffers to the underlying stream", count);
+   StreamWriteResult res = underlying_stream()->Write(bufs, count);
+   if (res.err != 0) {
++    if (rustls_pending_error_) {
++      auto error = std::move(*rustls_pending_error_);
++      rustls_pending_error_.reset();
++      RustlsError(error);
++      return;
++    }
+     InvokeQueued(res.err);
+     return;
+   }
+@@ -1208,6 +1278,13 @@
+ 
+   // Commit
+   NodeBIO::FromBIO(enc_out_)->Read(nullptr, write_size_);
++  if (rustls_pending_error_ && BIO_pending(enc_out_) == 0) {
++    auto error = std::move(*rustls_pending_error_);
++    rustls_pending_error_.reset();
++    write_size_ = 0;
++    RustlsError(error);
++    return;
++  }
+ 
+   // Ensure that the progress will be made and `InvokeQueued` will be called.
+   ClearIn();
+@@ -1718,6 +1795,24 @@
+   CHECK(ssl_);
+ 
+   NodeBIO::FromBIO(enc_in_)->Commit(nread);
++  if (is_server() && !rustls_session_ && flags_.alpn_callback_enabled) {
++    if (!rustls_acceptor_) rustls_acceptor_ = std::make_unique<node_rustls::ServerAcceptor>();
++    size_t available = 0;
++    char* data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
++    if (available != 0) {
++      size_t consumed = 0;
++      node_rustls::Error error;
++      bool ok = rustls_acceptor_->Receive(
++          {reinterpret_cast<const uint8_t*>(data), available}, &consumed, &error);
++      NodeBIO::FromBIO(enc_in_)->Read(nullptr, consumed);
++      if (!ok) {
++        ReportRustlsAcceptorError(error);
++        return;
++      }
++    }
++    if (!rustls_acceptor_->ready()) return;
++    if (!SelectRustlsAlpn()) return;
++  }
+   if (is_server() && !rustls_session_ && !StartRustlsServer()) return;
+   if (is_client() || is_server()) {
+     size_t available = 0;
+@@ -1915,6 +2010,8 @@
+ 
+   env()->external_memory_accounter()->Decrease(env()->isolate(), kExternalSize);
+   rustls_session_.reset();
++  rustls_acceptor_.reset();
++  rustls_pending_error_.reset();
+   rustls_context_.reset();
+   rustls_server_context_.reset();
+   ssl_.reset();
+@@ -1949,7 +2046,10 @@
+ void TLSWrap::EnableALPNCb(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* wrap;
+   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+-  if (wrap->is_server()) return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS server ALPN callbacks are not supported");
++  if (wrap->is_server()) {
++    wrap->flags_.alpn_callback_enabled = true;
++    return;
++  }
+   wrap->flags_.alpn_callback_enabled = true;
+ 
+   SSL* ssl = wrap->ssl_.get();
+@@ -1968,6 +2068,12 @@
+     return;
+   }
+ 
++  if (wrap->rustls_acceptor_) {
++    auto name = wrap->rustls_acceptor_->ServerName();
++    if (name.empty()) args.GetReturnValue().Set(false);
++    else args.GetReturnValue().Set(OneByteString(args.GetIsolate(), name));
++    return;
++  }
+   if (wrap->rustls_session_) {
+     auto name = static_cast<node_rustls::ServerSession*>(wrap->rustls_session_.get())->ServerName();
+     if (name.empty()) args.GetReturnValue().Set(false);
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -203,6 +203,8 @@
+   std::unique_ptr<node_rustls::TrustStore> BuildRustlsRoots(std::string* pem = nullptr);
+   bool StartRustls();
+   bool StartRustlsServer();
++  bool SelectRustlsAlpn();
++  void ReportRustlsAcceptorError(const node_rustls::Error& error);
+   void DrainRustls();
+   void EmitRustlsKeyLog();
+   void ReadRustls();
+@@ -328,6 +330,8 @@
+   ncrypto::SSLPointer ssl_;
+   std::unique_ptr<node_rustls::ClientContext> rustls_context_;
+   std::shared_ptr<node_rustls::ServerContext> rustls_server_context_;
++  std::unique_ptr<node_rustls::ServerAcceptor> rustls_acceptor_;
++  std::optional<node_rustls::Error> rustls_pending_error_;
+   std::unique_ptr<node_rustls::SessionCore> rustls_session_;
+   std::vector<std::string> rustls_alpn_;
+   size_t rustls_pending_offset_ = 0;
