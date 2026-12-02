@@ -239,6 +239,6 @@ must be attached before the handshake begins; enabling key logging later
 reports an error.
 
 The rustls-ffi Graviola server configuration uses its rotating stateless
-ticketer. The adapter proves resumption with stateful storage disabled; the
-Node binding must still retain its server configuration across connections
-before that resumption is available to Node servers.
+ticketer. Node retains a server configuration across connections with matching
+certificate, client trust, session context, ALPN, protocol, cipher and keylog
+settings. A ticket issued by one SecureContext cannot resume in another.

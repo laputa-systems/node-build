@@ -21,6 +21,18 @@ struct ClientAuthentication {
   ClientCertificateRequirement requirement;
 };
 
+struct ServerContextCacheKey {
+  std::string certificate;
+  std::string client_roots;
+  std::string session_id_context;
+  std::vector<std::string> alpn_protocols;
+  std::vector<uint16_t> cipher_suites;
+  ProtocolVersions protocol_versions;
+  KeyLogging key_logging;
+  bool client_authentication;
+  bool operator==(const ServerContextCacheKey&) const = default;
+};
+
 struct ServerContextOptions {
   std::string_view certificate_pem;
   std::string_view private_key_pem;
