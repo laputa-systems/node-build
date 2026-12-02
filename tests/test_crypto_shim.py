@@ -313,19 +313,49 @@ class VendorTest(unittest.TestCase):
         with self.assertRaisesRegex(crypto_shim.CryptoShimError, "vendor lock"):
             crypto_shim.check_vendor_lock(build, vendor.replace('version = "0.11.0"', 'version = "0.11.1"'))
 
+    def test_pkcs5_patch_rejects_tampered_source_and_metadata(self):
+        original = b"before\n"
+        changed = b"after\n"
+        old_hash = hashlib.sha256(original).hexdigest()
+        new_hash = hashlib.sha256(changed).hexdigest()
+        cargo = f'[[package]]\nname = "pkcs5"\nversion = "0.8.1"\nsource = "{CRATES_IO}"\nchecksum = "{"11" * 32}"\n'
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            vendor = self.vendor(root, {"pkcs5-0.8.1": "11" * 32})
+            crate = vendor / "pkcs5-0.8.1"
+            source = crate / "src/pbes2/encryption.rs"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(original)
+            record = crate / ".cargo-checksum.json"
+            record.write_text(json.dumps({"package": "11" * 32, "files": {"src/pbes2/encryption.rs": old_hash}}))
+            patch_path = root / "patches/pkcs5/0001-zeroize-derived-key.patch"
+            patch_path.parent.mkdir(parents=True)
+            patch_path.write_text("--- a/src/pbes2/encryption.rs\n+++ b/src/pbes2/encryption.rs\n@@ -1 +1 @@\n-before\n+after\n")
+            with patch.object(crypto_shim, "PKCS5_ORIGINAL_SHA256", old_hash), \
+                 patch.object(crypto_shim, "PKCS5_PATCHED_SHA256", new_hash):
+                crypto_shim.patch_pkcs5(root, vendor)
+                crypto_shim.check_vendor(vendor, cargo)
+                record.write_text(json.dumps({"package": "11" * 32, "files": {"src/pbes2/encryption.rs": old_hash}}))
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched PKCS5"):
+                    crypto_shim.check_vendor(vendor, cargo)
+                source.write_bytes(b"tampered\n")
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "original PKCS5"):
+                    crypto_shim.patch_pkcs5(root, vendor)
+
     def test_patch_rustflags_change_when_patch_changes(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
-            for path in (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH, crypto_shim.GRAVIOLA_RSA_PATCH,
-                         crypto_shim.GRAVIOLA_RSA_OVERLAY, crypto_shim.GRAVIOLA_ED25519_PATCH,
-                         crypto_shim.ARGON2_PATCH, crypto_shim.WEBPKI_PATCH):
+            for path in (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH,
+                         crypto_shim.GRAVIOLA_RSA_PATCH, crypto_shim.GRAVIOLA_RSA_OVERLAY,
+                         crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.ARGON2_PATCH,
+                         crypto_shim.WEBPKI_PATCH, crypto_shim.PKCS5_PATCH):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("original", encoding="utf-8")
             before = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
             after = crypto_shim.patch_rustflags(root)
-            self.assertEqual(len(before), 7)
+            self.assertEqual(len(before), 8)
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
             self.assertEqual(before[2], after[2])
@@ -333,7 +363,10 @@ class VendorTest(unittest.TestCase):
             ed_changed = crypto_shim.patch_rustflags(root)
             self.assertNotEqual(after[4], ed_changed[4])
             (root / crypto_shim.WEBPKI_PATCH).write_text("changed", encoding="utf-8")
-            self.assertNotEqual(ed_changed, crypto_shim.patch_rustflags(root))
+            web_changed = crypto_shim.patch_rustflags(root)
+            self.assertNotEqual(ed_changed, web_changed)
+            (root / crypto_shim.PKCS5_PATCH).write_text("changed", encoding="utf-8")
+            self.assertNotEqual(web_changed[7], crypto_shim.patch_rustflags(root)[7])
 
     def test_license_must_match_the_locked_manifest(self):
         entry = next(item for item in locks.load_sources(REPO_ROOT / "sources.lock.json").inputs
@@ -362,6 +395,7 @@ class ClosureTest(unittest.TestCase):
 ├── pbkdf2 v0.13.0
 │   ├── digest v0.11.3
 │   └── hmac v0.13.0 (*)
+├── pkcs8 v0.11.0
 ├── scrypt v0.12.0
 │   ├── pbkdf2 v0.13.0 (*)
 │   ├── salsa20 v0.11.0
@@ -427,7 +461,7 @@ class SymbolTest(unittest.TestCase):
         source = "\n".join(path.read_text(encoding="utf-8") for path in (REPO_ROOT / crypto_shim.CRATE_DIR / "src").glob("*.rs"))
         exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
         self.assertEqual(sorted(exported), self.declared)
-        self.assertEqual(len(self.declared), 58)
+        self.assertEqual(len(self.declared), 64)
 
     def nm(self, names, extra: str = "") -> str:
         lines = ["graviola_node_shim.o:"]
