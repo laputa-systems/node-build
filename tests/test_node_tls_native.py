@@ -32,6 +32,19 @@ class NodeTlsNativeTest(unittest.TestCase):
         self.assertEqual(actual[-1], "rejected")
         self.assertEqual(expected[-1], "TLSv1.2:TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384")
 
+    def test_retired_context_options_are_transactional(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        if not binary.is_file():
+            self.skipTest("native Node artifact not built")
+        fixtures = REPO_ROOT / "tests/fixtures/tls"
+        env = os.environ.copy()
+        env.pop("NODE_OPTIONS", None)
+        subprocess.run([str(binary), str(fixtures / "node-retire-context-options.js"), str(fixtures)],
+                       check=True, timeout=30, env=env)
+
     def test_direct_trust_verifies_server_identity_and_purpose(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
