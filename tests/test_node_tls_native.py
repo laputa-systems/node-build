@@ -231,6 +231,9 @@ class NodeTlsNativeTest(unittest.TestCase):
             subprocess.run([reference, str(fixtures / "node-ocsp-server.js"),
                             str(fixtures), str(binary)], check=True, timeout=30, env=env)
             self.assertIn("rustls-client-handshake", marker.read_text().splitlines())
+            for runtime in (reference, str(binary)):
+                subprocess.run([runtime, str(fixtures / "node-ocsp-destroy.js"),
+                                str(fixtures)], check=True, timeout=15, env=env)
 
     def test_server_ocsp_stapling_with_reference_client(self):
         binary = Path(os.environ.get(
