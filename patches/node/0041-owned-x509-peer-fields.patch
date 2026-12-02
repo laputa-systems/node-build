@@ -1,0 +1,86 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -789,17 +789,14 @@
+   }
+ }
+ 
+-MaybeLocal<Value> OwnedCertificateString(Environment* env,
+-                                         X509Certificate* cert,
+-                                         int field,
+-                                         bool* handled) {
++MaybeLocal<Value> OwnedString(Environment* env,
++                              const gshim_x509* cert,
++                              int field,
++                              bool* handled) {
+   *handled = false;
+-  const auto& der = cert->snapshot_der();
+-  std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> owned(
+-      gshim_x509_new(der.data(), der.size()), gshim_x509_free);
+-  if (!owned) return {};
++  if (cert == nullptr) return {};
+   gshim_x509_value* raw = nullptr;
+-  const int status = gshim_x509_get(owned.get(), field, &raw);
++  const int status = gshim_x509_get(cert, field, &raw);
+   std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> value(
+       raw, gshim_x509_value_free);
+   if (status == GSHIM_X509_ERROR) return {};
+@@ -817,6 +814,16 @@
+                              static_cast<int>(length));
+ }
+ 
++MaybeLocal<Value> OwnedCertificateString(Environment* env,
++                                         X509Certificate* cert,
++                                         int field,
++                                         bool* handled) {
++  const auto& der = cert->snapshot_der();
++  std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> owned(
++      gshim_x509_new(der.data(), der.size()), gshim_x509_free);
++  return OwnedString(env, owned.get(), field, handled);
++}
++
+ void Subject(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+@@ -1364,24 +1371,36 @@
+     return {};
+   }
+ 
++  const auto der = EncodeCertificate(cert);
++  std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> owned(
++      der.has_value() ? gshim_x509_new(der->data(), der->size()) : nullptr,
++      gshim_x509_free);
++  auto field = [&](int id, auto fallback) -> MaybeLocal<Value> {
++    bool handled;
++    auto result = OwnedString(env, owned.get(), id, &handled);
++    return handled ? result : fallback();
++  };
++
+   MaybeLocal<Value> values[] = {
+       subject,
+       issuer,
+-      GetSubjectAltNameString(
+-          env, cert, MalformedSubjectAltNameMode::kReturnLegacySentinel),
+-      GetInfoAccessString(env, cert),
++      field(GSHIM_X509_SUBJECT_ALT_NAME, [&] {
++        return GetSubjectAltNameString(
++            env, cert, MalformedSubjectAltNameMode::kReturnLegacySentinel);
++      }),
++      field(GSHIM_X509_INFO_ACCESS, [&] { return GetInfoAccessString(env, cert); }),
+       Boolean::New(env->isolate(), cert.isCA()),
+       Undefined(env->isolate()),  // modulus
+       Undefined(env->isolate()),  // exponent
+       Undefined(env->isolate()),  // pubkey
+       Undefined(env->isolate()),  // bits
+-      GetValidFrom(env, cert),
+-      GetValidTo(env, cert),
++      field(GSHIM_X509_VALID_FROM, [&] { return GetValidFrom(env, cert); }),
++      field(GSHIM_X509_VALID_TO, [&] { return GetValidTo(env, cert); }),
+       GetFingerprintDigest(env, Digest::SHA1, cert),
+       GetFingerprintDigest(env, Digest::SHA256, cert),
+       GetFingerprintDigest(env, Digest::SHA512, cert),
+       GetKeyUsage(env, cert),
+-      GetSerialNumber(env, cert),
++      field(GSHIM_X509_SERIAL_NUMBER, [&] { return GetSerialNumber(env, cert); }),
+       GetDer(env, cert),
+       Undefined(env->isolate()),  // asn1curve
+       Undefined(env->isolate()),  // nistcurve

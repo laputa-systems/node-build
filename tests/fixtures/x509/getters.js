@@ -8,7 +8,7 @@ for (const file of process.argv.slice(2)) {
   for (const block of blocks) {
     try {
       const cert = new X509Certificate(block);
-      const fields = ['subject', 'issuer', 'subjectAltName', 'infoAccess', 'validFrom', 'validTo', 'serialNumber'];
+      const fields = ['subject', 'issuer', 'subjectAltName', 'infoAccess', 'validFrom', 'validTo', 'serialNumber', 'fingerprint', 'fingerprint256', 'fingerprint512', 'validFromDate', 'validToDate', 'keyUsage', 'ca', 'raw', 'extensions', 'tbs'];
       const values = fields.map((field) => {
         try { return { value: cert[field] }; }
         catch (error) { return { error: error.code }; }

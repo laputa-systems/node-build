@@ -1,0 +1,178 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -199,6 +199,11 @@
+                                          int field,
+                                          bool* handled);
+ 
++MaybeLocal<Value> OwnedRaw(Environment* env, const gshim_x509* cert, bool* handled);
++MaybeLocal<Value> OwnedDate(Environment* env, const gshim_x509* cert, int field, bool* handled);
++MaybeLocal<Value> OwnedUsages(Environment* env, const gshim_x509* cert, bool* handled);
++std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> OwnedCertificate(X509Certificate* cert);
++
+ template <const ncrypto::Digest& algo>
+ void Fingerprint(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+@@ -798,12 +803,71 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  auto cert_data = OwnedCertificate(cert);
++  bool handled;
++  auto owned = OwnedRaw(env, cert_data.get(), &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (GetDer(env, cert->view()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
+   }
++}
++
++std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> OwnedCertificate(X509Certificate* cert) {
++  const auto& der = cert->snapshot_der();
++  return {gshim_x509_new(der.data(), der.size()), gshim_x509_free};
+ }
+ 
++MaybeLocal<Value> OwnedRaw(Environment* env, const gshim_x509* cert, bool* handled) {
++  *handled = false;
++  if (cert == nullptr) return {};
++  gshim_x509_value* raw = nullptr;
++  if (gshim_x509_get(cert, GSHIM_X509_RAW_DER, &raw) != GSHIM_X509_PRESENT) return {};
++  std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> value(raw, gshim_x509_value_free);
++  size_t length = 0;
++  const uint8_t* data = gshim_x509_value_data(value.get(), &length);
++  *handled = true;
++  return Buffer::Copy(env, length == 0 ? "" : reinterpret_cast<const char*>(data), length);
++}
++
++MaybeLocal<Value> OwnedDate(Environment* env, const gshim_x509* cert, int field, bool* handled) {
++  *handled = false;
++  if (cert == nullptr) return {};
++  int64_t seconds = 0;
++  const int status = gshim_x509_time(cert, field, &seconds);
++  if (status == GSHIM_X509_ERROR) return {};
++  *handled = true;
++  const double milliseconds = status == GSHIM_X509_PRESENT ? seconds * 1000. : std::numeric_limits<double>::quiet_NaN();
++  return Date::New(env->context(), milliseconds);
++}
++
++MaybeLocal<Value> OwnedUsages(Environment* env, const gshim_x509* cert, bool* handled) {
++  *handled = false;
++  if (cert == nullptr) return {};
++  size_t count = 0;
++  const int status = gshim_x509_key_usage_count(cert, &count);
++  if (status == GSHIM_X509_ERROR || count > static_cast<size_t>(std::numeric_limits<int>::max())) return {};
++  *handled = true;
++  if (status == GSHIM_X509_ABSENT) return Undefined(env->isolate());
++  LocalVector<Value> values(env->isolate());
++  for (size_t i = 0; i < count; ++i) {
++    gshim_x509_value* raw = nullptr;
++    if (gshim_x509_key_usage(cert, i, &raw) != GSHIM_X509_PRESENT) { *handled = false; return {}; }
++    std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> value(raw, gshim_x509_value_free);
++    size_t length = 0;
++    const uint8_t* data = gshim_x509_value_data(value.get(), &length);
++    if (length > static_cast<size_t>(std::numeric_limits<int>::max())) { *handled = false; return {}; }
++    Local<String> oid;
++    if (!String::NewFromUtf8(env->isolate(), reinterpret_cast<const char*>(data), NewStringType::kNormal, static_cast<int>(length)).ToLocal(&oid)) return {};
++    values.push_back(oid);
++  }
++  return Array::New(env->isolate(), values.data(), values.size());
++}
++
+ MaybeLocal<Value> OwnedString(Environment* env,
+                               const gshim_x509* cert,
+                               int field,
+@@ -947,6 +1011,14 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  auto cert_data = OwnedCertificate(cert);
++  bool handled;
++  auto owned = OwnedDate(env, cert_data.get(), GSHIM_X509_VALID_FROM, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (GetValidFromDate(env, cert->view()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
+@@ -957,6 +1029,14 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  auto cert_data = OwnedCertificate(cert);
++  bool handled;
++  auto owned = OwnedDate(env, cert_data.get(), GSHIM_X509_VALID_TO, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (GetValidToDate(env, cert->view()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
+@@ -1025,6 +1105,14 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  auto cert_data = OwnedCertificate(cert);
++  bool handled;
++  auto owned = OwnedUsages(env, cert_data.get(), &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (GetKeyUsage(env, cert->view()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
+@@ -1034,6 +1122,12 @@
+ void CheckCA(const FunctionCallbackInfo<Value>& args) {
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  auto owned = OwnedCertificate(cert);
++  int ca = 0;
++  if (owned && gshim_x509_ca(owned.get(), &ca) == GSHIM_X509_PRESENT) {
++    args.GetReturnValue().Set(ca != 0);
++    return;
++  }
+   args.GetReturnValue().Set(cert->view().isCA());
+ }
+ 
+@@ -1404,7 +1498,12 @@
+             env, cert, MalformedSubjectAltNameMode::kReturnLegacySentinel);
+       }),
+       field(GSHIM_X509_INFO_ACCESS, [&] { return GetInfoAccessString(env, cert); }),
+-      Boolean::New(env->isolate(), cert.isCA()),
++      [&]() -> MaybeLocal<Value> {
++        int ca = 0;
++        if (owned && gshim_x509_ca(owned.get(), &ca) == GSHIM_X509_PRESENT)
++          return Boolean::New(env->isolate(), ca != 0);
++        return Boolean::New(env->isolate(), cert.isCA());
++      }(),
+       Undefined(env->isolate()),  // modulus
+       Undefined(env->isolate()),  // exponent
+       Undefined(env->isolate()),  // pubkey
+@@ -1414,9 +1513,17 @@
+       field(GSHIM_X509_FINGERPRINT_SHA1, [&] { return GetFingerprintDigest(env, Digest::SHA1, cert); }),
+       field(GSHIM_X509_FINGERPRINT_SHA256, [&] { return GetFingerprintDigest(env, Digest::SHA256, cert); }),
+       field(GSHIM_X509_FINGERPRINT_SHA512, [&] { return GetFingerprintDigest(env, Digest::SHA512, cert); }),
+-      GetKeyUsage(env, cert),
++      [&]() -> MaybeLocal<Value> {
++        bool handled;
++        auto result = OwnedUsages(env, owned.get(), &handled);
++        return handled ? result : GetKeyUsage(env, cert);
++      }(),
+       field(GSHIM_X509_SERIAL_NUMBER, [&] { return GetSerialNumber(env, cert); }),
+-      GetDer(env, cert),
++      [&]() -> MaybeLocal<Value> {
++        bool handled;
++        auto result = OwnedRaw(env, owned.get(), &handled);
++        return handled ? result : GetDer(env, cert);
++      }(),
+       Undefined(env->isolate()),  // asn1curve
+       Undefined(env->isolate()),  // nistcurve
+   };

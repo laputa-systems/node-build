@@ -1827,7 +1827,7 @@ pub unsafe extern "C" fn gshim_x509_get(cert: *const X509Handle, field: i32, val
     *value = Box::into_raw(Box::new(X509Value { bytes }));
     let service = match field {
         1 => "x509:1", 2 => "x509:2", 3 => "x509:3", 4 => "x509:4",
-        6 => "x509:6", 7 => "x509:7", 8 => "x509:8", _ => "x509:other",
+        6 => "x509:6", 7 => "x509:7", 8 => "x509:8", 15 => "x509:tbs", _ => "x509:other",
     };
     super::record_service(service);
     1
@@ -1902,6 +1902,7 @@ pub unsafe extern "C" fn gshim_x509_extension_count(cert: *const X509Handle, cou
     // SAFETY: caller supplies null or a live handle.
     let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
     *count = cert.extensions.len();
+    super::record_service("x509:extensions");
     1
 }
 
@@ -1944,6 +1945,7 @@ pub unsafe extern "C" fn gshim_x509_key_usage_count(cert: *const X509Handle, cou
     // SAFETY: caller supplies null or a live handle.
     let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
     let Some(usages) = cert.key_usages.get_or_init(|| key_usages(&cert.extensions)) else { return 0 };
+    super::record_service("x509:usages");
     *count = usages.len();
     1
 }
@@ -1973,6 +1975,7 @@ pub unsafe extern "C" fn gshim_x509_ca(cert: *const X509Handle, ca: *mut i32) ->
     // SAFETY: caller supplies null or a live handle.
     let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
     let Some(value) = ca_status(&cert.extensions) else { return -1 };
+    super::record_service("x509:ca");
     *ca = i32::from(value);
     1
 }
@@ -1987,6 +1990,7 @@ pub unsafe extern "C" fn gshim_x509_time(cert: *const X509Handle, field: i32, se
     // SAFETY: caller supplies null or a live handle.
     let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
     let time = match field { 6 => &cert.valid_from, 7 => &cert.valid_to, _ => return -1 };
+    super::record_service("x509:time");
     let Some((_, value)) = time_value(time.tag, &time.value) else { return 0 };
     *seconds = value;
     1

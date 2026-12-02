@@ -1,0 +1,97 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -203,6 +203,9 @@
+ MaybeLocal<Value> OwnedDate(Environment* env, const gshim_x509* cert, int field, bool* handled);
+ MaybeLocal<Value> OwnedUsages(Environment* env, const gshim_x509* cert, bool* handled);
+ std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> OwnedCertificate(X509Certificate* cert);
++
++MaybeLocal<Value> OwnedExtensions(Environment* env, const gshim_x509* cert, bool* handled);
++MaybeLocal<Value> OwnedTbs(Environment* env, const gshim_x509* cert, bool* handled);
+ 
+ template <const ncrypto::Digest& algo>
+ void Fingerprint(const FunctionCallbackInfo<Value>& args) {
+@@ -746,12 +749,69 @@
+ 
+ void IssuerName(const FunctionCallbackInfo<Value>& args) {
+   StructuredName(args, false);
++}
++
++MaybeLocal<Value> OwnedExtensions(Environment* env, const gshim_x509* cert, bool* handled) {
++  *handled = false;
++  if (cert == nullptr) return {};
++  size_t count = 0;
++  if (gshim_x509_extension_count(cert, &count) != GSHIM_X509_PRESENT ||
++      count > static_cast<size_t>(std::numeric_limits<int>::max())) return {};
++  *handled = true;
++  Local<Context> context = env->context();
++  Local<Array> output = Array::New(env->isolate(), static_cast<int>(count));
++  for (size_t i = 0; i < count; ++i) {
++    int critical = 0;
++    gshim_x509_value* raw_oid = nullptr;
++    gshim_x509_value* raw_value = nullptr;
++    if (gshim_x509_extension(cert, i, &critical, &raw_oid, &raw_value) != GSHIM_X509_PRESENT) {
++      *handled = false;
++      return {};
++    }
++    std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> oid(raw_oid, gshim_x509_value_free);
++    std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> value(raw_value, gshim_x509_value_free);
++    size_t oid_length = 0, value_length = 0;
++    const uint8_t* oid_data = gshim_x509_value_data(oid.get(), &oid_length);
++    const uint8_t* value_data = gshim_x509_value_data(value.get(), &value_length);
++    if (oid_length > static_cast<size_t>(std::numeric_limits<int>::max())) { *handled = false; return {}; }
++    Local<String> oid_string;
++    Local<Value> bytes;
++    Local<Object> entry = Object::New(env->isolate());
++    if (!String::NewFromUtf8(env->isolate(), reinterpret_cast<const char*>(oid_data), NewStringType::kNormal, static_cast<int>(oid_length)).ToLocal(&oid_string) ||
++        !Buffer::Copy(env, value_length == 0 ? "" : reinterpret_cast<const char*>(value_data), value_length).ToLocal(&bytes) ||
++        !SetValue(context, entry, env->oid_string(), oid_string) ||
++        !SetValue(context, entry, env->critical_string(), Boolean::New(env->isolate(), critical != 0)) ||
++        !SetValue(context, entry, env->value_string(), bytes) ||
++        !SetArrayValue(context, output, i, entry)) return {};
++  }
++  return output;
+ }
+ 
++MaybeLocal<Value> OwnedTbs(Environment* env, const gshim_x509* cert, bool* handled) {
++  *handled = false;
++  if (cert == nullptr) return {};
++  gshim_x509_value* raw = nullptr;
++  if (gshim_x509_get(cert, GSHIM_X509_SIGNED_TBS, &raw) != GSHIM_X509_PRESENT) return {};
++  std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> value(raw, gshim_x509_value_free);
++  size_t length = 0;
++  const uint8_t* data = gshim_x509_value_data(value.get(), &length);
++  if (length < 2 || data[1] == 0x80) return {};
++  *handled = true;
++  return Buffer::Copy(env, reinterpret_cast<const char*>(data), length);
++}
++
+ void Extensions(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* certificate;
+   ASSIGN_OR_RETURN_UNWRAP(&certificate, args.This());
++  auto cert_data = OwnedCertificate(certificate);
++  bool handled;
++  auto owned = OwnedExtensions(env, cert_data.get(), &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+ 
+   const auto extensions = certificate->view().inspectExtensions();
+   Local<Value> output;
+@@ -767,6 +827,14 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* certificate;
+   ASSIGN_OR_RETURN_UNWRAP(&certificate, args.This());
++  auto cert_data = OwnedCertificate(certificate);
++  bool handled;
++  auto owned = OwnedTbs(env, cert_data.get(), &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+ 
+   const auto tbs = GetExactTbs(certificate->snapshot_der());
+   Local<Value> output;
