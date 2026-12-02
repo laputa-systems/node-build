@@ -3,20 +3,20 @@
   "inputs": [
     {
       "name": "node",
-      "version": "26.13.1",
-      "url": "https://nodejs.org/dist/v26.13.1/node-v26.13.1.tar.gz",
-      "sha256": "60c6cdf11c3e9d5932fccd0eafae77f1152661584e129047684cb8646f228d3e",
-      "size": 128969415,
+      "version": "26.14.0",
+      "url": "https://nodejs.org/dist/v26.14.0/node-v26.14.0.tar.gz",
+      "sha256": "1e922b2dfe8f04a58e8af7c1f77caf0e346a5095a9f84a928c8a10cbfcb91c0e",
+      "size": 130230058,
       "role": "source",
       "license": "MIT",
       "purpose": "The distributed interpreter and standard library"
     },
     {
       "name": "node-headers",
-      "version": "26.13.1",
-      "url": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-headers.tar.gz",
-      "sha256": "f4466bc8df8b13aff09762f70631f415e790d8b021eadc6e54affa20bc52d547",
-      "size": 10301532,
+      "version": "26.14.0",
+      "url": "https://nodejs.org/dist/v26.14.0/node-v26.14.0-headers.tar.gz",
+      "sha256": "4178c388b5f090b25a5006ac6ed2896924711df7781c10ef853479549d654a48",
+      "size": 10297321,
       "role": "reference",
       "license": "MIT",
       "purpose": "Reference headers for addon ABI comparison only, never a build input"
