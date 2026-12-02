@@ -1812,6 +1812,7 @@ pub unsafe extern "C" fn gshim_x509_new(data: *const u8, len: usize) -> *mut X50
     // SAFETY: input memory is readable by the caller's contract.
     let Some(data) = (unsafe { super::input(data, len) }) else { return std::ptr::null_mut() };
     let Some(cert) = certificate_envelope(data) else { return std::ptr::null_mut() };
+    super::record_service("x509:new");
     Box::into_raw(Box::new(cert))
 }
 
