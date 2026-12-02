@@ -177,6 +177,8 @@ async function run() {
     }
     const marks = fs.readFileSync(marker, 'utf8').split('\n');
     assert.ok(marks.filter((line) => line === 'rustls-client-handshake').length >= 18);
+    if (process.env.NODE_RUSTLS_SERVER_CONTRACT === '1')
+      assert.ok(marks.filter((line) => line === 'rustls-server-handshake').length >= 10);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }

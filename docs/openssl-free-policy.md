@@ -218,3 +218,11 @@ are implemented. Retired client session import/export, PSK, trace, finished
 messages and renegotiation also report errors. Certificate chains returned to
 JavaScript currently contain the certificates sent by the peer; completing
 issuer chains from the trust store remains part of T5b.
+
+The server TLSWrap also uses rustls for the handshake and records. It copies
+the configured certificate chain and private key from SecureContext, clears the
+transient key encoding, and enforces the configured TLS versions and cipher
+suites. Client authentication, server key logging, certificate selection and
+ALPN callbacks, and session callbacks are not wired yet and fail explicitly;
+resumption across server connections remains unfinished. The remaining T3a and
+T3b gates must pass before the server path is qualified.

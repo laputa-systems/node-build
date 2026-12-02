@@ -22,7 +22,7 @@ class NodeTlsNativeTest(unittest.TestCase):
             marker = Path(scratch) / "marker"
             fixture_dir = REPO_ROOT / "tests/fixtures/tls"
             base_env = {**os.environ, "GRAVIOLA_SHIM_MARKER": str(marker),
-                        "NODE_RUSTLS_CONTRACT": "1"}
+                        "NODE_RUSTLS_CONTRACT": "1", "NODE_RUSTLS_SERVER_CONTRACT": "1"}
             base_env.pop("NODE_OPTIONS", None)
             base_env.pop("NODE_USE_SYSTEM_CA", None)
             wrong_dir = Path(scratch) / "unhashed"
