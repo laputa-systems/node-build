@@ -363,13 +363,14 @@ class PatchTest(unittest.TestCase):
         for triple in ("aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"):
             with self.subTest(triple=triple):
                 probe = REPO_ROOT / ".work" / "tmp" / "patch-probe"
-                patches = node_driver.HELP_PATCHES + (
+                patches = node_driver.HELP_PATCHES + node_driver.ICU_PATCHES + (
                     node_driver.PRODUCT_PATCHES if triple == "aarch64-apple-darwin" else ()
                 )
                 for relative, old, _ in patches:
                     target = probe / relative
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(old, encoding="utf-8")
+                    with target.open("a", encoding="utf-8") as output:
+                        output.write(old + "\n")
                 first = node_driver.apply_product_patches(probe, triple)
                 self.assertEqual(len(first), len(patches))
                 self.assertTrue(all("applied patch" in item for item in first))
@@ -533,12 +534,12 @@ class ConfigureMarkerTest(unittest.TestCase):
 
     def test_recipe_fingerprint_binds_order_independent_recipe_and_patch_level(self):
         recipe = {"configure": ["--prefix=/usr"], "cflags": ["-g", "-O2"]}
-        serialized = b'{"patch_level": 2, "recipe": {"cflags": ["-g", "-O2"], "configure": ["--prefix=/usr"]}}'
+        serialized = b'{"patch_level": 3, "recipe": {"cflags": ["-g", "-O2"], "configure": ["--prefix=/usr"]}}'
         fingerprint = hashlib.sha256(serialized).hexdigest()
         self.assertEqual(node.recipe_fingerprint(recipe), fingerprint)
         self.assertEqual(node.recipe_fingerprint(dict(reversed(list(recipe.items())))), fingerprint)
         self.assertNotEqual(node.recipe_fingerprint({**recipe, "cflags": ["-g"]}), fingerprint)
-        with patch.object(node, "PATCH_LEVEL", 3):
+        with patch.object(node, "PATCH_LEVEL", 4):
             self.assertNotEqual(node.recipe_fingerprint(recipe), fingerprint)
 
     def test_configure_receipt_follows_only_a_successful_command(self):

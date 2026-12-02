@@ -14,4 +14,7 @@ locales and inputs are a focused sample, not a complete Unicode conformance suit
 
 The Node 26.14.0 Linux archive tested on 2026-12-02 reported ICU 78.3, CLDR 48.0 and Unicode 17.0,
 but its `Intl.Segmenter('en').segment('Hello')` crashed before a reference could be captured.
-Resolve and reproduce that failure before treating a generated reference as the shipping baseline.
+The small-ICU filter removes the break iterator's data, and V8 dereferences the resulting null
+iterator. The revised filter retains break rules and dictionaries; qualify a rebuilt package before
+using its output as a reference. The external ICU data used to diagnose the failure is not a
+replacement baseline.

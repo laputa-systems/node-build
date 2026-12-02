@@ -99,7 +99,7 @@ def configure_env(recipe: dict) -> dict[str, str]:
     return env
 
 
-PATCH_LEVEL = 2
+PATCH_LEVEL = 3
 
 PRODUCT_PATCHES = (
     (
@@ -125,10 +125,33 @@ HELP_PATCHES = (
     ),
 )
 
+ICU_PATCHES = (
+    (
+        "tools/icu/icu_small.json",
+        '"brkitr": "none"',
+        '"brkitr": "locales"',
+    ),
+    (
+        "tools/icu/icu_small.json",
+        '"brkfiles": "none"',
+        '"brkfiles": "leavealone"',
+    ),
+    (
+        "tools/icu/icu_small.json",
+        '"brkdict": "none"',
+        '"brkdict": "leavealone"',
+    ),
+    (
+        "tools/icu/icu_small.json",
+        '"genderList.res",\n    "brkitr/root.res",',
+        '"genderList.res",',
+    ),
+)
+
 
 def apply_product_patches(source: Path, triple: str) -> list[str]:
     applied: list[str] = []
-    for relative, old, new in HELP_PATCHES + (PRODUCT_PATCHES if triple == "aarch64-apple-darwin" else ()):
+    for relative, old, new in HELP_PATCHES + ICU_PATCHES + (PRODUCT_PATCHES if triple == "aarch64-apple-darwin" else ()):
         target = source / relative
         text = target.read_text(encoding="utf-8")
         if text.count(new) == 1 and text.count(old) == new.count(old):

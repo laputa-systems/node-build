@@ -91,6 +91,16 @@ class FileSystemSmokeTest(unittest.TestCase):
 
 
 class InlineSmokeProbeTest(unittest.TestCase):
+    def test_intl_uses_embedded_icu_data(self):
+        with (
+            patch.dict(os.environ, {"NODE_ICU_DATA": "/external", "NODE_OPTIONS": "--icu-data-dir=/external"}),
+            patch.object(smoke, "run_node") as invoke,
+        ):
+            invoke.return_value = subprocess.CompletedProcess([], 0, "intl ok\n", "")
+            smoke.check_intl(Path("node"), Path("."), Path("."))
+            self.assertNotIn("NODE_ICU_DATA", invoke.call_args.kwargs["env"])
+            self.assertNotIn("NODE_OPTIONS", invoke.call_args.kwargs["env"])
+
     def test_requires_a_success_line_and_zero_exit(self):
         work = Path("/probe/work")
         fixtures = Path("/probe/fixtures")
@@ -103,7 +113,7 @@ class InlineSmokeProbeTest(unittest.TestCase):
             (smoke.check_crypto, "crypto ok", "webcrypto vector + aes-gcm roundtrip", "crypto", work),
             (smoke.check_compression, "compression ok", "zlib + brotli roundtrips", "compression", work),
             (smoke.check_fetch_streams, "fetch ok", "fetch ok", "fetch", work),
-            (smoke.check_intl, "intl ok", "en-US currency + weekday", "intl", work),
+            (smoke.check_intl, "intl ok", "en-US currency + weekday + segmentation", "intl", work),
         )
         for check, marker, detail, error_label, cwd in cases:
             with self.subTest(probe=check.__name__), patch.object(smoke, "run_node") as invoke:

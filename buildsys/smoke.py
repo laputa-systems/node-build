@@ -35,10 +35,12 @@ EXPECTED_IDENTITY = {
 }
 
 
-def run_node(node: Path, args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+def run_node(
+    node: Path, args: list[str], cwd: Path, *, env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [str(node), *args], cwd=cwd,
-        capture_output=True, text=True, timeout=CHECK_TIMEOUT, check=False,
+        capture_output=True, text=True, timeout=CHECK_TIMEOUT, check=False, env=env,
     )
 
 
@@ -321,12 +323,22 @@ def check_intl(node: Path, work: Path, fixtures: Path) -> str:
         "if (formatted !== '$1,234.50') { process.exit(1); }"
         "const day = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'UTC' }).format(new Date('2026-10-26T00:00:00Z'));"
         "if (day !== 'Monday') { process.exit(2); }"
+        "const parts = [...new Intl.Segmenter('en', { granularity: 'grapheme' }).segment('A👩🏽‍💻B')];"
+        "if (JSON.stringify(parts.map(({segment, index}) => [segment, index])) !== "
+        "JSON.stringify([['A', 0], ['👩🏽‍💻', 1], ['B', 8]])) { process.exit(3); }"
+        "const words = [...new Intl.Segmenter('en', { granularity: 'word' }).segment('Hi, 42')];"
+        "if (JSON.stringify(words.map(({segment, isWordLike}) => [segment, isWordLike])) !== "
+        "JSON.stringify([['Hi', true], [',', false], [' ', false], ['42', true]])) { process.exit(4); }"
+        "const sentences = [...new Intl.Segmenter('en', { granularity: 'sentence' }).segment('Hi. Next?')];"
+        "if (JSON.stringify(sentences.map(({segment}) => segment)) !== "
+        "JSON.stringify(['Hi. ', 'Next?'])) { process.exit(5); }"
         "console.log('intl ok');"
     )
-    completed = run_node(node, ["-e", script], work)
+    env = {name: value for name, value in os.environ.items() if name not in {"NODE_ICU_DATA", "NODE_OPTIONS"}}
+    completed = run_node(node, ["-e", script], work, env=env)
     if completed.returncode != 0 or "intl ok" not in completed.stdout.splitlines():
-        raise SmokeError(f"intl check failed: {completed.stderr}")
-    return "en-US currency + weekday"
+        raise SmokeError(f"intl check failed ({completed.returncode}): {completed.stderr}")
+    return "en-US currency + weekday + segmentation"
 
 
 def check_startup(node: Path, work: Path, fixtures: Path) -> str:
