@@ -177,6 +177,12 @@ def expectations() -> dict[str, Expectation]:
             "spkac-static-exportPublicKey", "spkac-instance-exportPublicKey",
             "spkac-static-exportChallenge", "spkac-instance-exportChallenge",
         )},
+        "argon2d-rfc9106": served("argon2d", "512b391b6f1162975371d30919734294f868e3be3984f3c1a13a4db9fabe4acb"),
+        "argon2i-rfc9106": served("argon2i", "c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8"),
+        "argon2id-rfc9106": served("argon2id", "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"),
+        "argon2id-async": served("argon2id", "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"),
+        "argon2id-subtle": served("argon2id", "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"),
+        "argon2id-long-data": served("argon2id", "0406a6c97aa1a139edd5fc0f6629758294ff915e397de0a4f01d969c4e051029"),
         "sha256-abc": served("sha256", SHA256_ABC),
         "sha384-abc": served("sha384", SHA384_ABC),
         "sha512-abc": served("sha512", (
@@ -250,7 +256,14 @@ def expectations() -> dict[str, Expectation]:
         "sha3-384-refused": refused(UNSUPPORTED),
         "shake256-refused": refused(UNSUPPORTED),
         "sha512-256-oneshot-refused": refused(UNSUPPORTED),
-        "sha3-256-copy-refused": refused(UNSUPPORTED, "sha3-256"),
+        "sha3-256-copy": served("sha3-256", (
+            "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
+            "3444589bf07f8151b9e2071d967834b6f237466fd220f923b7eb079ca316284c")),
+        "sha3-512-copy": served("sha3-512", (
+            "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e"
+            "10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"
+            "c8b69b247f3f6cf9e3fd434ee2d84a265add121c3599b725ca4d7c637a4ae43d"
+            "a6520c054cb24559d83b97583ec339cf621d058317a68350a618492f2d933491")),
         "hmac-sha224-refused": refused(UNSUPPORTED),
         "hmac-sha3-256-refused": refused(UNSUPPORTED),
         "pbkdf2-sha224-refused": refused(UNSUPPORTED),

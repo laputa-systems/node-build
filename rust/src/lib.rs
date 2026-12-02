@@ -3,6 +3,10 @@ mod cbc;
 mod cbc_tests;
 use hmac::{KeyInit, Mac};
 use md5::Md5;
+#[cfg(test)]
+mod digest_tests;
+#[cfg(test)]
+mod argon2_tests;
 use rustls_ffi as _;
 use zeroize::Zeroize;
 use sha1::{Digest, Sha1};
@@ -233,7 +237,8 @@ impl DigestState {
             Self::Sha256(ctx) => Some(Self::Sha256(ctx.clone())),
             Self::Sha384(ctx) => Some(Self::Sha384(ctx.clone())),
             Self::Sha512(ctx) => Some(Self::Sha512(ctx.clone())),
-            Self::Sha3_256(_) | Self::Sha3_512(_) => None,
+            Self::Sha3_256(ctx) => Some(Self::Sha3_256(ctx.clone())),
+            Self::Sha3_512(ctx) => Some(Self::Sha3_512(ctx.clone())),
         }
     }
 }
@@ -886,4 +891,47 @@ pub unsafe extern "C" fn gshim_cbc_final(
 pub unsafe extern "C" fn gshim_cbc_free(cbc: *mut cbc::Cbc) {
     // SAFETY: the caller passes null or an unreleased handle from gshim_cbc_new.
     unsafe { release(cbc) }
+}
+
+/// # Safety
+/// Nonempty inputs are readable; output is writable and does not overlap any input.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_argon2(
+    algorithm: i32,
+    pass: *const u8, pass_len: usize,
+    salt: *const u8, salt_len: usize,
+    lanes: u32, memory: u32, iterations: u32, version: u32,
+    secret: *const u8, secret_len: usize,
+    data: *const u8, data_len: usize,
+    out: *mut u8, out_len: usize,
+) -> i32 {
+    let (algorithm, name) = match algorithm {
+        1 => (argon2::Algorithm::Argon2d, "argon2d"),
+        2 => (argon2::Algorithm::Argon2i, "argon2i"),
+        3 => (argon2::Algorithm::Argon2id, "argon2id"),
+        _ => return 0,
+    };
+    let Ok(version) = argon2::Version::try_from(version) else { return 0 };
+    let Ok(params) = argon2::Params::new(memory, iterations, lanes, Some(out_len)) else { return 0 };
+    // SAFETY: the caller provides readable pass bytes.
+    let Some(pass) = (unsafe { input(pass, pass_len) }) else { return 0 };
+    // SAFETY: the caller provides readable salt bytes.
+    let Some(salt) = (unsafe { input(salt, salt_len) }) else { return 0 };
+    // SAFETY: the caller provides readable secret bytes.
+    let Some(secret) = (unsafe { input(secret, secret_len) }) else { return 0 };
+    // SAFETY: the caller provides readable associated data bytes.
+    let Some(data) = (unsafe { input(data, data_len) }) else { return 0 };
+    if out.is_null() || out_len > isize::MAX as usize { return 0; }
+    let Ok(argon) = argon2::Argon2::new_with_secret(secret, algorithm, version, params) else { return 0 };
+    let mut result = Vec::new();
+    if result.try_reserve_exact(out_len).is_err() { return 0; }
+    result.resize(out_len, 0);
+    let ok = argon.hash_password_into_with_data(pass, salt, data, &mut result).is_ok();
+    if ok {
+        // SAFETY: output is writable for out_len bytes and cannot overlap result.
+        unsafe { std::ptr::copy_nonoverlapping(result.as_ptr(), out, out_len) };
+        record_service(name);
+    }
+    result.zeroize();
+    status(ok)
 }

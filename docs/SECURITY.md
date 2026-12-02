@@ -51,7 +51,9 @@ validator fails when it should.
 - `sources.lock.json` pins every registry crate in `rust/Cargo.lock` by version,
   crates.io URL, license, and SHA-256. The checksums and licenses must match.
 - `fetch` vendors the locked closure. Every vendored package checksum must
-  equal its `Cargo.lock` entry before `build` uses it offline.
+  equal its `Cargo.lock` entry before `build` uses it offline. It applies the
+  tracked Graviola and Argon2 patches after checking each original source checksum,
+  updates Cargo's file checksums, and pins the patched checksums for offline builds.
 - The active `cargo tree` must contain the required crates and none of `ring`, `aws-lc-*`,
   `openssl*`, `boring*`, or `native-tls`.
 - Cargo includes inactive optional dependencies in its lock. In particular,

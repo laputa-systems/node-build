@@ -192,6 +192,25 @@ async function main() {
     });
   }
 
+  const argonOptions = {
+    message: Buffer.alloc(32, 1), nonce: Buffer.alloc(16, 2), secret: Buffer.alloc(8, 3),
+    associatedData: Buffer.alloc(12, 4), parallelism: 4, memory: 32, passes: 3, tagLength: 32,
+  };
+  for (const name of ['argon2d', 'argon2i', 'argon2id']) {
+    await run(`${name}-rfc9106`, () => crypto.argon2Sync(name, argonOptions));
+  }
+  await run('argon2id-async', () => promisify(crypto.argon2)('argon2id', argonOptions));
+  await run('argon2id-long-data', () => crypto.argon2Sync('argon2id', {
+    message: 'p', nonce: '12345678', parallelism: 1, memory: 32, passes: 1,
+    tagLength: 32, associatedData: Buffer.alloc(33, 3),
+  }));
+  await run('argon2id-subtle', async () => {
+    const key = await crypto.subtle.importKey('raw-secret', argonOptions.message, 'Argon2id', false, ['deriveBits']);
+    return crypto.subtle.deriveBits({ name: 'Argon2id', nonce: argonOptions.nonce,
+      parallelism: 4, memory: 32, passes: 3, secretValue: argonOptions.secret,
+      associatedData: argonOptions.associatedData }, key, 256);
+  });
+
   await run('random-bytes', () => crypto.randomBytes(64));
   await run('random-subtle', () => crypto.getRandomValues(new Uint8Array(64)));
 
@@ -403,7 +422,13 @@ async function main() {
   await run('sha3-384-refused', () => crypto.createHash('sha3-384').update('abc').digest());
   await run('shake256-refused', () => crypto.createHash('shake256').update('abc').digest());
   await run('sha512-256-oneshot-refused', () => crypto.hash('sha512-256', 'abc', 'buffer'));
-  await run('sha3-256-copy-refused', () => crypto.createHash('sha3-256').update('a').copy().digest());
+  for (const name of ['sha3-256', 'sha3-512']) {
+    await run(`${name}-copy`, () => {
+      const original = crypto.createHash(name).update('a');
+      const copied = original.copy();
+      return Buffer.concat([copied.update('bc').digest(), original.update('d').digest()]);
+    });
+  }
   await run('hmac-sha224-refused', () => crypto.createHmac('sha224', rfc4231Key).update(rfc4231Data).digest());
   await run('hmac-sha3-256-refused', () => crypto.createHmac('sha3-256', rfc4231Key).update(rfc4231Data).digest());
   await run('pbkdf2-sha224-refused', () => crypto.pbkdf2Sync('passwd', 'salt', 1, 32, 'sha224'));

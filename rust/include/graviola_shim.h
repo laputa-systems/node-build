@@ -34,6 +34,12 @@ enum {
   GSHIM_CHACHA20_POLY1305 = 3,
 };
 
+enum {
+  GSHIM_ARGON2D = 1,
+  GSHIM_ARGON2I = 2,
+  GSHIM_ARGON2ID = 3,
+};
+
 typedef struct gshim_digest gshim_digest;
 typedef struct gshim_hmac gshim_hmac;
 typedef struct gshim_aead gshim_aead;
@@ -44,8 +50,7 @@ gshim_digest* gshim_digest_new(int alg);
 int gshim_digest_update(gshim_digest* digest, const uint8_t* data, size_t len);
 /* out_len must equal the digest size. The state is consumed. */
 int gshim_digest_final(gshim_digest* digest, uint8_t* out, size_t out_len);
-/* Overwrites dst with the state of src; both must use the same algorithm.
- * Fails for SHA-3, whose Graviola state cannot be duplicated. */
+/* Overwrites dst with the state of src; both must use the same algorithm. */
 int gshim_digest_copy(gshim_digest* dst, const gshim_digest* src);
 void gshim_digest_free(gshim_digest* digest);
 int gshim_digest_oneshot(int alg,
@@ -96,6 +101,14 @@ int gshim_cbc_update(gshim_cbc* cbc, const uint8_t* data, size_t len,
 /* Returns 2 for invalid padding and 3 for incomplete blocks. */
 int gshim_cbc_final(gshim_cbc* cbc, uint8_t* out, size_t out_cap, size_t* out_len);
 void gshim_cbc_free(gshim_cbc* cbc);
+
+int gshim_argon2(int algorithm,
+                  const uint8_t* pass, size_t pass_len,
+                  const uint8_t* salt, size_t salt_len,
+                  uint32_t lanes, uint32_t memory, uint32_t iterations, uint32_t version,
+                  const uint8_t* secret, size_t secret_len,
+                  const uint8_t* data, size_t data_len,
+                  uint8_t* out, size_t out_len);
 
 int gshim_random_fill(uint8_t* out, size_t len);
 
