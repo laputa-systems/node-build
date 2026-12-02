@@ -52,7 +52,9 @@ enum {
 /* DER inputs use PKCS#8 for private keys and SPKI for public keys. Raw inputs
  * are 32 bytes. A private raw input must include its matching public key.
  * Export buffers must be exactly 32, 44, or 48 bytes for raw, SPKI, or PKCS#8.
- * The public-only handle contains no private key and cannot sign or export it. */
+ * The public-only handle contains no private key and cannot sign or export it.
+ * Output buffers must not overlap the key or any input buffer. A handle must
+ * remain live while in use and be freed exactly once after all uses complete. */
 gshim_ed25519_key* gshim_ed25519_private_der(const uint8_t* der, size_t len);
 gshim_ed25519_key* gshim_ed25519_public_der(const uint8_t* der, size_t len);
 gshim_ed25519_key* gshim_ed25519_private_seed(const uint8_t* seed);

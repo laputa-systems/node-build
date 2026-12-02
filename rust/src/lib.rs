@@ -1025,7 +1025,8 @@ pub unsafe extern "C" fn gshim_ed25519_public_only(key: *const keys::Ed25519Key)
 }
 
 /// # Safety
-/// `key` is a live handle and `out` addresses `out_len` writable bytes.
+/// `key` is a live handle and `out` addresses `out_len` exclusively writable
+/// bytes that do not overlap the key.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_ed25519_export(key: *const keys::Ed25519Key, format: i32, out: *mut u8, out_len: usize) -> i32 {
     // SAFETY: the caller supplies a live handle and writable output.
@@ -1044,7 +1045,9 @@ pub unsafe extern "C" fn gshim_ed25519_export(key: *const keys::Ed25519Key, form
 }
 
 /// # Safety
-/// `key` is a live handle; `message` and `signature` address their stated ranges.
+/// `key` is a live handle and `message` is readable for `len` bytes.
+/// `signature` addresses 64 exclusively writable bytes that overlap neither
+/// the message nor the key.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_ed25519_sign(key: *const keys::Ed25519Key, message: *const u8, len: usize, signature: *mut u8) -> i32 {
     // SAFETY: the caller supplies a live handle and the specified buffers.
