@@ -1,0 +1,10 @@
+--- a/test/sequential/test-tls-psk-client.js
++++ b/test/sequential/test-tls-psk-client.js
+@@ -31,6 +31,7 @@
+   '-rev',
+   ...(useIPv4 ? ['-4'] : []),
+ ], { encoding: 'utf8' });
++process.once('exit', () => server.kill());
+ let serverErr = '';
+ let serverOut = '';
+ server.stderr.on('data', (data) => serverErr += data);
