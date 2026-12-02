@@ -24,6 +24,9 @@ assert.deepEqual(crypto.createPublicKey(privateKey).export({format: 'der', type:
 const generated = crypto.generateKeyPairSync('ed25519');
 const msg = Buffer.from('normal interoperability');
 assert.equal(crypto.verify(null, msg, generated.publicKey, crypto.sign(null, msg, generated.privateKey)), true);
+for (const [name, value] of Object.entries({padding: 1, saltLength: 32, dsaEncoding: 'ieee-p1363', context: Buffer.from('x')})) {
+  assert.equal(crypto.sign(null, msg, {key: generated.privateKey, [name]: value}).length, 64);
+}
 
 (async () => {
   const subtle = crypto.webcrypto.subtle;
