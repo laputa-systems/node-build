@@ -121,6 +121,9 @@ int gshim_x509_key_usage(const gshim_x509* cert, size_t index,
 /* ca returns PRESENT with a boolean, or ERROR when the inputs or an extension
  * cannot be classified. ca must not alias cert or its owned memory. */
 int gshim_x509_ca(const gshim_x509* cert, int* ca);
+/* version returns PRESENT with the one-based version, ABSENT for unsupported
+ * values, or ERROR for an invalid handle or output slot. */
+int gshim_x509_version(const gshim_x509* cert, int* version);
 /* time returns PRESENT with epoch seconds, ABSENT for an invalid date, and
  * ERROR for an invalid handle or field. seconds must not alias cert or its
  * owned memory; the slot is cleared before validation. */
