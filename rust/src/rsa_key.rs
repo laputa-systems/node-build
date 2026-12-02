@@ -251,3 +251,139 @@ pub unsafe extern "C" fn gshim_rsa_public_details(
     unsafe { *exponent = value; }
     1
 }
+
+#[repr(C)]
+pub struct RsaComponent {
+    data: *const u8,
+    len: usize,
+}
+
+fn der_length(out: &mut Vec<u8>, len: usize) {
+    if len < 128 {
+        out.push(len as u8);
+    } else {
+        let bytes = len.to_be_bytes();
+        let first = bytes.iter().position(|&b| b != 0).unwrap_or(bytes.len() - 1);
+        out.push(0x80 | (bytes.len() - first) as u8);
+        out.extend_from_slice(&bytes[first..]);
+    }
+}
+
+/// # Safety
+/// `components` is aligned and points to two public or eight private initialized
+/// records. Records and input buffers are readable and unmodified for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_import_components(
+    components: *const RsaComponent, count: usize,
+) -> *mut RsaKey {
+    if components.is_null() || !matches!(count, 2 | 8) { return core::ptr::null_mut(); }
+    // SAFETY: the caller provides exactly count initialized component records.
+    let components = unsafe { core::slice::from_raw_parts(components, count) };
+    let mut body = zeroize::Zeroizing::new(Vec::with_capacity(16384));
+    if count == 8 { body.extend_from_slice(&[0x02, 0x01, 0]); }
+    for component in components {
+        if component.len == 0 || component.len > 1025 { return core::ptr::null_mut(); }
+        // SAFETY: the caller provides a readable component buffer.
+        let Some(value) = (unsafe { super::input(component.data, component.len) }) else { return core::ptr::null_mut() };
+        let Some(first) = value.iter().position(|&byte| byte != 0) else { return core::ptr::null_mut() };
+        let value = &value[first..];
+        let pad = usize::from(value[0] & 0x80 != 0);
+        body.push(0x02);
+        der_length(&mut body, value.len() + pad);
+        if pad != 0 { body.push(0); }
+        body.extend_from_slice(value);
+    }
+    let mut der = zeroize::Zeroizing::new(Vec::with_capacity(16384));
+    der.push(0x30);
+    der_length(&mut der, body.len());
+    der.extend_from_slice(&body);
+    let key = if count == 2 {
+        OaepPublicKey::from_pkcs1_der(&der).ok().map(|key| RsaMaterial::Public(Arc::new(key)))
+    } else {
+        OaepPrivateKey::from_pkcs1_der(&der).ok().map(|key| RsaMaterial::Private(Box::new(key)))
+    };
+    key.map_or(core::ptr::null_mut(), |material| Box::into_raw(Box::new(RsaKey { material })))
+}
+
+/// # Safety
+/// `key` is a live handle. The writable output and aligned `out_len` must be
+/// disjoint from each other and the key. The caller clears private output.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_export_component(
+    key: *const RsaKey, index: usize, out: *mut u8, out_cap: usize, out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() || out_cap > 1025 { return 0; }
+    // SAFETY: out_len is aligned, writable, and disjoint.
+    unsafe { *out_len = 0; }
+    // SAFETY: the caller retains a live key handle.
+    let Some(key) = (unsafe { super::shared(key) }) else { return 0 };
+    let mut der = zeroize::Zeroizing::new(vec![0u8; 8192]);
+    let (encoded, skip) = match &key.material {
+        RsaMaterial::Private(key) => (key.to_pkcs1_der(&mut der), 1),
+        RsaMaterial::Public(key) if index < 2 => (key.to_pkcs1_der(&mut der), 0),
+        _ => return 0,
+    };
+    let Ok(encoded) = encoded else { return 0 };
+    if index >= 8 { return 0; }
+    let Some((0x30, mut rest, [])) = crate::x509::tlv(encoded) else { return 0 };
+    for _ in 0..index + skip {
+        let Some((0x02, _, next)) = crate::x509::tlv(rest) else { return 0 };
+        rest = next;
+    }
+    let Some((0x02, integer, _)) = crate::x509::tlv(rest) else { return 0 };
+    let Some(start) = integer.iter().position(|&byte| byte != 0) else { return 0 };
+    let value = &integer[start..];
+    if value.len() > out_cap { return 0; }
+    // SAFETY: the caller supplies disjoint writable output.
+    unsafe { core::ptr::copy_nonoverlapping(value.as_ptr(), out, value.len()); }
+    // SAFETY: out_len is aligned, writable, and disjoint.
+    unsafe { *out_len = value.len(); }
+    1
+}
+
+#[cfg(test)]
+mod component_tests {
+    use super::{RsaComponent, gshim_rsa_export_component, gshim_rsa_free,
+                gshim_rsa_import_components, gshim_rsa_import_der, gshim_rsa_public_only};
+
+    #[test]
+    fn component_roundtrip_and_inconsistent_private_rejected() {
+        let fixture = include_bytes!("../../tests/fixtures/oaep-rsa-private.der");
+        // SAFETY: fixture is a readable, immutable buffer.
+        let key = unsafe { gshim_rsa_import_der(2, fixture.as_ptr(), fixture.len()) };
+        assert!(!key.is_null());
+        let mut values = vec![vec![0u8; 1025]; 8];
+        for (index, value) in values.iter_mut().enumerate() {
+            let mut length = 0;
+            // SAFETY: the handle and disjoint outputs are valid.
+            assert_eq!(unsafe { gshim_rsa_export_component(key, index, value.as_mut_ptr(), value.len(), &mut length) }, 1);
+            value.truncate(length);
+        }
+        let parts: Vec<RsaComponent> = values.iter().map(|value| RsaComponent {
+            data: value.as_ptr(), len: value.len(),
+        }).collect();
+        // SAFETY: records and all buffers remain live and immutable.
+        let imported = unsafe { gshim_rsa_import_components(parts.as_ptr(), parts.len()) };
+        assert!(!imported.is_null());
+        // SAFETY: imported is a live key.
+        let public = unsafe { gshim_rsa_public_only(imported) };
+        assert!(!public.is_null());
+        let mut out = [0xa5; 1025];
+        let mut length = 1;
+        // SAFETY: the handle and disjoint outputs are valid.
+        assert_eq!(unsafe { gshim_rsa_export_component(public, 2, out.as_mut_ptr(), out.len(), &mut length) }, 0);
+        assert_eq!(length, 0);
+        assert_eq!(out, [0xa5; 1025]);
+        // SAFETY: all three handles are owned independently and released once.
+        unsafe { gshim_rsa_free(public); gshim_rsa_free(imported); gshim_rsa_free(key); }
+        values[7][0] ^= 1;
+        let parts: Vec<RsaComponent> = values.iter().map(|value| RsaComponent {
+            data: value.as_ptr(), len: value.len(),
+        }).collect();
+        // SAFETY: records and all buffers remain live and immutable.
+        let invalid = unsafe { gshim_rsa_import_components(parts.as_ptr(), parts.len()) };
+        assert!(invalid.is_null());
+        use zeroize::Zeroize;
+        values.zeroize();
+    }
+}

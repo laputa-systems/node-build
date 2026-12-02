@@ -254,6 +254,12 @@ enum {
 gshim_rsa_key* gshim_rsa_import_der(int format, const uint8_t* der, size_t len);
 int gshim_rsa_export_der(const gshim_rsa_key* key, int format,
                          uint8_t* out, size_t out_cap, size_t* out_len);
+typedef struct { const uint8_t* data; size_t len; } gshim_rsa_component;
+/* Components are n,e for public and n,e,d,p,q,dp,dq,qi for private keys.
+ * Exported private components are sensitive and must be wiped by the caller. */
+gshim_rsa_key* gshim_rsa_import_components(const gshim_rsa_component* components, size_t count);
+int gshim_rsa_export_component(const gshim_rsa_key* key, size_t index,
+                               uint8_t* out, size_t out_cap, size_t* out_len);
 /* Returns public modulus bit length and exponent for either key type. */
 int gshim_rsa_public_details(const gshim_rsa_key* key, uint32_t* bits, uint32_t* exponent);
 /* Returns a separately owned public-only handle. */
