@@ -53,6 +53,8 @@ enum {
   GSHIM_X509_FINGERPRINT_SHA1 = 9,
   GSHIM_X509_FINGERPRINT_SHA256 = 10,
   GSHIM_X509_FINGERPRINT_SHA512 = 11,
+  GSHIM_X509_SUBJECT_NAME_RAW = 12,
+  GSHIM_X509_ISSUER_NAME_RAW = 13,
 };
 
 enum {
@@ -71,6 +73,15 @@ enum {
 gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);
 void gshim_x509_free(gshim_x509* cert);
 int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
+/* Name fields are SUBJECT or ISSUER. count returns PRESENT or ERROR. entry
+ * returns PRESENT, ABSENT for an out-of-range index, or ERROR. RDN indices
+ * start at zero; oid, label, and optional value are independently owned and
+ * must be released. A null value means the attribute is not a string. Output
+ * slots must be writable, mutually disjoint, and not alias cert or its memory. */
+int gshim_x509_name_count(const gshim_x509* cert, int field, size_t* count);
+int gshim_x509_name_entry(const gshim_x509* cert, int field, size_t index,
+                          size_t* rdn, gshim_x509_value** oid,
+                          gshim_x509_value** label, gshim_x509_value** value);
 /* time returns PRESENT with epoch seconds, ABSENT for an invalid date, and
  * ERROR for an invalid handle or field. seconds must not alias cert or its
  * owned memory; the slot is cleared before validation. */

@@ -123,11 +123,62 @@ fn parse_name(input: &[u8]) -> Option<Vec<Vec<(Oid<'_>, Any<'_>)>>> {
             attribute = rest;
             let (rest, value) = Any::from_der(attribute).ok()?;
             if !rest.is_empty() { return None; }
+            match value.tag().0 {
+                3 if value.data.first().is_none_or(|&unused| unused > 7) => return None,
+                12 => { std::str::from_utf8(value.data).ok()?; }
+                tag @ (28 | 30) => { wide_name_value(tag, value.data)?; }
+                _ => {}
+            }
             attrs.push((oid, value));
         }
         rdns.push(attrs);
     }
     Some(rdns)
+}
+
+fn wide_name_value(tag: u32, data: &[u8]) -> Option<Vec<u8>> {
+    match tag {
+        28 if data.len().is_multiple_of(4) => {
+            let mut text = String::new();
+            for &bytes in data.as_chunks::<4>().0 { text.push(char::from_u32(u32::from_be_bytes(bytes))?); }
+            Some(text.into_bytes())
+        }
+        30 if data.len().is_multiple_of(2) => {
+            let mut text = String::new();
+            for &bytes in data.as_chunks::<2>().0 { text.push(char::from_u32(u32::from(u16::from_be_bytes(bytes)))?); }
+            Some(text.into_bytes())
+        }
+        _ => None,
+    }
+}
+
+struct NameEntry {
+    rdn: usize,
+    oid: String,
+    label: String,
+    value: Option<Vec<u8>>,
+}
+
+fn name_entries(encoded: &[u8]) -> Option<Vec<NameEntry>> {
+    let mut entries = Vec::new();
+    for (rdn, attrs) in parse_name(encoded)?.into_iter().enumerate() {
+        for (oid, any) in attrs {
+            let numeric = oid.to_id_string();
+            let label = match object_names(oid.as_bytes()) {
+                Some((Some(short), _)) => short.to_owned(),
+                Some((None, _)) => return None,
+                None => numeric.clone(),
+            };
+            let value = match any.tag().0 {
+                12 => Some(std::str::from_utf8(any.data).ok()?.as_bytes().to_vec()),
+                18..=20 | 22..=24 | 26 => Some(any.data.iter().map(|&b| char::from(b)).collect::<String>().into_bytes()),
+                tag @ (28 | 30) => Some(wide_name_value(tag, any.data)?),
+                _ => None,
+            };
+            entries.push(NameEntry { rdn, oid: numeric, label, value });
+        }
+    }
+    Some(entries)
 }
 
 pub(crate) fn name(encoded: &[u8], rfc2253: bool) -> Option<Vec<u8>> {
@@ -157,15 +208,7 @@ pub(crate) fn name(encoded: &[u8], rfc2253: bool) -> Option<Vec<u8>> {
             let bytes = match tag {
                 3 => any.data.get(1..)?.iter().map(|&b| char::from(b)).collect::<String>().into_bytes(),
                 12 => any.data.to_vec(),
-                28 if any.data.len() % 4 == 0 => {
-                    let mut text = String::new();
-                    for &b in any.data.as_chunks::<4>().0 {
-                        text.push(char::from_u32(u32::from_be_bytes(b))?);
-                    }
-                    text.into_bytes()
-                }
-                30 if any.data.len() % 2 == 0 => String::from_utf16(&any.data.as_chunks::<2>().0.iter().map(|&b| u16::from_be_bytes(b)).collect::<Vec<_>>()).ok()?.into_bytes(),
-                28 | 30 => return None,
+                tag @ (28 | 30) => wide_name_value(tag, any.data)?,
                 _ => any.data.iter().map(|&b| char::from(b)).collect::<String>().into_bytes(),
             };
             for (i, &b) in bytes.iter().enumerate() {
@@ -410,6 +453,53 @@ mod tests {
         }).collect()
     }
 
+    fn name_samples(der: &[u8]) -> Vec<Vec<u8>> {
+        fn attribute(oid: &[u8], tag: u8, value: &[u8]) -> Vec<u8> {
+            let mut content = super::der_value(0x06, oid);
+            content.extend(super::der_value(tag, value));
+            super::der_sequence(&content)
+        }
+        fn group(mut attributes: Vec<Vec<u8>>) -> Vec<u8> {
+            attributes.sort();
+            super::der_value(0x31, &attributes.concat())
+        }
+        let cn = &[0x55, 0x04, 0x03];
+        let org = &[0x55, 0x04, 0x0a];
+        let unit = &[0x55, 0x04, 0x0b];
+        let unknown = &[0x55, 0x04, 0x7f];
+        let names = vec![
+            vec![group(vec![attribute(cn, 0x0c, b"alpha")]), group(vec![attribute(cn, 0x0c, b"beta")])],
+            vec![group(vec![attribute(org, 0x0c, b"Org"), attribute(unit, 0x0c, b"Unit")])],
+            vec![group(vec![attribute(unknown, 0x0c, b"unknown")])],
+            vec![group(vec![attribute(cn, 0x03, b"\x00ocalhost")])],
+            vec![group(vec![attribute(cn, 0x0c, "München".as_bytes())])],
+            vec![group(vec![attribute(cn, 0x14, b"M\xfcnchen")])],
+            vec![group(vec![attribute(cn, 0x1e, b"\x00M\x00u\x00n\x00i\x00c\x00h")])],
+            vec![group(vec![attribute(cn, 0x1e, b"\xd8\x3d\xde\x00")])],
+            vec![group(vec![attribute(cn, 0x0c, b"\xff")])],
+            vec![group(vec![attribute(cn, 0x1e, b"\x00")])],
+            vec![group(vec![attribute(cn, 0x1c, b"\x00\x11\x00\x00")])],
+            vec![group(vec![attribute(cn, 0x03, b"\x08a")])],
+        ];
+        let (_, outer, _) = tlv(der).unwrap();
+        let tbs = super::take(&mut &outer[..], 0x30).unwrap();
+        let tail = &outer[tbs.len()..];
+        let body = super::content(tbs, 0x30).unwrap();
+        let mut fields = body;
+        if fields.first() == Some(&0xa0) { super::take(&mut fields, 0xa0).unwrap(); }
+        for tag in [0x02, 0x30, 0x30, 0x30] { super::take(&mut fields, tag).unwrap(); }
+        let prefix = &body[..body.len() - fields.len()];
+        super::take(&mut fields, 0x30).unwrap();
+        names.into_iter().map(|groups| {
+            let mut tbs = prefix.to_vec();
+            tbs.extend(super::der_sequence(&groups.concat()));
+            tbs.extend_from_slice(fields);
+            let mut cert = super::der_sequence(&tbs);
+            cert.extend_from_slice(tail);
+            super::der_sequence(&cert)
+        }).collect()
+    }
+
     fn serial_samples(der: &[u8]) -> Vec<(Vec<u8>, bool)> {
         let (_, outer, _) = tlv(der).unwrap();
         let tbs = super::take(&mut &outer[..], 0x30).unwrap();
@@ -455,7 +545,7 @@ mod tests {
     #[test]
     #[ignore = "requires the locked Node source and a stock Node 26.14.0 reference"]
     fn golden_node_certificate_fields() {
-        use super::{gshim_x509_free, gshim_x509_get, gshim_x509_new, gshim_x509_time, gshim_x509_value_data, gshim_x509_value_free};
+        use super::{gshim_x509_free, gshim_x509_get, gshim_x509_name_count, gshim_x509_name_entry, gshim_x509_new, gshim_x509_time, gshim_x509_value_data, gshim_x509_value_free};
         use std::{fs, path::{Path, PathBuf}, process::{Child, Command, Output, Stdio}, sync::atomic::{AtomicUsize, Ordering}, thread, time::{Duration, Instant}};
         struct Scratch(PathBuf);
         impl Drop for Scratch {
@@ -516,6 +606,12 @@ mod tests {
             fs::write(&path, input).unwrap();
             paths.push(path);
         }
+        for (i, input) in name_samples(&pem.contents).into_iter().enumerate() {
+            let label = if i < 7 { "name" } else { "invalid-name" };
+            let path = ber_scratch.0.join(format!("{label}-{i}.cer"));
+            fs::write(&path, input).unwrap();
+            paths.push(path);
+        }
         for (i, (input, valid)) in serial_samples(&pem.contents).into_iter().enumerate() {
             let label = if valid { "serial" } else { "invalid-serial" };
             let path = ber_scratch.0.join(format!("{label}-{i}.cer"));
@@ -535,7 +631,7 @@ mod tests {
                 if pem.label == "CERTIFICATE" { certificates.push((path, pem.contents)); }
             }
         }
-        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,c.serialNumber,c.fingerprint,c.fingerprint256,c.fingerprint512,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000)]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
+        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); const flatten=n=>n.rdns.flatMap((set,i)=>set.map(a=>[i,a.oid,a.value===undefined?'-':Buffer.from(a.value).toString('hex')].join(':'))).join(';'); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,c.serialNumber,c.fingerprint,c.fingerprint256,c.fingerprint512,c.subjectName.raw,c.issuerName.raw,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000),flatten(c.subjectName),flatten(c.issuerName),...['subject','issuer'].map(k=>Object.entries(c.toLegacyObject()[k]).map(([key,value])=>Buffer.from(key).toString('hex')+':'+(Array.isArray(value)?value:[value]).map(v=>Buffer.from(v).toString('hex')).join(',')).join(';'))]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
         let result = output(Command::new(reference).args(["-e", js]).args(&paths));
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         let reference_output = String::from_utf8(result.stdout).unwrap();
@@ -545,7 +641,7 @@ mod tests {
         for ((path, der), expected) in certificates.iter().zip(lines) {
             // SAFETY: the DER buffer is readable throughout this call.
             let cert = unsafe { gshim_x509_new(der.as_ptr(), der.len()) };
-            if path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"invalid-serial-")) {
+            if path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"invalid-")) {
                 assert_eq!(expected, "error", "reference accepted {}", path.display());
                 assert!(cert.is_null(), "candidate accepted {}", path.display());
                 continue;
@@ -553,7 +649,7 @@ mod tests {
             assert_ne!(expected, "error", "reference rejected {}", path.display());
             assert!(!cert.is_null(), "{}", path.display());
             let mut actual = Vec::new();
-            for field in 1..=11 {
+            for field in 1..=13 {
                 let mut value = std::ptr::null_mut();
                 // SAFETY: cert is live and value is writable.
                 let status = unsafe { gshim_x509_get(cert, field, &mut value) };
@@ -575,12 +671,54 @@ mod tests {
                 let text = match status { 0 => "NaN".to_owned(), 1 => seconds.to_string(), _ => panic!("{} time field {}", path.display(), field) };
                 actual.push(text.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>());
             }
+            let mut legacy_names = Vec::new();
+            for field in [1, 2] {
+                let mut count = 0;
+                // SAFETY: cert is live and count is writable.
+                assert_eq!(unsafe { gshim_x509_name_count(cert, field, &mut count) }, 1);
+                let mut flattened = Vec::new();
+                let mut legacy: Vec<(Vec<u8>, Vec<Vec<u8>>)> = Vec::new();
+                for index in 0..count {
+                    let (mut rdn, mut oid, mut label, mut value) = (0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+                    // SAFETY: cert is live and the four output slots are writable and disjoint.
+                    assert_eq!(unsafe { gshim_x509_name_entry(cert, field, index, &mut rdn, &mut oid, &mut label, &mut value) }, 1);
+                    let mut segments = Vec::new();
+                    for handle in [oid, label, value] {
+                        if handle.is_null() { segments.push(None); continue; }
+                        let mut len = 0;
+                        // SAFETY: handle is live and len is writable.
+                        let data = unsafe { gshim_x509_value_data(handle, &mut len) };
+                        // SAFETY: data points to len readable bytes owned by handle.
+                        let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+                        // SAFETY: handle is live and released once.
+                        unsafe { gshim_x509_value_free(handle) };
+                        segments.push(Some(bytes));
+                    }
+                    let oid = String::from_utf8(segments[0].as_ref().unwrap().clone()).unwrap();
+                    let value = segments[2].as_ref().map_or_else(|| "-".to_owned(), |bytes| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+                    flattened.push(format!("{rdn}:{oid}:{value}"));
+                    if let Some(value) = segments[2].as_ref() {
+                        let label = segments[1].as_ref().unwrap();
+                        if let Some((_, values)) = legacy.iter_mut().find(|(key, _)| key == label) { values.push(value.clone()); }
+                        else { legacy.push((label.clone(), vec![value.clone()])); }
+                    }
+                }
+                let text = flattened.join(";");
+                actual.push(text.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>());
+                let legacy = legacy.iter().map(|(label, values)| {
+                    let key = label.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                    let values = values.iter().map(|value| value.iter().map(|b| format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>().join(",");
+                    format!("{key}:{values}")
+                }).collect::<Vec<_>>().join(";");
+                legacy_names.push(legacy.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>());
+            }
+            actual.extend(legacy_names);
             // SAFETY: cert was returned once by gshim_x509_new.
             unsafe { gshim_x509_free(cert) };
             assert_eq!(actual.join(" "), expected, "{}", path.display());
             count += 1;
         }
-        assert!(count >= 295, "only {count} certificates compared");
+        assert!(count >= 302, "only {count} certificates compared");
     }
 
     #[test]
@@ -660,6 +798,62 @@ mod tests {
             // SAFETY: cert is an unreleased handle.
             unsafe { gshim_x509_free(cert) };
         }
+    }
+
+    #[test]
+    fn structured_name_keeps_rdn_and_omits_non_string_values() {
+        use super::name_entries;
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let (_, parsed) = x509_parser::parse_x509_certificate(&pem.contents).unwrap();
+        let entries = name_entries(parsed.subject().as_raw()).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].rdn, 0);
+        assert_eq!(entries[0].oid, "2.5.4.3");
+        assert_eq!(entries[0].label, "CN");
+        assert_eq!(entries[0].value.as_deref(), Some(&b"localhost"[..]));
+        let mut der = pem.contents;
+        let pattern = b"\x06\x03\x55\x04\x03\x0c\x09localhost";
+        let offset = der.windows(pattern.len()).rposition(|bytes| bytes == pattern).unwrap();
+        der[offset + 5] = 3;
+        der[offset + 7] = 0;
+        let cert = super::certificate_envelope(&der).unwrap();
+        let entries = name_entries(&cert.subject).unwrap();
+        assert_eq!(entries[0].label, "CN");
+        assert_eq!(entries[0].value, None);
+    }
+
+    #[test]
+    fn structured_name_abi_reports_missing_entries_and_non_string_values() {
+        use super::{gshim_x509_free, gshim_x509_name_count, gshim_x509_name_entry, gshim_x509_new, gshim_x509_value_free};
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let mut der = pem.contents;
+        let pattern = b"\x06\x03\x55\x04\x03\x0c\x09localhost";
+        let offset = der.windows(pattern.len()).rposition(|bytes| bytes == pattern).unwrap();
+        der[offset + 5] = 3;
+        der[offset + 7] = 0;
+        // SAFETY: DER is readable for this call.
+        let cert = unsafe { gshim_x509_new(der.as_ptr(), der.len()) };
+        assert!(!cert.is_null());
+        let mut count = 0;
+        // SAFETY: cert is live and count is writable.
+        assert_eq!(unsafe { gshim_x509_name_count(cert, 1, &mut count) }, 1);
+        assert_eq!(count, 1);
+        let (mut rdn, mut oid, mut label, mut value) = (0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        // SAFETY: cert is live and all four output slots are writable and disjoint.
+        assert_eq!(unsafe { gshim_x509_name_entry(cert, 1, 0, &mut rdn, &mut oid, &mut label, &mut value) }, 1);
+        assert_eq!(rdn, 0);
+        assert!(!oid.is_null());
+        assert!(!label.is_null());
+        assert!(value.is_null());
+        // SAFETY: oid and label are independent, live values and each is released once.
+        unsafe { gshim_x509_value_free(oid) };
+        // SAFETY: label is an unreleased value.
+        unsafe { gshim_x509_value_free(label) };
+        // SAFETY: cert is live and all four output slots are writable and disjoint.
+        assert_eq!(unsafe { gshim_x509_name_entry(cert, 1, 1, &mut rdn, &mut oid, &mut label, &mut value) }, 0);
+        assert!(oid.is_null() && label.is_null() && value.is_null());
+        // SAFETY: cert is an unreleased handle.
+        unsafe { gshim_x509_free(cert) };
     }
 
     #[test]
@@ -829,6 +1023,8 @@ struct CertificateTime {
 
 pub struct X509Handle {
     raw_der: Vec<u8>,
+    subject_entries: std::sync::OnceLock<Option<Vec<NameEntry>>>,
+    issuer_entries: std::sync::OnceLock<Option<Vec<NameEntry>>>,
     valid_from: CertificateTime,
     valid_to: CertificateTime,
     serial_number: String,
@@ -1049,7 +1245,7 @@ fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
         }
     }
     if !tbs.is_empty() { return None; }
-    Some(X509Handle { raw_der, valid_from, valid_to, serial_number, subject: subject.to_vec(), issuer: issuer.to_vec(), subject_alt_name, info_access })
+    Some(X509Handle { raw_der, subject_entries: std::sync::OnceLock::new(), issuer_entries: std::sync::OnceLock::new(), valid_from, valid_to, serial_number, subject: subject.to_vec(), issuer: issuer.to_vec(), subject_alt_name, info_access })
 }
 
 /// # Safety
@@ -1087,6 +1283,8 @@ fn field_value(cert: &X509Handle, field: i32) -> Result<Option<Vec<u8>>, ()> {
             return Ok(Some(time_value(time.tag, &time.value).map_or_else(|| b"Bad time value".to_vec(), |value| value.0.into_bytes())));
         }
         8 => return Ok(Some(cert.serial_number.as_bytes().to_vec())),
+        12 => return Ok(Some(cert.subject.clone())),
+        13 => return Ok(Some(cert.issuer.clone())),
         9..=11 => {
             let algorithm = match field { 9 => super::DigestAlg::Sha1, 10 => super::DigestAlg::Sha256, 11 => super::DigestAlg::Sha512, _ => return Err(()) };
             return Ok(Some(fingerprint(&cert.raw_der, algorithm).into_bytes()));
@@ -1111,6 +1309,65 @@ pub unsafe extern "C" fn gshim_x509_get(cert: *const X509Handle, field: i32, val
         Err(()) => return -1,
     };
     *value = Box::into_raw(Box::new(X509Value { bytes }));
+    1
+}
+
+fn selected_entries(cert: &X509Handle, field: i32) -> Option<&[NameEntry]> {
+    let (encoded, cache) = match field {
+        1 => (&cert.subject, &cert.subject_entries),
+        2 => (&cert.issuer, &cert.issuer_entries),
+        _ => return None,
+    };
+    cache.get_or_init(|| name_entries(encoded)).as_deref()
+}
+
+/// # Safety
+/// `cert` is live and `count` is writable and does not alias its owned memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_name_count(cert: *const X509Handle, field: i32, count: *mut usize) -> i32 {
+    // SAFETY: caller supplies null or a writable count slot.
+    let Some(count) = (unsafe { count.as_mut() }) else { return -1 };
+    *count = 0;
+    // SAFETY: caller supplies null or a live handle.
+    let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
+    let Some(entries) = selected_entries(cert, field) else { return -1 };
+    *count = entries.len();
+    1
+}
+
+/// # Safety
+/// `cert` is live. All output slots are writable, mutually disjoint, and do
+/// not alias the handle or any memory it owns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_name_entry(
+    cert: *const X509Handle,
+    field: i32,
+    index: usize,
+    rdn: *mut usize,
+    oid: *mut *mut X509Value,
+    label: *mut *mut X509Value,
+    value: *mut *mut X509Value,
+) -> i32 {
+    // SAFETY: caller supplies null or a writable RDN slot.
+    let Some(rdn) = (unsafe { rdn.as_mut() }) else { return -1 };
+    // SAFETY: caller supplies null or a writable OID slot disjoint from the others.
+    let Some(oid) = (unsafe { oid.as_mut() }) else { return -1 };
+    // SAFETY: caller supplies null or a writable label slot disjoint from the others.
+    let Some(label) = (unsafe { label.as_mut() }) else { return -1 };
+    // SAFETY: caller supplies null or a writable value slot disjoint from the others.
+    let Some(value) = (unsafe { value.as_mut() }) else { return -1 };
+    *rdn = 0;
+    *oid = std::ptr::null_mut();
+    *label = std::ptr::null_mut();
+    *value = std::ptr::null_mut();
+    // SAFETY: caller supplies null or a live handle disjoint from output slots.
+    let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
+    let Some(entries) = selected_entries(cert, field) else { return -1 };
+    let Some(entry) = entries.get(index) else { return 0 };
+    *rdn = entry.rdn;
+    *oid = Box::into_raw(Box::new(X509Value { bytes: entry.oid.as_bytes().to_vec() }));
+    *label = Box::into_raw(Box::new(X509Value { bytes: entry.label.as_bytes().to_vec() }));
+    if let Some(bytes) = &entry.value { *value = Box::into_raw(Box::new(X509Value { bytes: bytes.clone() })); }
     1
 }
 
