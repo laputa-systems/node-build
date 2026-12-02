@@ -1,11 +1,14 @@
 mod cbc;
 mod rsa_oaep;
+mod rsa_key;
 #[cfg(test)]
 mod cbc_tests;
 use hmac::{KeyInit, Mac};
 use md5::Md5;
 #[cfg(test)]
 mod rsa_oaep_tests;
+#[cfg(test)]
+mod rsa_key_tests;
 #[cfg(test)]
 mod digest_tests;
 #[cfg(test)]
