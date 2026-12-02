@@ -110,7 +110,10 @@ pub unsafe extern "C" fn gshim_rsa_import_der(
         _ => None,
     };
     match material {
-        Some(material) => Box::into_raw(Box::new(RsaKey { material })),
+        Some(material) => {
+            super::record_service("rsa-key");
+            Box::into_raw(Box::new(RsaKey { material }))
+        },
         None => core::ptr::null_mut(),
     }
 }
@@ -187,6 +190,7 @@ pub unsafe extern "C" fn gshim_rsa_sign_prehashed(
     }
     use zeroize::Zeroize;
     result.zeroize();
+    if length.is_some() { super::record_service("rsa-signature"); }
     i32::from(length.is_some())
 }
 
@@ -214,6 +218,7 @@ pub unsafe extern "C" fn gshim_rsa_verify_prehashed(
         (6, n) if n >= 0 => verify.verify_pss_prehashed(digest, hash, signature, PssVerifySalt::Exact(n as usize)),
         _ => Err(graviola::Error::WrongLength),
     };
+    if result.is_ok() { super::record_service("rsa-signature"); }
     i32::from(result.is_ok())
 }
 
@@ -302,7 +307,10 @@ pub unsafe extern "C" fn gshim_rsa_import_components(
     } else {
         OaepPrivateKey::from_pkcs1_der(&der).ok().map(|key| RsaMaterial::Private(Box::new(key)))
     };
-    key.map_or(core::ptr::null_mut(), |material| Box::into_raw(Box::new(RsaKey { material })))
+    key.map_or(core::ptr::null_mut(), |material| {
+        super::record_service("rsa-key");
+        Box::into_raw(Box::new(RsaKey { material }))
+    })
 }
 
 /// # Safety
