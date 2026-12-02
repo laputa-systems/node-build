@@ -1,0 +1,182 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -728,30 +728,35 @@
+     wrap->OnStreamRead(copy, buf);
+ 
+     data += copy;
+     len -= copy;
+   }
+ }
+ 
+ std::unique_ptr<node_rustls::TrustStore> TLSWrap::BuildRustlsRoots(
+-    std::string* pem_out, SecureContext* selected) {
++    std::vector<std::string>* crls_out,
++    std::string* pem_out,
++    SecureContext* selected) {
+   SecureContext* owner = selected ? selected : sc_.get();
+   node_rustls::ContextTrust trust = owner->rustls_trust();
+   if (trust.openssl_paths()) {
+     if (OpenSSLDefaultFileHasCrl()) trust.AddCrl({});
+     std::vector<X509Pointer> certs;
+     GetOpenSSLHashedCertificates(&certs);
+     for (const auto& cert : certs) RecordCACertificate(&trust, cert.get());
+   }
+-  if (trust.has_crls()) {
+-    RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+-                 "TLS client certificate revocation lists are not supported", false});
+-    return nullptr;
+-  }
++  for (const std::string& crl : trust.crls()) {
++    if (crl.empty()) {
++      RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
++                   "Cannot read CRLs from the OpenSSL default CA file", false});
++      return nullptr;
++    }
++  }
++  *crls_out = trust.crls();
+   if (trust.has_auxiliary_restrictions()) {
+     RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+                  "CA auxiliary trust restrictions are not supported", false});
+     return nullptr;
+   }
+   if (trust.encoding_failed()) {
+     RustlsError({RUSTLS_RESULT_IO, "Cannot encode client CA store", false});
+     return nullptr;
+@@ -765,17 +770,18 @@
+   sources.context_ca = certificates;
+   node_rustls::Error error;
+   auto store = node_rustls::TrustStore::Build(sources, &error);
+   if (!store) RustlsError(error);
+   return store;
+ }
+ 
+ bool TLSWrap::StartRustls() {
+-  auto store = BuildRustlsRoots();
++  std::vector<std::string> crls;
++  auto store = BuildRustlsRoots(&crls);
+   if (!store) return false;
+   node_rustls::Error error;
+   std::unique_ptr<EncodedTlsIdentity> identity;
+   if (SSL_CTX_get0_certificate(sc_->ctx().get()) || SSL_CTX_get0_privatekey(sc_->ctx().get())) {
+     identity = EncodedTlsIdentity::Create(sc_.get());
+     if (!identity) {
+       RustlsError({RUSTLS_RESULT_INVALID_PARAMETER, "Cannot encode TLS client identity", false});
+       return false;
+@@ -786,22 +792,23 @@
+   auto restrictions = GetRustlsRestrictions(sc_->ctx().get());
+   if (!restrictions) {
+     RustlsError({RUSTLS_RESULT_BUILDER_INCOMPATIBLE_TLS_VERSIONS,
+                  "No supported TLS versions", false});
+     return false;
+   }
+   std::optional<node_rustls::IdentityPem> client_identity;
+   if (identity) client_identity = identity->pem();
++  std::vector<std::string_view> crl_views(crls.begin(), crls.end());
+   rustls_context_ = node_rustls::ClientContext::Create(
+       {*store, node_rustls::ServerVerification::kRecord, sni,
+        restrictions->versions, restrictions->ciphers, client_identity,
+        rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
+                               : node_rustls::KeyLogging::kDisabled,
+-       rustls_ocsp_request_enabled_}, &error);
++       rustls_ocsp_request_enabled_, crl_views}, &error);
+   if (!rustls_context_) {
+     RustlsError(error);
+     return false;
+   }
+   node_rustls::ClientSessionOptions options;
+   options.server_name = servername_.empty() ? "localhost" : servername_;
+   options.alpn_protocols = rustls_alpn_;
+   rustls_session_ = node_rustls::ClientSession::Create(*rustls_context_, options, &error);
+@@ -832,24 +839,28 @@
+   auto restrictions = GetRustlsRestrictions(context);
+   if (!restrictions) {
+     RustlsError({RUSTLS_RESULT_BUILDER_INCOMPATIBLE_TLS_VERSIONS,
+                  "No supported TLS versions", false});
+     return false;
+   }
+   std::unique_ptr<node_rustls::TrustStore> roots;
+   std::string client_roots_pem;
++  std::vector<std::string> client_crls;
++  std::vector<std::string_view> client_crl_views;
+   std::optional<node_rustls::ClientAuthentication> client_auth;
+   if (rustls_request_cert_) {
+-    roots = BuildRustlsRoots(&client_roots_pem, trust_owner);
++    roots = BuildRustlsRoots(&client_crls, &client_roots_pem, trust_owner);
+     if (!roots) return false;
++    client_crl_views.assign(client_crls.begin(), client_crls.end());
+     client_auth.emplace(node_rustls::ClientAuthentication{
+         *roots, rustls_reject_unauthorized_
+                     ? node_rustls::ClientCertificateRequirement::kRequired
+-                    : node_rustls::ClientCertificateRequirement::kRecord});
++                    : node_rustls::ClientCertificateRequirement::kRecord,
++        client_crl_views});
+   }
+   auto pem = identity->pem();
+   auto verified_identity = node_rustls::CertifiedIdentity::Create(pem, &error);
+   if (!verified_identity) {
+     RustlsError(error);
+     return false;
+   }
+   auto keylog = rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
+@@ -858,16 +869,17 @@
+   if (!ocsp_response_.IsEmpty()) {
+     ArrayBufferViewContents<uint8_t> response(ocsp_response_.Get(env()->isolate()));
+     ocsp_response.assign(reinterpret_cast<const char*>(response.data()), response.length());
+   }
+   node_rustls::ServerContextCacheKey cache_key{
+       std::string(pem.certificate), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+       rustls_request_cert_, rustls_reject_unauthorized_, identity_owner->session_timeout_seconds()};
++  cache_key.crls = client_crls;
+   rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+         {pem.certificate, pem.private_key, rustls_alpn_, restrictions->versions,
+          restrictions->ciphers, client_auth, keylog, identity_owner->session_timeout_seconds(), ocsp_response}, &error);
+     if (!rustls_server_context_) {
+       RustlsError(error);
+       return false;
+@@ -2717,16 +2729,20 @@
+     if (has_verdict) {
+       if (!chain_error) {
+         x509_verify_error = X509_V_OK;
+       } else {
+         switch (chain_error->code) {
+           case RUSTLS_RESULT_CERT_EXPIRED: x509_verify_error = X509_V_ERR_CERT_HAS_EXPIRED; break;
+           case RUSTLS_RESULT_CERT_NOT_YET_VALID: x509_verify_error = X509_V_ERR_CERT_NOT_YET_VALID; break;
+           case RUSTLS_RESULT_CERT_REVOKED: x509_verify_error = X509_V_ERR_CERT_REVOKED; break;
++          case RUSTLS_RESULT_CERT_UNKNOWN_REVOCATION_STATUS: x509_verify_error = X509_V_ERR_UNABLE_TO_GET_CRL; break;
++          case RUSTLS_RESULT_CERT_EXPIRED_REVOCATION_LIST: x509_verify_error = X509_V_ERR_CRL_HAS_EXPIRED; break;
++          case RUSTLS_RESULT_CERT_CRL_NOT_YET_VALID: x509_verify_error = X509_V_ERR_CRL_NOT_YET_VALID; break;
++          case RUSTLS_RESULT_CERT_REVOCATION_LIST_BAD_SIGNATURE: x509_verify_error = X509_V_ERR_CRL_SIGNATURE_FAILURE; break;
+           case RUSTLS_RESULT_CERT_BAD_SIGNATURE: x509_verify_error = X509_V_ERR_CERT_SIGNATURE_FAILURE; break;
+           case RUSTLS_RESULT_CERT_UNKNOWN_ISSUER:
+             x509_verify_error = RustlsUnknownIssuerError(w->rustls_session_->PeerCertificates());
+             break;
+           case RUSTLS_RESULT_CERT_INVALID_PURPOSE: x509_verify_error = X509_V_ERR_INVALID_PURPOSE; break;
+           default: x509_verify_error = X509_V_ERR_APPLICATION_VERIFICATION; break;
+         }
+       }
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -196,17 +196,19 @@
+           Kind kind,
+           StreamBase* stream,
+           SecureContext* sc,
+           UnderlyingStreamWriteStatus under_stream_ws);
+ 
+   static void SSLInfoCallback(const SSL* ssl_, int where, int ret);
+   void InitSSL();
+   std::unique_ptr<node_rustls::TrustStore> BuildRustlsRoots(
+-      std::string* pem = nullptr, SecureContext* selected = nullptr);
++      std::vector<std::string>* crls,
++      std::string* pem = nullptr,
++      SecureContext* selected = nullptr);
+   bool StartRustls();
+   bool StartRustlsServer();
+   bool SelectRustlsAlpn();
+   bool NotifyRustlsHandshakeStart();
+   void ReportRustlsAcceptorError(const node_rustls::Error& error);
+   void DrainRustls();
+   void EmitRustlsKeyLog();
+   void ReadRustls();

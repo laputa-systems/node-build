@@ -441,5 +441,212 @@ class NodeTlsNativeTest(unittest.TestCase):
             ], check=True, timeout=60, env=env)
 
 
+class NodeCrlInteropTest(unittest.TestCase):
+    def setUp(self):
+        self.binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        self.reference = os.environ.get("NODE_REFERENCE")
+        if not self.binary.is_file() or not self.reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        self.fixtures = REPO_ROOT / "tests/fixtures/tls/crl"
+        self.script = REPO_ROOT / "tests/fixtures/tls/node-crl-interop.js"
+        self.scratch_root = REPO_ROOT / ".work/tmp"
+        self.scratch_root.mkdir(parents=True, exist_ok=True)
+
+    def run_peer(self, server_binary, client_binary, mode, version, verdict, cert, crls, extra_env=None):
+        with tempfile.TemporaryDirectory(dir=self.scratch_root) as scratch:
+            marker = Path(scratch) / "marker"
+            env = {**os.environ, **(extra_env or {}), "GRAVIOLA_SHIM_MARKER": str(marker)}
+            env.pop("NODE_OPTIONS", None)
+            args = [str(self.script), str(self.fixtures), mode, version, verdict, cert, crls]
+            with subprocess.Popen([server_binary, args[0], "server", *args[1:]],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env) as server:
+                try:
+                    assert server.stdout is not None and server.stderr is not None
+                    ready, _, _ = select.select([server.stdout], [], [], 10)
+                    self.assertTrue(ready, "server did not report a port")
+                    line = server.stdout.readline().strip()
+                    self.assertTrue(line.startswith("PORT "), line)
+                    client = subprocess.run([client_binary, args[0], "client", *args[1:], line.removeprefix("PORT ")],
+                                            capture_output=True, text=True, check=True, timeout=15, env=env)
+                    remaining, errors = server.communicate(timeout=15)
+                    self.assertEqual(server.returncode, 0, errors)
+                finally:
+                    if server.poll() is None:
+                        server.terminate()
+                        server.wait(timeout=10)
+            output = client.stdout if mode == "client-verifies" else remaining
+            records = [line for line in output.splitlines() if line.startswith("RESULT ")]
+            self.assertEqual(len(records), 1, (output, client.stderr, errors))
+            marks = marker.read_text().splitlines() if marker.exists() else []
+            return json.loads(records[0].removeprefix("RESULT ")), marks
+
+    def assert_verdict(self, result, mode, verdict, expected):
+        if expected and verdict == "strict":
+            self.assertTrue(result.get("rejected"), result)
+            if mode == "client-verifies":
+                self.assertEqual(result.get("error"), expected, result)
+        else:
+            self.assertEqual(result.get("authorized"), expected is None, result)
+            self.assertEqual(result.get("error"), expected, result)
+
+    def test_crls_match_reference_for_both_peers(self):
+        cases = (("good", "revoked-crl.pem", None),
+                 ("revoked", "revoked-crl.pem", "CERT_REVOKED"),
+                 ("revoked", "future.pem", "CRL_NOT_YET_VALID"),
+                 ("revoked", "expired.pem", "CRL_HAS_EXPIRED"),
+                 ("revoked", "bad-signature.pem", "CRL_SIGNATURE_FAILURE"),
+                 ("revoked", "earlier.pem,revoked-crl.pem", "CERT_REVOKED"),
+                 ("chain", "intermediate-crl.pem", "UNABLE_TO_GET_CRL"),
+                 ("chain", "intermediate-crl.pem,earlier.pem", None),
+                 ("chain", "intermediate-crl.pem,root-revoked-intermediate.pem", "CERT_REVOKED"))
+        for version in ("TLSv1.2", "TLSv1.3"):
+            for mode in ("client-verifies", "server-verifies"):
+                pairs = ((self.reference, str(self.binary)), (str(self.binary), str(self.binary))) if mode == "client-verifies" else (
+                    (str(self.binary), self.reference), (str(self.binary), str(self.binary)))
+                for verdict in ("strict", "relaxed"):
+                    for cert, crls, expected in cases:
+                        for server, client in pairs:
+                            with self.subTest(version=version, mode=mode, verdict=verdict, cert=cert, crls=crls, server=server):
+                                result, marks = self.run_peer(server, client, mode, version, verdict, cert, crls)
+                                self.assert_verdict(result, mode, verdict, expected)
+                                if expected is None:
+                                    if server == str(self.binary):
+                                        self.assertIn("rustls-server-handshake", marks)
+                                    if client == str(self.binary):
+                                        self.assertIn("rustls-client-handshake", marks)
+
+    def test_ca_only_sni_contexts_keep_distinct_crls(self):
+        script = REPO_ROOT / "tests/fixtures/tls/node-crl-sni.js"
+        for version in ("TLSv1.2", "TLSv1.3"):
+            for server, client in ((self.reference, str(self.binary)), (str(self.binary), self.reference),
+                                   (str(self.binary), str(self.binary))):
+                with self.subTest(version=version, server=server, client=client):
+                    with tempfile.TemporaryDirectory(dir=self.scratch_root) as scratch:
+                        marker = Path(scratch) / "marker"
+                        env = {**os.environ, "GRAVIOLA_SHIM_MARKER": str(marker)}
+                        env.pop("NODE_OPTIONS", None)
+                        subprocess.run([server, str(script), str(self.fixtures), client, version],
+                                       check=True, timeout=30, env=env)
+                        marks = marker.read_text().splitlines()
+                        if server == str(self.binary):
+                            self.assertIn("rustls-server-handshake", marks)
+                        if client == str(self.binary):
+                            self.assertIn("rustls-client-handshake", marks)
+
+    def test_ca_true_exact_anchors_verify_crls(self):
+        cases = (("direct-clean-crl.pem", None), ("direct-revoked-crl.pem", "CERT_REVOKED"),
+                 ("direct-future-crl.pem", "CRL_NOT_YET_VALID"), ("direct-expired-crl.pem", "CRL_HAS_EXPIRED"),
+                 ("direct-bad-signature.pem", "CRL_SIGNATURE_FAILURE"), ("earlier.pem", "UNABLE_TO_GET_CRL"))
+        for version in ("TLSv1.2", "TLSv1.3"):
+            for mode in ("client-verifies", "server-verifies"):
+                candidate = (self.reference, str(self.binary)) if mode == "client-verifies" else (str(self.binary), self.reference)
+                cert = "direct" if mode == "client-verifies" else "direct-client"
+                for verdict in ("strict", "relaxed"):
+                    for crl, expected in cases:
+                        for server, client in ((self.reference, self.reference), candidate):
+                            with self.subTest(version=version, mode=mode, verdict=verdict, crl=crl, server=server):
+                                result, marks = self.run_peer(server, client, mode, version, verdict, cert, crl)
+                                self.assert_verdict(result, mode, verdict, expected)
+                                if (server, client) == candidate and (verdict == "relaxed" or expected is None):
+                                    tag = "rustls-client-handshake" if mode == "client-verifies" else "rustls-server-handshake"
+                                    self.assertIn(tag, marks)
+
+    def test_exact_anchor_constraints_remain_enforced(self):
+        for version in ("TLSv1.2", "TLSv1.3"):
+            for mode in ("client-verifies", "server-verifies"):
+                wrong_purpose = "direct-client" if mode == "client-verifies" else "direct"
+                cases = (("direct-expired", "direct-clean-crl.pem", "CERT_HAS_EXPIRED", "CERT_HAS_EXPIRED"),
+                         ("direct-nonself", "direct-clean-crl.pem", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"),
+                         (wrong_purpose, "direct-clean-crl.pem", "INVALID_PURPOSE", "INVALID_PURPOSE"),
+                         ("direct-keyCertSign", "direct-clean-crl.pem", "UNSPECIFIED", "INVALID_PURPOSE"),
+                         ("direct-constraint", "direct-constraint-crl.pem", None, "UNSPECIFIED"),
+                         ("direct-badsig", "direct-clean-crl.pem", None if mode == "client-verifies" else "INVALID_PURPOSE", "CERT_SIGNATURE_FAILURE"))
+                candidate = (self.reference, str(self.binary)) if mode == "client-verifies" else (str(self.binary), self.reference)
+                for verdict in ("strict", "relaxed"):
+                    for cert, crl, reference_error, candidate_error in cases:
+                        for pair, expected in (((self.reference, self.reference), reference_error), (candidate, candidate_error)):
+                            with self.subTest(version=version, mode=mode, verdict=verdict, cert=cert, candidate=pair == candidate):
+                                result, _ = self.run_peer(*pair, mode, version, verdict, cert, crl)
+                                self.assert_verdict(result, mode, verdict, expected)
+
+    def test_exact_anchor_still_checks_hostname(self):
+        for version in ("TLSv1.2", "TLSv1.3"):
+            for verdict in ("strict", "relaxed"):
+                for client in (self.reference, str(self.binary)):
+                    with self.subTest(version=version, verdict=verdict, client=client):
+                        result, _ = self.run_peer(self.reference, client, "client-verifies", version, verdict,
+                                                  "direct", "direct-clean-crl.pem", {"NODE_CRL_HOST": "wrong.test"})
+                        self.assert_verdict(result, "client-verifies", verdict, "ERR_TLS_CERT_ALTNAME_INVALID")
+
+    def test_malformed_crl_bundle_is_rejected(self):
+        script = ("const fs=require('fs'),tls=require('tls');"
+                  "try{tls.createSecureContext({ca:fs.readFileSync(process.argv[1]),"
+                  "crl:fs.readFileSync(process.argv[2],'utf8')+fs.readFileSync(process.argv[3],'utf8')});"
+                  "console.log('ok')}catch(error){console.log(error.code)}")
+        for binary in (self.reference, str(self.binary)):
+            with self.subTest(binary=binary):
+                result = subprocess.run([binary, "-e", script, str(self.fixtures / "ca.pem"),
+                                         str(self.fixtures / "earlier.pem"),
+                                         str(self.fixtures / "malformed-block.pem")],
+                                        capture_output=True, text=True, check=True, timeout=15)
+                self.assertEqual(result.stdout.strip(), "ERR_CRYPTO_OPERATION_FAILED")
+
+    def test_default_ca_file_crl_sentinel_is_rejected(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixtures = REPO_ROOT / "tests/fixtures/tls/crl"
+        server_script = REPO_ROOT / "tests/fixtures/tls/node-crl-interop.js"
+        client_script = REPO_ROOT / "tests/fixtures/tls/node-crl-default-client.js"
+        scratch_root = REPO_ROOT / ".work/tmp"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch_root) as scratch:
+            temp = Path(scratch)
+            ca_only = temp / "ca.pem"
+            ca_and_crl = temp / "ca-crl.pem"
+            ca_only.write_bytes((fixtures / "ca.pem").read_bytes())
+            ca_and_crl.write_bytes(ca_only.read_bytes() + (fixtures / "revoked-crl.pem").read_bytes())
+            for trust_file in (ca_only, ca_and_crl):
+                for client_binary in (reference, str(binary)):
+                    with self.subTest(file=trust_file.name, client=client_binary):
+                        marker = temp / "marker"
+                        marker.unlink(missing_ok=True)
+                        env = {**os.environ, "SSL_CERT_FILE": str(trust_file), "SSL_CERT_DIR": str(temp),
+                               "GRAVIOLA_SHIM_MARKER": str(marker)}
+                        env.pop("NODE_OPTIONS", None)
+                        env.pop("NODE_EXTRA_CA_CERTS", None)
+                        args = [str(server_script), "server", str(fixtures), "client-verifies",
+                                "TLSv1.3", "strict", "good", ""]
+                        with subprocess.Popen([reference, *args], stdout=subprocess.PIPE,
+                                              stderr=subprocess.PIPE, text=True, env=env) as server:
+                            try:
+                                assert server.stdout is not None
+                                ready, _, _ = select.select([server.stdout], [], [], 10)
+                                self.assertTrue(ready, "server did not report a port")
+                                line = server.stdout.readline().strip()
+                                self.assertTrue(line.startswith("PORT "), line)
+                                client = subprocess.run([client_binary, "--use-openssl-ca", str(client_script),
+                                                         line.removeprefix("PORT ")], capture_output=True,
+                                                        text=True, check=True, timeout=15, env=env)
+                                server.communicate(timeout=15)
+                            finally:
+                                if server.poll() is None:
+                                    server.terminate()
+                                    server.wait(timeout=10)
+                        if client_binary == str(binary) and trust_file == ca_and_crl:
+                            self.assertIn("Cannot read CRLs from the OpenSSL default CA file", client.stdout)
+                        else:
+                            self.assertIn("RESULT ok", client.stdout)
+                        if client_binary == str(binary) and trust_file == ca_only:
+                            self.assertIn("rustls-client-handshake", marker.read_text().splitlines())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -374,7 +374,8 @@ class VendorTest(unittest.TestCase):
             patch_path.parent.mkdir(parents=True)
             patch_path.write_text("".join(hunks))
             with patch.object(crypto_shim, "WEBPKI_FILES", {}), \
-                 patch.object(crypto_shim, "WEBPKI_CRL_FILES", files):
+                 patch.object(crypto_shim, "WEBPKI_CRL_FILES", files), \
+                 patch.object(crypto_shim, "WEBPKI_DIRECT_CRL_FILES", {}):
                 crypto_shim.patch_webpki(root, vendor, crypto_shim.WEBPKI_CRL_PATCH, files)
                 crypto_shim.check_vendor(vendor, cargo)
                 for name in files:
@@ -388,7 +389,7 @@ class VendorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
             for path in (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH, crypto_shim.GRAVIOLA_RSA_PATCH,
-                         crypto_shim.GRAVIOLA_RSA_OVERLAY, crypto_shim.ARGON2_PATCH, crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH,
+                         crypto_shim.GRAVIOLA_RSA_OVERLAY, crypto_shim.ARGON2_PATCH, crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.WEBPKI_DIRECT_CRL_PATCH,
                          crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH, crypto_shim.RUSTLS_VERIFY_PATCH):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -396,7 +397,7 @@ class VendorTest(unittest.TestCase):
             before = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
             after = crypto_shim.patch_rustflags(root)
-            self.assertEqual(len(before), 10)
+            self.assertEqual(len(before), 11)
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
             self.assertEqual(before[2], after[2])

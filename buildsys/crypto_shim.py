@@ -68,6 +68,11 @@ WEBPKI_CRL_FILES = {
     "src/crl/types.rs": ("ea3670be5fcf0baa6903b7438f24c2b578569b81326bc9a0a56d1b2687f1ba52", "628aadd07d9d13e3d21acbe791b598dc8d40a617faf2515643a2cc3ff16dccbb"),
     "src/error.rs": ("761c1133b486f0bc4b4dc00c94fc75089d26d9879b2d35fc25e846b8c18286cc", "58b48a22613efb9e88b1161c29c7665d773033f3570291ec7abb06752e38a323"),
 }
+WEBPKI_DIRECT_CRL_PATCH = Path("patches/webpki/0003-direct-anchor-crls.patch")
+WEBPKI_DIRECT_CRL_FILES = {
+    "src/end_entity.rs": ("63c8978e1a1bde4107e48eacbc75c1d0db0a96f5373e734f08b6eff55efe842b", "21fc3313634f6ef49847a22f15df0d14dd0d8604ef526fa0e3c0fd220791b89f"),
+    "src/verify_cert.rs": ("5e9068480157f40c7f6fcb824da2a14735a9395347ab6e92473e77e1fb0bf7b5", "b2e9ac25d39447d4b6a7efdd530199e45fa7208791fdc6f53b7f523b0c72f117"),
+}
 WEBPKI_FILES = {
     "src/end_entity.rs": ("e92e3e7e892f75e6684a7a9b941eacfa8b57b33e0d2f5d29480142b4cb5ada45", "63c8978e1a1bde4107e48eacbc75c1d0db0a96f5373e734f08b6eff55efe842b"),
     "src/verify_cert.rs": ("45e6206915970575822fb8bd14244c40d8c42da92b2ed36d9c4943d4d599c6e3", "5e9068480157f40c7f6fcb824da2a14735a9395347ab6e92473e77e1fb0bf7b5"),
@@ -248,7 +253,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                 raise CryptoShimError(f"patched {label} source does not match its pinned checksum")
         if name == WEBPKI_CRATE and patched:
             files = record.get("files")
-            for source, (_, result) in (WEBPKI_FILES | WEBPKI_CRL_FILES).items():
+            for source, (_, result) in (WEBPKI_FILES | WEBPKI_CRL_FILES | WEBPKI_DIRECT_CRL_FILES).items():
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -566,6 +571,7 @@ def fetch(repo_root: Path) -> Path:
         patch_argon2(repo_root, staging)
         patch_webpki(repo_root, staging, WEBPKI_PATCH, WEBPKI_FILES)
         patch_webpki(repo_root, staging, WEBPKI_CRL_PATCH, WEBPKI_CRL_FILES)
+        patch_webpki(repo_root, staging, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECT_CRL_FILES)
         patch_rustls(repo_root, staging)
         check_vendor(staging, cargo_lock_text)
     except CryptoShimError:
@@ -581,7 +587,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
     try:
         return tuple(f"--cfg=node_build_patch_{hashing.sha256_file(repo_root / path)}"
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
-                                  GRAVIOLA_RSA_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH))
+                                  GRAVIOLA_RSA_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH))
     except OSError as error:
         raise CryptoShimError(f"cannot hash crate patch: {error}") from error
 

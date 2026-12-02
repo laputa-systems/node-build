@@ -224,7 +224,9 @@
    }
 --- a/src/crypto/crypto_tls.cc
 +++ b/src/crypto/crypto_tls.cc
-@@ -446,30 +446,27 @@
+@@ -433,34 +433,31 @@
+   ncrypto::BIOPointer key_;
+ };
  
  struct RustlsRestrictions {
    node_rustls::ProtocolVersions versions;
@@ -260,7 +262,11 @@
  }  // namespace
  
  TLSWrap::TLSWrap(Environment* env,
-@@ -761,13 +758,13 @@
+                  Local<Object> obj,
+                  Kind kind,
+@@ -754,17 +751,17 @@
+     identity = EncodedTlsIdentity::Create(sc_.get());
+     if (!identity) {
        RustlsError({RUSTLS_RESULT_INVALID_PARAMETER, "Cannot encode TLS client identity", false});
        return false;
      }
@@ -275,7 +281,11 @@
      return false;
    }
    std::optional<node_rustls::IdentityPem> client_identity;
-@@ -799,21 +796,20 @@
+   if (identity) client_identity = identity->pem();
+   std::vector<std::string_view> crl_views(crls.begin(), crls.end());
+@@ -793,25 +790,24 @@
+ bool TLSWrap::StartRustlsServer() {
+   SecureContext* identity_owner = sc_.get();
    SecureContext* trust_owner = sc_.get();
    if (sni_context_) {
      bool has_certificate = SSL_CTX_get0_certificate(sni_context_->ctx().get()) != nullptr;
@@ -298,7 +308,11 @@
      return false;
    }
    std::unique_ptr<node_rustls::TrustStore> roots;
-@@ -840,18 +836,20 @@
+   std::string client_roots_pem;
+   std::vector<std::string> client_crls;
+@@ -838,23 +834,25 @@
+   std::string ocsp_response;
+   if (!ocsp_response_.IsEmpty()) {
      ArrayBufferViewContents<uint8_t> response(ocsp_response_.Get(env()->isolate()));
      ocsp_response.assign(reinterpret_cast<const char*>(response.data()), response.length());
    }
@@ -308,6 +322,7 @@
 -      rustls_request_cert_, rustls_reject_unauthorized_, identity_owner->session_timeout_seconds()};
 +      rustls_request_cert_, rustls_reject_unauthorized_, identity_owner->session_timeout_seconds(),
 +      identity_owner->prefer_server_cipher_order()};
+   cache_key.crls = client_crls;
    rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
    if (!rustls_server_context_) {
      rustls_server_context_ = node_rustls::ServerContext::Create(
@@ -321,7 +336,11 @@
      }
      sc_->CacheRustlsServerContext(std::move(cache_key), rustls_server_context_);
    }
-@@ -1354,13 +1352,13 @@
+   if (rustls_acceptor_) {
+     rustls_session_ = node_rustls::ServerSession::CreateAccepted(
+@@ -1353,17 +1351,17 @@
+         return;
+       }
      }
      if (!rustls_acceptor_->ready() || flags_.cert_cb_running) return;
      if (!NotifyRustlsHandshakeStart()) return;
@@ -336,3 +355,5 @@
        return;
      }
      bool alpn_before_sni = !rustls_sni_callback_enabled_ ||
+         (rustls_acceptor_->OffersTls13() && restrictions->versions != node_rustls::ProtocolVersions::kTls12);
+     if (flags_.alpn_callback_enabled && alpn_before_sni) {
