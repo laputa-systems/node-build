@@ -1,10 +1,31 @@
-# OpenSSL-free product policy (DRAFT — not adopted)
+# OpenSSL-free product policy (ADOPTED 2026-12-02 via /yea)
 
-> Status: proposed. Nothing here takes effect until the owner approves
-> every Open question below. The spike record lives on
+> Status: adopted. Open questions below are decided; the decision log
+> records each answer. The spike record lives on
 > `spike/openssl-graviola` (divert pattern proven for hashes, HMAC,
 > AES-GCM, ChaCha20-Poly1305, randomness; 17/18 smoke with only `https`
-> red). This file is the decision gate for the product track.
+> red). This file governs the product track.
+
+## Decision log (2026-12-02)
+
+1. SHA-1/MD5 retirement: APPROVED as proposed — `createHash('sha1'/'md5')`
+   (and WebCrypto SHA-1) become explicit errors. Rationale: no Graviola
+   provider exists, both are legacy, and the only internal use
+   (TLS sessionIdContext) dies with the TLS port anyway.
+2. AES-CBC: port via RustCrypto (not retire). Rationale: too widely used
+   to break; python-build precedent covers RustCrypto vetting.
+3. QUIC/DTLS: DEFER (not retire now). Rationale: experimental flags with
+   no rustls-ffi API; retiring now kills testing surface for zero removal
+   benefit since OpenSSL stays linked until the TLS port lands anyway.
+   Revisit at TLS phase with evidence.
+4. `X509Certificate`: evaluate x509-parser first; retire getters only if
+   vetting fails. Rationale: `getPeerCertificate` detail surface is real
+   API; retirement is the fallback, not the default.
+5. Argon2, CRL/OCSP, ECH server posture: DEFER to the TLS phase, decided
+   with evidence there.
+6. Crypto patch discipline: keep spike-style minimal diverts; restructure
+   `CipherBase` etc. only when the TLS port forces it. Rationale: smaller
+   diffs, easier review, pattern already proven three times over.
 
 ## Principles (non-negotiable)
 
@@ -99,7 +120,7 @@ SHA-1 retirement and the TLS port must land together, not separately.
 | `X509Certificate` field access | Sub-decision | Needs a vetted X.509 parser (new dep) or getter retirement |
 | Inspector over TLS contexts | Evaluate | Confirm linkage, not just the configure flag |
 
-## Open questions (owner decides; nothing ships until all are closed)
+## Open questions (decided 2026-12-02; see decision log — kept for rationale)
 
 1. SHA-1/MD5 retirement: accept breaking `createHash('sha1'/'md5')`
    (and WebCrypto SHA-1) with explicit errors?
