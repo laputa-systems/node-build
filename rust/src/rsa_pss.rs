@@ -1,4 +1,4 @@
-use x509_parser::der_parser::asn1_rs::{FromBer, Oid};
+use x509_parser::der_parser::asn1_rs::{Any, FromBer, Oid};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PssHash {
@@ -92,6 +92,30 @@ fn restrictions(input: &[u8]) -> Option<PssRestrictions> {
     Some(value)
 }
 
+fn attributes(input: &[u8]) -> Option<()> {
+    let (mut attributes, _, rest) = take(input, 0xa0)?;
+    if !rest.is_empty() { return None; }
+    while !attributes.is_empty() {
+        let (attribute, _, rest) = take(attributes, 0x30)?;
+        let (values, _) = Oid::from_ber(attribute).ok()?;
+        let (mut values, _, trailing) = take(values, 0x31)?;
+        if !trailing.is_empty() { return None; }
+        while !values.is_empty() {
+            let (rest, _) = Any::from_ber(values).ok()?;
+            if rest.len() >= values.len() || values[0] == 0 { return None; }
+            if values[0] == 5 && !take(values, 5)?.0.is_empty() { return None; }
+            // Validate known primitive ASN.1 types; constructed ANY values remain opaque.
+            if matches!(values[0], 1 | 2 | 3 | 5 | 6 | 10) {
+                let (parsed_rest, _) = x509_parser::der_parser::ber::parse_ber(values).ok()?;
+                if parsed_rest.len() != rest.len() { return None; }
+            }
+            values = rest;
+        }
+        attributes = rest;
+    }
+    Some(())
+}
+
 pub(crate) fn decode(format: i32, der: &[u8]) -> Option<(RsaAlgorithm, &[u8])> {
     let (mut body, _, outer_rest) = take(der, 0x30)?;
     // Public wrappers are strict; private PKCS#8 preserves Node's outer trailing-byte compatibility.
@@ -109,7 +133,10 @@ pub(crate) fn decode(format: i32, der: &[u8]) -> Option<(RsaAlgorithm, &[u8])> {
     if oid.to_id_string() != "1.2.840.113549.1.1.10" { return None; }
     let restrictions = if parameters.is_empty() { None } else { Some(restrictions(parameters)?) };
     let (key, _, trailing) = take(rest, if format == 1 { 0x03 } else { 0x04 })?;
-    if !trailing.is_empty() { return None; }
+    if !trailing.is_empty() {
+        if format != 3 { return None; }
+        attributes(trailing)?;
+    }
     let key = if format == 1 { key.strip_prefix(&[0])? } else { key };
     Some((RsaAlgorithm::Pss { algorithm: algorithm.to_vec(), restrictions }, key))
 }
@@ -161,6 +188,32 @@ mod tests {
             let size = u16::from_be_bytes([der[2], der[3]]) + 2;
             inner[2..4].copy_from_slice(&size.to_be_bytes());
             assert!(decode(format, &inner).is_none());
+        }
+    }
+
+    #[test]
+    fn pkcs8_attributes_are_validated_and_discarded_on_export() {
+        let der = include_bytes!("../../tests/fixtures/crypto/stock-pss-mgf384.pk8");
+        for (suffix, valid) in [
+            (&[0xa0, 0][..], true),
+            (&[0xa0, 0x13, 0x30, 0x11, 6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 9, 0x14, 0x31, 4, 0x1e, 2, 0, 0x41][..], true),
+            (&[0xa0, 1, 0][..], false),
+            (&[0xa0, 5, 0x30, 3, 6, 1, 0x2a][..], false),
+            (&[0xa0, 0, 0xa0, 0][..], false),
+            (&[0xa0, 10, 0x30, 8, 6, 1, 0x2a, 0x31, 3, 5, 1, 0][..], false),
+            (&[0xa0, 9, 0x30, 7, 6, 1, 0x2a, 0x31, 2, 0, 0][..], false),
+        ] {
+            let mut input = der.to_vec();
+            input.extend_from_slice(suffix);
+            let size = u16::from_be_bytes([der[2], der[3]]) + suffix.len() as u16;
+            input[2..4].copy_from_slice(&size.to_be_bytes());
+            let result = decode(3, &input);
+            assert_eq!(result.is_some(), valid);
+            if let Some((RsaAlgorithm::Pss { algorithm, .. }, key)) = result {
+                let mut output = [0; 8192];
+                let len = encode(&algorithm, true, key, &mut output).unwrap();
+                assert_eq!(&output[..len], der);
+            }
         }
     }
 

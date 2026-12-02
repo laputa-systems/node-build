@@ -46,7 +46,8 @@ Acceptance shorthand: **MT** is `make test`; **NB** is `make build verify TARGET
   Its planned import rejects inconsistent private components, private exponents
   at least as large as the modulus, and trailing SPKI bytes; stock Node can
   parse these inputs. RSA-PSS PKCS#8 preserves stock acceptance of bytes after
-  the outer object, but rejects extra fields inside that object. Stock Node also
+  the outer object, accepts valid optional attributes, and rejects other extra
+  fields inside that object. Stock Node also
   accepts 1024-bit RSA keys, which are outside
   this provider range. Its locked source fixture set includes a 512-bit RSA key
   and certificate used by `test-tls-reduced-SECLEVEL-in-cipher.js`; those are
@@ -54,7 +55,9 @@ Acceptance shorthand: **MT** is `make test`; **NB** is `make build verify TARGET
   fallback is allowed. Owned RSA PEM, DER and JWK imports, projection, signatures and
   OAEP are routed through the candidate. Restricted RSA-PSS containers retain
   their hash, MGF1 and minimum salt constraints across import, projection and
-  export; constrained SHA-3 identifiers are rejected. WebCrypto rejects PSS
+  export; constrained SHA-3 identifiers are rejected. SHA-1-restricted PSS
+  keys import and retain their restrictions, but signature operations are
+  refused under decision 9. WebCrypto rejects PSS
   key containers as stock Node does. Raw or non-PKCS#1 signature-recovery
   paddings remain unsupported. Unsupported
   encrypted key containers and STORE imports are rejected before any EVP key

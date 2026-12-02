@@ -7,6 +7,23 @@ if (process.argv[2] === 'produce-pbe') {
   const fixture = fs.readFileSync(path.join(__dirname, '..', 'oaep-rsa-private.der'));
   const key = crypto.createPrivateKey({ key: fixture, format: 'der', type: 'pkcs1' });
   process.stdout.write(key.export({ type: 'pkcs8', format: 'pem', cipher: 'des-ede3-cbc', passphrase: 'pw' }));
+} else if (process.argv[2] === 'produce-pss-sha1') {
+  const der = fs.readFileSync(path.join(__dirname, 'stock-pss-mgf384.pk8'));
+  assert.equal(der[7], 0x30);
+  const end = 9 + der[8];
+  const algorithm = Buffer.from('300d06092a864886f70d01010a3000', 'hex');
+  const rewritten = Buffer.concat([der.subarray(0, 7), algorithm, der.subarray(end)]);
+  rewritten.writeUInt16BE(rewritten.length - 4, 2);
+  const key = crypto.createPrivateKey({ key: rewritten, format: 'der', type: 'pkcs8' });
+  assert.equal(key.asymmetricKeyDetails.hashAlgorithm, 'sha1');
+  assert(crypto.sign('sha1', Buffer.from('message'), key).length > 0);
+  process.stdout.write(rewritten.toString('base64'));
+} else if (process.argv[2] === 'reject-pss-sha1') {
+  const der = Buffer.from(fs.readFileSync(0, 'utf8'), 'base64');
+  const key = crypto.createPrivateKey({ key: der, format: 'der', type: 'pkcs8' });
+  assert.equal(key.asymmetricKeyDetails.hashAlgorithm, 'sha1');
+  assert.throws(() => crypto.sign('sha1', Buffer.from('message'), key));
+  assert.throws(() => crypto.sign('sha256', Buffer.from('message'), key));
 } else if (process.argv[2] === 'produce-pss-sha3') {
   const der = fs.readFileSync(path.join(__dirname, 'stock-pss-mgf384.spki'));
   const oid = Buffer.from('0609608648016503040201', 'hex');

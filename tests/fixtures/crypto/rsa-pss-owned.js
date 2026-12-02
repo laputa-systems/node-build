@@ -21,8 +21,26 @@ assert.equal(publicDer[1], 0x82);
 const publicInnerTrailing = Buffer.concat([publicDer, Buffer.from([0x05, 0])]);
 publicInnerTrailing.writeUInt16BE(publicInnerTrailing.readUInt16BE(2) + 2, 2);
 assert.throws(() => crypto.createPublicKey({ key: publicInnerTrailing, format: 'der', type: 'spki' }));
+// Optional PKCS#8 attributes are validated, then omitted by normalized export.
+for (const hex of ['a000', 'a013301106092a864886f70d01091431041e020041', 'a00e300506012a3100300506012b3100']) {
+  const attribute = Buffer.from(hex, 'hex');
+  const withAttributes = Buffer.concat([privateDer, attribute]);
+  withAttributes.writeUInt16BE(withAttributes.readUInt16BE(2) + attribute.length, 2);
+  const imported = crypto.createPrivateKey({ key: withAttributes, format: 'der', type: 'pkcs8' });
+  assert.deepEqual(imported.asymmetricKeyDetails, detailsForAttributes());
+  assert.deepEqual(imported.export({ format: 'der', type: 'pkcs8' }), privateDer);
+}
+function detailsForAttributes() {
+  return { modulusLength: 2048, publicExponent: 65537n, hashAlgorithm: 'sha256', mgf1HashAlgorithm: 'sha384', saltLength: 32 };
+}
+for (const hex of ['a00100', 'a005300306012a', 'a000a000', 'a00a300806012a3103050100', 'a009300706012a31020000']) {
+  const attribute = Buffer.from(hex, 'hex');
+  const invalid = Buffer.concat([privateDer, attribute]);
+  invalid.writeUInt16BE(invalid.readUInt16BE(2) + attribute.length, 2);
+  assert.throws(() => crypto.createPrivateKey({ key: invalid, format: 'der', type: 'pkcs8' }));
+}
 const projected = crypto.createPublicKey(privateKey);
-const details = { modulusLength: 2048, publicExponent: 65537n, hashAlgorithm: 'sha256', mgf1HashAlgorithm: 'sha384', saltLength: 32 };
+const details = detailsForAttributes();
 for (const key of [privateKey, publicKey, projected]) {
   assert.equal(key.asymmetricKeyType, 'rsa-pss');
   assert.deepEqual(key.asymmetricKeyDetails, details);
