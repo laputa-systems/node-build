@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 
 use graviola::aead::{AesGcm, ChaCha20Poly1305};
 use graviola::hashing::hmac::Hmac;
-use graviola::hashing::sha3::{Sha3_256Context, Sha3_512Context};
+use graviola::hashing::sha3::{Sha3_256Context, Sha3_384Context, Sha3_512Context};
 use graviola::hashing::{Hash, HashContext, Sha256, Sha384, Sha512};
 
 const NONCE_LEN: usize = 12;
@@ -105,6 +105,7 @@ enum DigestAlg {
     Sha384,
     Sha512,
     Sha3_256,
+    Sha3_384,
     Sha3_512,
 }
 
@@ -118,6 +119,7 @@ impl DigestAlg {
             3 => Some(Self::Sha512),
             4 => Some(Self::Sha3_256),
             5 => Some(Self::Sha3_512),
+            8 => Some(Self::Sha3_384),
             _ => None,
         }
     }
@@ -127,7 +129,7 @@ impl DigestAlg {
             Self::Sha1 => 20,
             Self::Md5 => 16,
             Self::Sha256 | Self::Sha3_256 => 32,
-            Self::Sha384 => 48,
+            Self::Sha384 | Self::Sha3_384 => 48,
             Self::Sha512 | Self::Sha3_512 => 64,
         }
     }
@@ -140,6 +142,7 @@ impl DigestAlg {
             Self::Sha384 => "sha384",
             Self::Sha512 => "sha512",
             Self::Sha3_256 => "sha3-256",
+            Self::Sha3_384 => "sha3-384",
             Self::Sha3_512 => "sha3-512",
         }
     }
@@ -162,7 +165,7 @@ impl HmacAlg {
             DigestAlg::Sha256 => Some(Self::Sha256),
             DigestAlg::Sha384 => Some(Self::Sha384),
             DigestAlg::Sha512 => Some(Self::Sha512),
-            DigestAlg::Sha3_256 | DigestAlg::Sha3_512 => None,
+            DigestAlg::Sha3_256 | DigestAlg::Sha3_384 | DigestAlg::Sha3_512 => None,
         }
     }
 
@@ -194,6 +197,7 @@ enum DigestState {
     Sha384(<Sha384 as Hash>::Context),
     Sha512(<Sha512 as Hash>::Context),
     Sha3_256(Sha3_256Context),
+    Sha3_384(Sha3_384Context),
     Sha3_512(Sha3_512Context),
 }
 
@@ -206,6 +210,7 @@ impl DigestState {
             DigestAlg::Sha384 => Self::Sha384(Sha384::new()),
             DigestAlg::Sha512 => Self::Sha512(Sha512::new()),
             DigestAlg::Sha3_256 => Self::Sha3_256(Sha3_256Context::new()),
+            DigestAlg::Sha3_384 => Self::Sha3_384(Sha3_384Context::new()),
             DigestAlg::Sha3_512 => Self::Sha3_512(Sha3_512Context::new()),
         }
     }
@@ -218,6 +223,7 @@ impl DigestState {
             Self::Sha384(ctx) => ctx.update(data),
             Self::Sha512(ctx) => ctx.update(data),
             Self::Sha3_256(ctx) => ctx.update(data),
+            Self::Sha3_384(ctx) => ctx.update(data),
             Self::Sha3_512(ctx) => ctx.update(data),
         }
     }
@@ -230,6 +236,7 @@ impl DigestState {
             Self::Sha384(ctx) => out.copy_from_slice(ctx.finish().as_ref()),
             Self::Sha512(ctx) => out.copy_from_slice(ctx.finish().as_ref()),
             Self::Sha3_256(ctx) => out.copy_from_slice(&ctx.finish()),
+            Self::Sha3_384(ctx) => out.copy_from_slice(&ctx.finish()),
             Self::Sha3_512(ctx) => out.copy_from_slice(&ctx.finish()),
         }
     }
@@ -242,6 +249,7 @@ impl DigestState {
             Self::Sha384(ctx) => Some(Self::Sha384(ctx.clone())),
             Self::Sha512(ctx) => Some(Self::Sha512(ctx.clone())),
             Self::Sha3_256(ctx) => Some(Self::Sha3_256(ctx.clone())),
+            Self::Sha3_384(ctx) => Some(Self::Sha3_384(ctx.clone())),
             Self::Sha3_512(ctx) => Some(Self::Sha3_512(ctx.clone())),
         }
     }
