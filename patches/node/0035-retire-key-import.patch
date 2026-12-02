@@ -1,0 +1,107 @@
+--- a/src/crypto/crypto_keys.h
++++ b/src/crypto/crypto_keys.h
+@@ -103,6 +103,15 @@
+   }
+ 
+  private:
++  static KeyObjectData GetPrivateKeyFromJsUnchecked(
++      const v8::FunctionCallbackInfo<v8::Value>& args,
++      unsigned int* offset,
++      bool allow_key_object);
++  static KeyObjectData GetPublicOrPrivateKeyFromJsUnchecked(
++      const v8::FunctionCallbackInfo<v8::Value>& args,
++      unsigned int* offset,
++      bool allow_private_key_store);
++
+   explicit KeyObjectData(ByteSource symmetric_key);
+   explicit KeyObjectData(KeyType type, ncrypto::EVPKeyPointer&& pkey);
+ 
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -750,7 +750,7 @@
+                       type);
+ }
+ 
+-KeyObjectData KeyObjectData::GetPrivateKeyFromJs(
++KeyObjectData KeyObjectData::GetPrivateKeyFromJsUnchecked(
+     const v8::FunctionCallbackInfo<v8::Value>& args,
+     unsigned int* offset,
+     bool allow_key_object) {
+@@ -905,7 +905,7 @@
+   return key->Data().addRef();
+ }
+ 
+-KeyObjectData KeyObjectData::GetPublicOrPrivateKeyFromJs(
++KeyObjectData KeyObjectData::GetPublicOrPrivateKeyFromJsUnchecked(
+     const FunctionCallbackInfo<Value>& args,
+     unsigned int* offset,
+     bool allow_private_key_store) {
+@@ -1022,8 +1022,56 @@
+   CHECK_NE(key->Data().GetKeyType(), kKeyTypeSecret);
+   (*offset) += 5;
+   return key->Data().addRef();
++}
++
++namespace {
++bool IsRetiredKey(const KeyObjectData& data) {
++  if (!data || data.GetKeyType() == kKeyTypeSecret) return false;
++  const auto& key = data.GetAsymmetricKey();
++  if (key.isA(KeyAlgorithm::DH) || key.isA("DHX") ||
++      key.isA(KeyAlgorithm::DSA) || key.isA(KeyAlgorithm::ED448) ||
++      key.isA(KeyAlgorithm::X448) || key.isA(KeyAlgorithm::ML_DSA_44) ||
++      key.isA(KeyAlgorithm::ML_DSA_65) || key.isA(KeyAlgorithm::ML_DSA_87) ||
++      key.isA(KeyAlgorithm::ML_KEM_512) || key.isA(KeyAlgorithm::ML_KEM_1024)) {
++    return true;
++  }
++  if (!key.isA(KeyAlgorithm::EC)) return false;
++  int curve = ncrypto::Ec::GetCurveId(key);
++  if (curve != NID_undef) return curve == NID_secp256k1;
++  ECKeyPointer ec(key);
++  if (!ec || ec.getGroup() == nullptr) return true;
++  auto forbidden = ncrypto::ECGroupPointer::NewByCurveName(NID_secp256k1);
++  if (!forbidden) return true;
++  return EC_GROUP_cmp(ec.getGroup(), forbidden, nullptr) != 1;
+ }
+ 
++KeyObjectData RejectRetiredKey(Environment* env, KeyObjectData data) {
++  if (IsRetiredKey(data)) {
++    THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
++        env, "key algorithm is not supported by this Node.js build");
++    return {};
++  }
++  return data;
++}
++}  // namespace
++
++KeyObjectData KeyObjectData::GetPrivateKeyFromJs(
++    const FunctionCallbackInfo<Value>& args,
++    unsigned int* offset,
++    bool allow_key_object) {
++  return RejectRetiredKey(Environment::GetCurrent(args),
++                          GetPrivateKeyFromJsUnchecked(args, offset, allow_key_object));
++}
++
++KeyObjectData KeyObjectData::GetPublicOrPrivateKeyFromJs(
++    const FunctionCallbackInfo<Value>& args,
++    unsigned int* offset,
++    bool allow_private_key_store) {
++  return RejectRetiredKey(
++      Environment::GetCurrent(args),
++      GetPublicOrPrivateKeyFromJsUnchecked(args, offset, allow_private_key_store));
++}
++
+ KeyObjectData KeyObjectData::GetParsedKey(KeyType type,
+                                           Environment* env,
+                                           EVPKeyPointer&& pkey,
+@@ -1277,6 +1325,11 @@
+   }
+   default:
+     UNREACHABLE();
++  }
++  if (IsRetiredKey(key->data_)) {
++    key->data_ = KeyObjectData();
++    THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
++        env, "key algorithm is not supported by this Node.js build");
+   }
+ }
+ 

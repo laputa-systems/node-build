@@ -152,6 +152,17 @@ def expectations() -> dict[str, Expectation]:
             "Ed448", "X448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "ML-KEM-512",
             "ML-KEM-1024", "MLKEM1024-P384",
         )},
+        **{f"retired-import-{part}-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
+           for part in ("private", "public", "public-from-private") for name in (
+               "dh", "dsa", "ed448", "x448", "ec", "ec-explicit", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87",
+               "ml-kem-512", "ml-kem-1024",
+           )},
+        **{f"retired-import-raw-{part}-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
+           for part in ("private", "public") for name in ("ec", "x448", "ed448")},
+        **{f"retired-import-jwk-{part}-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
+           for part in ("private", "public") for name in ("x448", "ed448")},
+        "retired-dsa-sign-pem": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-x448-derive-pem": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
         **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
             "prime-sync", "prime-async", "pkcs12", "engine", "secure-heap", "fips-get", "fips-set",
             "fips-property-get", "fips-property-set",

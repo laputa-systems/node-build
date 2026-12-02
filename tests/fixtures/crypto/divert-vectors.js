@@ -326,6 +326,39 @@ async function main() {
   ]) {
     await run(`retired-web-keygen-${name}`, () => crypto.subtle.generateKey(name, false, usages));
   }
+  const retiredKeys = path.join(fixtures, 'crypto', 'retired-keys');
+  for (const name of ['dh', 'dsa', 'ed448', 'x448', 'ec', 'ec-explicit',
+                      'ml-dsa-44', 'ml-dsa-65', 'ml-dsa-87', 'ml-kem-512', 'ml-kem-1024']) {
+    const privateKey = fs.readFileSync(path.join(retiredKeys, `${name}-private.pem`));
+    const publicKey = fs.readFileSync(path.join(retiredKeys, `${name}-public.pem`));
+    await run(`retired-import-private-${name}`, () => crypto.createPrivateKey(privateKey));
+    await run(`retired-import-public-${name}`, () => crypto.createPublicKey(publicKey));
+    await run(`retired-import-public-from-private-${name}`, () => crypto.createPublicKey(privateKey));
+  }
+  for (const name of ['ec', 'x448', 'ed448']) {
+    const options = name === 'ec' ? { namedCurve: 'secp256k1' } : {};
+    for (const part of ['private', 'public']) {
+      const key = hex(fs.readFileSync(path.join(retiredKeys, `${name}-${part}.hex`), 'utf8'));
+      await run(`retired-import-raw-${part}-${name}`, () =>
+        crypto[part === 'private' ? 'createPrivateKey' : 'createPublicKey']({
+          key, format: `raw-${part}`, asymmetricKeyType: name, ...options,
+        }));
+    }
+  }
+  for (const name of ['x448', 'ed448']) {
+    const x = hex(fs.readFileSync(path.join(retiredKeys, `${name}-public.hex`), 'utf8')).toString('base64url');
+    const d = hex(fs.readFileSync(path.join(retiredKeys, `${name}-private.hex`), 'utf8')).toString('base64url');
+    const jwk = { kty: 'OKP', crv: name === 'x448' ? 'X448' : 'Ed448', x, d };
+    await run(`retired-import-jwk-private-${name}`, () => crypto.createPrivateKey({ key: jwk, format: 'jwk' }));
+    await run(`retired-import-jwk-public-${name}`,
+              () => crypto.createPublicKey({ key: { kty: jwk.kty, crv: jwk.crv, x }, format: 'jwk' }));
+  }
+  await run('retired-dsa-sign-pem', () => crypto.sign('sha256', Buffer.from('abc'),
+    fs.readFileSync(path.join(retiredKeys, 'dsa-private.pem'))));
+  await run('retired-x448-derive-pem', () => crypto.diffieHellman({
+    privateKey: fs.readFileSync(path.join(retiredKeys, 'x448-private.pem')),
+    publicKey: fs.readFileSync(path.join(retiredKeys, 'x448-public.pem')),
+  }));
 
   await run('sha224-refused', () => crypto.createHash('sha224').update('abc').digest());
   await run('sha3-384-refused', () => crypto.createHash('sha3-384').update('abc').digest());
