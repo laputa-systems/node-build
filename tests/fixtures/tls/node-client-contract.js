@@ -22,9 +22,16 @@ const server = https.createServer({ key: read('server-key.pem'), cert: read('ser
                                     req.on('end', () => res.end(body || payload));
                                   });
 server.on('secureConnection', (socket) => {
+  if (process.env.NODE_RUSTLS_SERVER_CONTRACT === '1') checkFinished(socket);
   serverNames.push(socket.servername || '');
   socket.on('data', (chunk) => { plaintextBytes += chunk.length; });
 });
+
+function checkFinished(socket) {
+  for (const method of ['getFinished', 'getPeerFinished']) {
+    assert.throws(() => socket[method](), { code: 'ERR_CRYPTO_OPERATION_FAILED' });
+  }
+}
 
 function request(port, options) {
   return new Promise((resolve) => {
@@ -39,7 +46,7 @@ function request(port, options) {
     req.on('socket', (socket) => {
       socket.once('secureConnect', () => {
         if (process.env.NODE_RUSTLS_CONTRACT === '1') {
-          assert.throws(() => socket.getFinished(), /not supported/);
+          checkFinished(socket);
           assert.equal(socket.exportKeyingMaterial(16, 'test').length, 16);
         }
         connection = {
