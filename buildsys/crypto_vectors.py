@@ -154,6 +154,8 @@ def expectations() -> dict[str, Expectation]:
             "secp256k1-ecdh", "secp256k1-convert", "secp256k1-convert-empty",
         )},
         "retired-secp256k1-hidden": Served(frozenset(), "6f6b"),
+        "explicit-curve-import-prime256v1": Served(frozenset(), "6f6b"),
+        "explicit-curve-import-secp384r1": Served(frozenset(), "6f6b"),
         "x25519-keygen-available": Served(frozenset(), "6f6b"),
         **{f"retired-web-keygen-{name}": refused("NotSupportedError") for name in (
             "Ed448", "X448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "ML-KEM-512",

@@ -412,6 +412,15 @@ async function main() {
     }
     return Buffer.from('ok');
   });
+  for (const namedCurve of ['prime256v1', 'secp384r1']) {
+    await run(`explicit-curve-import-${namedCurve}`, () => {
+      const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve, paramEncoding: 'explicit' });
+      const pem = privateKey.export({ format: 'pem', type: 'pkcs8' });
+      const imported = crypto.createPrivateKey(pem);
+      if (imported.asymmetricKeyDetails.namedCurve !== namedCurve) throw new Error('incorrect curve');
+      return Buffer.from('ok');
+    });
+  }
   await run('x25519-keygen-available', () => {
     const pair = crypto.generateKeyPairSync('x25519');
     return Buffer.from(pair.privateKey.asymmetricKeyType === 'x25519' ? 'ok' : 'bad');
