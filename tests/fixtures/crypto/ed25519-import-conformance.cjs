@@ -17,6 +17,28 @@ function privateV2(publicBytes) {
 }
 const validV2 = privateV2(publicKey);
 assert.equal(crypto.createPrivateKey({key: validV2, format: 'der', type: 'pkcs8'}).asymmetricKeyType, 'ed25519');
+const v1Body = Buffer.concat([Buffer.from('020100300506032b657004220420', 'hex'), seed]);
+const v1 = Buffer.concat([Buffer.from([0x30, v1Body.length]), v1Body]);
+const signature = crypto.sign(null, Buffer.of(1), crypto.createPrivateKey({ key: v1, format: 'der', type: 'pkcs8' }));
+for (const key of [
+  Buffer.concat([v1, Buffer.of(0xff)]),
+  Buffer.concat([Buffer.of(0x30, 0x81, v1Body.length), v1Body]),
+  Buffer.concat([Buffer.of(0x30, v1Body.length + 2), v1Body, Buffer.of(0xa0, 0)]),
+  Buffer.concat([Buffer.of(0x30, v1Body.length + 2), v1Body.subarray(0, 10),
+                 Buffer.of(0x24, 36, 4, 34), v1Body.subarray(12)]),
+]) {
+  const imported = crypto.createPrivateKey({ key, format: 'der', type: 'pkcs8' });
+  assert.deepEqual(crypto.sign(null, Buffer.of(1), imported), signature);
+}
+for (const [version, extra] of [[0, validV2.subarray(-35)], [2, Buffer.alloc(0)]]) {
+  const body = Buffer.from(v1Body);
+  body[2] = version;
+  const key = Buffer.concat([Buffer.of(0x30, body.length + extra.length), body, extra]);
+  assert.throws(() => crypto.createPrivateKey({ key, format: 'der', type: 'pkcs8' }),
+                { code: 'ERR_OSSL_ASN1_AUX_ERROR' });
+}
+const badAttributes = Buffer.concat([Buffer.of(0x30, v1Body.length + 3), v1Body, Buffer.of(0xa0, 1, 0)]);
+assert.throws(() => crypto.createPrivateKey({ key: badAttributes, format: 'der', type: 'pkcs8' }));
 const mismatch = Buffer.from(publicKey);
 mismatch[0] ^= 1;
 assert.throws(() => crypto.createPrivateKey({key: privateV2(mismatch), format: 'der', type: 'pkcs8'}));

@@ -1,4 +1,5 @@
-use x509_parser::der_parser::asn1_rs::{Any, FromBer, Oid};
+use crate::key_classifier::{pkcs8_attributes, take};
+use x509_parser::der_parser::asn1_rs::{FromBer, Oid};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PssHash {
@@ -34,12 +35,6 @@ pub(crate) struct PssRestrictions {
 pub(crate) enum RsaAlgorithm {
     Rsa,
     Pss { algorithm: Vec<u8>, restrictions: Option<PssRestrictions> },
-}
-
-fn take(input: &[u8], expected: u8) -> Option<(&[u8], &[u8], &[u8])> {
-    let (tag, content, rest) = crate::x509::tlv(input)?;
-    if tag != expected { return None; }
-    Some((content, &input[..input.len() - rest.len()], rest))
 }
 
 fn hash_algorithm(input: &[u8]) -> Option<PssHash> {
@@ -92,40 +87,6 @@ fn restrictions(input: &[u8]) -> Option<PssRestrictions> {
     Some(value)
 }
 
-fn attributes(input: &[u8]) -> Option<()> {
-    let (mut attributes, _, rest) = take(input, 0xa0)?;
-    if !rest.is_empty() { return None; }
-    while !attributes.is_empty() {
-        let (attribute, _, rest) = take(attributes, 0x30)?;
-        let (values, _) = Oid::from_ber(attribute).ok()?;
-        let (mut values, _, trailing) = take(values, 0x31)?;
-        if !trailing.is_empty() { return None; }
-        while !values.is_empty() {
-            let (rest, _) = Any::from_ber(values).ok()?;
-            if rest.len() >= values.len() || values[0] == 0 { return None; }
-            let (_, content, _) = crate::x509::tlv(values)?;
-            match values[0] {
-                2 if content.is_empty() => return None,
-                2 if content.len() > 1 &&
-                    ((content[0] == 0 && content[1] & 0x80 == 0) ||
-                     (content[0] == 0xff && content[1] & 0x80 != 0)) => return None,
-                3 if content.is_empty() || content[0] > 7 => return None,
-                5 if !content.is_empty() => return None,
-                0x1e if content.len() % 2 != 0 => return None,
-                _ => (),
-            }
-            // Validate known primitive ASN.1 types; constructed ANY values remain opaque.
-            if matches!(values[0], 1 | 2 | 3 | 5 | 6 | 10) {
-                let (parsed_rest, _) = x509_parser::der_parser::ber::parse_ber(values).ok()?;
-                if parsed_rest.len() != rest.len() { return None; }
-            }
-            values = rest;
-        }
-        attributes = rest;
-    }
-    Some(())
-}
-
 pub(crate) fn decode(format: i32, der: &[u8]) -> Option<(RsaAlgorithm, &[u8])> {
     let (mut body, _, outer_rest) = take(der, 0x30)?;
     // Public wrappers are strict; private PKCS#8 preserves Node's outer trailing-byte compatibility.
@@ -145,7 +106,7 @@ pub(crate) fn decode(format: i32, der: &[u8]) -> Option<(RsaAlgorithm, &[u8])> {
     let (key, _, trailing) = take(rest, if format == 1 { 0x03 } else { 0x04 })?;
     if !trailing.is_empty() {
         if format != 3 { return None; }
-        attributes(trailing)?;
+        pkcs8_attributes(trailing)?;
     }
     let key = if format == 1 { key.strip_prefix(&[0])? } else { key };
     Some((RsaAlgorithm::Pss { algorithm: algorithm.to_vec(), restrictions }, key))

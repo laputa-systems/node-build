@@ -7,6 +7,8 @@ pub enum Ed25519Key {
     Public(Ed25519VerifyingKey),
 }
 
+pub(crate) enum PrivateKeyError { InvalidKey, InvalidVersion }
+
 pub(crate) enum SpkiImport {
     Ed25519(Ed25519Key),
     Other,
@@ -51,9 +53,51 @@ pub(crate) fn import_spki(der: &[u8]) -> SpkiImport {
     }
 }
 
+fn append_private_octets(tag: u8, mut content: &[u8], depth: usize, output: &mut Vec<u8>) -> Option<()> {
+    if depth >= 30 { return None; }
+    match tag {
+        0x04 if content.len() <= 34 - output.len() => output.extend_from_slice(content),
+        0x24 => while !content.is_empty() {
+            let (tag, chunk, rest) = crate::x509::tlv(content)?;
+            append_private_octets(tag, chunk, depth + 1, output)?;
+            content = rest;
+        },
+        _ => return None,
+    }
+    Some(())
+}
+
 impl Ed25519Key {
     pub(crate) fn generate() -> Option<Self> {
         Ed25519SigningKey::generate().ok().map(Self::Private)
+    }
+
+    pub(crate) fn import_private_pkcs8(input: &[u8]) -> Result<Self, PrivateKeyError> {
+        use crate::key_classifier::{pkcs8_attributes, take};
+        use PrivateKeyError::{InvalidKey, InvalidVersion};
+
+        let (body, _, _) = take(input, 0x30).ok_or(InvalidKey)?;
+        let (version, _, rest) = take(body, 0x02).ok_or(InvalidKey)?;
+        let (algorithm, _, rest) = take(rest, 0x30).ok_or(InvalidKey)?;
+        let (parameters, oid) = Oid::from_ber(algorithm).map_err(|_| InvalidKey)?;
+        if !parameters.is_empty() || !oid.iter().is_some_and(|arcs| arcs.eq([1, 3, 101, 112])) {
+            return Err(InvalidKey);
+        }
+        let (tag, payload, mut rest) = crate::x509::tlv(rest).ok_or(InvalidKey)?;
+        let mut encoded_seed = Zeroizing::new(Vec::with_capacity(34));
+        append_private_octets(tag, payload, 0, &mut encoded_seed).ok_or(InvalidKey)?;
+        let seed = encoded_seed.strip_prefix(&[0x04, 32]).ok_or(InvalidKey)?;
+        if rest.first() == Some(&0xa0) {
+            let (_, attributes, remaining) = take(rest, 0xa0).ok_or(InvalidKey)?;
+            pkcs8_attributes(attributes).ok_or(InvalidKey)?;
+            rest = remaining;
+        }
+        if version != [0] && version != [1] { return Err(InvalidVersion); }
+        if rest.is_empty() { return Self::private_seed(seed).ok_or(InvalidKey); }
+        let (bits, _, trailing) = take(rest, 0x81).ok_or(InvalidKey)?;
+        if !trailing.is_empty() { return Err(InvalidKey); }
+        if version != [1] { return Err(InvalidVersion); }
+        Self::private_jwk(seed, bits.strip_prefix(&[0]).ok_or(InvalidKey)?).ok_or(InvalidKey)
     }
 
     pub(crate) fn private_pkcs8(der: &[u8]) -> Option<Self> {

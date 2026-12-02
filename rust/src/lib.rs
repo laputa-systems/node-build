@@ -1013,15 +1013,23 @@ pub extern "C" fn gshim_ed25519_generate() -> *mut keys::Ed25519Key {
 }
 
 /// # Safety
-/// `der` points to `len` readable bytes.
+/// `der` addresses a readable range. `key` is writable and does not alias it.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gshim_ed25519_private_der(der: *const u8, len: usize) -> *mut keys::Ed25519Key {
-    // SAFETY: the caller supplies the readable input range.
-    let Some(der) = (unsafe { input(der, len) }) else { return core::ptr::null_mut() };
-    keys::Ed25519Key::private_pkcs8(der).map_or(core::ptr::null_mut(), |key| {
-        record_service("ed25519-import-private-der");
-        Box::into_raw(Box::new(key))
-    })
+pub unsafe extern "C" fn gshim_ed25519_private_pkcs8(
+    der: *const u8, len: usize, key: *mut *mut keys::Ed25519Key,
+) -> i32 {
+    // SAFETY: the caller supplies a readable range and a writable, disjoint slot.
+    let (Some(der), Some(key)) = (unsafe { input(der, len) }, unsafe { key.as_mut() }) else { return -1 };
+    *key = core::ptr::null_mut();
+    match keys::Ed25519Key::import_private_pkcs8(der) {
+        Ok(value) => {
+            record_service("ed25519-import-private-der");
+            *key = Box::into_raw(Box::new(value));
+            1
+        }
+        Err(keys::PrivateKeyError::InvalidKey) => -1,
+        Err(keys::PrivateKeyError::InvalidVersion) => -2,
+    }
 }
 
 /// # Safety

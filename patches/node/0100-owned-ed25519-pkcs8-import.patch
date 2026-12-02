@@ -1,0 +1,89 @@
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -793,8 +793,6 @@
+   } else if (config.format != EVPKeyPointer::PKFormatType::DER) {
+     return std::nullopt;
+   }
+-  if (der.len > static_cast<size_t>(LONG_MAX)) return std::nullopt;
+-  const unsigned char* cursor = der.data;
+   if (!private_key) {
+     gshim_ed25519_key* raw = nullptr;
+     const int status = gshim_ed25519_public_spki(der.data, der.len, &raw);
+@@ -806,49 +804,35 @@
+     }
+     return KeyObjectData::CreateEd25519(kKeyTypePublic, std::move(key));
+   }
+-  ncrypto::PKCS8Pointer info(d2i_PKCS8_PRIV_KEY_INFO(nullptr, &cursor, static_cast<long>(der.len)));
+-  if (!info && (encrypted || config.format == EVPKeyPointer::PKFormatType::DER) &&
+-      config.passphrase.has_value()) {
+-    cursor = der.data;
+-    std::unique_ptr<X509_SIG, decltype(&X509_SIG_free)> encrypted_key(
+-        d2i_X509_SIG(nullptr, &cursor, static_cast<long>(der.len)), X509_SIG_free);
+-    if (encrypted_key) {
+-      const auto& passphrase = *config.passphrase;
+-      gshim_ed25519_key* raw = nullptr;
+-      const int status = gshim_ed25519_private_encrypted_der(
+-          der.data, der.len, passphrase.get<const uint8_t>(), passphrase.size(), &raw);
+-      OwnedEd25519Key key(raw);
+-      if (status == 1 && key)
+-        return KeyObjectData::CreateEd25519(kKeyTypePrivate, std::move(key));
+-      if (status == -1) {
+-        if (tls_errors) {
+-          ThrowCryptoError(env, ERR_PACK(ERR_LIB_PROV, 0, PROV_R_BAD_DECRYPT), "PEM_read_bio_PrivateKey");
+-        } else {
+-          THROW_ERR_INVALID_ARG_VALUE(env, "Invalid encrypted key data");
+-        }
+-        return KeyObjectData();
+-      }
+-      // Other algorithms and unsupported encryption remain on the legacy route.
++  const int algorithm = gshim_key_classify_der(GSHIM_RSA_PRIVATE_PKCS8, der.data, der.len);
++  if (algorithm != GSHIM_KEY_ALGORITHM_ED25519) {
++    if (algorithm != GSHIM_KEY_ALGORITHM_INVALID || !config.passphrase.has_value() ||
++        (!encrypted && config.format != EVPKeyPointer::PKFormatType::DER))
+       return std::nullopt;
+-    }
+-  }
+-  if (!info) return std::nullopt;
+-  const ASN1_OBJECT* algorithm = nullptr;
+-  const unsigned char* private_data = nullptr;
+-  int private_length = 0;
+-  bool is_ed = PKCS8_pkey_get0(&algorithm, &private_data, &private_length, nullptr, info.get()) &&
+-               OBJ_obj2nid(algorithm) == NID_ED25519;
+-  if (!is_ed) {
+-    if (private_data) OPENSSL_cleanse(const_cast<unsigned char*>(private_data), private_length);
+-    return std::nullopt;
+-  }
+-  int length = i2d_PKCS8_PRIV_KEY_INFO(info.get(), nullptr);
+-  auto encoded = length > 0 ? ncrypto::DataPointer::Alloc(length) : ncrypto::DataPointer();
+-  unsigned char* out = encoded.get<unsigned char>();
+-  bool encoded_ok = encoded && i2d_PKCS8_PRIV_KEY_INFO(info.get(), &out) == length;
+-  if (private_data) OPENSSL_cleanse(const_cast<unsigned char*>(private_data), private_length);
+-  OwnedEd25519Key key(encoded_ok ? gshim_ed25519_private_der(encoded.get<const uint8_t>(), length) : nullptr);
+-  if (!key) {
++    const auto& passphrase = *config.passphrase;
++    gshim_ed25519_key* raw = nullptr;
++    const int status = gshim_ed25519_private_encrypted_der(
++        der.data, der.len, passphrase.get<const uint8_t>(), passphrase.size(), &raw);
++    OwnedEd25519Key key(raw);
++    if (status == 1 && key)
++      return KeyObjectData::CreateEd25519(kKeyTypePrivate, std::move(key));
++    if (status != -1) return std::nullopt;
++    if (tls_errors) {
++      ThrowCryptoError(env, ERR_PACK(ERR_LIB_PROV, 0, PROV_R_BAD_DECRYPT), "PEM_read_bio_PrivateKey");
++    } else {
++      THROW_ERR_INVALID_ARG_VALUE(env, "Invalid encrypted key data");
++    }
++    return KeyObjectData();
++  }
++  gshim_ed25519_key* raw = nullptr;
++  const int status = gshim_ed25519_private_pkcs8(der.data, der.len, &raw);
++  OwnedEd25519Key key(raw);
++  if (status == -2) {
++    ERR_raise(ERR_LIB_ASN1, ASN1_R_AUX_ERROR);
++    ThrowCryptoError(env, ERR_PACK(ERR_LIB_ASN1, 0, ASN1_R_AUX_ERROR), nullptr);
++    return KeyObjectData();
++  }
++  if (status != 1 || !key) {
+     THROW_ERR_INVALID_ARG_VALUE(env, "Invalid key data");
+     return KeyObjectData();
+   }

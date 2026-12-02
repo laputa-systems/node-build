@@ -68,7 +68,8 @@ enum {
  * stricter than implementations that accept other encoded group elements.
  * PKCS#8 public components, when present, must match the private seed. */
 gshim_ed25519_key* gshim_ed25519_generate(void);
-gshim_ed25519_key* gshim_ed25519_private_der(const uint8_t* der, size_t len);
+/* Returns 1 with an owned key, -2 for inconsistent PKCS#8 version, or -1 for invalid data. */
+int gshim_ed25519_private_pkcs8(const uint8_t* der, size_t len, gshim_ed25519_key** key);
 gshim_ed25519_key* gshim_ed25519_public_der(const uint8_t* der, size_t len);
 /* SPKI classification returns 1 for Ed25519, 0 for another algorithm,
  * and -1 for malformed or invalid input. The key slot must not alias der. */
