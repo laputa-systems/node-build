@@ -816,6 +816,15 @@ class CompilerCacheEnvTest(unittest.TestCase):
         ):
             node.compiler_cache_env(self.env, node.CompilerCache.KACHE, self.source)
 
+    def test_uncached_build_rejects_absolute_compiler_shims(self):
+        custom = self.tools / "wrappers"
+        custom.mkdir()
+        (custom / node.KACHE_SHIM_MARKER).touch()
+        with self.assertRaisesRegex(node.BuildError, "CC"):
+            node.compiler_cache_env(
+                {**self.env, "CC": str(custom / "clang")}, node.CompilerCache.NONE, self.source
+            )
+
     def test_compiler_variables_naming_kache_are_rejected(self):
         for cache in node.CompilerCache:
             with self.subTest(cache=cache), self.assertRaisesRegex(node.BuildError, "CXX"):

@@ -3,6 +3,8 @@ from __future__ import annotations
 import enum
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -35,7 +37,23 @@ def compiler_cache_env(env: dict[str, str], cache: CompilerCache, source: Path) 
     result = dict(env)
     entries = [entry for entry in result.get("PATH", "").split(os.pathsep) if entry]
     kept = [entry for entry in entries if not (Path(entry) / KACHE_SHIM_MARKER).is_file()]
-    wrapped = sorted(name for name in COMPILER_VARIABLES if "kache" in result.get(name, ""))
+    wrapped = []
+    for name in COMPILER_VARIABLES:
+        command = result.get(name, "")
+        if not command:
+            continue
+        try:
+            words = shlex.split(command)
+        except ValueError as error:
+            raise BuildError(f"invalid {name} compiler command: {error}") from error
+        if "kache" in command:
+            wrapped.append(name)
+        elif cache is CompilerCache.NONE:
+            for word in words:
+                executable = Path(shutil.which(word, path=os.pathsep.join(kept)) or word)
+                if (executable.parent / KACHE_SHIM_MARKER).is_file() or executable.resolve().name == "kache":
+                    wrapped.append(name)
+                    break
     if wrapped:
         raise BuildError(f"compiler variables name kache ({', '.join(wrapped)}); use --cc-cache kache instead")
     if cache is CompilerCache.KACHE:

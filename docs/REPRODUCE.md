@@ -55,7 +55,7 @@ byte-identical to uncached ones; use the cache for development iteration
 only. The build receipt records `compiler_cache` with kache's version.
 Without the option, and always under `reproduce`, `build` removes every
 kache shim directory from `PATH` and refuses `CC`/`CXX`-style variables that
-name kache, so a reproduction never replays cached objects.
+name kache or directly select one of its compiler shims.
 
 ## Independent reproduction
 
