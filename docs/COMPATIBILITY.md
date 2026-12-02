@@ -48,7 +48,6 @@ Behavior that differs from upstream:
 - AEAD `update()` returns an empty buffer; `final()` returns the whole
   output. Decryption releases no plaintext until the tag verifies. One
   message is limited to 2 GiB minus one byte.
-- `hash.copy()` throws for SHA-3; Graviola's SHA-3 state cannot be copied.
 - Rejected scrypt parameters throw `ERR_CRYPTO_INVALID_SCRYPT_PARAMS` without
   OpenSSL's reason text. An allocation failure inside an accepted scrypt
   call aborts the process.

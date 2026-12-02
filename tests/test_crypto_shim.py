@@ -9,6 +9,7 @@ import tomllib
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
@@ -114,6 +115,36 @@ class VendorTest(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(crypto_shim.CryptoShimError, error):
                         crypto_shim.check_vendor(vendor, self.LOCK)
+
+    def test_patched_vendor_checks_both_source_and_patched_content(self):
+        original = b"before\n"
+        changed = b"after\n"
+        old_hash = hashlib.sha256(original).hexdigest()
+        new_hash = hashlib.sha256(changed).hexdigest()
+        cargo = f'[[package]]\nname = "graviola"\nversion = "0.4.4"\nsource = "{CRATES_IO}"\nchecksum = "{"11" * 32}"\n'
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            vendor = self.vendor(root, {"graviola-0.4.4": "11" * 32})
+            crate = vendor / "graviola-0.4.4"
+            source = crate / "src/mid/sha3.rs"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(original)
+            record = crate / ".cargo-checksum.json"
+            record.write_text(json.dumps({"package": "11" * 32, "files": {"src/mid/sha3.rs": old_hash}}))
+            patch_path = root / "patches/graviola/0001-sha3-copy.patch"
+            patch_path.parent.mkdir(parents=True)
+            patch_path.write_text("--- a/src/mid/sha3.rs\n+++ b/src/mid/sha3.rs\n@@ -1 +1 @@\n-before\n+after\n")
+            with patch.object(crypto_shim, "GRAVIOLA_ORIGINAL_SHA256", old_hash), \
+                 patch.object(crypto_shim, "GRAVIOLA_PATCHED_SHA256", new_hash):
+                crypto_shim.patch_graviola(root, vendor)
+                self.assertEqual(source.read_bytes(), changed)
+                self.assertEqual(json.loads(record.read_text())["files"]["src/mid/sha3.rs"], new_hash)
+                crypto_shim.check_vendor(vendor, cargo)
+                source.write_bytes(b"tampered\n")
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched Graviola"):
+                    crypto_shim.check_vendor(vendor, cargo)
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "original Graviola"):
+                    crypto_shim.patch_graviola(root, vendor)
 
     def test_license_must_match_the_locked_manifest(self):
         entry = next(item for item in locks.load_sources(REPO_ROOT / "sources.lock.json").inputs

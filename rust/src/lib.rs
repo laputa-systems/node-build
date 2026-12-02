@@ -1,6 +1,8 @@
 mod cbc;
 #[cfg(test)]
 mod cbc_tests;
+#[cfg(test)]
+mod digest_tests;
 use rustls_ffi as _;
 use zeroize::Zeroize;
 use std::io::Write;
@@ -204,7 +206,8 @@ impl DigestState {
             Self::Sha256(ctx) => Some(Self::Sha256(ctx.clone())),
             Self::Sha384(ctx) => Some(Self::Sha384(ctx.clone())),
             Self::Sha512(ctx) => Some(Self::Sha512(ctx.clone())),
-            Self::Sha3_256(_) | Self::Sha3_512(_) => None,
+            Self::Sha3_256(ctx) => Some(Self::Sha3_256(ctx.clone())),
+            Self::Sha3_512(ctx) => Some(Self::Sha3_512(ctx.clone())),
         }
     }
 }

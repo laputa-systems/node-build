@@ -21,6 +21,11 @@ class CryptoShimError(Exception):
 
 LIBRARY = "graviola_node_shim"
 CRATE_ROLE = "crate"
+GRAVIOLA_CRATE = "graviola-0.4.4"
+GRAVIOLA_FILE = "src/mid/sha3.rs"
+GRAVIOLA_PATCH = Path("patches/graviola/0001-sha3-copy.patch")
+GRAVIOLA_ORIGINAL_SHA256 = "212db37775cc314d8c357965259490fe8b3ddc55665b77496ffd504aa5fa0ece"
+GRAVIOLA_PATCHED_SHA256 = "b569c8067050e390bef00a5ce0379ec50468df089a93fbe233a90d2b1d10daab"
 CRATE_DIR = Path("rust")
 HEADER = CRATE_DIR / "include" / "graviola_shim.h"
 NODE_HEADER = Path("deps/ncrypto/graviola_shim.h")
@@ -141,7 +146,7 @@ def check_locks(sources: locks.SourcesLock, cargo_lock_text: str) -> list[locks.
     return entries
 
 
-def check_vendor(vendor: Path, cargo_lock_text: str) -> None:
+def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) -> None:
     expected = registry_checksums(cargo_lock_packages(cargo_lock_text))
     present = sorted(path.name for path in vendor.iterdir() if path.is_dir()) if vendor.is_dir() else []
     if present != sorted(expected):
@@ -152,8 +157,35 @@ def check_vendor(vendor: Path, cargo_lock_text: str) -> None:
             record = json.loads(record_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as error:
             raise CryptoShimError(f"vendored {name} has no checksum record: {error}") from error
-        if record.get("package") != checksum:
+        if not isinstance(record, dict) or record.get("package") != checksum:
             raise CryptoShimError(f"vendored {name} does not match its Cargo.lock checksum")
+        if name == GRAVIOLA_CRATE and patched:
+            try:
+                actual = hashing.sha256_file(vendor / name / GRAVIOLA_FILE)
+            except OSError as error:
+                raise CryptoShimError(f"patched Graviola source unavailable: {error}") from error
+            files = record.get("files")
+            if actual != GRAVIOLA_PATCHED_SHA256 or not isinstance(files, dict) or files.get(GRAVIOLA_FILE) != actual:
+                raise CryptoShimError("patched Graviola source does not match its pinned checksum")
+
+
+def patch_graviola(repo_root: Path, vendor: Path) -> None:
+    crate = vendor / GRAVIOLA_CRATE
+    path = crate / GRAVIOLA_FILE
+    record_path = crate / ".cargo-checksum.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or not isinstance(record.get("files"), dict):
+            raise CryptoShimError("original Graviola checksum record is invalid")
+        if hashing.sha256_file(path) != GRAVIOLA_ORIGINAL_SHA256 or record["files"].get(GRAVIOLA_FILE) != GRAVIOLA_ORIGINAL_SHA256:
+            raise CryptoShimError("original Graviola source does not match its pinned checksum")
+        node_patches.apply_patch(crate, repo_root / GRAVIOLA_PATCH)
+        if hashing.sha256_file(path) != GRAVIOLA_PATCHED_SHA256:
+            raise CryptoShimError("patched Graviola source does not match its pinned checksum")
+        record["files"][GRAVIOLA_FILE] = GRAVIOLA_PATCHED_SHA256
+        record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+    except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
+        raise CryptoShimError(f"cannot patch Graviola: {error}") from error
 
 
 def check_licenses(vendor: Path, entries: list[locks.Input]) -> None:
@@ -259,8 +291,10 @@ def fetch(repo_root: Path) -> Path:
     try:
         _run(["cargo", "vendor", "--locked", "--versioned-dirs", "--manifest-path", str(crate / "Cargo.toml"),
               str(staging)], crate, env, "cargo vendor")
-        check_vendor(staging, cargo_lock_text)
+        check_vendor(staging, cargo_lock_text, patched=False)
         check_licenses(staging, entries)
+        patch_graviola(repo_root, staging)
+        check_vendor(staging, cargo_lock_text)
     except CryptoShimError:
         shutil.rmtree(staging, ignore_errors=True)
         raise

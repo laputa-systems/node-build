@@ -235,7 +235,13 @@ async function main() {
   await run('sha3-384-refused', () => crypto.createHash('sha3-384').update('abc').digest());
   await run('shake256-refused', () => crypto.createHash('shake256').update('abc').digest());
   await run('sha512-256-oneshot-refused', () => crypto.hash('sha512-256', 'abc', 'buffer'));
-  await run('sha3-256-copy-refused', () => crypto.createHash('sha3-256').update('a').copy().digest());
+  for (const name of ['sha3-256', 'sha3-512']) {
+    await run(`${name}-copy`, () => {
+      const original = crypto.createHash(name).update('a');
+      const copied = original.copy();
+      return Buffer.concat([copied.update('bc').digest(), original.update('d').digest()]);
+    });
+  }
   await run('hmac-sha224-refused', () => crypto.createHmac('sha224', rfc4231Key).update(rfc4231Data).digest());
   await run('hmac-sha3-256-refused', () => crypto.createHmac('sha3-256', rfc4231Key).update(rfc4231Data).digest());
   await run('pbkdf2-sha224-refused', () => crypto.pbkdf2Sync('passwd', 'salt', 1, 32, 'sha224'));

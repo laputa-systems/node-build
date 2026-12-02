@@ -42,8 +42,7 @@ gshim_digest* gshim_digest_new(int alg);
 int gshim_digest_update(gshim_digest* digest, const uint8_t* data, size_t len);
 /* out_len must equal the digest size. The state is consumed. */
 int gshim_digest_final(gshim_digest* digest, uint8_t* out, size_t out_len);
-/* Overwrites dst with the state of src; both must use the same algorithm.
- * Fails for SHA-3, whose Graviola state cannot be duplicated. */
+/* Overwrites dst with the state of src; both must use the same algorithm. */
 int gshim_digest_copy(gshim_digest* dst, const gshim_digest* src);
 void gshim_digest_free(gshim_digest* digest);
 int gshim_digest_oneshot(int alg,
