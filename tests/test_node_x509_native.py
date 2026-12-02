@@ -1,4 +1,5 @@
 import base64
+import json
 import os
 import ssl
 import subprocess
@@ -279,6 +280,66 @@ class NodeX509NativeTest(unittest.TestCase):
                     server.kill()
                     server.communicate(timeout=10)
 
+    def test_rsa_peer_details_keep_fallback(self):
+        candidate = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not candidate.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        version = subprocess.run(
+            [reference, "-p", "process.versions.node + '/' + process.versions.openssl"],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        self.assertEqual(version.stdout, "26.14.0/3.5.9\n")
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            root = Path(directory)
+            cert = REPO_ROOT / "tests/fixtures/test-cert.pem"
+            key = REPO_ROOT / "tests/fixtures/test-key.pem"
+            ready, marker = root / "ready", root / "marker"
+            env = os.environ.copy()
+            env.pop("NODE_OPTIONS", None)
+            env.pop("NODE_EXTRA_CA_CERTS", None)
+            env.pop("GRAVIOLA_SHIM_MARKER", None)
+            server = subprocess.Popen(
+                [reference, str(REPO_ROOT / "tests/fixtures/x509/ed-peer-server.js"), str(cert), str(key), "0", str(ready)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env,
+            )
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.exists() and server.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists(), "RSA TLS server did not start")
+                port = ready.read_text()
+                outputs = []
+                for binary in (reference, candidate):
+                    run_env = env.copy()
+                    if binary == candidate:
+                        run_env["GRAVIOLA_SHIM_MARKER"] = str(marker)
+                    result = subprocess.run(
+                        [str(binary), str(REPO_ROOT / "tests/fixtures/x509/rsa-peer-client.js"), port, str(cert)],
+                        capture_output=True, text=True, check=False, timeout=30, env=run_env,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outputs.append(result.stdout)
+                stock, product = (json.loads(output) for output in outputs)
+                self.assertEqual(stock[1:], product[1:])
+                marks = marker.read_text().splitlines()
+                self.assertGreaterEqual(marks.count("x509:spki"), 2)
+                self.assertNotIn("x509:p256", marks)
+                self.assertGreater(marks.count("x509:new"), marks.count("x509:spki"))
+            finally:
+                if server.poll() is None:
+                    server.terminate()
+                try:
+                    server.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.communicate(timeout=10)
+
     def test_tls_peer_fields_match_locked_reference(self):
         candidate = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
@@ -316,7 +377,8 @@ class NodeX509NativeTest(unittest.TestCase):
             self.assertTrue({f"x509:{field}" for field in (3, 6, 7, 8)} <= marks)
             self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:subject-name", "x509:issuer-name", "sha1", "sha256", "sha512"} <= marks)
             calls = marker.read_text().splitlines()
-            self.assertGreater(calls.count("x509:new"), calls.count("x509:spki"))
+            self.assertGreaterEqual(calls.count("x509:p256"), 2)
+            self.assertEqual(calls.count("x509:new"), calls.count("x509:p256"))
 
 
 if __name__ == "__main__":

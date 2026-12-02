@@ -69,6 +69,7 @@ enum {
   GSHIM_X509_SIGNATURE_NAME = 19,
   GSHIM_X509_SIGNATURE_PARAMETERS_DER = 20,
   GSHIM_X509_TBS_SIGNATURE_ALGORITHM_DER = 21,
+  GSHIM_X509_P256_PUBLIC_RAW = 22,
 };
 
 enum {
@@ -92,7 +93,8 @@ enum {
  * the signature or compare the inner and outer algorithms. SIGNATURE_NAME is
  * absent for unregistered OIDs; SIGNATURE_PARAMETERS_DER is absent when no
  * parameters are encoded. TBS_SIGNATURE_ALGORITHM_DER is the normalized inner
- * AlgorithmIdentifier, separate from the outer algorithm for caller checks. */
+ * AlgorithmIdentifier, separate from the outer algorithm for caller checks.
+ * P256_PUBLIC_RAW is present only for a validated uncompressed P-256 point. */
 gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);
 void gshim_x509_free(gshim_x509* cert);
 int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
