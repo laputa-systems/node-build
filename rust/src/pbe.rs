@@ -87,7 +87,7 @@ pub(crate) fn encrypt_der(plaintext: &[u8], cipher: i32, password: &[u8]) -> Opt
     };
     let params = pbes2::Parameters { kdf, encryption };
     let mut buffer = Zeroizing::new(vec![0u8; plaintext.len().checked_add(16)?]);
-    buffer[..plaintext.len()].copy_from_slice(&plaintext);
+    buffer[..plaintext.len()].copy_from_slice(plaintext);
     let ciphertext = params.encrypt_in_place(password, &mut buffer, plaintext.len()).ok()?;
     let info = pkcs8::EncryptedPrivateKeyInfo {
         encryption_algorithm: params.into(),
