@@ -292,6 +292,40 @@ async function main() {
     const ciphertext = crypto.publicEncrypt(rsaPublicKey, Buffer.from('ok'));
     return crypto.privateDecrypt(rsaPrivateKey, ciphertext);
   });
+  for (const [name, options] of [
+    ['dh', { group: 'modp14' }], ['dsa', { modulusLength: 1024 }],
+    ['ed448', {}], ['x448', {}], ['ml-dsa-44', {}], ['ml-dsa-65', {}], ['ml-dsa-87', {}],
+    ['ml-kem-512', {}], ['ml-kem-1024', {}], ['ec', { namedCurve: 'secp256k1' }],
+  ]) {
+    await run(`retired-keygen-${name}`, () => crypto.generateKeyPairSync(name, options));
+    await run(`retired-keygen-async-${name}`, () => crypto.generateKeyPair(name, options, () => {}));
+  }
+  await run('retired-dh-create', () => crypto.createDiffieHellman(512));
+  await run('retired-dh-constructor', () => new crypto.DiffieHellman(512));
+  await run('retired-dh-group', () => crypto.createDiffieHellmanGroup('modp14'));
+  await run('retired-dh-get', () => crypto.getDiffieHellman('modp14'));
+  await run('retired-dh-group-constructor', () => new crypto.DiffieHellmanGroup('modp14'));
+  await run('retired-secp256k1-ecdh', () => crypto.createECDH('secp256k1'));
+  await run('retired-secp256k1-convert', () => crypto.ECDH.convertKey(Buffer.from([4]), 'secp256k1'));
+  await run('retired-secp256k1-convert-empty', () => crypto.ECDH.convertKey(Buffer.alloc(0), 'secp256k1'));
+  await run('retired-secp256k1-hidden', () => {
+    if (crypto.getCurves().includes('secp256k1')) {
+      throw Object.assign(new Error('secp256k1 is listed'), { code: 'RETIRED_CURVE_LISTED' });
+    }
+    return Buffer.from('ok');
+  });
+  await run('x25519-keygen-available', () => {
+    const pair = crypto.generateKeyPairSync('x25519');
+    return Buffer.from(pair.privateKey.asymmetricKeyType === 'x25519' ? 'ok' : 'bad');
+  });
+  for (const [name, usages] of [
+    ['Ed448', ['sign']], ['X448', ['deriveBits']], ['ML-DSA-44', ['sign']], ['ML-DSA-65', ['sign']],
+    ['ML-DSA-87', ['sign']], ['ML-KEM-512', ['encapsulateBits', 'decapsulateBits']],
+    ['ML-KEM-1024', ['encapsulateBits', 'decapsulateBits']],
+    ['MLKEM1024-P384', ['encapsulateBits', 'decapsulateBits']],
+  ]) {
+    await run(`retired-web-keygen-${name}`, () => crypto.subtle.generateKey(name, false, usages));
+  }
 
   await run('sha224-refused', () => crypto.createHash('sha224').update('abc').digest());
   await run('sha3-384-refused', () => crypto.createHash('sha3-384').update('abc').digest());

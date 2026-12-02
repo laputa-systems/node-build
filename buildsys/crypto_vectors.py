@@ -137,6 +137,21 @@ def expectations() -> dict[str, Expectation]:
         "retired-rsa-v15-encrypt": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
         "retired-rsa-v15-decrypt": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
         "rsa-oaep-roundtrip": Legacy("6f6b"),
+        **{f"retired-keygen-{prefix}{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
+           for prefix in ("", "async-") for name in (
+               "dh", "dsa", "ed448", "x448", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87",
+               "ml-kem-512", "ml-kem-1024", "ec",
+           )},
+        **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
+            "dh-create", "dh-constructor", "dh-group", "dh-get", "dh-group-constructor",
+            "secp256k1-ecdh", "secp256k1-convert", "secp256k1-convert-empty",
+        )},
+        "retired-secp256k1-hidden": Legacy("6f6b"),
+        "x25519-keygen-available": Legacy("6f6b"),
+        **{f"retired-web-keygen-{name}": refused("NotSupportedError") for name in (
+            "Ed448", "X448", "ML-DSA-44", "ML-DSA-65", "ML-DSA-87", "ML-KEM-512",
+            "ML-KEM-1024", "MLKEM1024-P384",
+        )},
         **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
             "prime-sync", "prime-async", "pkcs12", "engine", "secure-heap", "fips-get", "fips-set",
             "fips-property-get", "fips-property-set",
