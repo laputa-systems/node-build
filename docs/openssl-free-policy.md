@@ -207,7 +207,15 @@ its existing precedence and warnings, then records the selected certificates in
 error. The client adapter can omit SNI independently of the name used to verify
 the certificate and can restrict protocol versions to
 TLS 1.2 or TLS 1.3. The adapter intersects configured cipher suite IDs with
-the rustls provider and fails if none are supported.
+the rustls provider and fails if none are supported. The owned cipher parser
+accepts Node's default expression, the supported suite names, `HIGH`, `ALL`,
+`DEFAULT` as the first rule, `ECDHE`, `kEECDH`, `AES`, `AESGCM`, `AES128`,
+`AES256`, `CHACHA20`,
+`aRSA`, `aECDSA`, intersections and the `!`, `-` and `+` operators. It rejects
+other expressions, including `@STRENGTH` and `@SECLEVEL`, instead of widening
+the configured suites. A certificate-bearing SNI context supplies its own
+cipher and protocol restrictions; this differs from stock Node when the selected
+context conflicts with the original server context.
 
 The client TLSWrap uses rustls for handshakes and records. During the transition,
 SecureContext supplies its captured CA state to rustls. Legacy peer details
@@ -237,6 +245,14 @@ On a live socket, `renegotiate()` returns false and delivers
 Retired client session import/export also reports errors. Certificate chains returned to
 JavaScript currently contain the certificates sent by the peer; completing
 issuer chains from the trust store remains part of T5b.
+
+The standalone CRL verifier checks signatures, issue and expiry times, and
+revocation along the certificate chain. For signed CRLs with the same scope
+it selects the newest valid issue time. Ambiguous scopes, equal issue times
+and invalid signatures fail closed. The verifier requires version 2 CRLs with
+a next-update time. Delta and indirect CRLs, some scoped CRLs, empty root
+stores with CRLs and exact end-entity direct trust with CRLs remain unsupported.
+Node's SecureContext still rejects CRLs pending the native handoff.
 
 An exact trusted CA certificate may also serve as the server certificate when
 it is self-issued, its self-signature verifies, and its time, server usage and

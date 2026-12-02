@@ -60,7 +60,7 @@
      Environment* env,
 --- a/src/crypto/crypto_context.h
 +++ b/src/crypto/crypto_context.h
-@@ -53,6 +53,7 @@
+@@ -54,6 +54,7 @@
    static SecureContext* Create(Environment* env);
  
    const ncrypto::SSLCtxPointer& ctx() const { return ctx_; }
@@ -68,7 +68,7 @@
    // True if CA certificates were added with addCACert(), as opposed to the
    // context relying on the default root store.
    bool has_own_ca() const { return has_own_ca_; }
-@@ -163,6 +164,7 @@
+@@ -169,6 +170,7 @@
    void Reset();
  
   private:
@@ -86,7 +86,7 @@
  #ifdef __APPLE__
  #include <Security/Security.h>
  #endif
-@@ -1983,6 +1984,20 @@
+@@ -1992,6 +1993,20 @@
    rustls_server_cache_ = std::move(context);
  }
  
@@ -107,7 +107,7 @@
  Maybe<void> SecureContext::UseKey(Environment* env, const KeyObjectData& key) {
    if (key.GetKeyType() != KeyType::kKeyTypePrivate) {
      THROW_ERR_CRYPTO_INVALID_KEYTYPE(env);
-@@ -1990,11 +2005,25 @@
+@@ -1999,11 +2014,25 @@
    }
  
    ClearErrorOnReturn clear_error_on_return;
@@ -133,7 +133,7 @@
    return JustVoid();
  }
  
-@@ -2013,8 +2042,31 @@
+@@ -2022,8 +2051,31 @@
    ByteSource passphrase;
    if (args[1]->IsString())
      passphrase = ByteSource::FromString(env, args[1].As<String>());
@@ -165,7 +165,7 @@
        break;
      case PrivateKeyResult::kParseError:
        return ThrowCryptoError(env, ERR_get_error(), "PEM_read_bio_PrivateKey");
-@@ -2100,6 +2152,10 @@
+@@ -2109,6 +2161,10 @@
            ctx_.get(), std::move(bio), &cert_, &issuer_) == 0) {
      ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_certificate_chain");
      return Nothing<void>();
@@ -176,7 +176,7 @@
    }
    return JustVoid();
  }
-@@ -2703,6 +2759,7 @@
+@@ -2722,6 +2778,7 @@
  }
  
  void SecureContext::MemoryInfo(MemoryTracker* tracker) const {
@@ -239,7 +239,7 @@
  };
  
  struct RustlsRestrictions {
-@@ -744,7 +759,8 @@
+@@ -741,7 +756,8 @@
    if (!store) return false;
    node_rustls::Error error;
    std::unique_ptr<EncodedTlsIdentity> identity;
@@ -249,7 +249,7 @@
      identity = EncodedTlsIdentity::Create(sc_.get());
      if (!identity) {
        RustlsError({RUSTLS_RESULT_INVALID_PARAMETER, "Cannot encode TLS client identity", false});
-@@ -759,7 +775,7 @@
+@@ -756,7 +772,7 @@
                   "No supported TLS versions", false});
      return false;
    }
@@ -258,14 +258,14 @@
    if (identity) client_identity = identity->pem();
    rustls_context_ = node_rustls::ClientContext::Create(
        {*store, node_rustls::ServerVerification::kRecord, sni,
-@@ -836,8 +852,8 @@
+@@ -833,8 +849,8 @@
    rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
    if (!rustls_server_context_) {
      rustls_server_context_ = node_rustls::ServerContext::Create(
 -        {pem.certificate, pem.private_key, rustls_alpn_, restrictions->versions,
--         restrictions->ciphers, client_auth, keylog, identity_owner->session_timeout_seconds(), ocsp_response}, &error);
+-         restrictions->ciphers, client_auth, keylog, identity_owner->session_timeout_seconds(), ocsp_response,
 +        {*verified_identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
-+         client_auth, keylog, identity_owner->session_timeout_seconds(), ocsp_response}, &error);
++         client_auth, keylog, identity_owner->session_timeout_seconds(), ocsp_response,
+          identity_owner->prefer_server_cipher_order()}, &error);
      if (!rustls_server_context_) {
        RustlsError(error);
-       return false;

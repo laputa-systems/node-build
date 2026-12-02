@@ -69,6 +69,7 @@ struct ClientContextOptions {
   std::optional<EncodedIdentity> identity = std::nullopt;
   KeyLogging key_logging = KeyLogging::kDisabled;
   bool request_ocsp = false;
+  std::vector<std::string_view> crls = {};
 };
 
 class ClientContext {

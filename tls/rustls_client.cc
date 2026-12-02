@@ -171,6 +171,11 @@ std::unique_ptr<ClientContext> ClientContext::Create(
       return nullptr;
     }
   }
+  if (options.trusted_roots.empty() && !options.crls.empty()) {
+    rustls_client_config_builder_free(builder);
+    SetError(error, RUSTLS_RESULT_CERT_UNKNOWN_ISSUER);
+    return nullptr;
+  }
   if (options.trusted_roots.empty()) {
     result = rustls_client_config_builder_dangerous_set_certificate_verifier(
         builder, RejectUntrustedRoot);
@@ -183,8 +188,16 @@ std::unique_ptr<ClientContext> ClientContext::Create(
     rustls_web_pki_server_cert_verifier_builder* verifier_builder =
         rustls_web_pki_server_cert_verifier_builder_new(options.trusted_roots.get());
     rustls_server_cert_verifier* verifier = nullptr;
-    result = rustls_web_pki_server_cert_verifier_builder_build(verifier_builder,
-                                                               &verifier);
+    result = RUSTLS_RESULT_OK;
+    for (auto crl : options.crls) {
+      result = rustls_web_pki_server_cert_verifier_builder_add_crl(
+          verifier_builder, reinterpret_cast<const uint8_t*>(crl.data()), crl.size());
+      if (result != RUSTLS_RESULT_OK) break;
+    }
+    if (result == RUSTLS_RESULT_OK && !options.crls.empty())
+      result = rustls_web_pki_server_cert_verifier_enforce_revocation_expiry(verifier_builder);
+    if (result == RUSTLS_RESULT_OK)
+      result = rustls_web_pki_server_cert_verifier_builder_build(verifier_builder, &verifier);
     rustls_web_pki_server_cert_verifier_builder_free(verifier_builder);
     if (result != RUSTLS_RESULT_OK) {
       rustls_client_config_builder_free(builder);
@@ -195,6 +208,7 @@ std::unique_ptr<ClientContext> ClientContext::Create(
     rustls_server_cert_verifier_free(verifier);
   }
   for (const std::string& pem : options.trusted_roots.direct_trust_pem()) {
+    if (!options.crls.empty()) break;
     result = rustls_client_config_builder_add_direct_trust_anchors(
         builder, reinterpret_cast<const uint8_t*>(pem.data()), pem.size());
     if (result != RUSTLS_RESULT_OK) {
