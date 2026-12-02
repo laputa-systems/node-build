@@ -35,12 +35,13 @@ class LoopbackTest(unittest.TestCase):
                  server_close: Literal["notify", "abrupt"] = "notify",
                  verify: Literal["enforce", "record"] = "enforce",
                  connections: int = 1, marker: Path | None = None,
-                 sni: Literal["send", "omit"] = "send") -> dict[str, str]:
+                 sni: Literal["send", "omit"] = "send",
+                 versions: Literal["both", "12", "13"] = "both") -> dict[str, str]:
         fixtures = rustls_adapter.fixtures_dir(REPO_ROOT)
         return rustls_adapter.run_loopback(
             self.binary, ca=fixtures / roots, cert=fixtures / chain, key=fixtures / key,
             server_name=server_name, alpn=alpn, server_close=server_close,
-            verify=verify, connections=connections, marker=marker, sni=sni,
+            verify=verify, connections=connections, marker=marker, sni=sni, versions=versions,
         )
 
     def assert_echoed(self, report: dict[str, str], connection: int = 1) -> None:
@@ -97,6 +98,16 @@ class LoopbackTest(unittest.TestCase):
                                      server_name="localhost", marker=marker)
             self.assert_echoed(accepted)
             self.assertEqual(marker.read_text().splitlines(), ["rustls-client-handshake"])
+
+    def test_protocol_versions_can_be_restricted(self):
+        for versions, expected in (("12", "0x0303"), ("13", "0x0304")):
+            with self.subTest(versions=versions):
+                report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                                       server_name="localhost", versions=versions)
+                self.assertNotIn("client.error", report, report)
+                self.assertEqual(report["client.handshake"], "complete", report)
+                self.assertEqual(report["client.protocol"], expected, report)
+                self.assertEqual(report["client.echo"], "match", report)
 
     def test_sni_can_be_omitted_without_disabling_name_verification(self):
         for sni, expected in (("send", "localhost"), ("omit", "")):

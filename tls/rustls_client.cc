@@ -82,6 +82,23 @@ std::unique_ptr<ClientContext> ClientContext::Create(
     const ClientContextOptions& options, Error* error) {
   rustls_client_config_builder* builder = rustls_client_config_builder_new();
   rustls_result result;
+  if (options.protocol_versions != ProtocolVersions::kTls12And13) {
+    rustls_client_config_builder_free(builder);
+    const rustls_crypto_provider* provider = rustls_crypto_provider_default();
+    if (provider == nullptr) {
+      SetError(error, RUSTLS_RESULT_NO_DEFAULT_CRYPTO_PROVIDER);
+      return nullptr;
+    }
+    uint16_t version = options.protocol_versions == ProtocolVersions::kTls12
+                           ? RUSTLS_TLS_VERSION_TLSV1_2 : RUSTLS_TLS_VERSION_TLSV1_3;
+    builder = nullptr;
+    result = rustls_client_config_builder_new_custom(provider, &version, 1, &builder);
+    rustls_crypto_provider_free(provider);
+    if (result != RUSTLS_RESULT_OK) {
+      SetError(error, result);
+      return nullptr;
+    }
+  }
   if (options.trusted_roots.empty()) {
     result = rustls_client_config_builder_dangerous_set_certificate_verifier(
         builder, RejectUntrustedRoot);

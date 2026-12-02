@@ -205,4 +205,5 @@ the client adapter consumes its resulting store. The Node integration must acqui
 semantics, including warnings for an unreadable extra file, before calling it.
 A rustls parse error is returned to the caller. The builder does not yet wire
 these sources into `SecureContext`. The client adapter can omit SNI independently
-of the name used to verify the certificate.
+of the name used to verify the certificate and can restrict protocol versions to
+TLS 1.2 or TLS 1.3.
