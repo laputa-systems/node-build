@@ -1,3 +1,4 @@
+import base64
 import os
 import subprocess
 import tempfile
@@ -5,6 +6,63 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def length(size):
+    if size < 128:
+        return bytes([size])
+    encoded = size.to_bytes((size.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(encoded)]) + encoded
+
+
+def tlv(tag, body):
+    return bytes([tag]) + length(len(body)) + body
+
+
+def read_tlv(data, offset):
+    start = offset
+    offset += 1
+    size = data[offset]
+    offset += 1
+    if size & 0x80:
+        count = size & 0x7f
+        size = int.from_bytes(data[offset:offset + count], "big")
+        offset += count
+    return data[start], offset, offset + size
+
+
+def varied_subject_certificate():
+    pem = (REPO_ROOT / "tests/fixtures/test-cert.pem").read_bytes()
+    der = base64.b64decode(b"".join(pem.splitlines()[1:-1]))
+    _, outer, _ = read_tlv(der, 0)
+    _, body, tbs_end = read_tlv(der, outer)
+    cursor = body
+    if der[cursor] == 0xa0:
+        _, _, cursor = read_tlv(der, cursor)
+    for _ in range(4):
+        _, _, cursor = read_tlv(der, cursor)
+    subject_start = cursor
+    _, _, subject_end = read_tlv(der, subject_start)
+    attribute = lambda oid, tag, value: tlv(0x30, tlv(0x06, oid) + tlv(tag, value))
+    cn = b"\x55\x04\x03"
+    unknown = b"\x2a\x03\x04"
+    first = tlv(0x31, attribute(cn, 0x0c, b"first\x00value") + attribute(unknown, 0x0c, b"other"))
+    second = tlv(0x31, attribute(cn, 0x1e, "München".encode("utf-16-be")))
+    third = tlv(0x31, attribute(b"\x55\x04\x0a", 0x02, b"\x01"))
+    subject = tlv(0x30, first + second + third)
+    tbs = tlv(0x30, der[body:subject_start] + subject + der[subject_end:tbs_end])
+    return tlv(0x30, tbs + der[tbs_end:])
+
+
+def unknown_signature_certificate():
+    pem = (REPO_ROOT / "tests/fixtures/test-cert.pem").read_bytes()
+    der = base64.b64decode(b"".join(pem.splitlines()[1:-1]))
+    _, outer, _ = read_tlv(der, 0)
+    _, _, tbs_end = read_tlv(der, outer)
+    _, _, algorithm_end = read_tlv(der, tbs_end)
+    unknown_oid = tlv(0x06, b"\x2b\x06\x01\x04\x01\x86\x8d\x1f\x01")
+    algorithm = tlv(0x30, unknown_oid + tlv(0x05, b""))
+    return tlv(0x30, der[outer:tbs_end] + algorithm + der[algorithm_end:])
 
 
 class NodeX509NativeTest(unittest.TestCase):
@@ -37,6 +95,18 @@ class NodeX509NativeTest(unittest.TestCase):
         scratch.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=scratch) as directory:
             marker = Path(directory) / "marker"
+            varied = Path(directory) / "varied-name.cer"
+            varied.write_bytes(varied_subject_certificate())
+            paths.append(varied)
+            unknown = Path(directory) / "unknown-signature.cer"
+            unknown.write_bytes(unknown_signature_certificate())
+            paths.append(unknown)
+            ed25519 = Path(directory) / "ed25519.cer"
+            subprocess.run(
+                [reference, str(REPO_ROOT / "tests/fixtures/x509/ed25519-signed.js"), str(ed25519)],
+                capture_output=True, text=True, check=True, timeout=30, env=env,
+            )
+            paths.append(ed25519)
             for binary in (reference, candidate):
                 run_env = env.copy()
                 if binary == candidate:
@@ -52,7 +122,7 @@ class NodeX509NativeTest(unittest.TestCase):
             self.assertEqual(outputs[0], outputs[1])
             marks = set(marker.read_text().splitlines())
             self.assertTrue({f"x509:{field}" for field in (1, 2, 3, 4, 6, 7, 8)} <= marks)
-            self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:time", "x509:extensions", "x509:tbs", "sha1", "sha256", "sha512"} <= marks)
+            self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:time", "x509:extensions", "x509:tbs", "x509:subject-name", "x509:issuer-name", "x509:signature", "sha1", "sha256", "sha512"} <= marks)
 
     def test_tls_peer_fields_match_locked_reference(self):
         candidate = Path(os.environ.get(
@@ -89,7 +159,7 @@ class NodeX509NativeTest(unittest.TestCase):
             self.assertEqual(outputs[0], outputs[1])
             marks = set(marker.read_text().splitlines())
             self.assertTrue({f"x509:{field}" for field in (3, 6, 7, 8)} <= marks)
-            self.assertTrue({"x509:other", "x509:ca", "x509:usages", "sha1", "sha256", "sha512"} <= marks)
+            self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:subject-name", "x509:issuer-name", "sha1", "sha256", "sha512"} <= marks)
 
 
 if __name__ == "__main__":

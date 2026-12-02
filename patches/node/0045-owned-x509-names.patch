@@ -1,0 +1,127 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -724,10 +724,96 @@
+       Integer::New(env->isolate(), static_cast<int32_t>(version.value())));
+ }
+ 
++MaybeLocal<Value> OwnedName(Environment* env, const gshim_x509* cert, int field, bool legacy, bool* handled) {
++  *handled = false;
++  if (cert == nullptr) return {};
++  size_t count = 0;
++  if (gshim_x509_name_count(cert, field, &count) != GSHIM_X509_PRESENT ||
++      count > static_cast<size_t>(std::numeric_limits<int>::max())) return {};
++  *handled = true;
++  Local<Context> context = env->context();
++  Local<Object> object = legacy ? Object::New(env->isolate(), Null(env->isolate()), nullptr, nullptr, 0)
++                                : Object::New(env->isolate());
++  Local<Array> rdns = Array::New(env->isolate());
++  LocalVector<Array> groups(env->isolate());
++  for (size_t i = 0; i < count; ++i) {
++    size_t rdn = 0;
++    gshim_x509_value *raw_oid = nullptr, *raw_label = nullptr, *raw_value = nullptr;
++    if (gshim_x509_name_entry(cert, field, i, &rdn, &raw_oid, &raw_label, &raw_value) != GSHIM_X509_PRESENT) {
++      *handled = false;
++      return {};
++    }
++    std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> oid(raw_oid, gshim_x509_value_free);
++    std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> label(raw_label, gshim_x509_value_free);
++    std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> value(raw_value, gshim_x509_value_free);
++    auto string = [&](const gshim_x509_value* input) -> MaybeLocal<String> {
++      size_t length = 0;
++      const uint8_t* data = gshim_x509_value_data(input, &length);
++      if (length > static_cast<size_t>(std::numeric_limits<int>::max())) return {};
++      return String::NewFromUtf8(env->isolate(), reinterpret_cast<const char*>(data), NewStringType::kNormal, static_cast<int>(length));
++    };
++    if (legacy) {
++      if (!value) continue;
++      Local<String> key, text;
++      if (!string(label.get()).ToLocal(&key) || !string(value.get()).ToLocal(&text)) return {};
++      bool multiple;
++      if (!object->Has(context, key).To(&multiple)) return {};
++      if (!multiple) {
++        if (!SetValue(context, object, key, text)) return {};
++      } else {
++        Local<Value> previous;
++        if (!object->Get(context, key).ToLocal(&previous)) return {};
++        if (previous->IsArray()) {
++          Local<Array> array = previous.As<Array>();
++          if (!SetArrayValue(context, array, array->Length(), text)) return {};
++        } else {
++          Local<Value> values[] = {previous, text};
++          if (!SetValue(context, object, key, Array::New(env->isolate(), values, arraysize(values)))) return {};
++        }
++      }
++      continue;
++    }
++    if (rdn == groups.size()) {
++      Local<Array> group = Array::New(env->isolate());
++      if (!SetArrayValue(context, rdns, rdn, group)) return {};
++      groups.push_back(group);
++    } else if (groups.empty() || rdn != groups.size() - 1) { *handled = false; return {}; }
++    Local<String> oid_string;
++    if (!string(oid.get()).ToLocal(&oid_string)) return {};
++    Local<Object> entry = Object::New(env->isolate());
++    if (!SetValue(context, entry, env->oid_string(), oid_string)) return {};
++    if (value) {
++      Local<String> text;
++      if (!string(value.get()).ToLocal(&text) || !SetValue(context, entry, env->value_string(), text)) return {};
++    }
++    Local<Array> group = groups[rdn];
++    if (!SetArrayValue(context, group, group->Length(), entry)) return {};
++  }
++  if (legacy) return object;
++  gshim_x509_value* raw_name = nullptr;
++  const int raw_field = field == GSHIM_X509_SUBJECT ? GSHIM_X509_SUBJECT_NAME_RAW : GSHIM_X509_ISSUER_NAME_RAW;
++  if (gshim_x509_get(cert, raw_field, &raw_name) != GSHIM_X509_PRESENT) { *handled = false; return {}; }
++  std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> name(raw_name, gshim_x509_value_free);
++  size_t length = 0;
++  const uint8_t* data = gshim_x509_value_data(name.get(), &length);
++  Local<Value> raw;
++  if (!Buffer::Copy(env, length == 0 ? "" : reinterpret_cast<const char*>(data), length).ToLocal(&raw) ||
++      !SetValue(context, object, env->raw_string(), raw) || !SetValue(context, object, env->rdns_string(), rdns)) return {};
++  return object;
++}
++
+ void StructuredName(const FunctionCallbackInfo<Value>& args, bool subject) {
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* certificate;
+   ASSIGN_OR_RETURN_UNWRAP(&certificate, args.This());
++  auto cert_data = OwnedCertificate(certificate);
++  bool handled;
++  auto owned = OwnedName(env, cert_data.get(), subject ? GSHIM_X509_SUBJECT : GSHIM_X509_ISSUER, false, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+ 
+   const auto native = subject ? certificate->view().inspectSubjectName()
+                               : certificate->view().inspectIssuerName();
+@@ -1538,20 +1624,17 @@
+     env->set_x509_dictionary_template(tmpl);
+   }
+ 
+-  Local<Value> subject;
+-  if (!GetX509NameObject(env, cert.getSubjectName()).ToLocal(&subject)) {
+-    return {};
+-  }
+-
+-  Local<Value> issuer;
+-  if (!GetX509NameObject(env, cert.getIssuerName()).ToLocal(&issuer)) {
+-    return {};
+-  }
+-
+   const auto der = EncodeCertificate(cert);
+   std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> owned(
+       der.has_value() ? gshim_x509_new(der->data(), der->size()) : nullptr,
+       gshim_x509_free);
++  bool subject_handled, issuer_handled;
++  auto subject_owned = OwnedName(env, owned.get(), GSHIM_X509_SUBJECT, true, &subject_handled);
++  auto issuer_owned = OwnedName(env, owned.get(), GSHIM_X509_ISSUER, true, &issuer_handled);
++  Local<Value> subject, issuer;
++  if (!(subject_handled ? subject_owned : GetX509NameObject(env, cert.getSubjectName())).ToLocal(&subject) ||
++      !(issuer_handled ? issuer_owned : GetX509NameObject(env, cert.getIssuerName())).ToLocal(&issuer)) return {};
++
+   auto field = [&](int id, auto fallback) -> MaybeLocal<Value> {
+     bool handled;
+     auto result = OwnedString(env, owned.get(), id, &handled);

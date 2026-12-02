@@ -1,0 +1,88 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -928,6 +928,42 @@
+     return;
+   }
+   args.GetReturnValue().Set(output);
++}
++
++MaybeLocal<Value> OwnedSignature(Environment* env, const gshim_x509* cert, bool* handled) {
++  *handled = false;
++  if (cert == nullptr) return {};
++  gshim_x509_value *raw_oid = nullptr, *raw_signature = nullptr, *raw_parameters = nullptr;
++  const int oid_status = gshim_x509_get(cert, GSHIM_X509_SIGNATURE_OID, &raw_oid);
++  const int signature_status = gshim_x509_get(cert, GSHIM_X509_SIGNATURE_VALUE, &raw_signature);
++  const int parameter_status = gshim_x509_get(cert, GSHIM_X509_SIGNATURE_PARAMETERS_DER, &raw_parameters);
++  std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> oid(raw_oid, gshim_x509_value_free);
++  std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> signature(raw_signature, gshim_x509_value_free);
++  std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> parameters(raw_parameters, gshim_x509_value_free);
++  if (oid_status != GSHIM_X509_PRESENT || signature_status != GSHIM_X509_PRESENT || parameter_status == GSHIM_X509_ERROR) return {};
++  size_t oid_length = 0, signature_length = 0;
++  const uint8_t* oid_data = gshim_x509_value_data(oid.get(), &oid_length);
++  const uint8_t* signature_data = gshim_x509_value_data(signature.get(), &signature_length);
++  if (oid_length > static_cast<size_t>(std::numeric_limits<int>::max())) return {};
++  *handled = true;
++  Local<Context> context = env->context();
++  Local<Object> algorithm = Object::New(env->isolate());
++  Local<Object> output = Object::New(env->isolate());
++  Local<String> oid_string;
++  Local<Value> bytes;
++  if (!String::NewFromUtf8(env->isolate(), reinterpret_cast<const char*>(oid_data), NewStringType::kNormal, static_cast<int>(oid_length)).ToLocal(&oid_string) ||
++      !SetValue(context, algorithm, env->oid_string(), oid_string) ||
++      !Buffer::Copy(env, signature_length == 0 ? "" : reinterpret_cast<const char*>(signature_data), signature_length).ToLocal(&bytes) ||
++      !SetValue(context, output, env->algorithm_string(), algorithm) ||
++      !SetValue(context, output, env->value_string(), bytes)) return {};
++  if (parameter_status == GSHIM_X509_PRESENT) {
++    size_t length = 0;
++    const uint8_t* data = gshim_x509_value_data(parameters.get(), &length);
++    Local<Value> encoded;
++    if (!Buffer::Copy(env, length == 0 ? "" : reinterpret_cast<const char*>(data), length).ToLocal(&encoded) ||
++        !SetValue(context, algorithm, env->parameters_string(), encoded)) return {};
++  }
++  return output;
+ }
+ 
+ void Signature(const FunctionCallbackInfo<Value>& args) {
+@@ -935,6 +971,14 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* certificate;
+   ASSIGN_OR_RETURN_UNWRAP(&certificate, args.This());
++  auto cert_data = OwnedCertificate(certificate);
++  bool handled;
++  auto owned = OwnedSignature(env, cert_data.get(), &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+ 
+   Local<Value> output;
+   if (!CreateSignature(env, certificate->view()).ToLocal(&output)) {
+@@ -1201,6 +1245,13 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  bool handled;
++  auto owned = OwnedCertificateString(env, cert, GSHIM_X509_SIGNATURE_NAME, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (GetSignatureAlgorithm(env, cert->view()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
+@@ -1211,6 +1262,13 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  bool handled;
++  auto owned = OwnedCertificateString(env, cert, GSHIM_X509_SIGNATURE_OID, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (GetSignatureAlgorithmOID(env, cert->view()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
