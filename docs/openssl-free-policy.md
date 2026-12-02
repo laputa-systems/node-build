@@ -237,8 +237,9 @@ and `getPeerFinished()`. TLS trace requests throw `ERR_CRYPTO_UNSUPPORTED_OPERAT
 from socket and server constructors or from a live socket’s `enableTrace()`.
 Client and server constructors reject external PSK callbacks and identity hints
 with the same unsupported-operation code. Server ticket keys are managed by
-rustls. Supplying `ticketKeys` or calling `getTicketKeys()` or `setTicketKeys()`
-throws that code. Cluster workers establish TLS connections with independent
+rustls. Supplying valid 48-byte ticket keys through the constructor or
+`setTicketKeys()`, or calling `getTicketKeys()`, throws that code.
+Argument type and length validation runs first. Cluster workers establish TLS connections with independent
 server contexts and ticket keys. TLS context options `pfx`, `dhparam`,
 `privateKeyIdentifier`, `privateKeyEngine` and `clientCertEngine` reject
 non-null values with the unsupported-operation code. An update rejected for
