@@ -59,6 +59,13 @@ except (KeyboardInterrupt, subprocess.TimeoutExpired):
                                input=code, text=True, check=True)
             subprocess.run(["ar", "rcs", release / "libopenssl.a", release / "openssl.o"], check=True)
             self.assertEqual(ratchets.census(root), {"ENGINE_init"})
+            linux_archive = release / "obj.target" / "deps" / "openssl" / "libopenssl.a"
+            linux_archive.parent.mkdir(parents=True)
+            (release / "libopenssl.a").rename(linux_archive)
+            self.assertEqual(ratchets.census(root), {"ENGINE_init"})
+            (release / "libopenssl.a").touch()
+            with self.assertRaisesRegex(ratchets.RatchetError, "multiple OpenSSL archives"):
+                ratchets.census(root)
 
     def test_census_rejects_new_symbols_and_permits_retirement(self):
         self.assertEqual(ratchets.compare_census({"a", "c"}, ["a", "b"]), {"c"})
