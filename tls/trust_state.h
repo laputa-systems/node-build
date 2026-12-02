@@ -2,6 +2,7 @@
 #define NODE_BUILD_TLS_TRUST_STATE_H_
 
 #include <algorithm>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,9 +25,9 @@ class ContextTrust {
   }
 
   void AddCrl(std::string pem) { crls_.push_back(std::move(pem)); }
-  void SetOpenSslPaths() { openssl_paths_ = true; }
+  void SetOpenSslPaths(std::string directories) { openssl_directories_ = std::move(directories); }
   void FailEncoding() { encoding_failed_ = true; }
-  bool openssl_paths() const { return openssl_paths_; }
+  const std::optional<std::string>& openssl_directories() const { return openssl_directories_; }
   bool encoding_failed() const { return encoding_failed_; }
   bool has_crls() const { return !crls_.empty(); }
   const std::vector<std::string>& crls() const { return crls_; }
@@ -49,7 +50,7 @@ class ContextTrust {
   };
   std::vector<Certificate> certificates_;
   std::vector<std::string> crls_;
-  bool openssl_paths_ = false;
+  std::optional<std::string> openssl_directories_;
   bool encoding_failed_ = false;
 };
 

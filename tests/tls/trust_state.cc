@@ -26,14 +26,14 @@ int main() {
   assert(inherited.has_crls());
   assert(!defaults.has_crls());
   assert(inherited.crls() == std::vector<std::string>{"crl"});
-  inherited.SetOpenSslPaths();
-  assert(inherited.openssl_paths());
-  assert(!defaults.openssl_paths());
+  inherited.SetOpenSslPaths("first:second");
+  assert(inherited.openssl_directories() == "first:second");
+  assert(!defaults.openssl_directories());
   inherited.FailEncoding();
   assert(inherited.encoding_failed());
   assert(!defaults.encoding_failed());
   inherited = explicit_ca;
   assert(!inherited.has_crls());
-  assert(!inherited.openssl_paths());
+  assert(!inherited.openssl_directories());
   assert(!inherited.encoding_failed());
 }

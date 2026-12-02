@@ -1,0 +1,198 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -28,7 +28,9 @@
+ X509_STORE* NewRootCertStore(Environment* env);
+ 
+ X509_STORE* GetOrCreateRootCertStore(Environment* env);
+-void GetOpenSSLHashedCertificates(std::vector<ncrypto::X509Pointer>* certs);
++node_rustls::ContextTrust CaptureRootTrust(Environment* env);
++void GetOpenSSLHashedCertificates(std::vector<ncrypto::X509Pointer>* certs,
++                                  const std::string& dirs);
+ 
+ // Installs the certificate verification callback that applies the SPKI
+ // blocklist (and, on OpenSSL 4.1+, the CN name-constraint handling) to every
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -109,8 +109,6 @@
+   return env->root_cert_store.get();
+ }
+ 
+-static node_rustls::ContextTrust CaptureRootTrust(Environment* env);
+-
+ X509_STORE* GetOrCreateRootCertStore(Environment* env) {
+   RootCertStore* root_certs = GetRootCertStore(env);
+   if (!root_certs->store) {
+@@ -914,14 +912,8 @@
+   }
+ }
+ 
+-void GetOpenSSLHashedCertificates(std::vector<X509Pointer>* certs) {
+-  std::string file;
+-  if (!credentials::SafeGetenv(X509_get_default_cert_file_env(), &file))
+-    file = X509_get_default_cert_file();
+-  if (!file.empty()) LoadOpenSSLCertFile(certs, file.c_str());
+-  std::string dirs;
+-  if (!credentials::SafeGetenv(X509_get_default_cert_dir_env(), &dirs))
+-    dirs = X509_get_default_cert_dir();
++void GetOpenSSLHashedCertificates(std::vector<X509Pointer>* certs,
++                                  const std::string& dirs) {
+   size_t start = 0;
+   while (start < dirs.size()) {
+     size_t end = dirs.find(':', start);
+@@ -1185,7 +1177,7 @@
+   return store;
+ }
+ 
+-static node_rustls::ContextTrust CaptureRootTrust(Environment* env) {
++node_rustls::ContextTrust CaptureRootTrust(Environment* env) {
+   node_rustls::ContextTrust trust;
+   const auto& user_certs = GetRootCertStore(env)->certs_from_users;
+   if (user_certs) {
+@@ -1200,7 +1192,10 @@
+     system_ca = env->options()->use_system_ca;
+   }
+   if (openssl_paths) {
+-    trust.SetOpenSslPaths();
++    std::string dirs;
++    if (!credentials::SafeGetenv(X509_get_default_cert_dir_env(), &dirs))
++      dirs = X509_get_default_cert_dir();
++    trust.SetOpenSslPaths(std::move(dirs));
+     std::string file;
+     if (!credentials::SafeGetenv(X509_get_default_cert_file_env(), &file))
+       file = X509_get_default_cert_file();
+@@ -2272,7 +2267,7 @@
+ }
+ 
+ X509_STORE* SecureContext::GetCertStoreOwnedByThisSecureContext() {
+-  return GetOrCreateOwnedCertStore(env(), ctx_.get(), &own_cert_store_cache_);
++  return GetOrCreateOwnedCertStore(env(), ctx_.get(), &own_cert_store_cache_, &rustls_trust_);
+ }
+ 
+ void SecureContext::SetAllowPartialTrustChain(
+@@ -2310,16 +2305,14 @@
+   std::string crl = length > 0 && data != nullptr
+                         ? std::string(data, static_cast<size_t>(length))
+                         : std::string();
+-  X509_STORE* before = SSL_CTX_get_cert_store(ctx_.get());
+-  bool added = crypto::AddCRL(env, ctx_.get(), bio, &own_cert_store_cache_);
+-  if (before != SSL_CTX_get_cert_store(ctx_.get()))
+-    rustls_trust_ = std::make_shared<node_rustls::ContextTrust>(*rustls_trust_);
++  bool added = crypto::AddCRL(env, ctx_.get(), bio, &own_cert_store_cache_, &rustls_trust_);
++  if (!added) {
++    if (own_cert_store_cache_) rustls_trust_->FailEncoding();
++    THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to parse CRL");
++    return Nothing<void>();
++  }
+   if (crl.empty()) rustls_trust_->FailEncoding();
+   else rustls_trust_->AddCrl(std::move(crl));
+-  if (!added) {
+-    THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to parse CRL");
+-    return Nothing<void>();
+-  }
+ 
+   return JustVoid();
+ }
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -370,12 +370,12 @@
+     std::string* pem_out, SecureContext* selected) {
+   SecureContext* owner = selected ? selected : sc_.get();
+   node_rustls::ContextTrust trust = owner->rustls_trust();
+-  if (trust.openssl_paths()) {
++  if (trust.openssl_directories()) {
+     std::vector<X509Pointer> certs;
+-    GetOpenSSLHashedCertificates(&certs);
++    GetOpenSSLHashedCertificates(&certs, *trust.openssl_directories());
+     for (const auto& cert : certs) RecordCACertificate(&trust, cert.get());
+   }
+-  if (trust.openssl_paths() && trust.has_crls()) {
++  if (trust.openssl_directories() && trust.has_crls()) {
+     RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+                  "Cannot combine certificate revocation lists with OpenSSL default CA paths", false});
+     return nullptr;
+--- a/src/crypto/crypto_tls_certificates.h
++++ b/src/crypto/crypto_tls_certificates.h
+@@ -19,7 +19,8 @@
+ // Node's shared root store, replace it with a private copy first.
+ X509_STORE* GetOrCreateOwnedCertStore(Environment* env,
+                                       SSL_CTX* ctx,
+-                                      X509_STORE** cache = nullptr);
++                                      X509_STORE** cache = nullptr,
++                                      std::shared_ptr<node_rustls::ContextTrust>* trust = nullptr);
+ 
+ // Attach Node's process-wide default root store to the SSL_CTX.
+ void UseDefaultRootCertStore(Environment* env, SSL_CTX* ctx);
+@@ -31,15 +32,16 @@
+ size_t AddCACertificates(Environment* env,
+                          SSL_CTX* ctx,
+                          const ncrypto::BIOPointer& bio,
+-                         X509_STORE** cache,
+-                         std::shared_ptr<node_rustls::ContextTrust>* trust);
++                         X509_STORE** cache = nullptr,
++                         std::shared_ptr<node_rustls::ContextTrust>* trust = nullptr);
+ 
+ // Add every PEM CRL in |bio| to the context's certificate store and enable CRL
+ // checking. Returns false unless every CRL in the bundle was read.
+ bool AddCRL(Environment* env,
+             SSL_CTX* ctx,
+             const ncrypto::BIOPointer& bio,
+-            X509_STORE** cache = nullptr);
++            X509_STORE** cache = nullptr,
++            std::shared_ptr<node_rustls::ContextTrust>* trust = nullptr);
+ 
+ enum class PrivateKeyResult {
+   kSuccess,
+--- a/src/crypto/crypto_tls_certificates.cc
++++ b/src/crypto/crypto_tls_certificates.cc
+@@ -12,13 +12,15 @@
+ 
+ X509_STORE* GetOrCreateOwnedCertStore(Environment* env,
+                                       SSL_CTX* ctx,
+-                                      X509_STORE** cache) {
++                                      X509_STORE** cache,
++                                      std::shared_ptr<node_rustls::ContextTrust>* trust) {
+   if (cache != nullptr && *cache != nullptr) return *cache;
+ 
+   X509_STORE* cert_store = SSL_CTX_get_cert_store(ctx);
+   if (cert_store == GetOrCreateRootCertStore(env)) {
+     cert_store = NewRootCertStore(env);
+     SSL_CTX_set_cert_store(ctx, cert_store);
++    if (trust) *trust = std::make_shared<node_rustls::ContextTrust>(CaptureRootTrust(env));
+   }
+ 
+   if (cache != nullptr) *cache = cert_store;
+@@ -62,13 +64,10 @@
+   size_t count = 0;
+   while (X509Pointer x509 = X509Pointer(PEM_read_bio_X509_AUX(
+              bio.get(), nullptr, NoPasswordCallback, nullptr))) {
+-    X509_STORE* before = SSL_CTX_get_cert_store(ctx);
+-    X509_STORE* store = GetOrCreateOwnedCertStore(env, ctx, cache);
+-    if (before != store)
+-      *trust = std::make_shared<node_rustls::ContextTrust>(**trust);
++    X509_STORE* store = GetOrCreateOwnedCertStore(env, ctx, cache, trust);
+     CHECK_EQ(1, X509_STORE_add_cert(store, x509.get()));
+     CHECK_EQ(1, SSL_CTX_add_client_CA(ctx, x509.get()));
+-    RecordCACertificate(trust->get(), x509.get());
++    if (trust) RecordCACertificate(trust->get(), x509.get());
+     count++;
+   }
+   return count;
+@@ -77,7 +76,8 @@
+ bool AddCRL(Environment* env,
+             SSL_CTX* ctx,
+             const ncrypto::BIOPointer& bio,
+-            X509_STORE** cache) {
++            X509_STORE** cache,
++            std::shared_ptr<node_rustls::ContextTrust>* trust) {
+   if (!bio) return false;
+ 
+   using CRLPointer = DeleteFnPtr<X509_CRL, X509_CRL_free>;
+@@ -88,7 +88,7 @@
+   bool added = false;
+   while (CRLPointer crl = CRLPointer(PEM_read_bio_X509_CRL(
+              bio.get(), nullptr, NoPasswordCallback, nullptr))) {
+-    X509_STORE* cert_store = GetOrCreateOwnedCertStore(env, ctx, cache);
++    X509_STORE* cert_store = GetOrCreateOwnedCertStore(env, ctx, cache, trust);
+     CHECK_EQ(1, X509_STORE_add_crl(cert_store, crl.get()));
+     CHECK_EQ(
+         1,

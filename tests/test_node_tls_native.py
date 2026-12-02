@@ -61,6 +61,22 @@ class NodeTlsNativeTest(unittest.TestCase):
                     )
                     self.assertEqual(result.stdout.strip(), "ok")
 
+    def test_default_ca_file_snapshot_survives_context_detachment(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        if not binary.is_file():
+            self.skipTest("native Node artifact not built")
+        fixtures = REPO_ROOT / "tests/fixtures/tls"
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            ca = Path(directory) / "ca.pem"
+            env = {**os.environ, "SSL_CERT_FILE": str(ca), "SSL_CERT_DIR": ""}
+            subprocess.run([str(binary), "--use-openssl-ca", str(fixtures / "node-default-ca-snapshot.js"),
+                            str(fixtures), str(ca)], env=env, check=True, timeout=15)
+
     def test_negotiated_ephemeral_key_groups(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
