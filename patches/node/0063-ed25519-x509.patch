@@ -1,0 +1,97 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -12,6 +12,7 @@
+ #include "uv.h"
+ #include "v8.h"
+ 
++#include <algorithm>
+ #include <array>
+ #include <limits>
+ #include <numeric>
+@@ -1298,10 +1299,64 @@
+   }
+ }
+ 
++struct OwnedCertificateField {
++  std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> value{nullptr, gshim_x509_value_free};
++  const uint8_t* data = nullptr;
++  size_t length = 0;
++};
++
++bool ReadCertificateField(const gshim_x509* cert, int field, OwnedCertificateField* out) {
++  if (!cert) return false;
++  gshim_x509_value* value = nullptr;
++  if (gshim_x509_get(cert, field, &value) != GSHIM_X509_PRESENT) return false;
++  out->value.reset(value);
++  out->data = gshim_x509_value_data(out->value.get(), &out->length);
++  return out->data != nullptr || out->length == 0;
++}
++
++bool CheckEd25519PrivateKey(X509Certificate* cert, const gshim_ed25519_key* key) {
++  OwnedCertificateField spki;
++  if (!ReadCertificateField(cert->owned(), GSHIM_X509_SPKI_DER, &spki)) return false;
++  gshim_ed25519_key* raw = nullptr;
++  if (gshim_ed25519_public_spki(spki.data, spki.length, &raw) != 1) return false;
++  OwnedEd25519Key public_key(raw);
++  std::array<uint8_t, 32> expected, actual;
++  return gshim_ed25519_export(public_key.get(), GSHIM_ED25519_PUBLIC_RAW, expected.data(), expected.size()) &&
++         gshim_ed25519_export(key, GSHIM_ED25519_PUBLIC_RAW, actual.data(), actual.size()) &&
++         expected == actual;
++}
++
++bool VerifyEd25519Certificate(X509Certificate* cert, const gshim_ed25519_key* key) {
++  OwnedCertificateField inner, outer, tbs, signature;
++  constexpr std::array<uint8_t, 7> algorithm{0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70};
++  if (!ReadCertificateField(cert->owned(), GSHIM_X509_TBS_SIGNATURE_ALGORITHM_DER, &inner) ||
++      !ReadCertificateField(cert->owned(), GSHIM_X509_SIGNATURE_ALGORITHM_DER, &outer) ||
++      !ReadCertificateField(cert->owned(), GSHIM_X509_SIGNED_TBS, &tbs) ||
++      !ReadCertificateField(cert->owned(), GSHIM_X509_SIGNATURE_VALUE, &signature) ||
++      inner.length != algorithm.size() || outer.length != algorithm.size() ||
++      !std::equal(algorithm.begin(), algorithm.end(), inner.data) ||
++      !std::equal(algorithm.begin(), algorithm.end(), outer.data)) return false;
++  return gshim_ed25519_verify(key, tbs.data, tbs.length, signature.data, signature.length) != 0;
++}
++
+ void PublicKey(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++
++  OwnedCertificateField spki;
++  if (ReadCertificateField(cert->owned(), GSHIM_X509_SPKI_DER, &spki)) {
++    gshim_ed25519_key* raw = nullptr;
++    const int result = gshim_ed25519_public_spki(spki.data, spki.length, &raw);
++    OwnedEd25519Key key(raw);
++    if (result < 0) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Invalid certificate public key");
++    if (result == 1) {
++      auto data = KeyObjectData::CreateEd25519(kKeyTypePublic, std::move(key));
++      Local<Value> value;
++      if (KeyObjectHandle::Create(env, data).ToLocal(&value)) args.GetReturnValue().Set(value);
++      return;
++    }
++  }
+ 
+   // TODO(tniessen): consider checking X509_get_pubkey() when the
+   // X509Certificate object is being created.
+@@ -1367,6 +1422,10 @@
+   KeyObjectHandle* key;
+   ASSIGN_OR_RETURN_UNWRAP(&key, args[0]);
+   CHECK_EQ(key->Data().GetKeyType(), kKeyTypePrivate);
++  if (const auto* owned = key->Data().GetEd25519()) {
++    args.GetReturnValue().Set(CheckEd25519PrivateKey(cert, owned));
++    return;
++  }
+   args.GetReturnValue().Set(
+       cert->view().checkPrivateKey(key->Data().GetAsymmetricKey()));
+ }
+@@ -1380,6 +1439,10 @@
+   ASSIGN_OR_RETURN_UNWRAP(&key, args[0]);
+   // A Public Key can be derived from a private key, so we allow both.
+   CHECK_NE(key->Data().GetKeyType(), kKeyTypeSecret);
++  if (const auto* owned = key->Data().GetEd25519()) {
++    args.GetReturnValue().Set(VerifyEd25519Certificate(cert, owned));
++    return;
++  }
+ 
+   args.GetReturnValue().Set(
+       cert->view().checkPublicKey(key->Data().GetAsymmetricKey()));
