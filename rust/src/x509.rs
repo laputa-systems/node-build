@@ -535,7 +535,7 @@ mod tests {
                 if pem.label == "CERTIFICATE" { certificates.push((path, pem.contents)); }
             }
         }
-        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,c.serialNumber,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000)]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
+        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,c.serialNumber,c.fingerprint,c.fingerprint256,c.fingerprint512,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000)]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
         let result = output(Command::new(reference).args(["-e", js]).args(&paths));
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         let reference_output = String::from_utf8(result.stdout).unwrap();
@@ -553,7 +553,7 @@ mod tests {
             assert_ne!(expected, "error", "reference rejected {}", path.display());
             assert!(!cert.is_null(), "{}", path.display());
             let mut actual = Vec::new();
-            for field in 1..=8 {
+            for field in 1..=11 {
                 let mut value = std::ptr::null_mut();
                 // SAFETY: cert is live and value is writable.
                 let status = unsafe { gshim_x509_get(cert, field, &mut value) };
@@ -660,6 +660,16 @@ mod tests {
             // SAFETY: cert is an unreleased handle.
             unsafe { gshim_x509_free(cert) };
         }
+    }
+
+    #[test]
+    fn fingerprints_match_node_for_all_supported_digests() {
+        use super::fingerprint;
+        use crate::DigestAlg;
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        assert_eq!(fingerprint(&pem.contents, DigestAlg::Sha1), "3F:7C:69:32:BC:F8:23:23:C4:F7:74:CA:E1:8B:22:50:D7:03:3F:D1");
+        assert_eq!(fingerprint(&pem.contents, DigestAlg::Sha256), "44:6A:84:0C:32:A3:31:8D:90:87:BC:B3:6D:26:05:A8:B7:1D:57:44:BA:CB:54:CC:B6:39:E2:17:31:9D:57:84");
+        assert_eq!(fingerprint(&pem.contents, DigestAlg::Sha512), "C0:35:2A:63:39:F7:17:27:0B:A6:59:5B:60:99:AA:68:D0:A3:B4:94:83:34:6D:6C:D1:BD:E5:DE:99:64:AE:DA:53:01:26:CE:31:40:25:C7:63:61:AE:44:5F:BC:4A:1C:C4:33:61:DD:07:A1:22:DC:5F:40:31:A4:43:92:94:5A");
     }
 
     #[test]
@@ -862,6 +872,22 @@ fn algorithm_der(input: &[u8]) -> Option<Vec<u8>> {
     Some(der_sequence(&encoded))
 }
 
+fn fingerprint(data: &[u8], algorithm: super::DigestAlg) -> String {
+    let mut digest = super::DigestState::new(algorithm);
+    digest.update(data);
+    let mut bytes = vec![0; algorithm.size()];
+    digest.finish_into(&mut bytes);
+    super::record_service(algorithm.name());
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut output = String::with_capacity(bytes.len() * 3 - 1);
+    for (i, byte) in bytes.iter().enumerate() {
+        if i != 0 { output.push(':'); }
+        output.push(char::from(HEX[usize::from(byte >> 4)]));
+        output.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    output
+}
+
 fn serial_number(input: &[u8]) -> Option<String> {
     use std::fmt::Write;
     let (&first, _) = input.split_first()?;
@@ -1061,6 +1087,10 @@ fn field_value(cert: &X509Handle, field: i32) -> Result<Option<Vec<u8>>, ()> {
             return Ok(Some(time_value(time.tag, &time.value).map_or_else(|| b"Bad time value".to_vec(), |value| value.0.into_bytes())));
         }
         8 => return Ok(Some(cert.serial_number.as_bytes().to_vec())),
+        9..=11 => {
+            let algorithm = match field { 9 => super::DigestAlg::Sha1, 10 => super::DigestAlg::Sha256, 11 => super::DigestAlg::Sha512, _ => return Err(()) };
+            return Ok(Some(fingerprint(&cert.raw_der, algorithm).into_bytes()));
+        }
         _ => return Err(()),
     };
     result.map(Some).ok_or(())
