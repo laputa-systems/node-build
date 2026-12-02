@@ -30,7 +30,7 @@
  // chain verified through `ctx`. Must be called for every SSL_CTX Node.js
  // creates, since SSL_CTX_set_cert_verify_callback replaces any earlier hook.
  void InstallCertVerifyCallback(SSL_CTX* ctx);
-@@ -52,13 +53,13 @@
+@@ -52,14 +53,14 @@
    static SecureContext* Create(Environment* env);
  
    const ncrypto::SSLCtxPointer& ctx() const { return ctx_; }
@@ -44,6 +44,7 @@
    void CacheRustlsServerContext(node_rustls::ServerContextCacheKey key,
                                  std::shared_ptr<node_rustls::ServerContext> context);
    const std::string& session_id_context() const { return session_id_context_; }
+   uint32_t session_timeout_seconds() const { return session_timeout_seconds_; }
  
 @@ -212,13 +213,14 @@
  
@@ -211,7 +212,7 @@
    // Serialize with starters to avoid the race window.
    {
      Mutex::ScopedLock lock(start_cert_loading_thread_mutex);
-@@ -1757,13 +1816,14 @@
+@@ -1757,14 +1816,15 @@
                                                   kExternalSize);
    }
    ctx_.reset();
@@ -221,6 +222,7 @@
 -  uses_openssl_paths_ = false;
 +  own_cert_store_cache_ = nullptr;
 +  rustls_trust_ = std::make_shared<node_rustls::ContextTrust>();
+   session_timeout_seconds_ = node_rustls::kDefaultServerSessionTimeoutSeconds;
    rustls_server_cache_key_.reset();
    rustls_server_cache_.reset();
  }

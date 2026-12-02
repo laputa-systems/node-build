@@ -1,0 +1,160 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -138,3 +138,8 @@
+     "std",
+ ]
+ default-features = false
++
++[dependencies.zeroize]
++version = "=1.9.2"
++features = ["alloc"]
++default-features = false
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -29,6 +29,7 @@
+ pub mod rslice;
+ pub mod server;
+ pub mod session;
++mod ticket_expiry;
+ mod userdata;
+ mod verdict;
+ pub mod verifier;
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -66,6 +66,7 @@
+     max_tls13_tickets: Option<usize>,
+     key_log: Option<Arc<dyn KeyLog>>,
+     record_client_verdict: Option<bool>,
++    ticket_timeout_seconds: Option<u32>,
+ }
+ 
+ /// A server config that is done being constructed and is now read-only.
+@@ -82,6 +83,36 @@
+ impl Castable for rustls_server_config {
+     type Ownership = OwnershipArc;
+     type RustType = ServerConfig;
++}
++
++#[derive(Debug)]
++struct ExpiringTicketer {
++    inner: Arc<dyn rustls::server::ProducesTickets>,
++    timeout_seconds: u32,
++}
++
++impl ExpiringTicketer {
++    fn now() -> Option<u64> {
++        std::time::SystemTime::now()
++            .duration_since(std::time::UNIX_EPOCH).ok().map(|time| time.as_secs())
++    }
++}
++
++impl rustls::server::ProducesTickets for ExpiringTicketer {
++    fn enabled(&self) -> bool { self.inner.enabled() }
++    fn lifetime(&self) -> u32 { self.inner.lifetime() }
++    fn encrypt(&self, message: &[u8]) -> Option<Vec<u8>> {
++        let now = Self::now()?;
++        let mut plain = zeroize::Zeroizing::new(Vec::with_capacity(message.len().checked_add(8)?));
++        plain.extend_from_slice(&now.to_be_bytes());
++        plain.extend_from_slice(message);
++        self.inner.encrypt(&plain)
++    }
++    fn decrypt(&self, ciphertext: &[u8]) -> Option<Vec<u8>> {
++        let plain = zeroize::Zeroizing::new(self.inner.decrypt(ciphertext)?);
++        let payload = crate::ticket_expiry::fresh_payload(&plain, Self::now()?, self.timeout_seconds)?;
++        Some(payload.to_vec())
++    }
+ }
+ 
+ impl rustls_server_config_builder {
+@@ -110,6 +141,7 @@
+                 max_tls13_tickets: None,
+                 key_log: None,
+                 record_client_verdict: None,
++                ticket_timeout_seconds: None,
+             };
+             to_boxed_mut_ptr(builder)
+         }
+@@ -174,8 +206,23 @@
+                 max_tls13_tickets: None,
+                 key_log: None,
+                 record_client_verdict: None,
++                ticket_timeout_seconds: None,
+             };
+             set_boxed_mut_ptr(builder_out, builder);
++            rustls_result::Ok
++        }
++    }
++
++    /// Reject tickets after the specified number of seconds. The ticket lifetime
++    /// hint remains the underlying key-rotation lifetime. Zero is invalid.
++    #[no_mangle]
++    pub extern "C" fn rustls_server_config_builder_set_ticket_timeout(
++        builder: *mut rustls_server_config_builder, timeout_seconds: u32,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let builder = try_mut_from_ptr!(builder);
++            if timeout_seconds == 0 { return rustls_result::InvalidParameter; }
++            builder.ticket_timeout_seconds = Some(timeout_seconds);
+             rustls_result::Ok
+         }
+     }
+@@ -488,9 +535,13 @@
+             };
+             #[cfg(feature = "graviola")]
+             if record_client_verdict.is_none() {
+-                config.ticketer = match rustls_graviola::Ticketer::new() {
++                let ticketer = match rustls_graviola::Ticketer::new() {
+                     Ok(ticketer) => ticketer,
+                     Err(error) => return map_error(error),
++                };
++                config.ticketer = match builder.ticket_timeout_seconds {
++                    Some(timeout_seconds) => Arc::new(ExpiringTicketer { inner: ticketer, timeout_seconds }),
++                    None => ticketer,
+                 };
+             }
+             if record_client_verdict.is_some() {
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -2643,6 +2643,13 @@
+                                                       struct rustls_server_config_builder **builder_out);
+ 
+ /**
++ * Reject tickets after timeout_seconds; zero is invalid. The advertised ticket
++ * lifetime remains the underlying ticket key rotation lifetime.
++ */
++rustls_result rustls_server_config_builder_set_ticket_timeout(struct rustls_server_config_builder *builder,
++                                                              uint32_t timeout_seconds);
++
++/**
+  * Request optional client certificates and record their verification verdicts.
+  * The caller enforces authorization. With empty_roots, every presented client
+  * certificate is untrusted. Handshake signatures remain verified and session
+--- /dev/null
++++ b/src/ticket_expiry.rs
+@@ -0,0 +1,26 @@
++pub(crate) fn ticket_is_fresh(issued: u64, now: u64, timeout: u32) -> bool {
++    now >= issued && now - issued <= u64::from(timeout)
++}
++
++pub(crate) fn fresh_payload(data: &[u8], now: u64, timeout: u32) -> Option<&[u8]> {
++    let (timestamp, payload) = data.split_at_checked(8)?;
++    let issued = u64::from_be_bytes(timestamp.try_into().ok()?);
++    ticket_is_fresh(issued, now, timeout).then_some(payload)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn checks_deadline_future_and_malformed_data() {
++        let mut ticket = 100u64.to_be_bytes().to_vec();
++        ticket.extend_from_slice(b"payload");
++        assert_eq!(fresh_payload(&ticket, 100, 5), Some(&b"payload"[..]));
++        assert_eq!(fresh_payload(&ticket, 105, 5), Some(&b"payload"[..]));
++        assert_eq!(fresh_payload(&ticket, 106, 5), None);
++        assert_eq!(fresh_payload(&ticket, 99, 5), None);
++        assert_eq!(fresh_payload(&ticket[..7], 100, 5), None);
++        assert_eq!(fresh_payload(&ticket, u64::MAX, 5), None);
++    }
++}

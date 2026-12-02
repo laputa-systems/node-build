@@ -65,7 +65,7 @@ class NodeTicketTest(unittest.TestCase):
                     ready, _, _ = select.select([server.stdout], [], [], 10)
                     self.assertTrue(ready, "server did not report its ports")
                     ports = server.stdout.readline().strip().split()
-                    self.assertEqual(len(ports), 3, ports)
+                    self.assertEqual(len(ports), 5, ports)
                     self.assertTrue(all(port.isdecimal() for port in ports), ports)
                     subprocess.run([str(client), str(fixtures / "ca.pem"), *ports],
                                    check=True, timeout=30, env=env)
@@ -74,4 +74,4 @@ class NodeTicketTest(unittest.TestCase):
                         server.terminate()
                     server.wait(timeout=10)
             marks = marker.read_text().splitlines()
-            self.assertGreaterEqual(marks.count("rustls-server-handshake"), 5)
+            self.assertGreaterEqual(marks.count("rustls-server-handshake"), 13)

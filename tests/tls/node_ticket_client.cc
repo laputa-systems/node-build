@@ -4,10 +4,12 @@
 #include <unistd.h>
 
 #include <cassert>
+#include <chrono>
 #include <fstream>
 #include <iterator>
 #include <span>
 #include <string>
+#include <thread>
 
 #include "rustls_client.h"
 #include "trust_store.h"
@@ -78,7 +80,7 @@ std::string Request(const node_rustls::ClientContext& context, int port, bool re
   return response;
 }
 int main(int argc, char** argv) {
-  assert(argc == 5);
+  assert(argc == 7);
   auto ca = Read(argv[1]);
   node_rustls::TrustSources sources;
   sources.bundled = {ca};
@@ -98,4 +100,19 @@ int main(int argc, char** argv) {
   int relaxed_port = std::stoi(argv[4]);
   assert(Request(*context, relaxed_port, false).ends_with("full"));
   assert(Request(*context, relaxed_port, false).ends_with("full"));
+  int expiry_port = std::stoi(argv[5]);
+  for (auto version : {node_rustls::ProtocolVersions::kTls12, node_rustls::ProtocolVersions::kTls13}) {
+    auto expiring_context = node_rustls::ClientContext::Create(
+        {*roots, node_rustls::ServerVerification::kEnforce,
+         node_rustls::ServerNameIndication::kSend, version, std::nullopt}, &error);
+    assert(expiring_context);
+    assert(Request(*expiring_context, expiry_port, false).ends_with("full"));
+    assert(Request(*expiring_context, expiry_port, true).ends_with("resumed"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2200));
+    assert(Request(*expiring_context, expiry_port, false).ends_with("full"));
+  }
+  int default_timeout_port = std::stoi(argv[6]);
+  assert(Request(*context, default_timeout_port, false).ends_with("full"));
+  std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+  assert(Request(*context, default_timeout_port, true).ends_with("resumed"));
 }

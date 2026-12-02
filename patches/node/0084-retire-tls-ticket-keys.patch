@@ -415,9 +415,10 @@
  
    SecureContext(Environment* env, v8::Local<v8::Object> wrap);
    void Reset();
-@@ -206,10 +173,6 @@
+@@ -206,11 +173,7 @@
    bool has_own_ca_ = false;
    std::string session_id_context_;
+   uint32_t session_timeout_seconds_ = node_rustls::kDefaultServerSessionTimeoutSeconds;
  
 -  unsigned char ticket_key_name_[16];
 -  unsigned char ticket_key_aes_[16];

@@ -261,6 +261,10 @@ ticketer. Node retains a server configuration across connections with matching
 certificate, client trust, session context, ALPN, protocol, cipher and keylog
 settings. A ticket issued by one SecureContext cannot resume in another.
 The default server session context is derived with SHA-256; an explicit
-`sessionIdContext` is preserved. Relaxed client authentication disables
-resumption, because a resumed connection does not rerun certificate verification
-and the original verdict is not retained in the ticket.
+`sessionIdContext` is preserved. The server rejects tickets after the configured
+`sessionTimeout`, using the two-hour default when it is unset or zero. The
+advertised ticket lifetime remains the provider's key-rotation lifetime, which
+can differ from the configured timeout; rotating keys can also invalidate a
+longer-lived ticket earlier than Node/OpenSSL would. Relaxed client
+authentication disables resumption, because a resumed connection does not rerun
+certificate verification and the original verdict is not retained in the ticket.
