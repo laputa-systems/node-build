@@ -213,8 +213,8 @@ The client TLSWrap uses rustls for handshakes and records. During the transition
 SecureContext's OpenSSL CA objects are copied into rustls. Legacy peer details
 for byte-identical DER with an SPKI that normalizes to Ed25519, a validated
 uncompressed P-256 or P-384 point, or a supported positive canonical RSA key
-use owned inspection. Supported peer X509Certificate handles also use owned
-inspection, with the OpenSSL object restored lazily for operations that still
+use owned inspection, as does `toLegacyObject()` for those supported keys.
+Supported peer X509Certificate handles also use owned inspection, with the OpenSSL object restored lazily for operations that still
 need it. Supported direct DER and simple single-certificate PEM inputs use the same
 owned handle path. Ambiguous PEM, unsupported inputs and worker deserialization
 retain the existing eager conversion.

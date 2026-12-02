@@ -199,6 +199,7 @@ class NodeX509NativeTest(unittest.TestCase):
                 "const c=new(require('crypto').X509Certificate)(require('fs').readFileSync(process.argv[1]));"
                 "for(let i=0;i<3;i++){void c.subject;void c.issuer;void c.subjectName;"
                 "void c.extensions;void c.signature;void c.tbs;void c.ca;}"
+                "void c.toLegacyObject();"
             )
             subprocess.run(
                 [str(candidate), "-e", script, str(REPO_ROOT / "tests/fixtures/test-cert.pem")],
@@ -206,7 +207,8 @@ class NodeX509NativeTest(unittest.TestCase):
             )
             marks = marker.read_text().splitlines()
             self.assertEqual(marks.count("x509:input"), 1)
-            self.assertEqual(marks.count("x509:new"), 2)
+            self.assertEqual(marks.count("x509:new"), 3)
+            self.assertEqual(marks.count("x509:spki"), 1)
 
     def test_direct_input_precedence_matches_reference(self):
         candidate = Path(os.environ.get(

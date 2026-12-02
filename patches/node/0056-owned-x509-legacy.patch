@@ -1,0 +1,13 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -2338,6 +2338,10 @@
+ }
+ 
+ v8::MaybeLocal<v8::Value> X509Certificate::toObject(Environment* env) {
++  const auto& der = snapshot_der();
++  bool handled = false;
++  auto owned = OwnedToObject(env, der.data(), der.size(), &handled);
++  if (handled) return owned;
+   return toObject(env, view());
+ }
+ 

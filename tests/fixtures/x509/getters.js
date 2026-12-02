@@ -20,7 +20,7 @@ for (const file of process.argv.slice(2)) {
         catch (error) { return { error: error.code }; }
       });
       values.push({ value: cert.toString() });
-      try { const legacy = cert.toLegacyObject(); values.push({ value: legacy.subject }, { value: legacy.issuer }); }
+      try { const legacy = cert.toLegacyObject(); values.push({ value: legacy.subject }, { value: legacy.issuer }, { value: legacy }); }
       catch (error) { values.push({ error: error.code }); }
       console.log(JSON.stringify(values));
     } catch (error) {
