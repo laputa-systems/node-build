@@ -110,7 +110,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("doctor", "fetch", "build", "qualify", "package", "reproduce",
                  "compare-reference", "controller-test", "assemble", "published-smoke",
-                 "check-budgets", "rustls-ffi"):
+                 "check-budgets", "rustls-ffi", "openssl-census", "node-suite"):
         child = sub.add_parser(name)
         if name not in ("controller-test", "doctor"):
             child.add_argument("--target", default=None)
@@ -118,6 +118,8 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("--target", default=None)
         if name in ("build", "reproduce"):
             child.add_argument("--jobs", type=int, default=10)
+        if name in ("openssl-census", "node-suite"):
+            child.add_argument("--record", action="store_true")
         if name == "compare-reference":
             child.add_argument("--reference", default=None)
     return parser
@@ -226,6 +228,27 @@ def main(argv: list[str] | None = None) -> int:
         except budgets.BudgetError as error:
             return _fail(str(error))
         print(f"budgets ok: compressed {record['compressed']}, payload {record['payload']}")
+        return 0
+    if args.command in ("openssl-census", "node-suite"):
+        import json
+
+        from buildsys import ratchets
+
+        try:
+            source = node.source_dir(REPO_ROOT)
+            if args.command == "openssl-census":
+                observed = ratchets.census(source)
+                baseline = REPO_ROOT / "baselines" / f"openssl-census-{args.target}.json"
+                regressions = set() if args.record else ratchets.compare_census(observed, ratchets.load_baseline(baseline))
+            else:
+                observed = ratchets.node_suite(source)
+                baseline = REPO_ROOT / "baselines" / f"node-suite-{args.target}.json"
+                regressions = set() if args.record else ratchets.compare_suite(observed, ratchets.load_baseline(baseline))
+        except ratchets.RatchetError as error:
+            return _fail(str(error))
+        print(json.dumps(sorted(observed) if args.record else sorted(regressions), indent=2))
+        if regressions:
+            return _fail(f"{args.command}: {len(regressions)} new failures")
         return 0
     if args.command == "rustls-ffi":
         try:

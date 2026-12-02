@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from buildsys import node
+
+
+class RatchetError(Exception):
+    pass
+
+
+def nm_symbols(output: str, *, undefined: bool) -> set[str]:
+    symbols: set[str] = set()
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 2 or len(fields[-2]) != 1:
+            continue
+        kind, name = fields[-2:]
+        if (kind == "U") != undefined or (not undefined and not kind.isupper()):
+            continue
+        symbols.add(name.removeprefix("_") if sys.platform == "darwin" else name)
+    return symbols
+
+
+def census(source: Path) -> set[str]:
+    output = source / "out" / "Release"
+    archive = output / "libopenssl.a"
+    objects = [path for name in ("node", "node_base", "libnode", "ncrypto")
+               for path in (output / "obj.target" / name).rglob("*.o")]
+    if not archive.is_file() or not objects:
+        raise RatchetError("OpenSSL archive or Node objects are missing; build Node first")
+
+    def nm(paths: list[Path]) -> set[str]:
+        found: set[str] = set()
+        for start in range(0, len(paths), 100):
+            try:
+                result = subprocess.run(["nm", "-g", *map(str, paths[start:start + 100])],
+                                        capture_output=True, text=True, check=True, timeout=120)
+            except (OSError, subprocess.SubprocessError) as error:
+                raise RatchetError(f"nm failed: {error}") from error
+            found.update(nm_symbols(result.stdout, undefined=paths != [archive]))
+        return found
+
+    return nm(objects) & nm([archive])
+
+
+def parse_tap(text: str) -> set[str]:
+    plan = re.search(r"(?m)^1\.\.(\d+)\s*$", text)
+    results = re.findall(r"(?m)^(not ok|ok) (\d+) (\S+)(?: .*)?$", text)
+    if plan is None or int(plan.group(1)) == 0 or len(results) != int(plan.group(1)):
+        raise RatchetError("incomplete or empty Node test runner TAP output")
+    numbers = [int(number) for _, number, _ in results]
+    if sorted(numbers) != list(range(1, len(results) + 1)):
+        raise RatchetError("invalid Node test runner TAP numbering")
+    return {name for status, _, name in results if status == "not ok"}
+
+
+def node_suite(source: Path) -> set[str]:
+    try:
+        binary = node.built_node(source)
+    except node.BuildError as error:
+        raise RatchetError(str(error)) from error
+    command = [sys.executable, "tools/test.py", "--shell", str(binary.resolve()), "--progress", "tap",
+               "--no-store-unexpected-output", "--flaky-tests", "run", "-j", "2",
+               "(parallel|sequential|async-hooks|wpt)/test-(crypto|webcrypto|tls|https)*"]
+    try:
+        result = subprocess.run(command, cwd=source, capture_output=True, text=True, timeout=7200, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RatchetError(f"Node test runner failed: {error}") from error
+    failures = parse_tap(result.stdout + "\n" + result.stderr)
+    if result.returncode not in (0, 1) or (result.returncode == 0) != (not failures):
+        raise RatchetError(f"Node test runner exited {result.returncode} with inconsistent TAP results")
+    return failures
+
+
+def compare_census(observed: set[str], baseline: object) -> set[str]:
+    if not isinstance(baseline, list) or any(not isinstance(item, str) for item in baseline):
+        raise RatchetError("census baseline must be a list of symbol names")
+    return observed - set(baseline)
+
+
+def compare_suite(observed: set[str], baseline: object) -> set[str]:
+    if not isinstance(baseline, dict) or any(
+        not isinstance(name, str) or not isinstance(tag, str) or not re.fullmatch(r"retire|[A-Z][0-9][a-z]?[0-9]?", tag)
+        for name, tag in baseline.items()
+    ):
+        raise RatchetError("suite baseline must map test names to retire or fixing slice")
+    return observed - baseline.keys()
+
+
+def load_baseline(path: Path) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise RatchetError(f"cannot read baseline {path}: {error}") from error
