@@ -1,0 +1,75 @@
+--- a/src/connection.rs
++++ b/src/connection.rs
+@@ -471,6 +471,49 @@
+         }
+     }
+ 
++    /// Derive keying material from a completed TLS connection.
++    /// A present empty context differs from an absent context in TLS 1.2.
++    /// Output must be non-empty initialized writable memory, and a TLS 1.2
++    /// context must not exceed 65535 bytes, and a TLS 1.3 label must not
++    /// exceed 249 bytes. Output must not overlap the label or context.
++    #[no_mangle]
++    pub extern "C" fn rustls_connection_export_keying_material(
++        conn: *const rustls_connection,
++        out: *mut u8,
++        out_len: size_t,
++        label: *const u8,
++        label_len: size_t,
++        context: *const u8,
++        context_len: size_t,
++        has_context: bool,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let conn = try_ref_from_ptr!(conn);
++            let version = conn.protocol_version();
++            if out_len == 0 || out_len > isize::MAX as usize
++                || label_len > isize::MAX as usize
++                || (has_context && context_len > isize::MAX as usize)
++                || (has_context && context_len > u16::MAX as usize
++                && version == Some(rustls::ProtocolVersion::TLSv1_2))
++                || (label_len > 249 && version == Some(rustls::ProtocolVersion::TLSv1_3)) {
++                return rustls_result::InvalidParameter;
++            }
++            let out = try_slice_mut!(out, out_len);
++            let label = if label_len == 0 { &[] } else { try_slice!(label, label_len) };
++            let context = if !has_context {
++                None
++            } else if context_len == 0 {
++                Some(&[][..])
++            } else {
++                Some(try_slice!(context, context_len))
++            };
++            match conn.export_keying_material(out, label, context) {
++                Ok(_) => rustls_result::Ok,
++                Err(error) => map_error(error),
++            }
++        }
++    }
++
+     /// Get the ALPN protocol that was negotiated, if any. Stores a pointer to a
+     /// borrowed buffer of bytes, and that buffer's length, in the output parameters.
+     /// If the connection is still handshaking, or no ALPN protocol was negotiated,
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -2064,6 +2064,20 @@
+                                                         rustls_result *name_out);
+ 
+ /**
++ * Derive keying material from an established TLS connection. `out` must point
++ * to `out_len` initialized, writable bytes and `out_len` must be nonzero.
++ * `has_context` distinguishes an absent context from a present empty one.
++ * In TLS 1.2 the context length must not exceed 65535 bytes. In TLS 1.3
++ * the label must not exceed 249 bytes. The output must not overlap the label
++ * or context.
++ */
++rustls_result rustls_connection_export_keying_material(const struct rustls_connection *conn,
++                                                       uint8_t *out, size_t out_len,
++                                                       const uint8_t *label, size_t label_len,
++                                                       const uint8_t *context, size_t context_len,
++                                                       bool has_context);
++
++/**
+  * Get the ALPN protocol that was negotiated, if any. Stores a pointer to a
+  * borrowed buffer of bytes, and that buffer's length, in the output parameters.
+  * If the connection is still handshaking, or no ALPN protocol was negotiated,

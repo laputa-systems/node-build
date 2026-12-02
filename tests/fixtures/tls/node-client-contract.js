@@ -40,7 +40,7 @@ function request(port, options) {
       socket.once('secureConnect', () => {
         if (process.env.NODE_RUSTLS_CONTRACT === '1') {
           assert.throws(() => socket.getFinished(), /not supported/);
-          assert.throws(() => socket.exportKeyingMaterial(16, 'test'), /not supported/);
+          assert.equal(socket.exportKeyingMaterial(16, 'test').length, 16);
         }
         connection = {
           x509: socket.getPeerX509Certificate(),

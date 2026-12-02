@@ -1,4 +1,5 @@
 import os
+import select
 import shutil
 import subprocess
 import tempfile
@@ -43,6 +44,64 @@ class NodeTlsNativeTest(unittest.TestCase):
             env.pop("NODE_OPTIONS", None)
             subprocess.run([str(binary), str(fixtures / "node-relaxed-mtls.js"),
                             str(fixtures), str(marker)], check=True, timeout=30, env=env)
+
+    def test_keying_material_matches_on_client_and_server(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        if not binary.is_file():
+            self.skipTest("native Node artifact not built")
+        scratch_root = REPO_ROOT / ".work/tmp"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch_root) as scratch:
+            marker = Path(scratch) / "marker"
+            fixtures = REPO_ROOT / "tests/fixtures/tls"
+            env = {**os.environ, "GRAVIOLA_SHIM_MARKER": str(marker), "NODE_RUSTLS_CONTRACT": "1"}
+            env.pop("NODE_OPTIONS", None)
+            subprocess.run([str(binary), str(fixtures / "node-export-keying.js"),
+                            str(fixtures), str(marker)], check=True, timeout=30, env=env)
+
+    def test_keying_material_interoperates_with_reference(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        scratch_root = REPO_ROOT / ".work/tmp"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        fixtures = REPO_ROOT / "tests/fixtures/tls"
+        script = fixtures / "node-export-peer.js"
+        with tempfile.TemporaryDirectory(dir=scratch_root) as scratch:
+            for version in ("TLSv1.2", "TLSv1.3"):
+                for server_binary, client_binary, marker_tag in (
+                    (binary, reference, "rustls-server-handshake"),
+                    (reference, binary, "rustls-client-handshake"),
+                ):
+                    with self.subTest(version=version, marker=marker_tag):
+                        marker = Path(scratch) / "marker"
+                        marker.unlink(missing_ok=True)
+                        env = {**os.environ, "GRAVIOLA_SHIM_MARKER": str(marker)}
+                        env.pop("NODE_OPTIONS", None)
+                        with subprocess.Popen([str(server_binary), str(script), "server",
+                                               str(fixtures), version], stdout=subprocess.PIPE,
+                                              stderr=subprocess.PIPE, text=True, env=env) as server:
+                            try:
+                                assert server.stdout is not None
+                                ready, _, _ = select.select([server.stdout], [], [], 10)
+                                self.assertTrue(ready, "server did not report its port")
+                                port = server.stdout.readline().strip()
+                                self.assertTrue(port.isdecimal(), port)
+                                subprocess.run([str(client_binary), str(script), "client",
+                                                str(fixtures), version, port], check=True,
+                                               timeout=15, env=env)
+                            finally:
+                                if server.poll() is None:
+                                    server.terminate()
+                                server.wait(timeout=10)
+                        self.assertIn(marker_tag, marker.read_text().splitlines())
 
     def test_https_client_contract(self):
         binary = Path(os.environ.get(

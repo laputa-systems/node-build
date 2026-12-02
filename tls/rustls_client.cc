@@ -453,6 +453,17 @@ std::vector<std::string> SessionCore::TakeKeyLog() {
   return std::exchange(key_log_, {});
 }
 
+std::optional<Error> SessionCore::ExportKeyingMaterial(
+    std::span<uint8_t> output, std::string_view label,
+    std::optional<std::span<const uint8_t>> context) const {
+  const auto result = rustls_connection_export_keying_material(
+      connection_, output.data(), output.size(),
+      reinterpret_cast<const uint8_t*>(label.data()), label.size(),
+      context ? context->data() : nullptr, context ? context->size() : 0,
+      context.has_value());
+  return CheckError(result);
+}
+
 void SessionCore::SendCloseNotify() {
   rustls_connection_send_close_notify(connection_);
   DrainEncrypted();
