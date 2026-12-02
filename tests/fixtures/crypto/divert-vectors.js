@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { promisify } = require('node:util');
+const { spawnSync } = require('node:child_process');
 
 const marker = process.env.GRAVIOLA_SHIM_MARKER;
 const fixtures = process.argv[2];
@@ -210,6 +211,57 @@ async function main() {
     await run(`retired-spkac-static-${name}`, () => crypto.Certificate[name](Buffer.from('invalid')));
     await run(`retired-spkac-instance-${name}`, () => new crypto.Certificate()[name](Buffer.from('invalid')));
   }
+  for (const [name, option] of [
+    ['openssl-config', '--openssl-config='],
+    ['openssl-shared-config', '--openssl-shared-config'],
+    ['openssl-legacy-provider', '--openssl-legacy-provider'],
+    ['enable-fips', '--enable-fips'],
+    ['enable-fips-indicator-events', '--enable-fips-indicator-events'],
+    ['force-fips', '--force-fips=provider'],
+    ['secure-heap', '--secure-heap=0'],
+    ['secure-heap-min', '--secure-heap-min=2'],
+    ['normalized', '--openssl_legacy_provider'],
+    ['negated', '--no-enable-fips'],
+  ]) {
+    for (const source of ['argv', 'env']) {
+      await run(`retired-option-${name}-${source}`, () => {
+        const child = spawnSync(process.execPath, source === 'argv' ? [option, '-e', ''] : ['-e', ''], {
+          encoding: 'utf8', env: { ...process.env, OPENSSL_CONF: '', NODE_OPTIONS: source === 'env' ? option : '' },
+        });
+        if (child.status !== 0 && child.stderr.includes('is not supported by this Node.js build')) {
+          throw Object.assign(new Error(child.stderr), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
+        }
+        return Buffer.alloc(0);
+      });
+    }
+  }
+  await run('openssl-config-env-ignored', () => {
+    const config = path.resolve('retired-openssl.cnf');
+    fs.writeFileSync(config, '[\n');
+    const child = spawnSync(process.execPath, ['-e', ''], {
+      encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', OPENSSL_CONF: config },
+    });
+    fs.unlinkSync(config);
+    if (child.status !== 0) throw Object.assign(new Error(child.stderr), { code: 'OPENSSL_CONFIG_LOADED' });
+    return Buffer.from('ok');
+  });
+  await run('openssl-ca-option-accepted', () => {
+    const child = spawnSync(process.execPath, ['--use-openssl-ca', '-e', ''], {
+      encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', OPENSSL_CONF: '' },
+    });
+    if (child.status !== 0) throw Object.assign(new Error(child.stderr), { code: 'OPENSSL_CA_REJECTED' });
+    return Buffer.from('ok');
+  });
+  await run('retired-options-hidden', () => {
+    const options = ['--openssl-config', '--openssl-shared-config', '--openssl-legacy-provider', '--enable-fips',
+      '--enable-fips-indicator-events', '--force-fips', '--secure-heap', '--secure-heap-min'];
+    const help = spawnSync(process.execPath, ['--help'], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+    if (help.status !== 0 || options.some((option) => process.allowedNodeEnvironmentFlags.has(option) ||
+                                                     help.stdout.includes(option))) {
+      throw Object.assign(new Error('retired option is listed'), { code: 'RETIRED_OPTION_LISTED' });
+    }
+    return Buffer.from('ok');
+  });
 
   await run('sha224-refused', () => crypto.createHash('sha224').update('abc').digest());
   await run('sha3-384-refused', () => crypto.createHash('sha3-384').update('abc').digest());

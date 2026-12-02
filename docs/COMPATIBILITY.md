@@ -25,6 +25,8 @@ built-in SQLite.
 Prime generation, PKCS#12 parsing, SPKAC, custom engines, FIPS mode, and the
 OpenSSL secure heap are unavailable. Their `node:crypto` entry points throw
 `ERR_CRYPTO_UNSUPPORTED_OPERATION`. Prime checking remains available.
+OpenSSL configuration, legacy provider, FIPS, and secure heap startup options
+are rejected. `OPENSSL_CONF` is ignored. `--use-openssl-ca` remains available.
 
 On macOS the `node:crypto` and WebCrypto entry points below call
 `rust` (Graviola 0.4.4 plus the RustCrypto `pbkdf2`, `scrypt`, and

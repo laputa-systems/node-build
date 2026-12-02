@@ -119,6 +119,13 @@ def refused(code: str | None, *tags: str) -> Refused:
 def expectations() -> dict[str, Expectation]:
     data = pattern()
     expected: dict[str, Expectation] = {
+        **{f"retired-option-{name}-{source}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
+           for name in ("openssl-config", "openssl-shared-config", "openssl-legacy-provider", "enable-fips",
+                        "enable-fips-indicator-events", "force-fips", "secure-heap", "secure-heap-min",
+                        "normalized", "negated") for source in ("argv", "env")},
+        "openssl-config-env-ignored": Legacy("6f6b"),
+        "openssl-ca-option-accepted": Legacy("6f6b"),
+        "retired-options-hidden": Legacy("6f6b"),
         **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
             "prime-sync", "prime-async", "pkcs12", "engine", "secure-heap", "fips-get", "fips-set",
             "fips-property-get", "fips-property-set",
