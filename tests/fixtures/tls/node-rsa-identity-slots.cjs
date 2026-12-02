@@ -1,0 +1,60 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { createPrivateKey, X509Certificate } = require('node:crypto');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const path = require('node:path');
+const tls = require('node:tls');
+
+const read = (name) => fs.readFileSync(path.join(__dirname, name));
+const rsa = { cert: read('../test-cert.pem'), key: read('../test-key.pem') };
+const ec = { cert: read('server.pem'), key: read('server-key.pem') };
+
+async function expectPeer(context, identity) {
+  const server = tls.createServer({
+    ...(identity === rsa ? ec : rsa),
+    SNICallback: (_name, select) => select(null, context),
+  }, (peer) => peer.end());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const client = tls.connect({
+    host: '127.0.0.1', port: server.address().port,
+    servername: 'localhost', rejectUnauthorized: false,
+  });
+  try {
+    await once(client, 'secureConnect');
+    assert.deepEqual(client.getPeerCertificate().raw, new X509Certificate(identity.cert).raw);
+  } finally {
+    client.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+async function run() {
+  const passphrase = 'test RSA identity';
+  const key = createPrivateKey(rsa.key).export({
+    type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase,
+  });
+  await expectPeer(tls.createSecureContext({ cert: rsa.cert, key, passphrase }), rsa);
+
+  const late = tls.createSecureContext();
+  late.context.setKey(rsa.key);
+  late.context.setCert(rsa.cert);
+  await expectPeer(late, rsa);
+
+  for (const [first, second] of [[rsa, ec], [ec, rsa]]) {
+    const context = tls.createSecureContext(first);
+    context.context.setCert(second.cert);
+    context.context.setKey(second.key);
+    context.context.setCert(first.cert);
+    await expectPeer(context, first);
+
+    const multiple = tls.createSecureContext({
+      cert: [first.cert, second.cert], key: [first.key, second.key],
+    });
+    await expectPeer(multiple, second);
+  }
+}
+
+run().catch((error) => { console.error(error); process.exitCode = 1; });

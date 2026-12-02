@@ -51,6 +51,19 @@ class NodeTlsNativeTest(unittest.TestCase):
             [str(binary), str(script), str(fixtures)], env=env, text=True, timeout=30))
         self.assertEqual(actual, golden)
 
+    def test_rsa_and_ec_identity_slots(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        script = REPO_ROOT / "tests/fixtures/tls/node-rsa-identity-slots.cjs"
+        for executable in (reference, str(binary)):
+            with self.subTest(node=executable):
+                subprocess.run([executable, str(script)], check=True, timeout=30)
+
     def test_owned_ed25519_identity_and_sni_chain(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
