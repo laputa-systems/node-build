@@ -75,8 +75,26 @@ function testReplacedCert() {
       assert.deepEqual(socket.getPeerCertificate().raw, new crypto.X509Certificate(rsaCert).raw);
     });
     socket.on('data', (chunk) => { data += chunk; });
-    socket.on('end', () => { assert.equal(data, 'new'); second.close(); });
+    socket.on('end', () => { assert.equal(data, 'new'); second.close(testReset); });
     socket.on('error', (error) => { throw error; });
   });
   second.on('error', (error) => { throw error; });
+}
+
+function testReset(withClose = true) {
+  const context = tls.createSecureContext({cert:pem(primaryCert), key:primaryKey});
+  if (withClose) context.context.close();
+  context.context.init(undefined, 0, 0);
+  context.context.setCert(pem(primaryCert));
+  const third = tls.createServer({cert:pem(selectedCert), key:encryptedKey, passphrase:'sec\0ret',
+    SNICallback(host, callback) { callback(null, context); }});
+  third.on('secureConnection', () => { throw new Error('reset identity unexpectedly retained a key'); });
+  third.on('tlsClientError', () => {});
+  third.listen(0, '127.0.0.1', () => {
+    const socket = tls.connect({host:'127.0.0.1', port:third.address().port,
+      servername:'reset.test', rejectUnauthorized:false});
+    socket.on('secureConnect', () => { throw new Error('reset identity unexpectedly completed TLS'); });
+    socket.on('error', () => { third.close(() => { if (withClose) testReset(false); }); });
+  });
+  third.on('error', (error) => { throw error; });
 }
