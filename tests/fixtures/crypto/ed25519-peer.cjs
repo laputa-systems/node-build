@@ -10,6 +10,9 @@ socket.on('secureConnect', () => {
   const cert = socket.getPeerX509Certificate();
   assert.equal(cert.checkPrivateKey(privateKey), true);
   assert.equal(cert.verify(publicKey), true);
+  const extracted = cert.publicKey;
+  assert.deepEqual(extracted.export({format:'der', type:'spki'}), publicKey.export({format:'der', type:'spki'}));
+  assert.equal(cert.verify(extracted), true);
   assert.equal(cert.checkPrivateKey(other.privateKey), false);
   assert.equal(cert.verify(other.publicKey), false);
   const clone = structuredClone(cert);
