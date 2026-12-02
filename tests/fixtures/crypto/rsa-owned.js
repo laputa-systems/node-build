@@ -1,0 +1,65 @@
+'use strict';
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const fixture = fs.readFileSync(path.join(__dirname, '..', 'oaep-rsa-private.der'));
+const privateKey = crypto.createPrivateKey({ key: fixture, format: 'der', type: 'pkcs1' });
+const publicKey = crypto.createPublicKey(privateKey);
+const message = Buffer.from('owned RSA interoperability');
+const password = Buffer.from([0x70, 0, 0x77]);
+assert.equal(privateKey.asymmetricKeyType, 'rsa');
+assert.equal(publicKey.asymmetricKeyDetails.modulusLength, 2048);
+assert.equal(publicKey.asymmetricKeyDetails.publicExponent, 65537n);
+assert(privateKey.equals(crypto.createPrivateKey({ key: fixture, format: 'der', type: 'pkcs1' })));
+for (const format of ['der', 'pem']) {
+  for (const type of ['pkcs1', 'pkcs8']) {
+    const data = privateKey.export({ format, type });
+    assert(crypto.createPrivateKey({ key: data, format, type }).equals(privateKey));
+  }
+  for (const type of ['pkcs1', 'spki']) {
+    const data = publicKey.export({ format, type });
+    assert(crypto.createPublicKey({ key: data, format, type }).equals(publicKey));
+  }
+  const data = privateKey.export({ format, type: 'pkcs8', cipher: 'aes-256-cbc', passphrase: password });
+  assert(crypto.createPrivateKey({ key: data, format, type: 'pkcs8', passphrase: password }).equals(privateKey));
+}
+for (const key of [privateKey, publicKey]) {
+  const jwk = key.export({ format: 'jwk' });
+  const imported = key.type === 'private' ? crypto.createPrivateKey({ key: jwk, format: 'jwk' }) :
+    crypto.createPublicKey({ key: jwk, format: 'jwk' });
+  assert(imported.equals(key));
+}
+for (const digest of ['sha256', 'sha384', 'sha512', 'sha3-256', 'sha3-384', 'sha3-512']) {
+  for (const [padding, saltLength] of [
+    [crypto.constants.RSA_PKCS1_PADDING, undefined],
+    [crypto.constants.RSA_PKCS1_PSS_PADDING, 0],
+    [crypto.constants.RSA_PKCS1_PSS_PADDING, crypto.constants.RSA_PSS_SALTLEN_DIGEST],
+    [crypto.constants.RSA_PKCS1_PSS_PADDING, crypto.constants.RSA_PSS_SALTLEN_MAX_SIGN],
+  ]) {
+    const options = { key: privateKey, padding, saltLength };
+    const verifyOptions = { key: publicKey, padding, saltLength };
+    const signature = crypto.sign(digest, message, options);
+    assert(crypto.verify(digest, message, verifyOptions, signature));
+    const altered = Buffer.from(signature);
+    altered[0] ^= 1;
+    assert.equal(crypto.verify(digest, message, verifyOptions, altered), false);
+    const streamSignature = crypto.createSign(digest).update(message).sign(options);
+    assert(crypto.createVerify(digest).update(message).verify(verifyOptions, streamSignature));
+  }
+}
+const label = Buffer.from('oaep label');
+const ciphertext = crypto.publicEncrypt({ key: publicKey, oaepHash: 'sha256', oaepLabel: label }, message);
+assert.deepEqual(crypto.privateDecrypt({ key: privateKey, oaepHash: 'sha256', oaepLabel: label }, ciphertext), message);
+assert.throws(() => crypto.privateDecrypt({ key: privateKey, oaepHash: 'sha256', oaepLabel: Buffer.from('wrong') }, ciphertext));
+(async () => {
+  const subtle = crypto.webcrypto.subtle;
+  const pub = await subtle.importKey('spki', publicKey.export({ format: 'der', type: 'spki' }),
+    { name: 'RSA-OAEP', hash: 'SHA-256' }, true, ['encrypt']);
+  const priv = await subtle.importKey('pkcs8', privateKey.export({ format: 'der', type: 'pkcs8' }),
+    { name: 'RSA-OAEP', hash: 'SHA-256' }, true, ['decrypt']);
+  const encrypted = await subtle.encrypt({ name: 'RSA-OAEP', label }, pub, message);
+  assert.deepEqual(Buffer.from(await subtle.decrypt({ name: 'RSA-OAEP', label }, priv, encrypted)), message);
+  await assert.rejects(subtle.decrypt({ name: 'RSA-OAEP', label: Buffer.from('wrong') }, priv, encrypted));
+  process.stdout.write('owned RSA contract passed\n');
+})().catch((error) => { console.error(error); process.exitCode = 1; });
