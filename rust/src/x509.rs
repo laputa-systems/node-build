@@ -357,6 +357,59 @@ mod tests {
         vec![(nonminimal, expected_nonminimal), (indefinite, expected_indefinite), (nonminimal_algorithm, der.to_vec()), (indefinite_issuer.clone(), indefinite_issuer), (bit_padding, expected_padding), (empty_signature, expected_empty_signature), (constructed, expected_constructed), (nested, der.to_vec())]
     }
 
+    fn time_samples(der: &[u8]) -> Vec<Vec<u8>> {
+        let (_, outer, _) = tlv(der).unwrap();
+        let tbs = super::take(&mut &outer[..], 0x30).unwrap();
+        let tail = &outer[tbs.len()..];
+        let tbs_body = super::content(tbs, 0x30).unwrap();
+        let mut fields = tbs_body;
+        if fields.first() == Some(&0xa0) { super::take(&mut fields, 0xa0).unwrap(); }
+        super::take(&mut fields, 0x02).unwrap();
+        super::take(&mut fields, 0x30).unwrap();
+        super::take(&mut fields, 0x30).unwrap();
+        let prefix = &tbs_body[..tbs_body.len() - fields.len()];
+        let validity = super::take(&mut fields, 0x30).unwrap();
+        let mut validity = super::content(validity, 0x30).unwrap();
+        let tag = validity[0];
+        super::take(&mut validity, tag).unwrap();
+        let samples: &[(u8, &[u8])] = &[
+            (0x17, b"261026020925Z"), (0x17, b"2610260209+0100"),
+            (0x17, b"261026020925+1200"), (0x17, b"261326020925Z"),
+            (0x17, b"500101000000Z"), (0x18, b"20260228120000.123Z"),
+            (0x18, b"20260228120000.0Z"), (0x18, b"20260229120000Z"),
+            (0x18, b"00000101000000Z"), (0x18, b"99991231235959Z"),
+            (0x17, b"261026020925+1300"), (0x18, b"202602281200.123Z"),
+        ];
+        let mut inputs: Vec<_> = samples.iter().map(|(tag, value)| (*tag, value.to_vec())).collect();
+        let mut constructed = super::der_value(0x17, b"261026");
+        constructed.extend(super::der_value(0x17, b"020925Z"));
+        inputs.push((0x37, constructed));
+        for year in [0, 49, 50, 99] {
+            for month in [0, 1, 2, 12, 13] {
+                for day in [0, 1, 28, 29, 30, 31, 32] {
+                    inputs.push((0x17, format!("{year:02}{month:02}{day:02}235959Z").into_bytes()));
+                }
+            }
+        }
+        for sign in ["+", "-"] {
+            for hour in [0, 1, 12, 13] {
+                for minute in [0, 30, 59, 60] {
+                    inputs.push((0x17, format!("261026020925{sign}{hour:02}{minute:02}").into_bytes()));
+                }
+            }
+        }
+        inputs.iter().map(|(tag, value)| {
+            let mut times = super::der_value(*tag, value);
+            times.extend_from_slice(validity);
+            let mut body = prefix.to_vec();
+            body.extend(super::der_sequence(&times));
+            body.extend_from_slice(fields);
+            let mut certificate = super::der_sequence(&body);
+            certificate.extend_from_slice(tail);
+            super::der_sequence(&certificate)
+        }).collect()
+    }
+
     #[test]
     fn ber_lengths_reject_truncation_and_unbounded_indefinite_values() {
         assert_eq!(tlv(&[0x82, 1, b'a', 9]), Some((0x82, &b"a"[..], &b"\x09"[..])));
@@ -377,7 +430,7 @@ mod tests {
     #[test]
     #[ignore = "requires the locked Node source and a stock Node 26.14.0 reference"]
     fn golden_node_certificate_fields() {
-        use super::{gshim_x509_free, gshim_x509_get, gshim_x509_new, gshim_x509_value_data, gshim_x509_value_free};
+        use super::{gshim_x509_free, gshim_x509_get, gshim_x509_new, gshim_x509_time, gshim_x509_value_data, gshim_x509_value_free};
         use std::{fs, path::{Path, PathBuf}, process::{Child, Command, Output, Stdio}, sync::atomic::{AtomicUsize, Ordering}, thread, time::{Duration, Instant}};
         struct Scratch(PathBuf);
         impl Drop for Scratch {
@@ -429,7 +482,12 @@ mod tests {
         fs::create_dir(&ber_scratch.0).unwrap();
         let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
         for (i, (input, _)) in ber_samples(&pem.contents).into_iter().enumerate() {
-            let path = ber_scratch.0.join(format!("{i}.cer"));
+            let path = ber_scratch.0.join(format!("ber-{i}.cer"));
+            fs::write(&path, input).unwrap();
+            paths.push(path);
+        }
+        for (i, input) in time_samples(&pem.contents).into_iter().enumerate() {
+            let path = ber_scratch.0.join(format!("time-{i}.cer"));
             fs::write(&path, input).unwrap();
             paths.push(path);
         }
@@ -446,7 +504,7 @@ mod tests {
                 if pem.label == "CERTIFICATE" { certificates.push((path, pem.contents)); }
             }
         }
-        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
+        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000)]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
         let result = output(Command::new(reference).args(["-e", js]).args(&paths));
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         let reference_output = String::from_utf8(result.stdout).unwrap();
@@ -459,7 +517,7 @@ mod tests {
             let cert = unsafe { gshim_x509_new(der.as_ptr(), der.len()) };
             assert!(!cert.is_null(), "{}", path.display());
             let mut actual = Vec::new();
-            for field in 1..=5 {
+            for field in 1..=7 {
                 let mut value = std::ptr::null_mut();
                 // SAFETY: cert is live and value is writable.
                 let status = unsafe { gshim_x509_get(cert, field, &mut value) };
@@ -474,12 +532,19 @@ mod tests {
                 // SAFETY: value was returned once by gshim_x509_get.
                 unsafe { gshim_x509_value_free(value) };
             }
+            for field in [6, 7] {
+                let mut seconds = 0;
+                // SAFETY: cert is live and seconds is writable.
+                let status = unsafe { gshim_x509_time(cert, field, &mut seconds) };
+                let text = match status { 0 => "NaN".to_owned(), 1 => seconds.to_string(), _ => panic!("{} time field {}", path.display(), field) };
+                actual.push(text.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>());
+            }
             // SAFETY: cert was returned once by gshim_x509_new.
             unsafe { gshim_x509_free(cert) };
             assert_eq!(actual.join(" "), expected, "{}", path.display());
             count += 1;
         }
-        assert!(count >= 97, "only {count} certificates compared");
+        assert!(count >= 282, "only {count} certificates compared");
     }
 
     #[test]
@@ -562,6 +627,25 @@ mod tests {
     }
 
     #[test]
+    fn time_format_and_epoch_match_node_for_offsets_fractions_and_invalid_dates() {
+        use super::time_value;
+        for (tag, input, expected, epoch) in [
+            (0x17, &b"261026020925Z"[..], "Oct 26 02:09:25 2026 GMT", 1792980565),
+            (0x17, &b"2610260209+0100"[..], "Oct 26 01:09:00 2026 GMT", 1792976940),
+            (0x17, &b"261026020925+1200"[..], "Oct 25 14:09:25 2026 GMT", 1792937365),
+            (0x17, &b"500101000000Z"[..], "Jan  1 00:00:00 1950 GMT", -631152000),
+            (0x18, &b"20260228120000.123Z"[..], "Feb 28 12:00:00.123 2026 GMT", 1772280000),
+            (0x18, &b"00000101000000Z"[..], "Jan  1 00:00:00 0 GMT", -62167219200),
+            (0x18, &b"99991231235959Z"[..], "Dec 31 23:59:59 9999 GMT", 253402300799),
+        ] {
+            assert_eq!(time_value(tag, input), Some((expected.to_owned(), epoch)));
+        }
+        for (tag, input) in [(0x17, &b"261326020925Z"[..]), (0x18, &b"20260229120000Z"[..]), (0x17, &b"2610260209Z"[..]), (0x18, &b"20260228120000.Z"[..]), (0x18, &b"202602281200.123Z"[..])] {
+            assert!(time_value(tag, input).is_none());
+        }
+    }
+
+    #[test]
     fn constructed_signature_nesting_matches_reference_limit() {
         use super::{gshim_x509_free, gshim_x509_new};
         let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
@@ -613,7 +697,7 @@ mod tests {
 
     #[test]
     fn malformed_validity_does_not_hide_names_or_san() {
-        use super::{gshim_x509_free, gshim_x509_get, gshim_x509_new, gshim_x509_value_data, gshim_x509_value_free};
+        use super::{gshim_x509_free, gshim_x509_get, gshim_x509_new, gshim_x509_time, gshim_x509_value_data, gshim_x509_value_free};
         let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
         let mut der = pem.contents;
         let offset = der.windows(13).position(|bytes| bytes == b"261026020925Z").unwrap();
@@ -634,6 +718,10 @@ mod tests {
             // SAFETY: value was returned once by gshim_x509_get.
             unsafe { gshim_x509_value_free(value) };
         }
+        let mut seconds = 1;
+        // SAFETY: cert is live and seconds is writable.
+        assert_eq!(unsafe { gshim_x509_time(cert, 6, &mut seconds) }, 0);
+        assert_eq!(seconds, 0);
         // SAFETY: cert was returned once by gshim_x509_new.
         unsafe { gshim_x509_free(cert) };
     }
@@ -671,8 +759,15 @@ mod tests {
     }
 }
 
+struct CertificateTime {
+    tag: u8,
+    value: Vec<u8>,
+}
+
 pub struct X509Handle {
     raw_der: Vec<u8>,
+    valid_from: CertificateTime,
+    valid_to: CertificateTime,
     subject: Vec<u8>,
     issuer: Vec<u8>,
     subject_alt_name: Option<Vec<u8>>,
@@ -713,20 +808,84 @@ fn algorithm_der(input: &[u8]) -> Option<Vec<u8>> {
     Some(der_sequence(&encoded))
 }
 
-fn append_ber_bit_string(input: &[u8], depth: usize, out: &mut Vec<u8>) -> Option<()> {
+fn digits(input: &mut &[u8], count: usize) -> Option<i32> {
+    if input.len() < count { return None; }
+    let mut value = 0;
+    for &byte in &input[..count] {
+        if !byte.is_ascii_digit() { return None; }
+        value = value * 10 + i32::from(byte - b'0');
+    }
+    *input = &input[count..];
+    Some(value)
+}
+
+fn time_value(tag: u8, input: &[u8]) -> Option<(String, i64)> {
+    let (year_digits, minimum) = match tag { 0x17 => (2, 13), 0x18 => (4, 15), _ => return None };
+    if input.len() < minimum { return None; }
+    let mut rest = input;
+    let mut year = digits(&mut rest, year_digits)?;
+    if tag == 0x17 { year += if year < 50 { 2000 } else { 1900 }; }
+    let month = u8::try_from(digits(&mut rest, 2)?).ok()?;
+    let day = u8::try_from(digits(&mut rest, 2)?).ok()?;
+    let hour = u8::try_from(digits(&mut rest, 2)?).ok()?;
+    let minute = u8::try_from(digits(&mut rest, 2)?).ok()?;
+    let has_seconds = rest.first().is_some_and(u8::is_ascii_digit);
+    let second = if has_seconds { u8::try_from(digits(&mut rest, 2)?).ok()? } else { 0 };
+    let fraction = if tag == 0x18 && rest.first() == Some(&b'.') {
+        if !has_seconds { return None; }
+        rest = &rest[1..];
+        let count = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+        if count == 0 { return None; }
+        let fraction = std::str::from_utf8(&rest[..count]).ok()?;
+        rest = &rest[count..];
+        Some(fraction)
+    } else { None };
+    let offset = match rest {
+        [b'Z'] => 0,
+        [sign @ (b'+' | b'-'), h1, h2, m1, m2] => {
+            let mut zone = &[*h1, *h2, *m1, *m2][..];
+            let hours = digits(&mut zone, 2)?;
+            let minutes = digits(&mut zone, 2)?;
+            if hours > 12 || minutes > 59 { return None; }
+            let seconds = i64::from(hours * 3600 + minutes * 60);
+            if *sign == b'+' { -seconds } else { seconds }
+        }
+        _ => return None,
+    };
+    let date = time::Date::from_calendar_date(year, time::Month::try_from(month).ok()?, day).ok()?;
+    let clock = time::Time::from_hms(hour, minute, second).ok()?;
+    let timestamp = date.with_time(clock).assume_utc().checked_add(time::Duration::seconds(offset))?;
+    if !(0..=9999).contains(&timestamp.year()) { return None; }
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let month = MONTHS[usize::from(timestamp.month() as u8) - 1];
+    let fraction = fraction.map_or(String::new(), |digits| format!(".{digits}"));
+    Some((format!("{month} {:2} {:02}:{:02}:{:02}{fraction} {} GMT", timestamp.day(), timestamp.hour(), timestamp.minute(), timestamp.second(), timestamp.year()), timestamp.unix_timestamp()))
+}
+
+fn append_ber_string(input: &[u8], primitive_tag: u8, depth: usize, out: &mut Vec<u8>) -> Option<()> {
     let (tag, mut value, rest) = tlv(input)?;
     if !rest.is_empty() { return None; }
-    match tag {
-        0x03 if depth <= 6 => out.extend_from_slice(value),
-        0x23 if depth <= 5 => while !value.is_empty() {
+    if tag == primitive_tag && depth <= 6 {
+        out.extend_from_slice(value);
+    } else if tag == primitive_tag | 0x20 && depth <= 5 {
+        while !value.is_empty() {
             let child_tag = *value.first()?;
-            if !matches!(child_tag, 0x03 | 0x23) { return None; }
+            if child_tag != primitive_tag && child_tag != primitive_tag | 0x20 { return None; }
             let child = take(&mut value, child_tag)?;
-            append_ber_bit_string(child, depth + 1, out)?;
-        },
-        _ => return None,
-    }
+            append_ber_string(child, primitive_tag, depth + 1, out)?;
+        }
+    } else { return None; }
     Some(())
+}
+
+fn certificate_time(input: &mut &[u8]) -> Option<CertificateTime> {
+    let encoded_tag = *input.first()?;
+    let tag = encoded_tag & !0x20;
+    if !matches!(tag, 0x17 | 0x18) || !matches!(encoded_tag, 0x17 | 0x18 | 0x37 | 0x38) { return None; }
+    let encoded = take(input, encoded_tag)?;
+    let mut value = Vec::new();
+    append_ber_string(encoded, tag, 0, &mut value)?;
+    Some(CertificateTime { tag, value })
 }
 
 fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
@@ -738,7 +897,7 @@ fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
     if !matches!(signature_tag, 0x03 | 0x23) { return None; }
     let signature = take(&mut outer, signature_tag)?;
     let mut canonical_signature = Vec::new();
-    append_ber_bit_string(signature, 0, &mut canonical_signature)?;
+    append_ber_string(signature, 0x03, 0, &mut canonical_signature)?;
     if canonical_signature.is_empty() || canonical_signature[0] > 7 || !outer.is_empty() { return None; }
     if canonical_signature.len() == 1 {
         canonical_signature[0] = 0;
@@ -760,11 +919,8 @@ fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
     let issuer = take(&mut tbs, 0x30)?;
     name_der(issuer)?;
     let mut validity = content(take(&mut tbs, 0x30)?, 0x30)?;
-    for _ in 0..2 {
-        let tag = *validity.first()?;
-        if !matches!(tag, 0x17 | 0x18) { return None; }
-        take(&mut validity, tag)?;
-    }
+    let valid_from = certificate_time(&mut validity)?;
+    let valid_to = certificate_time(&mut validity)?;
     if !validity.is_empty() { return None; }
     let subject = take(&mut tbs, 0x30)?;
     name_der(subject)?;
@@ -792,7 +948,7 @@ fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
         }
     }
     if !tbs.is_empty() { return None; }
-    Some(X509Handle { raw_der, subject: subject.to_vec(), issuer: issuer.to_vec(), subject_alt_name, info_access })
+    Some(X509Handle { raw_der, valid_from, valid_to, subject: subject.to_vec(), issuer: issuer.to_vec(), subject_alt_name, info_access })
 }
 
 /// # Safety
@@ -825,6 +981,10 @@ fn field_value(cert: &X509Handle, field: i32) -> Result<Option<Vec<u8>>, ()> {
             if field == 3 { subject_alt_name(extension) } else { info_access(extension) }
         }
         5 => return Ok(Some(cert.raw_der.clone())),
+        6 | 7 => {
+            let time = if field == 6 { &cert.valid_from } else { &cert.valid_to };
+            return Ok(Some(time_value(time.tag, &time.value).map_or_else(|| b"Bad time value".to_vec(), |value| value.0.into_bytes())));
+        }
         _ => return Err(()),
     };
     result.map(Some).ok_or(())
@@ -845,6 +1005,21 @@ pub unsafe extern "C" fn gshim_x509_get(cert: *const X509Handle, field: i32, val
         Err(()) => return -1,
     };
     *value = Box::into_raw(Box::new(X509Value { bytes }));
+    1
+}
+
+/// # Safety
+/// `cert` is live and `seconds` is writable and does not alias its owned memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_time(cert: *const X509Handle, field: i32, seconds: *mut i64) -> i32 {
+    // SAFETY: caller supplies null or a writable seconds slot.
+    let Some(seconds) = (unsafe { seconds.as_mut() }) else { return -1 };
+    *seconds = 0;
+    // SAFETY: caller supplies null or a live handle.
+    let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
+    let time = match field { 6 => &cert.valid_from, 7 => &cert.valid_to, _ => return -1 };
+    let Some((_, value)) = time_value(time.tag, &time.value) else { return 0 };
+    *seconds = value;
     1
 }
 

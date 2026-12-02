@@ -47,6 +47,8 @@ enum {
   GSHIM_X509_SUBJECT_ALT_NAME = 3,
   GSHIM_X509_INFO_ACCESS = 4,
   GSHIM_X509_RAW_DER = 5,
+  GSHIM_X509_VALID_FROM = 6,
+  GSHIM_X509_VALID_TO = 7,
 };
 
 enum {
@@ -65,6 +67,10 @@ enum {
 gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);
 void gshim_x509_free(gshim_x509* cert);
 int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
+/* time returns PRESENT with epoch seconds, ABSENT for an invalid date, and
+ * ERROR for an invalid handle or field. seconds must not alias cert or its
+ * owned memory; the slot is cleared before validation. */
+int gshim_x509_time(const gshim_x509* cert, int field, int64_t* seconds);
 const uint8_t* gshim_x509_value_data(const gshim_x509_value* value, size_t* len);
 void gshim_x509_value_free(gshim_x509_value* value);
 

@@ -146,6 +146,7 @@ class ClosureTest(unittest.TestCase):
 ├── sha1 v0.11.0
 ├── md-5 v0.11.0
 ├── sha2 v0.11.1 (*)
+├── time v0.3.55
 ├── x509-parser v0.16.0
 └── rustls-ffi v0.15.7
     └── rustls-graviola v0.4.0
@@ -191,7 +192,7 @@ class SymbolTest(unittest.TestCase):
         source = "\n".join(path.read_text(encoding="utf-8") for path in (REPO_ROOT / crypto_shim.CRATE_DIR / "src").glob("*.rs"))
         exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
         self.assertEqual(sorted(exported), self.declared)
-        self.assertEqual(len(self.declared), 28)
+        self.assertEqual(len(self.declared), 29)
 
     def nm(self, names, extra: str = "") -> str:
         lines = ["graviola_node_shim.o:"]

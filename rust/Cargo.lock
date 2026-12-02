@@ -253,6 +253,7 @@ dependencies = [
  "scrypt",
  "sha1",
  "sha2",
+ "time",
  "x509-parser",
 ]
 
