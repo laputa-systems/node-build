@@ -26,7 +26,7 @@ HEADER = CRATE_DIR / "include" / "graviola_shim.h"
 NODE_HEADER = Path("deps/ncrypto/graviola_shim.h")
 NODE_PATCH = Path("patches/node/0001-graviola-crypto-divert.patch")
 LINK_STAMP = ".graviola-shim.sha256"
-LOCKED_CRATES = frozenset({"graviola", "hkdf", "pbkdf2", "scrypt", "sha2"})
+LOCKED_CRATES = frozenset({"graviola", "hkdf", "hmac", "md-5", "pbkdf2", "scrypt", "sha1", "sha2"})
 REQUIRED_CRATES = LOCKED_CRATES | {"rustls-ffi", "rustls-graviola"}
 ALLOWED_LICENSES = frozenset({
     "MIT OR Apache-2.0", "Apache-2.0 OR MIT", "MIT", "Apache-2.0 OR ISC OR MIT-0",
