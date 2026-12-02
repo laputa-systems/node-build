@@ -94,6 +94,7 @@ fn restrictions(input: &[u8]) -> Option<PssRestrictions> {
 
 pub(crate) fn decode(format: i32, der: &[u8]) -> Option<(RsaAlgorithm, &[u8])> {
     let (mut body, _, outer_rest) = take(der, 0x30)?;
+    // Public wrappers are strict; private PKCS#8 preserves Node's outer trailing-byte compatibility.
     if format == 1 && !outer_rest.is_empty() { return None; }
     if format == 3 {
         let (version, _, rest) = take(body, 0x02)?;
@@ -142,6 +143,26 @@ pub(crate) fn encode(algorithm: &[u8], private: bool, key: &[u8], out: &mut [u8]
 #[cfg(test)]
 mod tests {
     use super::{PssHash, RsaAlgorithm, decode, encode};
+
+    #[test]
+    fn wrapper_exhaustion_matches_owned_key_policy() {
+        for (format, der) in [
+            (1, include_bytes!("../../tests/fixtures/crypto/stock-pss-mgf384.spki").as_slice()),
+            (3, include_bytes!("../../tests/fixtures/crypto/stock-pss-mgf384.pk8").as_slice()),
+        ] {
+            assert!(decode(format, der).is_some());
+            let mut outer = der.to_vec();
+            outer.push(0);
+            assert_eq!(decode(format, &outer).is_some(), format == 3);
+            // Both fixtures use a two-byte DER length; append a NULL inside the sequence.
+            assert_eq!(der[1], 0x82);
+            let mut inner = der.to_vec();
+            inner.extend_from_slice(&[0x05, 0]);
+            let size = u16::from_be_bytes([der[2], der[3]]) + 2;
+            inner[2..4].copy_from_slice(&size.to_be_bytes());
+            assert!(decode(format, &inner).is_none());
+        }
+    }
 
     #[test]
     fn stock_pss_algorithm_and_projection_roundtrip() {

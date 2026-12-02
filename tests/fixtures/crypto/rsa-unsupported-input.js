@@ -17,6 +17,14 @@ if (process.argv[2] === 'produce-pbe') {
 } else if (process.argv[2] === 'reject-pss-sha3') {
   const der = Buffer.from(fs.readFileSync(0, 'utf8'), 'base64');
   assert.throws(() => crypto.createPublicKey({ key: der, format: 'der', type: 'spki' }));
+} else if (process.argv[2] === 'produce-pss-trailing') {
+  const fixture = fs.readFileSync(path.join(__dirname, 'stock-pss-mgf384.spki'));
+  const der = Buffer.concat([fixture, Buffer.from([0])]);
+  assert.equal(crypto.createPublicKey({ key: der, format: 'der', type: 'spki' }).asymmetricKeyType, 'rsa-pss');
+  process.stdout.write(der.toString('base64'));
+} else if (process.argv[2] === 'reject-pss-trailing') {
+  const der = Buffer.from(fs.readFileSync(0, 'utf8'), 'base64');
+  assert.throws(() => crypto.createPublicKey({ key: der, format: 'der', type: 'spki' }));
 } else if (process.argv[2] === 'produce-trailing') {
   const fixture = fs.readFileSync(path.join(__dirname, '..', 'oaep-rsa-public.der'));
   const key = crypto.createPublicKey({ key: fixture, format: 'der', type: 'pkcs1' });

@@ -9,6 +9,18 @@ const publicDer = fixture('stock-pss-mgf384.spki');
 const message = fixture('stock-pss-mgf384.msg');
 const privateKey = crypto.createPrivateKey({ key: privateDer, format: 'der', type: 'pkcs8' });
 const publicKey = crypto.createPublicKey({ key: publicDer, format: 'der', type: 'spki' });
+// Stock accepts bytes after the PKCS#8 object but rejects extra fields inside it.
+const privateOuterTrailing = Buffer.concat([privateDer, Buffer.from([0])]);
+const privateWithTrailing = crypto.createPrivateKey({ key: privateOuterTrailing, format: 'der', type: 'pkcs8' });
+assert.deepEqual(privateWithTrailing.export({ format: 'der', type: 'pkcs8' }), privateDer);
+assert.equal(privateDer[1], 0x82);
+const privateInnerTrailing = Buffer.concat([privateDer, Buffer.from([0x05, 0])]);
+privateInnerTrailing.writeUInt16BE(privateInnerTrailing.readUInt16BE(2) + 2, 2);
+assert.throws(() => crypto.createPrivateKey({ key: privateInnerTrailing, format: 'der', type: 'pkcs8' }));
+assert.equal(publicDer[1], 0x82);
+const publicInnerTrailing = Buffer.concat([publicDer, Buffer.from([0x05, 0])]);
+publicInnerTrailing.writeUInt16BE(publicInnerTrailing.readUInt16BE(2) + 2, 2);
+assert.throws(() => crypto.createPublicKey({ key: publicInnerTrailing, format: 'der', type: 'spki' }));
 const projected = crypto.createPublicKey(privateKey);
 const details = { modulusLength: 2048, publicExponent: 65537n, hashAlgorithm: 'sha256', mgf1HashAlgorithm: 'sha384', saltLength: 32 };
 for (const key of [privateKey, publicKey, projected]) {

@@ -45,7 +45,9 @@ Acceptance shorthand: **MT** is `make test`; **NB** is `make build verify TARGET
   public exponents from 3 through 2³²−1, and private primes of 128–512 bytes.
   Its planned import rejects inconsistent private components, private exponents
   at least as large as the modulus, and trailing SPKI bytes; stock Node can
-  parse these inputs. Stock Node also accepts 1024-bit RSA keys, which are outside
+  parse these inputs. RSA-PSS PKCS#8 preserves stock acceptance of bytes after
+  the outer object, but rejects extra fields inside that object. Stock Node also
+  accepts 1024-bit RSA keys, which are outside
   this provider range. Its locked source fixture set includes a 512-bit RSA key
   and certificate used by `test-tls-reduced-SECLEVEL-in-cipher.js`; those are
   outside the provider range too. These are open compatibility gaps; no EVP
