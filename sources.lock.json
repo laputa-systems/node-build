@@ -22,6 +22,16 @@
       "purpose": "Reference headers for addon ABI comparison only, never a build input"
     },
     {
+      "name": "rustls-ffi-source",
+      "version": "0.15.7",
+      "url": "https://static.crates.io/crates/rustls-ffi/rustls-ffi-0.15.7.crate",
+      "sha256": "5caaf00113ba0819fba5a07cb6d68dee02c836f55a99789500939239c9953e5d",
+      "size": 140827,
+      "role": "source",
+      "license": "Apache-2.0 OR ISC OR MIT",
+      "purpose": "rustls C ABI for the TLS port; built with the graviola provider patch, no OpenSSL in closure"
+    },
+    {
       "name": "laputa-buildlib",
       "version": "0.3.2",
       "url": "https://pypi.17166969.xyz/current/wheels/laputa_buildlib-0.3.2-py3-none-any.whl",

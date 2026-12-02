@@ -104,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("doctor", "fetch", "build", "qualify", "package", "reproduce",
                  "compare-reference", "controller-test", "assemble", "published-smoke",
-                 "check-budgets"):
+                 "check-budgets", "rustls-ffi"):
         child = sub.add_parser(name)
         if name not in ("controller-test", "doctor"):
             child.add_argument("--target", default=None)
@@ -134,7 +134,7 @@ def resolve_target(raw: str | None) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command not in ("assemble", "controller-test"):
+    if args.command not in ("assemble", "controller-test", "rustls-ffi"):
         try:
             args.target = resolve_target(args.target)
         except UnsupportedTargetError as error:
@@ -220,6 +220,15 @@ def main(argv: list[str] | None = None) -> int:
         except budgets.BudgetError as error:
             return _fail(str(error))
         print(f"budgets ok: compressed {record['compressed']}, payload {record['payload']}")
+        return 0
+    if args.command == "rustls-ffi":
+        try:
+            from buildsys import rustls as rustls_driver
+
+            archive = rustls_driver.build(REPO_ROOT)
+        except rustls_driver.RustlsError as error:
+            return _fail(str(error))
+        print(f"rustls-ffi: {archive}")
         return 0
     if args.command == "reproduce":
         try:
