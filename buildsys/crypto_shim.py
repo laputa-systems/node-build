@@ -34,6 +34,13 @@ PKCS5_FILE = "src/pbes2/encryption.rs"
 PKCS5_PATCH = Path("patches/pkcs5/0001-zeroize-derived-key.patch")
 PKCS5_ORIGINAL_SHA256 = "67fe07d1f37a41319a8aa6636ce4b49bdf12c84d00215c9f2490c53748885366"
 PKCS5_PATCHED_SHA256 = "82840e107eb4f0806aadaa10783b0f13059692ca454689912eb8fb0f87a0fa50"
+PBE_SECRET_PATCHES = (
+    ('scrypt-0.12.0', 'src/lib.rs', Path('patches/pbe-secrets/0001-scrypt-workspace.patch'), '7f4b4980471bbf6039c4b66e16e1a77967fd3c2c2826768b62274c51ca019008', 'b5a529b3a59f730a20ee32b80577f0604413ae1d2fb672eb1ee359a8272a4aa8'),
+    ('scrypt-0.12.0', 'src/block_mix/soft.rs', Path('patches/pbe-secrets/0002-scrypt-soft.patch'), 'a7a626e8a1b4027693afe01466f79f48f427725d1df8cce35243bab7a40b1b29', '17fbfe074bd2e786d13ae8b282314ea912c2ec52a58e0652fd4ffdae62236c53'),
+    ('hmac-0.13.0', 'src/utils.rs', Path('patches/pbe-secrets/0003-hmac-key.patch'), 'c319019fd2a948f0afdab177281136358e423c2d25d2d11740a84d56da529bda', '36d276324f97c818422c9554d24464b8768538091c45ba1aabd666e5f86e38e6'),
+    ('hmac-0.13.0', 'src/block_api.rs', Path('patches/pbe-secrets/0004-hmac-pad.patch'), '168036c0f18746d5b1bbc11e3223d56f90c3b1a0ae1310d65124ec8d251797ad', '80ba57f1c15b8fb94c57a680d34a3bfa2c9d0d2a3cdd7061c8561c80609e1a39'),
+    ('pbkdf2-0.13.0', 'src/lib.rs', Path('patches/pbe-secrets/0005-pbkdf2-block.patch'), '9128708257100968ab127070d315352134c01e819bd618f2e21a0b1bb0ee333d', 'a5f7b2b885cd5c3b3674de0566e015f0be90f8596ca3cbcd921e81abb13031b0'),
+)
 GRAVIOLA_ED25519_PATCH = Path("patches/graviola/0003-ed25519-validation.patch")
 GRAVIOLA_ED25519_FILES = {
     "src/high/ed25519.rs": (
@@ -228,6 +235,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             (GRAVIOLA_CRATE, GRAVIOLA_FILE, GRAVIOLA_PATCHED_SHA256, "Graviola"),
             (ARGON2_CRATE, ARGON2_FILE, ARGON2_PATCHED_SHA256, "Argon2"),
             (PKCS5_CRATE, PKCS5_FILE, PKCS5_PATCHED_SHA256, "PKCS5"),
+            *((crate, source, result, "PBE cleanup") for crate, source, _, _, result in PBE_SECRET_PATCHES),
         ):
             if name != crate or not patched:
                 continue
@@ -418,6 +426,12 @@ def patch_pkcs5(repo_root: Path, vendor: Path) -> None:
                 result=PKCS5_PATCHED_SHA256, label="PKCS5")
 
 
+def patch_pbe_secrets(repo_root: Path, vendor: Path) -> None:
+    for crate, source, patch, original, result in PBE_SECRET_PATCHES:
+        patch_crate(repo_root, vendor, crate_name=crate, source=source,
+                    patch=patch, original=original, result=result, label="PBE cleanup")
+
+
 def patch_argon2(repo_root: Path, vendor: Path) -> None:
     patch_crate(repo_root, vendor, crate_name=ARGON2_CRATE, source=ARGON2_FILE,
                 patch=ARGON2_PATCH, original=ARGON2_ORIGINAL_SHA256,
@@ -585,6 +599,7 @@ def fetch(repo_root: Path) -> Path:
         patch_argon2(repo_root, staging)
         patch_webpki(repo_root, staging)
         patch_pkcs5(repo_root, staging)
+        patch_pbe_secrets(repo_root, staging)
         check_vendor(staging, cargo_lock_text)
     except CryptoShimError:
         shutil.rmtree(staging, ignore_errors=True)
@@ -600,7 +615,8 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
         return tuple(f"--cfg=node_build_patch_{hashing.sha256_file(repo_root / path)}"
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
-                                  GRAVIOLA_RSA_KEYS_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, PKCS5_PATCH))
+                                  GRAVIOLA_RSA_KEYS_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, PKCS5_PATCH,
+                                  *(entry[2] for entry in PBE_SECRET_PATCHES)))
     except OSError as error:
         raise CryptoShimError(f"cannot hash crate patch: {error}") from error
 

@@ -1,0 +1,47 @@
+--- a/src/block_mix/soft.rs
++++ b/src/block_mix/soft.rs
+@@ -6,6 +6,8 @@
+     SalsaCore,
+     cipher::{StreamCipherCore, typenum::U4},
+ };
++
++use salsa20::cipher::zeroize::Zeroizing;
+ 
+ type Salsa20_8 = SalsaCore<U4>;
+ 
+@@ -21,21 +23,21 @@
+         "output must be same length as input"
+     );
+ 
+-    let mut x = [0u8; 64];
++    let mut x = Zeroizing::new([0u8; 64]);
+     x.copy_from_slice(&input[input.len() - 64..]);
+ 
+-    let mut t = [0u8; 64];
++    let mut t = Zeroizing::new([0u8; 64]);
+ 
+     for (i, chunk) in input.chunks(64).enumerate() {
+-        xor(&x, chunk, &mut t);
++        xor(&*x, chunk, &mut *t);
+ 
+-        let mut t2 = [0u32; 16];
++        let mut t2 = Zeroizing::new([0u32; 16]);
+ 
+         for (c, b) in t.chunks_exact(4).zip(t2.iter_mut()) {
+             *b = u32::from_le_bytes(c.try_into().unwrap());
+         }
+ 
+-        Salsa20_8::from_raw_state(t2).write_keystream_block((&mut x).into());
++        Salsa20_8::from_raw_state(*t2).write_keystream_block((&mut *x).into());
+ 
+         let pos = if i % 2 == 0 {
+             (i / 2) * 64
+@@ -43,7 +45,7 @@
+             (i / 2) * 64 + input.len() / 2
+         };
+ 
+-        output[pos..pos + 64].copy_from_slice(&x);
++        output[pos..pos + 64].copy_from_slice(&*x);
+     }
+ }
+ 

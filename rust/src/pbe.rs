@@ -136,6 +136,49 @@ mod tests {
     }
 
     #[test]
+    fn patched_kdfs_match_stock_node_vectors() {
+        fn hex(s: &str) -> Vec<u8> {
+            s.as_bytes().as_chunks::<2>().0.iter().map(|pair| {
+                u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()
+            }).collect()
+        }
+        let mut pbkdf = [0u8; 32];
+        pbkdf2::pbkdf2_hmac::<sha2::Sha256>(&[0xaa; 100], b"salt", 2, &mut pbkdf);
+        assert_eq!(pbkdf.as_slice(), hex("f71efd02086480f4f615dba32367a0a4d9410770fccfbda1aa818410a095033f"));
+        let mut derived = [0u8; 64];
+        scrypt::scrypt(b"", b"", &scrypt::Params::new(4, 1, 1).unwrap(), &mut derived).unwrap();
+        assert_eq!(derived.as_slice(), hex("77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906"));
+    }
+
+    #[test]
+    fn imports_stock_node_scrypt_pkcs8_and_enforces_memory_ceiling() {
+        // Node 26.14/OpenSSL 3.5.9: scrypt N=16384, r=8, p=1, AES-256-CBC.
+        let encoded = "30819b305706092a864886f70d01050d304a302906092b06010401da47040b301c04100707070707070707070707070707070702024000020108020101301d060960864801650304012a041008080808080808080808080808080808044019522ef01be1bd2f2ff5b0b28f5608416de6fcb05a0642b801bad4d2dd3a2f1b38a6ea2bd8edfe751131a4454af30d25642d5549054cec440eaad669715f754d";
+        let der: Vec<u8> = encoded.as_bytes().as_chunks::<2>().0.iter().map(|pair| {
+            u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()
+        }).collect();
+        let DecryptResult::Ed25519(key) = decrypt(&der, b"test-passphrase") else { panic!("valid scrypt PKCS8") };
+        assert_eq!(key.public_bytes(), [
+            0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07, 0x3a,
+            0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07, 0x51, 0x1a,
+        ]);
+        assert!(matches!(decrypt(&der, b"wrong"), DecryptResult::Invalid));
+        let mut malformed = der.clone();
+        let index = malformed.windows(4).position(|part| part == [0x02, 0x02, 0x40, 0x00]).unwrap();
+        malformed[index + 3] = 1;
+        assert!(matches!(super::decrypt_der(&malformed, b"test-passphrase"), super::PlaintextResult::Unsupported));
+        // Node rejects this valid encoding at its default scrypt memory limit.
+        let over_limit = "30819c305806092a864886f70d01050d304b302a06092b06010401da47040b301d0410070707070707070707070707070707070203008000020108020101301d060960864801650304012a0410080808080808080808080808080808080440a516908ab6431b75b9a5144f9b62613b6ae36a34fa8cad31e4255e3e12d677c583f3594aa8e87032c4c0c011ee650871098280e1568218091af333c9544122d6";
+        let over_limit: Vec<u8> = over_limit.as_bytes().as_chunks::<2>().0.iter().map(|pair| {
+            u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()
+        }).collect();
+        assert!(matches!(super::decrypt_der(&over_limit, b"test-passphrase"), super::PlaintextResult::Unsupported));
+        assert!(crate::scrypt_params(16_384, 8, 1, 0).is_some());
+        assert!(crate::scrypt_params(32_768, 8, 1, 0).is_none());
+        assert!(crate::scrypt_params(u64::MAX, u64::MAX, u64::MAX, 0).is_none());
+    }
+
+    #[test]
     fn generic_decryption_borrows_plaintext_until_free() {
         use crate::{gshim_pbe_decrypt_pkcs8, gshim_pbe_decrypted_data, gshim_pbe_decrypted_free};
         let key = Ed25519Key::private_seed(&[42; 32]).unwrap();
