@@ -342,20 +342,44 @@ class VendorTest(unittest.TestCase):
                 with self.assertRaisesRegex(crypto_shim.CryptoShimError, "original PKCS5"):
                     crypto_shim.patch_pkcs5(root, vendor)
 
+    def test_pbe_cleanup_patch_requires_original_and_verifies_result(self):
+        original, changed = b"before\n", b"after\n"
+        old_hash, new_hash = hashlib.sha256(original).hexdigest(), hashlib.sha256(changed).hexdigest()
+        cargo = f'[[package]]\nname = "scrypt"\nversion = "0.12.0"\nsource = "{CRATES_IO}"\nchecksum = "{"11" * 32}"\n'
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            vendor = self.vendor(root, {"scrypt-0.12.0": "11" * 32})
+            crate = vendor / "scrypt-0.12.0"
+            source = crate / "src/lib.rs"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(original)
+            record = crate / ".cargo-checksum.json"
+            record.write_text(json.dumps({"package": "11" * 32, "files": {"src/lib.rs": old_hash}}))
+            patch_path = root / "cleanup.patch"
+            patch_path.write_text("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-before\n+after\n")
+            entries = (("scrypt-0.12.0", "src/lib.rs", Path("cleanup.patch"), old_hash, new_hash),)
+            with patch.object(crypto_shim, "PBE_SECRET_PATCHES", entries):
+                crypto_shim.patch_pbe_secrets(root, vendor)
+                crypto_shim.check_vendor(vendor, cargo)
+                source.write_bytes(b"tampered\n")
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched PBE cleanup"):
+                    crypto_shim.check_vendor(vendor, cargo)
+
     def test_patch_rustflags_change_when_patch_changes(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
             for path in (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH,
                          crypto_shim.GRAVIOLA_RSA_PATCH, crypto_shim.GRAVIOLA_RSA_OVERLAY,
                          crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.ARGON2_PATCH,
-                         crypto_shim.WEBPKI_PATCH, crypto_shim.PKCS5_PATCH):
+                         crypto_shim.WEBPKI_PATCH, crypto_shim.PKCS5_PATCH,
+                         *(entry[2] for entry in crypto_shim.PBE_SECRET_PATCHES)):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("original", encoding="utf-8")
             before = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
             after = crypto_shim.patch_rustflags(root)
-            self.assertEqual(len(before), 8)
+            self.assertEqual(len(before), 8 + len(crypto_shim.PBE_SECRET_PATCHES))
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
             self.assertEqual(before[2], after[2])
@@ -367,6 +391,9 @@ class VendorTest(unittest.TestCase):
             self.assertNotEqual(ed_changed, web_changed)
             (root / crypto_shim.PKCS5_PATCH).write_text("changed", encoding="utf-8")
             self.assertNotEqual(web_changed[7], crypto_shim.patch_rustflags(root)[7])
+            original = crypto_shim.patch_rustflags(root)
+            (root / crypto_shim.PBE_SECRET_PATCHES[0][2]).write_text("changed", encoding="utf-8")
+            self.assertNotEqual(original[8], crypto_shim.patch_rustflags(root)[8])
 
     def test_license_must_match_the_locked_manifest(self):
         entry = next(item for item in locks.load_sources(REPO_ROOT / "sources.lock.json").inputs

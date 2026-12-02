@@ -379,6 +379,7 @@ dependencies = [
  "pbkdf2",
  "pkcs8",
  "rustls-ffi",
+ "salsa20",
  "scrypt",
  "sha1",
  "sha2",
