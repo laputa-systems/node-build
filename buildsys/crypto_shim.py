@@ -26,6 +26,7 @@ CRATE_DIR = Path("crypto-shim")
 HEADER = CRATE_DIR / "include" / "graviola_shim.h"
 NODE_HEADER = Path("deps/ncrypto/graviola_shim.h")
 NODE_PATCH = Path("patches/node/0001-graviola-crypto-divert.patch")
+LINK_STAMP = ".graviola-shim.sha256"
 LOCKED_CRATES = frozenset({"graviola", "hkdf", "pbkdf2", "scrypt", "sha2"})
 FORBIDDEN_CRATES = frozenset({
     "aws-lc-rs",
@@ -281,15 +282,32 @@ def build_archive(repo_root: Path, triple: str) -> Path:
     _run([str(_llvm_tool(env, "llvm-ar")), "rcsD", "--format=darwin", str(archive), str(prelinked)],
          crate, env, "llvm-ar")
     digest = hashing.sha256_file(archive)
-    staged = work_dir(repo_root) / triple / f"lib{LIBRARY}-{digest[:16]}.a"
+    staged = work_dir(repo_root) / triple / f"lib{LIBRARY}.a"
     staged.parent.mkdir(parents=True, exist_ok=True)
-    for stale in staged.parent.glob(f"lib{LIBRARY}-*.a"):
-        if stale != staged:
-            stale.unlink()
-    partial = staged.with_name(f"{staged.name}.partial")
-    shutil.copyfile(archive, partial)
-    os.replace(partial, staged)
+    if not staged.is_file() or hashing.sha256_file(staged) != digest:
+        partial = staged.with_name(f"{staged.name}.partial")
+        shutil.copyfile(archive, partial)
+        os.replace(partial, staged)
     return staged
+
+
+def invalidate_stale_links(release: Path, archive_sha256: str, symbols: set[str]) -> list[str]:
+    stamp = release / LINK_STAMP
+    if stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == archive_sha256:
+        return []
+    needles = [name.encode() for name in sorted(symbols)]
+    removed: list[str] = []
+    if release.is_dir():
+        for path in sorted(release.iterdir()):
+            if path.is_symlink() or not path.is_file() or not os.access(path, os.X_OK):
+                continue
+            data = path.read_bytes()
+            if any(needle in data for needle in needles):
+                path.unlink()
+                removed.append(path.name)
+    release.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(f"{archive_sha256}\n", encoding="utf-8")
+    return removed
 
 
 @dataclass(frozen=True)
@@ -416,9 +434,13 @@ def patch_node(repo_root: Path, source: Path) -> str:
 def prepare(repo_root: Path, source: Path, triple: str) -> dict[str, str]:
     archive = build_archive(repo_root, triple)
     status = patch_node(repo_root, source)
+    archive_sha256 = hashing.sha256_file(archive)
+    invalidate_stale_links(
+        source / "out" / "Release", archive_sha256, header_functions((repo_root / HEADER).read_text(encoding="utf-8")),
+    )
     return {
         "archive": str(archive),
-        "archive_sha256": hashing.sha256_file(archive),
+        "archive_sha256": archive_sha256,
         "toolchain": TOOLCHAIN,
         "node_patch": str(NODE_PATCH),
         "node_patch_sha256": hashing.sha256_file(repo_root / NODE_PATCH),

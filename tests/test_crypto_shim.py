@@ -396,3 +396,40 @@ class ToolchainFindingTest(unittest.TestCase):
         self.assertTrue(finding.ok, finding.detail)
         self.assertIn("llvm-nm", finding.detail)
         self.assertIn("llvm-ar", finding.detail)
+
+
+class RelinkInvalidationTest(unittest.TestCase):
+    def setUp(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(dir=SCRATCH)
+        self.release = Path(self.tmp.name) / "out" / "Release"
+        self.release.mkdir(parents=True)
+        self.symbols = {"g_sha256_init", "g_random_fill"}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def executable(self, name: str, content: bytes) -> Path:
+        path = self.release / name
+        path.write_bytes(content)
+        path.chmod(0o755)
+        return path
+
+    def test_changed_archive_removes_only_executables_that_carry_shim_code(self):
+        node_binary = self.executable("node", b"\x00prefix _g_random_fill suffix")
+        torque = self.executable("torque", b"\x00no shim code here")
+        library = self.release / "libnode.a"
+        library.write_bytes(b"g_sha256_init")
+        removed = crypto_shim.invalidate_stale_links(self.release, "a" * 64, self.symbols)
+        self.assertEqual(removed, ["node"])
+        self.assertFalse(node_binary.exists())
+        self.assertTrue(torque.exists())
+        self.assertTrue(library.exists())
+
+    def test_unchanged_archive_keeps_links_and_a_new_digest_invalidates_again(self):
+        crypto_shim.invalidate_stale_links(self.release, "a" * 64, self.symbols)
+        relinked = self.executable("node", b"g_sha256_init")
+        self.assertEqual(crypto_shim.invalidate_stale_links(self.release, "a" * 64, self.symbols), [])
+        self.assertTrue(relinked.exists())
+        self.assertEqual(crypto_shim.invalidate_stale_links(self.release, "b" * 64, self.symbols), ["node"])
+        self.assertFalse(relinked.exists())
