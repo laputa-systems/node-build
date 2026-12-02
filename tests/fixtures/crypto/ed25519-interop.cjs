@@ -35,6 +35,9 @@ assert.equal(crypto.verify(null, msg, generated.publicKey, crypto.sign(null, msg
   assert.equal(await subtle.verify('Ed25519', publicCryptoKey, signature, Buffer.from('different')), false);
   assert.deepEqual(Buffer.from(await subtle.exportKey('pkcs8', privateCryptoKey)), privateDer);
   assert.deepEqual(Buffer.from(await subtle.exportKey('spki', publicCryptoKey)), publicDer);
+  const generatedCryptoKeys = await subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  const generatedSignature = await subtle.sign('Ed25519', generatedCryptoKeys.privateKey, msg);
+  assert.equal(await subtle.verify('Ed25519', generatedCryptoKeys.publicKey, generatedSignature, msg), true);
 })().catch((error) => {
   process.nextTick(() => { throw error; });
 });
