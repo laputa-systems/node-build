@@ -47,3 +47,39 @@ fn import_and_public_projection_own_independent_handles() {
     // SAFETY: null is accepted by free.
     unsafe { gshim_rsa_free(wrong_type); }
 }
+
+#[test]
+fn der_formats_roundtrip_and_public_cannot_export_private() {
+    use crate::rsa_key::{gshim_rsa_export_der, gshim_rsa_import_der};
+    let fixture = include_bytes!("../../tests/fixtures/oaep-rsa-private.der");
+    // SAFETY: the fixture is readable for the call.
+    let private = unsafe { gshim_rsa_import_der(2, fixture.as_ptr(), fixture.len()) };
+    assert!(!private.is_null());
+    // SAFETY: private is live.
+    let public = unsafe { gshim_rsa_public_only(private) };
+    assert!(!public.is_null());
+    let mut der = [0u8; 8192];
+    for format in 0..4 {
+        let mut length = 0;
+        // SAFETY: handle and disjoint output buffers are valid.
+        assert_eq!(unsafe { gshim_rsa_export_der(private, format, der.as_mut_ptr(), der.len(), &mut length) }, 1);
+        // SAFETY: encoded bytes are readable and remain valid.
+        let imported = unsafe { gshim_rsa_import_der(format, der.as_ptr(), length) };
+        assert!(!imported.is_null(), "format {format}");
+        // SAFETY: imported is released once.
+        unsafe { gshim_rsa_free(imported); }
+    }
+    der.fill(0xa5);
+    let mut length = 1;
+    // SAFETY: handle and disjoint output buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_export_der(private, 3, der.as_mut_ptr(), 8, &mut length) }, 0);
+    assert_eq!(length, 0);
+    assert_eq!(der, [0xa5; 8192]);
+    length = 1;
+    // SAFETY: handle and disjoint output buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_export_der(public, 3, der.as_mut_ptr(), der.len(), &mut length) }, 0);
+    assert_eq!(length, 0);
+    assert_eq!(der, [0xa5; 8192]);
+    // SAFETY: both handles are released once.
+    unsafe { gshim_rsa_free(public); gshim_rsa_free(private); }
+}

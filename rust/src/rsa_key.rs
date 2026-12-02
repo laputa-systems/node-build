@@ -93,3 +93,55 @@ pub unsafe extern "C" fn gshim_rsa_oaep_key(
         Err(_) => { result.zeroize(); 0 }
     }
 }
+
+/// # Safety
+/// `der` must be readable for `len` bytes and must not be modified during this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_import_der(
+    format: i32, der: *const u8, len: usize,
+) -> *mut RsaKey {
+    // SAFETY: the caller provides a valid DER input buffer.
+    let Some(der) = (unsafe { super::input(der, len) }) else { return core::ptr::null_mut() };
+    let material = match format {
+        0 => OaepPublicKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
+        1 => OaepPublicKey::from_spki_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
+        2 => OaepPrivateKey::from_pkcs1_der(der).ok().map(RsaMaterial::Private),
+        3 => OaepPrivateKey::from_pkcs8_der(der).ok().map(RsaMaterial::Private),
+        _ => None,
+    };
+    match material {
+        Some(material) => Box::into_raw(Box::new(RsaKey { material })),
+        None => core::ptr::null_mut(),
+    }
+}
+
+/// # Safety
+/// `key` must be a live handle. `out` and `out_len` must be writable and disjoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_export_der(
+    key: *const RsaKey, format: i32, out: *mut u8, out_cap: usize, out_len: *mut usize,
+) -> i32 {
+    if out_len.is_null() || out.is_null() || out_cap > 16384 { return 0; }
+    // SAFETY: the caller provides a writable out_len pointer.
+    unsafe { *out_len = 0; }
+    // SAFETY: the caller retains a live key handle.
+    let Some(key) = (unsafe { super::shared(key) }) else { return 0 };
+    let mut scratch = vec![0u8; out_cap];
+    let encoded = match (&key.material, format) {
+        (RsaMaterial::Public(key), 0) => key.to_pkcs1_der(&mut scratch),
+        (RsaMaterial::Public(key), 1) => key.to_spki_der(&mut scratch),
+        (RsaMaterial::Private(key), 0) => key.public_key().to_pkcs1_der(&mut scratch),
+        (RsaMaterial::Private(key), 1) => key.public_key().to_spki_der(&mut scratch),
+        (RsaMaterial::Private(key), 2) => key.to_pkcs1_der(&mut scratch),
+        (RsaMaterial::Private(key), 3) => key.to_pkcs8_der(&mut scratch),
+        _ => Err(graviola::Error::WrongLength),
+    };
+    let length = encoded.ok().map(|bytes| bytes.len());
+    if let Some(length) = length {
+        // SAFETY: the caller provides disjoint writable output buffers.
+        unsafe { core::ptr::copy_nonoverlapping(scratch.as_ptr(), out, length); *out_len = length; }
+    }
+    use zeroize::Zeroize;
+    scratch.zeroize();
+    i32::from(length.is_some())
+}

@@ -233,6 +233,16 @@ typedef struct gshim_rsa_key gshim_rsa_key;
 
 /* The DER input is PKCS#1; is_private is exactly 0 or 1. */
 gshim_rsa_key* gshim_rsa_import_pkcs1(int is_private, const uint8_t* der, size_t len);
+enum {
+  GSHIM_RSA_PUBLIC_PKCS1 = 0,
+  GSHIM_RSA_PUBLIC_SPKI = 1,
+  GSHIM_RSA_PRIVATE_PKCS1 = 2,
+  GSHIM_RSA_PRIVATE_PKCS8 = 3,
+};
+/* Export may project public data from a private key; callers wipe private output. */
+gshim_rsa_key* gshim_rsa_import_der(int format, const uint8_t* der, size_t len);
+int gshim_rsa_export_der(const gshim_rsa_key* key, int format,
+                         uint8_t* out, size_t out_cap, size_t* out_len);
 /* Returns a separately owned public-only handle. */
 gshim_rsa_key* gshim_rsa_public_only(const gshim_rsa_key* key);
 void gshim_rsa_free(gshim_rsa_key* key);
