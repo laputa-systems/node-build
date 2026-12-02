@@ -159,6 +159,15 @@ std::unique_ptr<ClientContext> ClientContext::Create(
     rustls_client_config_builder_set_server_verifier(builder, verifier);
     rustls_server_cert_verifier_free(verifier);
   }
+  for (const std::string& pem : options.trusted_roots.direct_trust_pem()) {
+    result = rustls_client_config_builder_add_direct_trust_anchors(
+        builder, reinterpret_cast<const uint8_t*>(pem.data()), pem.size());
+    if (result != RUSTLS_RESULT_OK) {
+      rustls_client_config_builder_free(builder);
+      SetError(error, result);
+      return nullptr;
+    }
+  }
   rustls_client_config_builder_set_enable_sni(
       builder, options.server_name_indication == ServerNameIndication::kSend);
   rustls_client_config_builder_set_record_server_cert_verdict(

@@ -240,17 +240,20 @@ class VendorTest(unittest.TestCase):
     def test_patch_rustflags_change_when_patch_changes(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
-            for path in (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH, crypto_shim.ARGON2_PATCH):
+            for path in (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH,
+                         crypto_shim.ARGON2_PATCH, crypto_shim.WEBPKI_PATCH):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("original", encoding="utf-8")
             before = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
             after = crypto_shim.patch_rustflags(root)
-            self.assertEqual(len(before), 3)
+            self.assertEqual(len(before), 4)
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
             self.assertEqual(before[2], after[2])
+            (root / crypto_shim.WEBPKI_PATCH).write_text("changed", encoding="utf-8")
+            self.assertNotEqual(after, crypto_shim.patch_rustflags(root))
 
     def test_license_must_match_the_locked_manifest(self):
         entry = next(item for item in locks.load_sources(REPO_ROOT / "sources.lock.json").inputs
