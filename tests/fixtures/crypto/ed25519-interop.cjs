@@ -24,3 +24,17 @@ assert.deepEqual(crypto.createPublicKey(privateKey).export({format: 'der', type:
 const generated = crypto.generateKeyPairSync('ed25519');
 const msg = Buffer.from('normal interoperability');
 assert.equal(crypto.verify(null, msg, generated.publicKey, crypto.sign(null, msg, generated.privateKey)), true);
+
+(async () => {
+  const subtle = crypto.webcrypto.subtle;
+  const privateCryptoKey = await subtle.importKey('pkcs8', privateDer, 'Ed25519', true, ['sign']);
+  const publicCryptoKey = await subtle.importKey('spki', publicDer, 'Ed25519', true, ['verify']);
+  const signed = await subtle.sign('Ed25519', privateCryptoKey, Buffer.alloc(0));
+  assert.deepEqual(Buffer.from(signed), signature);
+  assert.equal(await subtle.verify('Ed25519', publicCryptoKey, signature, Buffer.alloc(0)), true);
+  assert.equal(await subtle.verify('Ed25519', publicCryptoKey, signature, Buffer.from('different')), false);
+  assert.deepEqual(Buffer.from(await subtle.exportKey('pkcs8', privateCryptoKey)), privateDer);
+  assert.deepEqual(Buffer.from(await subtle.exportKey('spki', publicCryptoKey)), publicDer);
+})().catch((error) => {
+  process.nextTick(() => { throw error; });
+});
