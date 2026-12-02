@@ -134,14 +134,16 @@ def _run(command: list[str], cwd: Path, env: dict[str, str], label: str) -> str:
     return completed.stdout
 
 
-def _cargo_env(repo_root: Path) -> dict[str, str]:
+def _cargo_env(repo_root: Path, *, use_kache: bool = False) -> dict[str, str]:
     work = work_dir(repo_root)
     cargo_home = work / "cargo-home"
     cargo_home.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "RUSTC_WRAPPER",
-                 "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_TARGET"):
+                 "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_TARGET"):
         env.pop(name, None)
+    env["RUSTC_WRAPPER"] = "kache" if use_kache else ""
+    env["RUSTC_WORKSPACE_WRAPPER"] = ""
     env["RUSTUP_TOOLCHAIN"] = TOOLCHAIN
     env["CARGO_HOME"] = str(cargo_home)
     env["CARGO_TARGET_DIR"] = str(work / "target")
@@ -547,7 +549,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
         raise CryptoShimError(f"cannot hash crate patch: {error}") from error
 
 
-def build_archive(repo_root: Path, triple: str) -> tuple[Path, list[str]]:
+def build_archive(repo_root: Path, triple: str, *, use_kache: bool = False) -> tuple[Path, list[str]]:
     crate = repo_root / CRATE_DIR
     try:
         entry = locks.load_sources(repo_root / "sources.lock.json").get("rustls-ffi-source")
@@ -569,7 +571,7 @@ def build_archive(repo_root: Path, triple: str) -> tuple[Path, list[str]]:
     if arch is None and cpu is None:
         raise CryptoShimError(f"unsupported shim target: {triple}")
     recipe = recipes.recipe_for_triple(triple)
-    env = _cargo_env(repo_root)
+    env = _cargo_env(repo_root, use_kache=use_kache)
     env["CARGO_NET_OFFLINE"] = "true"
     rustflags = [
         f"--remap-path-prefix={vendor}=/vendor",
@@ -687,8 +689,8 @@ def install_tls_sources(repo_root: Path, source: Path) -> None:
                 partial.unlink(missing_ok=True)
 
 
-def prepare(repo_root: Path, source: Path, triple: str) -> ShimReceipt:
-    archive, closure = build_archive(repo_root, triple)
+def prepare(repo_root: Path, source: Path, triple: str, *, use_kache: bool = False) -> ShimReceipt:
+    archive, closure = build_archive(repo_root, triple, use_kache=use_kache)
     status = patch_node(repo_root, source)
     install_tls_sources(repo_root, source)
     archive_sha256 = hashing.sha256_file(archive)

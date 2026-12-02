@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -83,6 +84,25 @@ class LockTest(unittest.TestCase):
         ):
             with self.subTest(text=text), self.assertRaises(crypto_shim.CryptoShimError):
                 crypto_shim.registry_checksums(crypto_shim.cargo_lock_packages(text))
+
+
+class CargoCacheTest(unittest.TestCase):
+    def test_explicit_cache_choice_overrides_inherited_rust_wrappers(self):
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work/tmp") as scratch:
+            root = Path(scratch)
+            wrappers = {
+                "RUSTC_WRAPPER": "/old/rustc-wrapper",
+                "RUSTC_WORKSPACE_WRAPPER": "/old/workspace-wrapper",
+                "CARGO_BUILD_RUSTC_WRAPPER": "/old/cargo-wrapper",
+                "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER": "/old/cargo-workspace-wrapper",
+            }
+            with patch.dict(os.environ, wrappers):
+                for use_kache, expected in ((True, "kache"), (False, "")):
+                    env = crypto_shim._cargo_env(root, use_kache=use_kache)
+                    self.assertEqual(env["RUSTC_WRAPPER"], expected)
+                    self.assertEqual(env["RUSTC_WORKSPACE_WRAPPER"], "")
+                    self.assertNotIn("CARGO_BUILD_RUSTC_WRAPPER", env)
+                    self.assertNotIn("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", env)
 
 
 class ClosureReceiptTest(unittest.TestCase):

@@ -329,7 +329,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
     shim: crypto_shim.ShimReceipt | None = None
     if crypto_shim.links_shim(triple):
         try:
-            shim = crypto_shim.prepare(repo_root, source, triple)
+            shim = crypto_shim.prepare(repo_root, source, triple, use_kache=cache is CompilerCache.KACHE)
         except crypto_shim.CryptoShimError as error:
             raise BuildError(f"crypto shim: {error}") from error
         link_recipe = {**link_recipe, "ldflags": [*link_recipe.get("ldflags", []), shim["archive"]]}

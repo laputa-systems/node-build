@@ -457,7 +457,7 @@ class BuildReceiptTest(unittest.TestCase):
                 patch.object(node.crypto_shim, "patch_node", return_value="node patch: already applied"),
             ):
                 node.build(root, triple, 1, node.CompilerCache.NONE)
-                prepare.assert_called_once_with(root, source, triple)
+                prepare.assert_called_once_with(root, source, triple, use_kache=False)
                 configure.assert_called_once_with(source, root, triple, recipe, node.CompilerCache.NONE)
                 linked = make.call_args.args[1]
                 self.assertEqual(linked, {**recipe, "ldflags": [SHIM_RECORD["archive"]]})
