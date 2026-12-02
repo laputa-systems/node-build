@@ -14,7 +14,10 @@ const validity = seq(tlv(0x17, Buffer.from('260101000000Z')), tlv(0x17, Buffer.f
 const subjectPublicKeyInfo = publicKey.export({format: 'der', type: 'spki'});
 const tbs = seq(Buffer.from('a003020102020101', 'hex'), oid, name, validity, name, subjectPublicKeyInfo);
 const signature = c.sign(null, tbs, privateKey);
-const certificate = new c.X509Certificate(seq(tbs, oid, tlv(0x03, Buffer.concat([Buffer.from([0]), signature]))));
+const certificateDer = seq(tbs, oid, tlv(0x03, Buffer.concat([Buffer.from([0]), signature])));
+const certificate = new c.X509Certificate(certificateDer);
+const certificatePem = `-----BEGIN CERTIFICATE-----\n${certificateDer.toString('base64')}\n-----END CERTIFICATE-----\n`;
+assert.deepEqual(c.createPublicKey(certificatePem).export({format: 'der', type: 'spki'}), subjectPublicKeyInfo);
 assert.equal(certificate.checkPrivateKey(privateKey), true);
 assert.equal(certificate.verify(publicKey), true);
 const other = c.generateKeyPairSync('ed25519');
