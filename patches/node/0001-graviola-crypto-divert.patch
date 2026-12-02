@@ -1,0 +1,696 @@
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -92,6 +92,65 @@
+ #endif
+ }
+ 
++// SHA-1 and MD5 stay on OpenSSL because setSecureContext hashes TLS session
++// IDs with SHA-1 and graviola_shim.h serves neither. Every other request
++// reaching a diverted entry point is served by the shim or fails.
++bool IsLegacyDigest(const EVP_MD* md) {
++  if (md == nullptr) return false;
++  const int nid = EVP_MD_get_type(md);
++  return nid == NID_sha1 || nid == NID_md5;
++}
++
++int ShimDigest(const EVP_MD* md) {
++  if (md == nullptr) return 0;
++  switch (EVP_MD_get_type(md)) {
++    case NID_sha256:
++      return GSHIM_SHA256;
++    case NID_sha384:
++      return GSHIM_SHA384;
++    case NID_sha512:
++      return GSHIM_SHA512;
++    case NID_sha3_256:
++      return GSHIM_SHA3_256;
++    case NID_sha3_512:
++      return GSHIM_SHA3_512;
++    default:
++      return 0;
++  }
++}
++
++int ShimSha2(const EVP_MD* md) {
++  const int alg = ShimDigest(md);
++  return alg == GSHIM_SHA256 || alg == GSHIM_SHA384 || alg == GSHIM_SHA512
++             ? alg
++             : 0;
++}
++
++bool RefuseUnserved() {
++  ERR_raise(ERR_LIB_EVP, ERR_R_UNSUPPORTED);
++  return false;
++}
++
++constexpr size_t kShimNonceLength = 12;
++
++int ShimAead(const EVP_CIPHER* cipher) {
++  switch (EVP_CIPHER_get_nid(cipher)) {
++    case NID_aes_128_gcm:
++      return GSHIM_AES_128_GCM;
++    case NID_aes_256_gcm:
++      return GSHIM_AES_256_GCM;
++    case NID_chacha20_poly1305:
++      return GSHIM_CHACHA20_POLY1305;
++    default:
++      return 0;
++  }
++}
++
++bool IsDivertedAeadFamily(const EVP_CIPHER* cipher) {
++  return cipher != nullptr && (ShimAead(cipher) != 0 ||
++                               EVP_CIPHER_get_mode(cipher) == EVP_CIPH_GCM_MODE);
++}
++
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+ using ASN1StringPointer = DeleteFnPtr<ASN1_STRING, ASN1_STRING_free>;
+ using OSSLParamBldPointer = DeleteFnPtr<OSSL_PARAM_BLD, OSSL_PARAM_BLD_free>;
+@@ -841,39 +900,7 @@
+ // Utility methods
+ 
+ bool CSPRNG(void* buffer, size_t length) {
+-  auto buf = reinterpret_cast<unsigned char*>(buffer);
+-  do {
+-    if (1 == RAND_status()) {
+-#if OPENSSL_VERSION_MAJOR >= 3
+-      if (1 == RAND_bytes_ex(nullptr, buf, length, 0)) {
+-        return true;
+-      }
+-#else
+-      while (length > INT_MAX && 1 == RAND_bytes(buf, INT_MAX)) {
+-        buf += INT_MAX;
+-        length -= INT_MAX;
+-      }
+-      if (length <= INT_MAX && 1 == RAND_bytes(buf, static_cast<int>(length)))
+-        return true;
+-#endif
+-    }
+-#if OPENSSL_VERSION_MAJOR >= 3
+-    const auto code = ERR_peek_last_error();
+-    // A misconfigured OpenSSL 3 installation may report 1 from RAND_poll()
+-    // and RAND_status() but fail in RAND_bytes() if it cannot look up
+-    // a matching algorithm for the CSPRNG.
+-    if (ERR_GET_LIB(code) == ERR_LIB_RAND) {
+-      const auto reason = ERR_GET_REASON(code);
+-      if (reason == RAND_R_ERROR_INSTANTIATING_DRBG ||
+-          reason == RAND_R_UNABLE_TO_FETCH_DRBG ||
+-          reason == RAND_R_UNABLE_TO_CREATE_DRBG) {
+-        return false;
+-      }
+-    }
+-#endif
+-  } while (1 == RAND_poll());
+-
+-  return false;
++  return gshim_random_fill(static_cast<uint8_t*>(buffer), length) == 1;
+ }
+ 
+ int NoPasswordCallback(char* buf, int size, int rwflag, void* u) {
+@@ -3034,6 +3061,28 @@
+     return {};
+   }
+ 
++  if (!IsLegacyDigest(md)) {
++    const int alg = ShimSha2(md);
++    if (alg == 0) {
++      RefuseUnserved();
++      return {};
++    }
++    auto out = DataPointer::Alloc(length);
++    if (!out) return {};
++    if (gshim_hkdf(alg,
++                   key.data,
++                   key.len,
++                   salt.data,
++                   salt.len,
++                   info.data,
++                   info.len,
++                   out.get<uint8_t>(),
++                   length) != 1) {
++      return {};
++    }
++    return out;
++  }
++
+   std::string_view actual_salt;
+   static const char default_salt[EVP_MAX_MD_SIZE] = {0};
+   if (salt.len > 0) {
+@@ -3111,58 +3160,8 @@
+   return buf;
+ }
+ 
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-namespace {
+-bool ScryptDerive(const Buffer<const char>& pass,
+-                  const Buffer<const unsigned char>& salt,
+-                  uint64_t N,
+-                  uint64_t r,
+-                  uint64_t p,
+-                  uint64_t maxmem,
+-                  unsigned char* out,
+-                  size_t length) {
+-  // EVP_PBE_scrypt limits these parameters to the provider's declared width.
+-  if (r > UINT32_MAX || p > UINT32_MAX) {
+-    ERR_raise(ERR_LIB_EVP, EVP_R_PARAMETER_TOO_LARGE);
+-    return false;
+-  }
+-
+-  // Keep EVP_PBE_scrypt's 32 MiB default instead of the provider's default.
+-  if (maxmem == 0) maxmem = 32 * 1024 * 1024;
+-
+-  auto kdf = KDF::Fetch(OSSL_KDF_NAME_SCRYPT);
+-  if (!kdf) return false;
+-
+-  unsigned char empty_salt = 0;
+-  OSSL_PARAM params[] = {
+-      OSSL_PARAM_construct_octet_string(
+-          OSSL_KDF_PARAM_PASSWORD,
+-          const_cast<char*>(pass.data == nullptr ? "" : pass.data),
+-          pass.data == nullptr ? 0 : pass.len),
+-      OSSL_PARAM_construct_octet_string(
+-          OSSL_KDF_PARAM_SALT,
+-          salt.data == nullptr ? &empty_salt
+-                               : const_cast<unsigned char*>(salt.data),
+-          salt.data == nullptr ? 0 : salt.len),
+-      OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_N, &N),
+-      OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_R, &r),
+-      OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_P, &p),
+-      OSSL_PARAM_construct_uint64(OSSL_KDF_PARAM_SCRYPT_MAXMEM, &maxmem),
+-      OSSL_PARAM_END,
+-  };
+-  return kdf.derive({out, length}, params);
+-}
+-}  // namespace
+-#endif
+-
+ bool checkScryptParams(uint64_t N, uint64_t r, uint64_t p, uint64_t maxmem) {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  // A null output validates the parameters without deriving a key.
+-  return ScryptDerive({nullptr, 0}, {nullptr, 0}, N, r, p, maxmem, nullptr, 0);
+-#else
+-  return EVP_PBE_scrypt(nullptr, 0, nullptr, 0, N, r, p, maxmem, nullptr, 0) ==
+-         1;
+-#endif
++  return gshim_scrypt_check(N, r, p, maxmem) == 1;
+ }
+ 
+ DataPointer scrypt(const Buffer<const char>& pass,
+@@ -3177,25 +3176,20 @@
+   }
+ 
+   auto dp = DataPointer::Alloc(length);
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (dp && ScryptDerive(
+-                pass, salt, N, r, p, maxmem, dp.get<unsigned char>(), length)) {
+-#else
+-  if (dp && EVP_PBE_scrypt(pass.data,
+-                           pass.len,
+-                           salt.data,
+-                           salt.len,
+-                           N,
+-                           r,
+-                           p,
+-                           maxmem,
+-                           reinterpret_cast<unsigned char*>(dp.get()),
+-                           length)) {
+-#endif
+-    return dp;
++  if (!dp) return {};
++  if (gshim_scrypt(reinterpret_cast<const uint8_t*>(pass.data),
++                   pass.len,
++                   salt.data,
++                   salt.len,
++                   N,
++                   r,
++                   p,
++                   maxmem,
++                   dp.get<uint8_t>(),
++                   length) != 1) {
++    return {};
+   }
+-
+-  return {};
++  return dp;
+ }
+ 
+ DataPointer pbkdf2(const Digest& md,
+@@ -3207,6 +3201,27 @@
+     return {};
+   }
+ 
++  if (!IsLegacyDigest(md)) {
++    const int alg = ShimSha2(md);
++    if (alg == 0) {
++      RefuseUnserved();
++      return {};
++    }
++    auto out = DataPointer::Alloc(length);
++    if (!out) return {};
++    if (gshim_pbkdf2(alg,
++                     reinterpret_cast<const uint8_t*>(pass.data),
++                     pass.len,
++                     salt.data,
++                     salt.len,
++                     iterations,
++                     out.get<uint8_t>(),
++                     length) != 1) {
++      return {};
++    }
++    return out;
++  }
++
+   auto dp = DataPointer::Alloc(length);
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   if (!dp) return {};
+@@ -5972,7 +5987,7 @@
+ CipherCtxPointer::CipherCtxPointer(EVP_CIPHER_CTX* ctx) : ctx_(ctx) {}
+ 
+ CipherCtxPointer::CipherCtxPointer(CipherCtxPointer&& other) noexcept
+-    : ctx_(other.release()) {}
++    : ctx_(other.release()), shim_(std::move(other.shim_)) {}
+ 
+ CipherCtxPointer& CipherCtxPointer::operator=(
+     CipherCtxPointer&& other) noexcept {
+@@ -5987,6 +6002,7 @@
+ 
+ void CipherCtxPointer::reset(EVP_CIPHER_CTX* ctx) {
+   ctx_.reset(ctx);
++  shim_.reset();
+ }
+ 
+ EVP_CIPHER_CTX* CipherCtxPointer::release() {
+@@ -5999,24 +6015,29 @@
+ }
+ 
+ bool CipherCtxPointer::setKeyLength(size_t length) {
+-  if (!ctx_) return false;
++  if (!ctx_ || shim_) return false;
+   return EVP_CIPHER_CTX_set_key_length(ctx_.get(), length);
+ }
+ 
+ bool CipherCtxPointer::setIvLength(size_t length) {
+-  if (!ctx_) return false;
++  if (!ctx_ || shim_) return false;
+   return EVP_CIPHER_CTX_ctrl(
+       ctx_.get(), EVP_CTRL_AEAD_SET_IVLEN, length, nullptr);
+ }
+ 
+ bool CipherCtxPointer::setAeadTag(const Buffer<const char>& tag) {
+   if (!ctx_) return false;
++  if (shim_) {
++    return gshim_aead_set_tag(shim_.get(),
++                              reinterpret_cast<const uint8_t*>(tag.data),
++                              tag.len) == 1;
++  }
+   return EVP_CIPHER_CTX_ctrl(
+       ctx_.get(), EVP_CTRL_AEAD_SET_TAG, tag.len, const_cast<char*>(tag.data));
+ }
+ 
+ bool CipherCtxPointer::setAeadTagLength(size_t length) {
+-  if (!ctx_) return false;
++  if (!ctx_ || shim_) return false;
+   return EVP_CIPHER_CTX_ctrl(
+       ctx_.get(), EVP_CTRL_AEAD_SET_TAG, length, nullptr);
+ }
+@@ -6145,8 +6166,36 @@
+                             const unsigned char* key,
+                             const unsigned char* iv) {
+   if (!ctx_) return false;
+-  return EVP_CipherInit_ex(
+-             ctx_.get(), cipher, nullptr, key, iv, encrypt ? 1 : 0) == 1;
++  shim_.reset();
++  const EVP_CIPHER* type =
++      cipher ? cipher.get() : GetCipherCtxCipher(ctx_.get());
++  if (!IsDivertedAeadFamily(type) || (key == nullptr && iv == nullptr)) {
++    return EVP_CipherInit_ex(
++               ctx_.get(), cipher, nullptr, key, iv, encrypt ? 1 : 0) == 1;
++  }
++  if (cipher && EVP_CipherInit_ex(ctx_.get(),
++                                  cipher,
++                                  nullptr,
++                                  nullptr,
++                                  nullptr,
++                                  encrypt ? 1 : 0) != 1) {
++    return false;
++  }
++  const int alg = ShimAead(type);
++  const int key_len = EVP_CIPHER_CTX_get_key_length(ctx_.get());
++  const int iv_len = EVP_CIPHER_CTX_get_iv_length(ctx_.get());
++  if (alg == 0 || key == nullptr || iv == nullptr || key_len <= 0 ||
++      iv_len != static_cast<int>(kShimNonceLength)) {
++    return RefuseUnserved();
++  }
++  shim_.reset(gshim_aead_new(alg,
++                             encrypt ? 1 : 0,
++                             key,
++                             static_cast<size_t>(key_len),
++                             iv,
++                             kShimNonceLength));
++  if (!shim_) return RefuseUnserved();
++  return true;
+ }
+ 
+ bool CipherCtxPointer::update(const Buffer<const unsigned char>& in,
+@@ -6154,6 +6203,27 @@
+                               int* out_len,
+                               bool finalize) {
+   if (!ctx_) return false;
++  if (shim_) {
++    if (finalize) {
++      const size_t capacity = *out_len > 0 ? static_cast<size_t>(*out_len) : 0;
++      size_t written = 0;
++      *out_len = 0;
++      if (gshim_aead_final(shim_.get(), out, capacity, &written) != 1) {
++        return false;
++      }
++      *out_len = static_cast<int>(written);
++      return true;
++    }
++    *out_len = 0;
++    if (out == nullptr) {
++      return gshim_aead_aad(shim_.get(), in.data, in.len) == 1;
++    }
++    const size_t limit =
++        static_cast<size_t>(INT_MAX) - static_cast<size_t>(getBlockSize());
++    const size_t pending = gshim_aead_pending(shim_.get());
++    if (pending > limit || in.len > limit - pending) return false;
++    return gshim_aead_update(shim_.get(), in.data, in.len) == 1;
++  }
+   if (!finalize) {
+     return EVP_CipherUpdate(ctx_.get(), out, out_len, in.data, in.len) == 1;
+   }
+@@ -6162,9 +6232,17 @@
+ 
+ bool CipherCtxPointer::getAeadTag(size_t len, unsigned char* out) {
+   if (!ctx_) return false;
++  if (shim_) return gshim_aead_get_tag(shim_.get(), out, len) == 1;
+   return EVP_CIPHER_CTX_ctrl(ctx_.get(), EVP_CTRL_AEAD_GET_TAG, len, out);
+ }
+ 
++size_t CipherCtxPointer::finalOutputSize() const {
++  if (!ctx_) return 0;
++  const size_t block = static_cast<size_t>(getBlockSize());
++  if (!shim_) return block;
++  return block + gshim_aead_pending(shim_.get());
++}
++
+ // ============================================================================
+ 
+ ECDSASigPointer::ECDSASigPointer() : sig_(nullptr) {}
+@@ -6974,8 +7052,7 @@
+ 
+ bool EVPKeyCtxPointer::setSignatureMd(const EVPMDCtxPointer& md) {
+   if (!ctx_) return false;
+-  return EVP_PKEY_CTX_set_signature_md(ctx_.get(), GetDigestCtxMd(md.get())) ==
+-         1;
++  return EVP_PKEY_CTX_set_signature_md(ctx_.get(), md.getDigest()) == 1;
+ }
+ 
+ bool EVPKeyCtxPointer::initForEncrypt() {
+@@ -8074,10 +8151,14 @@
+ EVPMDCtxPointer::EVPMDCtxPointer(EVP_MD_CTX* ctx) : ctx_(ctx) {}
+ 
+ EVPMDCtxPointer::EVPMDCtxPointer(EVPMDCtxPointer&& other) noexcept
+-    : ctx_(other.release()) {}
++    : ctx_(other.release()),
++      shim_(std::move(other.shim_)),
++      shim_md_(std::move(other.shim_md_)) {}
+ 
+ EVPMDCtxPointer& EVPMDCtxPointer::operator=(EVPMDCtxPointer&& other) noexcept {
+   ctx_.reset(other.release());
++  shim_ = std::move(other.shim_);
++  shim_md_ = std::move(other.shim_md_);
+   return *this;
+ }
+ 
+@@ -8087,6 +8168,8 @@
+ 
+ void EVPMDCtxPointer::reset(EVP_MD_CTX* ctx) {
+   ctx_.reset(ctx);
++  shim_.reset();
++  shim_md_.reset();
+ }
+ 
+ EVP_MD_CTX* EVPMDCtxPointer::release() {
+@@ -8095,19 +8178,37 @@
+ 
+ bool EVPMDCtxPointer::digestInit(const EVP_MD* digest) {
+   if (!ctx_) return false;
+-  return EVP_DigestInit_ex(ctx_.get(), digest, nullptr) > 0;
++  shim_.reset();
++  shim_md_.reset();
++  if (IsLegacyDigest(digest)) {
++    return EVP_DigestInit_ex(ctx_.get(), digest, nullptr) > 0;
++  }
++  const int alg = ShimDigest(digest);
++  if (alg == 0) return RefuseUnserved();
++  EVP_MD* held = const_cast<EVP_MD*>(digest);
++  if (EVP_MD_up_ref(held) != 1) return false;
++  shim_md_.reset(held);
++  shim_.reset(gshim_digest_new(alg));
++  return static_cast<bool>(shim_);
+ }
+ 
+ #if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(4, 0)
+ bool EVPMDCtxPointer::digestInit(const EVP_MD* digest,
+                                  const OSSL_PARAM* params) {
+   if (!ctx_) return false;
++  shim_.reset();
++  shim_md_.reset();
++  if (!IsLegacyDigest(digest)) return RefuseUnserved();
+   return EVP_DigestInit_ex2(ctx_.get(), digest, params) > 0;
+ }
+ #endif
+ 
+ bool EVPMDCtxPointer::digestUpdate(const Buffer<const void>& in) {
+   if (!ctx_) return false;
++  if (shim_) {
++    return gshim_digest_update(
++               shim_.get(), static_cast<const uint8_t*>(in.data), in.len) == 1;
++  }
+   return EVP_DigestUpdate(ctx_.get(), in.data, in.len) > 0;
+ }
+ 
+@@ -8128,6 +8229,10 @@
+ 
+ bool EVPMDCtxPointer::digestFinalInto(Buffer<void>* buf) {
+   if (!ctx_) return false;
++  if (shim_) {
++    return gshim_digest_final(
++               shim_.get(), static_cast<uint8_t*>(buf->data), buf->len) == 1;
++  }
+ 
+   auto ptr = static_cast<unsigned char*>(buf->data);
+ 
+@@ -8143,6 +8248,7 @@
+ 
+ size_t EVPMDCtxPointer::getExpectedSize() {
+   if (!ctx_) return 0;
++  if (shim_md_) return EVP_MD_get_size(shim_md_.get());
+   return EVP_MD_CTX_size(ctx_.get());
+ }
+ 
+@@ -8152,6 +8258,7 @@
+ 
+ const EVP_MD* EVPMDCtxPointer::getDigest() const {
+   if (!ctx_) return nullptr;
++  if (shim_md_) return shim_md_.get();
+   return GetDigestCtxMd(ctx_.get());
+ }
+ 
+@@ -8162,6 +8269,13 @@
+ 
+ bool EVPMDCtxPointer::copyTo(const EVPMDCtxPointer& other) const {
+   if (!ctx_ || !other) return {};
++  if (shim_ || other.shim_) {
++    if (!shim_ || !other.shim_ ||
++        gshim_digest_copy(other.shim_.get(), shim_.get()) != 1) {
++      return RefuseUnserved();
++    }
++    return true;
++  }
+   if (EVP_MD_CTX_copy(other.get(), ctx_.get()) != 1) return false;
+   return true;
+ }
+@@ -8613,6 +8727,7 @@
+ HMACCtxPointer::HMACCtxPointer(HMACCtxPointer&& other) noexcept
+     : mac_(std::move(other.mac_)),
+       ctx_(std::move(other.ctx_)),
++      shim_(std::move(other.shim_)),
+       md_(other.md_),
+       md_size_(other.md_size_) {
+   other.md_ = nullptr;
+@@ -8623,6 +8738,7 @@
+   if (this == &other) return *this;
+   mac_ = std::move(other.mac_);
+   ctx_ = std::move(other.ctx_);
++  shim_ = std::move(other.shim_);
+   md_ = other.md_;
+   md_size_ = other.md_size_;
+   other.md_ = nullptr;
+@@ -8637,12 +8753,24 @@
+ void HMACCtxPointer::reset() {
+   ctx_.reset();
+   mac_.reset();
++  shim_.reset();
+   md_ = nullptr;
+   md_size_ = 0;
+ }
+ 
+ bool HMACCtxPointer::init(const Buffer<const void>& buf, const Digest& md) {
+   if (!ctx_ || !md) return false;
++  shim_.reset();
++  if (!IsLegacyDigest(md)) {
++    const int alg = ShimSha2(md);
++    if (alg == 0) return RefuseUnserved();
++    shim_.reset(gshim_hmac_new(
++        alg, static_cast<const uint8_t*>(buf.data), buf.len));
++    if (!shim_) return false;
++    md_ = md.get();
++    md_size_ = md.size();
++    return true;
++  }
+   if (md.get() == md_) return ctx_.init(buf);
+ 
+   const char* md_name = EVP_MD_get0_name(md);
+@@ -8662,6 +8790,11 @@
+ 
+ bool HMACCtxPointer::update(const Buffer<const void>& buf) {
+   if (!ctx_) return false;
++  if (shim_) {
++    return gshim_hmac_update(
++               shim_.get(), static_cast<const uint8_t*>(buf.data), buf.len) ==
++           1;
++  }
+   return ctx_.update(buf);
+ }
+ 
+@@ -8676,6 +8809,15 @@
+ 
+ bool HMACCtxPointer::digestInto(Buffer<void>* buf) {
+   if (!ctx_) return false;
++  if (shim_) {
++    if (buf->len < md_size_ ||
++        gshim_hmac_final(
++            shim_.get(), static_cast<uint8_t*>(buf->data), md_size_) != 1) {
++      return false;
++    }
++    buf->len = md_size_;
++    return true;
++  }
+ 
+   size_t len = buf->len;
+   if (EVP_MAC_final(
+@@ -8689,6 +8831,10 @@
+ 
+ HMACCtxPointer HMACCtxPointer::clone() const {
+   if (!ctx_) return {};
++  if (shim_) {
++    RefuseUnserved();
++    return {};
++  }
+   EVPMacCtxPointer ctx(EVP_MAC_CTX_dup(ctx_.get()));
+   if (!ctx) return {};
+   HMACCtxPointer result(EVPMacPointer(), std::move(ctx));
+@@ -8730,6 +8876,21 @@
+ DataPointer hashDigest(const Buffer<const unsigned char>& buf,
+                        const EVP_MD* md) {
+   if (md == nullptr) return {};
++  if (!IsLegacyDigest(md)) {
++    const int alg = ShimDigest(md);
++    if (alg == 0) {
++      RefuseUnserved();
++      return {};
++    }
++    const size_t size = static_cast<size_t>(EVP_MD_get_size(md));
++    auto out = DataPointer::Alloc(size);
++    if (!out) return {};
++    if (gshim_digest_oneshot(
++            alg, buf.data, buf.len, out.get<uint8_t>(), size) != 1) {
++      return {};
++    }
++    return out;
++  }
+   size_t md_len = EVP_MD_size(md);
+   unsigned int result_size;
+   auto data = DataPointer::Alloc(md_len);
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -23,6 +23,7 @@
+ #include <string_view>
+ #include <unordered_map>
+ #include <vector>
++#include "graviola_shim.h"
+ #if defined(NCRYPTO_ENGINE_COMPAT) && NCRYPTO_ENGINE_COMPAT &&                 \
+     !defined(OPENSSL_NO_ENGINE)
+ #include <openssl/engine.h>
+@@ -1096,14 +1097,18 @@
+   bool isGcmSivMode() const;
+   bool isChaCha20Poly1305() const;
+ 
++  // With finalize, *out_len must hold the capacity of out on entry; size
++  // out with finalOutputSize().
+   bool update(const Buffer<const unsigned char>& in,
+               unsigned char* out,
+               int* out_len,
+               bool finalize = false);
+   bool getAeadTag(size_t len, unsigned char* out);
++  size_t finalOutputSize() const;
+ 
+  private:
+   DeleteFnPtr<EVP_CIPHER_CTX, EVP_CIPHER_CTX_free> ctx_;
++  DeleteFnPtr<gshim_aead, gshim_aead_free> shim_;
+ };
+ 
+ // Known key algorithms are identified by provider names, never synthetic NIDs.
+@@ -1995,6 +2000,8 @@
+ 
+  private:
+   DeleteFnPtr<EVP_MD_CTX, EVP_MD_CTX_free> ctx_;
++  DeleteFnPtr<gshim_digest, gshim_digest_free> shim_;
++  DeleteFnPtr<EVP_MD, EVP_MD_free> shim_md_;
+ };
+ 
+ #if !OPENSSL_WITH_EVP_MAC
+@@ -2160,6 +2167,7 @@
+ 
+   EVPMacPointer mac_;
+   EVPMacCtxPointer ctx_;
++  DeleteFnPtr<gshim_hmac, gshim_hmac_free> shim_;
+   const EVP_MD* md_ = nullptr;
+   size_t md_size_ = 0;
+ };
+--- a/src/crypto/crypto_aes.cc
++++ b/src/crypto/crypto_aes.cc
+@@ -171,7 +171,7 @@
+ 
+   total += out_len;
+   CHECK_LE(out_len, buf_len);
+-  out_len = block_size;
++  out_len = buf_len - static_cast<int>(total);
+   if (!ctx.update({}, ptr + total, &out_len, true)) {
+     return WebCryptoCipherStatus::FAILED;
+   }
+--- a/src/crypto/crypto_chacha20_poly1305.cc
++++ b/src/crypto/crypto_chacha20_poly1305.cc
+@@ -301,7 +301,7 @@
+ 
+   total += out_len;
+   CHECK_LE(out_len, buf_len);
+-  out_len = block_size;
++  out_len = buf_len - static_cast<int>(total);
+   if (!ctx.update({}, ptr + total, &out_len, true)) {
+     return WebCryptoCipherStatus::FAILED;
+   }
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -827,7 +827,7 @@
+ 
+   *out = ArrayBuffer::NewBackingStore(
+       env()->isolate(),
+-      static_cast<size_t>(ctx_.getBlockSize()),
++      ctx_.finalOutputSize(),
+       BackingStoreInitializationMode::kUninitialized);
+ 
+ #if !OPENSSL_VERSION_PREREQ(3, 0)

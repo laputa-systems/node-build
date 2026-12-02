@@ -1,0 +1,381 @@
+import json
+import re
+import sys
+import tarfile
+import tempfile
+import tomllib
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
+from buildlib import locks
+
+from buildsys import crypto_shim, crypto_vectors, node, recipes
+
+SCRATCH = REPO_ROOT / ".work" / "tmp"
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def write_lock(directory: Path, mutate) -> locks.SourcesLock:
+    data = json.loads((REPO_ROOT / "sources.lock.json").read_text(encoding="utf-8"))
+    mutate(data)
+    path = directory / "sources.lock.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return locks.load_sources(path)
+
+
+def crate_entry(data: dict, name: str) -> dict:
+    return next(item for item in data["inputs"] if item["name"] == name)
+
+
+class LockTest(unittest.TestCase):
+    def setUp(self):
+        self.cargo_lock = (REPO_ROOT / crypto_shim.CRATE_DIR / "Cargo.lock").read_text(encoding="utf-8")
+
+    def test_direct_dependencies_are_exactly_pinned_in_both_locks(self):
+        manifest = tomllib.loads((REPO_ROOT / crypto_shim.CRATE_DIR / "Cargo.toml").read_text(encoding="utf-8"))
+        dependencies = manifest["dependencies"]
+        entries = crypto_shim.check_locks(locks.load_sources(REPO_ROOT / "sources.lock.json"), self.cargo_lock)
+        self.assertEqual({item.name for item in entries}, set(dependencies))
+        for item in entries:
+            with self.subTest(crate=item.name):
+                self.assertEqual(dependencies[item.name]["version"], f"={item.version}")
+                self.assertIs(dependencies[item.name]["default-features"], False)
+                self.assertEqual(item.role, "crate")
+                self.assertIsNotNone(item.license)
+                self.assertIsNotNone(item.purpose)
+
+    def test_lock_drift_is_rejected(self):
+        bad_checksum = re.sub(
+            r'(name = "graviola"\nversion = "0.4.4"\nsource = "[^"]+"\nchecksum = ")[0-9a-f]',
+            r"\g<1>0", self.cargo_lock, count=1,
+        )
+        self.assertNotEqual(bad_checksum, self.cargo_lock)
+        mutations = {
+            "missing entry": lambda data: data["inputs"].remove(crate_entry(data, "scrypt")),
+            "wrong version": lambda data: crate_entry(data, "sha2").update(version="0.11.0"),
+            "foreign url": lambda data: crate_entry(data, "hkdf").update(url="https://example.invalid/hkdf.crate"),
+        }
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            for label, mutate in mutations.items():
+                with self.subTest(label=label), self.assertRaises(crypto_shim.CryptoShimError):
+                    crypto_shim.check_locks(write_lock(Path(scratch), mutate), self.cargo_lock)
+            with self.assertRaisesRegex(crypto_shim.CryptoShimError, "graviola-0.4.4"):
+                crypto_shim.check_locks(locks.load_sources(REPO_ROOT / "sources.lock.json"), bad_checksum)
+
+    def test_registry_crates_must_come_from_crates_io_with_a_checksum(self):
+        good = f'[[package]]\nname = "a"\nversion = "1.0.0"\nsource = "{CRATES_IO}"\nchecksum = "{"ab" * 32}"\n'
+        self.assertEqual(crypto_shim.registry_checksums(crypto_shim.cargo_lock_packages(good)), {"a-1.0.0": "ab" * 32})
+        for text in (
+            good.replace(CRATES_IO, "git+https://example.invalid/a"),
+            good.replace(f'checksum = "{"ab" * 32}"\n', ""),
+        ):
+            with self.subTest(text=text), self.assertRaises(crypto_shim.CryptoShimError):
+                crypto_shim.registry_checksums(crypto_shim.cargo_lock_packages(text))
+
+
+class VendorTest(unittest.TestCase):
+    LOCK = (
+        f'[[package]]\nname = "local"\nversion = "0.1.0"\n\n'
+        f'[[package]]\nname = "a"\nversion = "1.0.0"\nsource = "{CRATES_IO}"\nchecksum = "{"11" * 32}"\n\n'
+        f'[[package]]\nname = "b"\nversion = "2.0.0"\nsource = "{CRATES_IO}"\nchecksum = "{"22" * 32}"\n'
+    )
+
+    def vendor(self, root: Path, crates: dict[str, str]) -> Path:
+        vendor = root / "vendor"
+        for name, checksum in crates.items():
+            (vendor / name).mkdir(parents=True)
+            (vendor / name / ".cargo-checksum.json").write_text(
+                json.dumps({"files": {}, "package": checksum}), encoding="utf-8")
+        return vendor
+
+    def test_vendored_crates_must_match_cargo_lock(self):
+        cases = {
+            "exact": ({"a-1.0.0": "11" * 32, "b-2.0.0": "22" * 32}, None),
+            "missing": ({"a-1.0.0": "11" * 32}, "vendored crates"),
+            "extra": ({"a-1.0.0": "11" * 32, "b-2.0.0": "22" * 32, "c-3.0.0": "33" * 32}, "vendored crates"),
+            "tampered": ({"a-1.0.0": "11" * 32, "b-2.0.0": "33" * 32}, "b-2.0.0 does not match"),
+        }
+        for label, (crates, error) in cases.items():
+            with self.subTest(label=label), tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+                vendor = self.vendor(Path(scratch), crates)
+                if error is None:
+                    crypto_shim.check_vendor(vendor, self.LOCK)
+                else:
+                    with self.assertRaisesRegex(crypto_shim.CryptoShimError, error):
+                        crypto_shim.check_vendor(vendor, self.LOCK)
+
+
+class ClosureTest(unittest.TestCase):
+    TREE = """graviola-node-shim v0.1.0 (/crypto-shim)
+├── graviola v0.4.4
+│   ├── cfg-if v1.0.5
+│   └── getrandom v0.4.3
+│       ├── cfg-if v1.0.5
+│       └── libc v0.2.191
+├── hkdf v0.13.0
+│   └── hmac v0.13.0
+├── pbkdf2 v0.13.0
+│   ├── digest v0.11.3
+│   └── hmac v0.13.0 (*)
+├── scrypt v0.12.0
+│   ├── pbkdf2 v0.13.0 (*)
+│   ├── salsa20 v0.11.0
+│   └── sha2 v0.11.1
+└── sha2 v0.11.1 (*)
+"""
+
+    def test_closure_requires_pinned_crates_and_forbids_openssl_and_ring(self):
+        crypto_shim.check_closure_text(self.TREE)
+        for label, tree in (
+            ("ring", self.TREE + "└── ring v0.17.14\n"),
+            ("openssl-sys", self.TREE + "    └── openssl-sys v0.9.109\n"),
+            ("missing graviola", self.TREE.replace("graviola v0.4.4", "other v1.0.0")),
+        ):
+            with self.subTest(label=label), self.assertRaises(crypto_shim.CryptoShimError):
+                crypto_shim.check_closure_text(tree)
+
+
+class SymbolTest(unittest.TestCase):
+    def setUp(self):
+        self.header = (REPO_ROOT / crypto_shim.HEADER).read_text(encoding="utf-8")
+        self.declared = sorted(crypto_shim.header_functions(self.header))
+
+    def test_rust_exports_match_the_header_contract(self):
+        source = (REPO_ROOT / crypto_shim.CRATE_DIR / "src" / "lib.rs").read_text(encoding="utf-8")
+        exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
+        self.assertEqual(sorted(exported), self.declared)
+        self.assertEqual(len(self.declared), 23)
+
+    def nm(self, names, extra: str = "") -> str:
+        lines = ["graviola_node_shim.o:"]
+        lines += [f"0000000000001000 T _{name}" for name in names]
+        lines += ["                 U _memcpy", "                 U _getentropy"]
+        return "\n".join(lines) + "\n" + extra
+
+    def test_symbol_gate_requires_exactly_the_declared_global_definitions(self):
+        crypto_shim.check_mach_o_symbols_text(self.nm(self.declared), self.header)
+        cases = {
+            "missing": (self.nm(self.declared[1:]), "missing"),
+            "undeclared": (self.nm([*self.declared, "gshim_debug_dump"]), "undeclared"),
+            "rust runtime left global": (
+                self.nm(self.declared, extra="0000000000002000 T _rust_eh_personality\n"), "undeclared"),
+            "global data": (self.nm(self.declared, extra="0000000000004000 D _gshim_state\n"), "undeclared"),
+            "export as data": (
+                self.nm(self.declared[1:], extra=f"0000000000004000 D _{self.declared[0]}\n"), "undeclared"),
+            "openssl reference": (self.nm(self.declared, extra="                 U _EVP_DigestInit_ex\n"), "OpenSSL"),
+            "openssl definition": (
+                self.nm(self.declared, extra="0000000000003000 T _OPENSSL_init_crypto\n"), "OpenSSL"),
+        }
+        for label, (output, error) in cases.items():
+            with self.subTest(label=label), self.assertRaisesRegex(crypto_shim.CryptoShimError, error):
+                crypto_shim.check_mach_o_symbols_text(output, self.header)
+
+
+PATCH = """--- a/one.c
++++ b/one.c
+@@ -1,3 +1,4 @@
+ int a;
++int b;
+ int c;
+ int d;
+--- a/two.c
++++ b/two.c
+@@ -2,2 +2,2 @@
+ x
+-y
++z
+"""
+
+
+class PatchApplicationTest(unittest.TestCase):
+    def tree(self, root: Path, one: str, two: str) -> Path:
+        (root / "one.c").write_text(one, encoding="utf-8")
+        (root / "two.c").write_text(two, encoding="utf-8")
+        patch = root / "change.patch"
+        patch.write_text(PATCH, encoding="utf-8")
+        return patch
+
+    def test_applies_once_detects_reapplication_and_rejects_drift(self):
+        pristine = ("int a;\nint c;\nint d;\n", "w\nx\ny\n")
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            patch = self.tree(root, *pristine)
+            self.assertTrue(crypto_shim.apply_patch(root, patch).endswith(": applied"))
+            self.assertEqual((root / "one.c").read_text(encoding="utf-8"), "int a;\nint b;\nint c;\nint d;\n")
+            self.assertEqual((root / "two.c").read_text(encoding="utf-8"), "w\nx\nz\n")
+            self.assertTrue(crypto_shim.apply_patch(root, patch).endswith(": already applied"))
+
+            (root / "two.c").write_text(pristine[1], encoding="utf-8")
+            with self.assertRaisesRegex(crypto_shim.CryptoShimError, "partially applied"):
+                crypto_shim.apply_patch(root, patch)
+            (root / "one.c").write_text(pristine[0], encoding="utf-8")
+            (root / "two.c").write_text("w\nx\nq\n", encoding="utf-8")
+            with self.assertRaisesRegex(crypto_shim.CryptoShimError, "does not apply exactly"):
+                crypto_shim.apply_patch(root, patch)
+            self.assertEqual((root / "one.c").read_text(encoding="utf-8"), pristine[0])
+            (root / "two.c").unlink()
+            with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patch target missing"):
+                crypto_shim.apply_patch(root, patch)
+
+    def test_malformed_patches_are_rejected(self):
+        for label, text in (
+            ("stray line", "hello\n" + PATCH),
+            ("count mismatch", PATCH.replace("@@ -2,2 +2,2 @@", "@@ -2,3 +2,2 @@")),
+            ("no hunks", "--- a/one.c\n+++ b/one.c\n"),
+        ):
+            with self.subTest(label=label), self.assertRaises(crypto_shim.CryptoShimError):
+                crypto_shim.parse_patch(text)
+
+    def test_patch_node_stages_the_header_contract(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            repo = Path(scratch) / "repo"
+            source = Path(scratch) / "source"
+            (repo / crypto_shim.NODE_PATCH).parent.mkdir(parents=True)
+            (repo / crypto_shim.HEADER).parent.mkdir(parents=True)
+            (repo / crypto_shim.HEADER).write_text("contract v2\n", encoding="utf-8")
+            (source / crypto_shim.NODE_HEADER).parent.mkdir(parents=True)
+            (source / crypto_shim.NODE_HEADER).write_text("contract v1\n", encoding="utf-8")
+            self.tree(source, "int a;\nint c;\nint d;\n", "w\nx\ny\n")
+            (repo / crypto_shim.NODE_PATCH).write_text(PATCH, encoding="utf-8")
+            self.assertTrue(crypto_shim.patch_node(repo, source).endswith(": applied"))
+            self.assertEqual((source / crypto_shim.NODE_HEADER).read_text(encoding="utf-8"), "contract v2\n")
+
+
+class NodePatchTest(unittest.TestCase):
+    def test_node_patch_targets_the_crypto_divert_files(self):
+        files = crypto_shim.parse_patch((REPO_ROOT / crypto_shim.NODE_PATCH).read_text(encoding="utf-8"))
+        self.assertEqual(sorted(item.path for item in files), [
+            "deps/ncrypto/ncrypto.cc",
+            "deps/ncrypto/ncrypto.h",
+            "src/crypto/crypto_aes.cc",
+            "src/crypto/crypto_chacha20_poly1305.cc",
+            "src/crypto/crypto_cipher.cc",
+        ])
+        added = "".join(line for item in files for hunk in item.hunks for line in hunk.new_lines)
+        self.assertIn('#include "graviola_shim.h"', added)
+        self.assertNotIn("NID_sha1:", added)
+
+    def test_node_patch_applies_exactly_to_the_pinned_source(self):
+        entry = locks.load_sources(REPO_ROOT / "sources.lock.json").get("node")
+        archive = node.cached_source(REPO_ROOT, entry)
+        if not archive.is_file():
+            self.skipTest(f"pinned Node source not cached; run build.py fetch: {archive}")
+        locks.verify_file(archive, entry)
+        files = crypto_shim.parse_patch((REPO_ROOT / crypto_shim.NODE_PATCH).read_text(encoding="utf-8"))
+        wanted = {f"node-v{entry.version}/{item.path}" for item in files}
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            with tarfile.open(archive, "r:gz") as tar:
+                for member in tar:
+                    if member.name in wanted:
+                        tar.extract(member, root, filter="data")
+                        wanted.discard(member.name)
+                        if not wanted:
+                            break
+            self.assertEqual(wanted, set())
+            source = root / f"node-v{entry.version}"
+            patch = REPO_ROOT / crypto_shim.NODE_PATCH
+            self.assertTrue(crypto_shim.apply_patch(source, patch).endswith(": applied"))
+            self.assertTrue(crypto_shim.apply_patch(source, patch).endswith(": already applied"))
+            self.assertIn("gshim_aead_final", (source / "deps/ncrypto/ncrypto.cc").read_text(encoding="utf-8"))
+
+
+class RecipeTest(unittest.TestCase):
+    def test_only_the_darwin_recipe_links_the_shim(self):
+        self.assertTrue(crypto_shim.links_shim("aarch64-apple-darwin"))
+        for triple in ("x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"):
+            with self.subTest(triple=triple):
+                self.assertFalse(crypto_shim.links_shim(triple))
+                self.assertNotIn("crypto_shim", recipes.recipe_for_triple(triple))
+
+    def test_leak_prefixes_cover_shim_build_and_crate_paths(self):
+        root = Path("/fixture/repo")
+        self.assertEqual(crypto_shim.leak_prefixes(root),
+                         [b"/fixture/repo/build/crypto-shim", b"/fixture/repo/crypto-shim"])
+
+
+def passing_outcomes(expected):
+    outcomes = {}
+    for name, item in expected.items():
+        match item:
+            case crypto_vectors.Served(tags=tags, output=output):
+                outcomes[name] = crypto_vectors.Outcome(output, None, False, tags | {"random"})
+            case crypto_vectors.ServedRandom(length=length):
+                outcomes[name] = crypto_vectors.Outcome("5a" * length, None, False, frozenset({"random"}))
+            case crypto_vectors.Legacy(output=output):
+                outcomes[name] = crypto_vectors.Outcome(output, None, False, frozenset())
+            case crypto_vectors.Refused(code=code, tags=tags):
+                outcomes[name] = crypto_vectors.Outcome(None, code, True, tags)
+    return outcomes
+
+
+class VectorEvaluationTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.expected = crypto_vectors.expectations()
+
+    def test_expectations_cover_every_diverted_family_and_unserved_shape(self):
+        served = {tag for item in self.expected.values() if isinstance(item, crypto_vectors.Served) for tag in item.tags}
+        self.assertEqual(served, {
+            "sha256", "sha384", "sha512", "sha3-256", "sha3-512",
+            "hmac-sha256", "hmac-sha384", "hmac-sha512",
+            "aes-128-gcm", "aes-256-gcm", "chacha20-poly1305",
+            "pbkdf2-sha256", "pbkdf2-sha384", "pbkdf2-sha512", "hkdf-sha256", "hkdf-sha512", "scrypt",
+        })
+        self.assertIsInstance(self.expected["random-bytes"], crypto_vectors.ServedRandom)
+        self.assertIsInstance(self.expected["aes-256-gcm-iv16-refused"], crypto_vectors.Refused)
+        self.assertIsInstance(self.expected["hmac-sha224-refused"], crypto_vectors.Refused)
+        self.assertIsInstance(self.expected["sha1-abc"], crypto_vectors.Legacy)
+        self.assertIsInstance(self.expected["pbkdf2-sha1-rfc6070-1"], crypto_vectors.Legacy)
+
+    def test_a_conforming_report_passes(self):
+        self.assertEqual(crypto_vectors.evaluate(passing_outcomes(self.expected), self.expected), [])
+
+    def test_each_kind_of_divergence_fails(self):
+        def mutated(name, **changes):
+            outcomes = passing_outcomes(self.expected)
+            outcomes[name] = replace(outcomes[name], **changes)
+            return outcomes
+
+        cases = {
+            "wrong digest": mutated("sha256-abc", output="00" * 32),
+            "served by OpenSSL": mutated("aes-256-gcm-encrypt", tags=frozenset()),
+            "served by the wrong primitive": mutated("hkdf-sha256-rfc5869-1", tags=frozenset({"hmac-sha256"})),
+            "served primitive failed": mutated("scrypt-rfc7914-2", output=None, errored=True),
+            "random without the shim": mutated("random-bytes", tags=frozenset()),
+            "constant random": mutated("random-bytes", output="00" * 64),
+            "legacy reached the shim": mutated("sha1-abc", tags=frozenset({"sha256"})),
+            "unserved shape succeeded": mutated("aes-256-gcm-iv16-refused", output="00", errored=False),
+            "unserved shape fell back": mutated("hmac-sha224-refused", output="00", errored=False),
+            "wrong refusal code": mutated("hmac-sha224-refused", error_code="ERR_INVALID_ARG_VALUE"),
+        }
+        for label, outcomes in cases.items():
+            with self.subTest(label=label):
+                failures = crypto_vectors.evaluate(outcomes, self.expected)
+                self.assertEqual(len(failures), 1, failures)
+        outcomes = passing_outcomes(self.expected)
+        del outcomes["sha3-512-abc"]
+        outcomes["surprise"] = crypto_vectors.Outcome("", None, False, frozenset())
+        self.assertEqual(crypto_vectors.evaluate(outcomes, self.expected),
+                         ["sha3-512-abc: missing from report", "surprise: unexpected case"])
+
+    def test_report_parsing_validates_shape(self):
+        report = {"a": {"output": "00", "error": None, "tags": ["sha256"]},
+                  "b": {"output": None, "error": {"code": None, "message": "x"}, "tags": []}}
+        self.assertEqual(crypto_vectors.parse_report(json.dumps(report)), {
+            "a": crypto_vectors.Outcome("00", None, False, frozenset({"sha256"})),
+            "b": crypto_vectors.Outcome(None, None, True, frozenset()),
+        })
+        for text in ("[]", "{", '{"a": {"output": 1, "error": null, "tags": []}}',
+                     '{"a": {"output": null, "error": null, "tags": [1]}}',
+                     '{"a": {"output": null, "error": {"code": 7}, "tags": []}}'):
+            with self.subTest(text=text), self.assertRaises(crypto_vectors.VectorError):
+                crypto_vectors.parse_report(text)
+
+
+if __name__ == "__main__":
+    unittest.main()

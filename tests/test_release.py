@@ -343,8 +343,10 @@ class PackageRecordTest(unittest.TestCase):
         target = targets.target_for_triple(TRIPLE)
         self.report.assert_called_once_with(self.stage, target.machine, target.deployment_target,
                                            stage_dir / "hardening-report.json", family=target.family)
+        shim_dirs = [os.fsencode(self.root / "build" / "crypto-shim"), os.fsencode(self.root / "crypto-shim")]
         validate.assert_called_once_with(self.stage, target.machine, target.deployment_target,
-                                         [os.fsencode(stage_dir)], [os.fsencode(self.source)], family=target.family)
+                                         [os.fsencode(stage_dir), *shim_dirs], [os.fsencode(self.source)],
+                                         family=target.family)
         archive = self.root / "dist" / TRIPLE / product.archive_name(product.NODE_VERSION, TRIPLE)
         self.assertEqual(result, {
             "archive": str(archive),

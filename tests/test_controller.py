@@ -422,7 +422,57 @@ class ExtractedSourceTest(unittest.TestCase):
             self.assertEqual((source / "configure").read_bytes(), b"old configure")
 
 
+SHIM_RECORD = {
+    "archive": "/fixture/build/crypto-shim/aarch64-apple-darwin/libgraviola_node_shim-0123456789abcdef.a",
+    "archive_sha256": "ab" * 32,
+    "toolchain": "nightly-fixture",
+    "node_patch": "patches/node/0001-graviola-crypto-divert.patch",
+    "node_patch_sha256": "cd" * 32,
+    "node_patch_status": "node patch: applied",
+}
+
+
 class BuildReceiptTest(unittest.TestCase):
+    def test_darwin_build_links_the_shim_and_records_it(self):
+        import shutil
+
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work" / "tmp") as scratch:
+            root = Path(scratch)
+            for name in ("sources.lock.json", "bootstrap.lock.json"):
+                shutil.copyfile(REPO_ROOT / name, root / name)
+            triple = "aarch64-apple-darwin"
+            source = root / "source"
+            source.mkdir()
+            (source / "node").write_bytes(b"node binary")
+            recipe = recipes.recipe_for_triple(triple)
+            with (
+                patch.object(node, "ensure_extracted", return_value=source),
+                patch.object(node, "needs_configure", return_value=True),
+                patch.object(node, "run_configure") as configure,
+                patch.object(node, "run_make") as make,
+                patch.object(node, "built_node", return_value=source / "node"),
+                patch.object(node, "apply_product_patches", return_value=["help: already applied"]),
+                patch.object(node.crypto_shim, "prepare", return_value=SHIM_RECORD) as prepare,
+                patch.object(node.crypto_shim, "patch_node", return_value="node patch: already applied"),
+            ):
+                node.build(root, triple, 1)
+                prepare.assert_called_once_with(root, source, triple)
+                configure.assert_called_once_with(source, root, triple, recipe)
+                linked = make.call_args.args[1]
+                self.assertEqual(linked, {**recipe, "ldflags": [SHIM_RECORD["archive"]]})
+                self.assertEqual(node.configure_env(linked)["LDFLAGS"], SHIM_RECORD["archive"])
+                written = json.loads((root / "build" / triple / "build-receipt.json").read_text(encoding="utf-8"))
+                self.assertEqual(written["recipe"], recipe)
+                self.assertEqual(written["effective_env"]["LDFLAGS"], SHIM_RECORD["archive"])
+                self.assertEqual(written["crypto_shim"], SHIM_RECORD)
+                self.assertEqual(written["patches"], ["help: already applied", "node patch: already applied"])
+
+                make.reset_mock()
+                prepare.side_effect = node.crypto_shim.CryptoShimError("closure violated")
+                with self.assertRaisesRegex(node.BuildError, "crypto shim: closure violated"):
+                    node.build(root, triple, 1)
+                make.assert_not_called()
+
     def test_build_receipt_records_only_an_unchanged_clean_checkout(self):
         import shutil
 
@@ -449,6 +499,8 @@ class BuildReceiptTest(unittest.TestCase):
                 patch.object(node, "run_make") as make,
                 patch.object(node, "built_node", return_value=source / "node"),
                 patch.object(node, "apply_product_patches", return_value=[]),
+                patch.object(node.crypto_shim, "prepare", return_value=SHIM_RECORD),
+                patch.object(node.crypto_shim, "patch_node", return_value="node patch: already applied"),
             ):
                 node.build(root, triple, 1)
                 original = receipt.read_text()
@@ -481,6 +533,8 @@ class BuildReceiptTest(unittest.TestCase):
                 patch.object(node, "run_make") as make,
                 patch.object(node, "built_node", return_value=binary),
                 patch.object(node, "apply_product_patches", return_value=[]),
+                patch.object(node.crypto_shim, "prepare", return_value=SHIM_RECORD),
+                patch.object(node.crypto_shim, "patch_node", return_value="node patch: already applied"),
             ):
                 node.build(root, triple, 1)
                 original = receipt.read_text(encoding="utf-8")

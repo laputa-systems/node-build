@@ -10,7 +10,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from buildsys import product
+from buildsys import crypto_shim, crypto_vectors, product
 from buildsys import targets as node_targets
 
 
@@ -462,4 +462,10 @@ def run_suite(
         findings.append(SmokeFinding("exclusions", True, detail))
     except (SmokeError, subprocess.TimeoutExpired, OSError) as error:
         findings.append(SmokeFinding("exclusions", False, str(error)[:300]))
+    if crypto_shim.links_shim(triple):
+        try:
+            detail = crypto_vectors.check(node, work, fixtures)
+            findings.append(SmokeFinding("crypto-divert", True, detail))
+        except (crypto_vectors.VectorError, subprocess.TimeoutExpired, OSError) as error:
+            findings.append(SmokeFinding("crypto-divert", False, str(error)[:300]))
     return findings

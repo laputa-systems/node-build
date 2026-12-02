@@ -223,13 +223,14 @@ class QualificationReceiptTest(unittest.TestCase):
             self.assertTrue((self.work / "smoke-work").is_dir())
             stage = str(self.root / "build" / self.triple / "stage").encode()
             source = str(self.root / "build" / "src" / f"node-v{product.NODE_VERSION}").encode()
-            validate.assert_called_once_with(extracted, "arm64", "26.0", [stage], [source], family="macos")
+            shim = [str(self.root / "build" / "crypto-shim").encode(), str(self.root / "crypto-shim").encode()]
+            validate.assert_called_once_with(extracted, "arm64", "26.0", [stage, *shim], [source], family="macos")
             run_smoke.assert_called_once_with(
                 extracted / "bin" / "node", extracted, extracted / "include" / "node",
                 self.work / "smoke-work", self.root / "tests" / "fixtures", self.triple,
             )
             move.assert_called_once_with(
-                extracted, self.work / "reloc-a", self.work / "reloc b with spaces", [stage], [source],
+                extracted, self.work / "reloc-a", self.work / "reloc b with spaces", [stage, *shim], [source],
             )
             failed = json.loads(self.receipt.read_text(encoding="utf-8"))
             self.assertEqual(failed, {

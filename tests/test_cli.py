@@ -81,6 +81,7 @@ class CommandContractTest(unittest.TestCase):
     def test_artifact_commands_report_each_backend_result_and_error(self):
         target = "aarch64-apple-darwin"
         fixture = Path("/fixture/node")
+        vendored = Path("/fixture/vendor")
         root = build.REPO_ROOT
         cases = (
             ("fetch", build.node, "fetch_sources", [fixture], (root,),
@@ -106,8 +107,11 @@ class CommandContractTest(unittest.TestCase):
             argv = [command, "--target", target]
             if command == "compare-reference":
                 argv.extend(("--reference", "/fixture/reference"))
+            if command == "fetch":
+                output += f"vendored: {vendored} (verified against Cargo.lock and sources.lock.json)\n"
             with (
                 self.subTest(command=command),
+                patch.object(build.crypto_shim, "fetch", return_value=vendored) as vendor,
                 patch.object(owner, action, return_value=result) as invoke,
                 redirect_stdout(io.StringIO()) as stdout,
                 redirect_stderr(io.StringIO()) as stderr,
@@ -122,6 +126,14 @@ class CommandContractTest(unittest.TestCase):
                 self.assertEqual(build.main(argv), 2)
                 self.assertEqual(stdout.getvalue(), "")
                 self.assertEqual(stderr.getvalue(), "error: fixture unavailable\n")
+                if command == "fetch":
+                    vendor.assert_called_once_with(root)
+                    invoke.side_effect = None
+                    vendor.side_effect = build.crypto_shim.CryptoShimError("vendored drift")
+                    stderr.truncate(0)
+                    stderr.seek(0)
+                    self.assertEqual(build.main(argv), 2)
+                    self.assertEqual(stderr.getvalue(), "error: crypto shim: vendored drift\n")
 
     def test_assembly_default_and_trimmed_targets(self):
         target = "aarch64-apple-darwin"
