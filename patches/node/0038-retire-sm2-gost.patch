@@ -1,0 +1,113 @@
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -17,6 +17,8 @@
+ #include "util-inl.h"
+ #include "v8.h"
+ 
++#include <string_view>
++
+ namespace node {
+ 
+ using ncrypto::BignumPointer;
+@@ -1029,20 +1031,32 @@
+   if (!data || data.GetKeyType() == kKeyTypeSecret) return false;
+   const auto& key = data.GetAsymmetricKey();
+   if (key.isA(KeyAlgorithm::DH) || key.isA("DHX") ||
+-      key.isA(KeyAlgorithm::DSA) || key.isA(KeyAlgorithm::ED448) ||
++      key.isA(KeyAlgorithm::DSA) || key.isA(KeyAlgorithm::SM2) ||
++      key.isA(KeyAlgorithm::ED448) ||
+       key.isA(KeyAlgorithm::X448) || key.isA(KeyAlgorithm::ML_DSA_44) ||
+       key.isA(KeyAlgorithm::ML_DSA_65) || key.isA(KeyAlgorithm::ML_DSA_87) ||
+       key.isA(KeyAlgorithm::ML_KEM_512) || key.isA(KeyAlgorithm::ML_KEM_1024)) {
+     return true;
++  }
++  const char* type_name = EVP_PKEY_get0_type_name(key.get());
++  if (type_name != nullptr) {
++    std::string_view type(type_name);
++    ncrypto::CaseInsensitiveNameEqual equal;
++    if ((type.size() >= 4 && equal(type.substr(0, 4), "gost")) ||
++        (type.size() >= 7 && equal(type.substr(0, 7), "id-gost"))) {
++      return true;
++    }
+   }
+   if (!key.isA(KeyAlgorithm::EC)) return false;
+   int curve = ncrypto::Ec::GetCurveId(key);
+-  if (curve != NID_undef) return curve == NID_secp256k1;
++  if (curve != NID_undef) return curve == NID_secp256k1 || curve == NID_sm2;
+   ECKeyPointer ec(key);
+   if (!ec || ec.getGroup() == nullptr) return true;
+-  auto forbidden = ncrypto::ECGroupPointer::NewByCurveName(NID_secp256k1);
+-  if (!forbidden) return true;
+-  return EC_GROUP_cmp(ec.getGroup(), forbidden, nullptr) != 1;
++  auto secp256k1 = ncrypto::ECGroupPointer::NewByCurveName(NID_secp256k1);
++  auto sm2 = ncrypto::ECGroupPointer::NewByCurveName(NID_sm2);
++  if (!secp256k1 || !sm2) return true;
++  return EC_GROUP_cmp(ec.getGroup(), secp256k1, nullptr) != 1 ||
++         EC_GROUP_cmp(ec.getGroup(), sm2, nullptr) != 1;
+ }
+ 
+ KeyObjectData RejectRetiredKey(Environment* env, KeyObjectData data) {
+--- a/src/crypto/crypto_ec.cc
++++ b/src/crypto/crypto_ec.cc
+@@ -90,7 +90,7 @@
+   Environment* env = Environment::GetCurrent(args);
+   LocalVector<Value> arr(env->isolate());
+   Ec::GetCurves([&](std::string_view curve) -> bool {
+-    if (curve == "secp256k1") return true;
++    if (curve == "secp256k1" || curve == "SM2") return true;
+     arr.push_back(OneByteString(env->isolate(), curve));
+     return true;
+   });
+@@ -119,9 +119,9 @@
+   int nid = OBJ_sn2nid(*curve);
+   if (nid == NID_undef)
+     return THROW_ERR_CRYPTO_INVALID_CURVE(env);
+-  if (nid == NID_secp256k1)
++  if (nid == NID_secp256k1 || nid == NID_sm2)
+     return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+-        env, "secp256k1 is not supported by this Node.js build");
++        env, "elliptic curve is not supported by this Node.js build");
+ 
+   auto key = ECKeyPointer::NewByCurveName(nid);
+   if (!key)
+@@ -388,9 +388,9 @@
+   int nid = OBJ_sn2nid(*curve);
+   if (nid == NID_undef)
+     return THROW_ERR_CRYPTO_INVALID_CURVE(env);
+-  if (nid == NID_secp256k1)
++  if (nid == NID_secp256k1 || nid == NID_sm2)
+     return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+-        env, "secp256k1 is not supported by this Node.js build");
++        env, "elliptic curve is not supported by this Node.js build");
+   if (args0.empty()) return args.GetReturnValue().SetEmptyString();
+ 
+   auto group = ECGroupPointer::NewByCurveName(nid);
+@@ -456,9 +456,14 @@
+   CHECK(args[*offset]->IsString());  // curve name
+ 
+   Utf8Value curve_name(env->isolate(), args[*offset]);
+-  if (Ec::GetCurveIdFromName(*curve_name) == NID_secp256k1) {
++  const int curve_nid = Ec::GetCurveIdFromName(*curve_name);
++  const ncrypto::CaseInsensitiveNameEqual equal;
++  if (curve_nid == NID_secp256k1 || curve_nid == NID_sm2 ||
++      equal(*curve_name, "secp256k1") || equal(*curve_name, "SM2") ||
++      equal(*curve_name, "1.3.132.0.10") ||
++      equal(*curve_name, "1.2.156.10197.1.301")) {
+     THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+-        env, "secp256k1 is not supported by this Node.js build");
++        env, "elliptic curve is not supported by this Node.js build");
+     return Nothing<void>();
+   }
+   params->params.algorithm = ncrypto::Ec::GetNamedKeyAlgorithm(*curve_name);
+--- a/src/crypto/crypto_keygen.cc
++++ b/src/crypto/crypto_keygen.cc
+@@ -43,7 +43,8 @@
+   CHECK(args[*offset]->IsString());
+   Utf8Value name(args.GetIsolate(), args[*offset]);
+   const auto* algorithm = ncrypto::KeyAlgorithm::FromName(*name);
+-  if (algorithm == &ncrypto::KeyAlgorithm::ED448 ||
++  if (algorithm == &ncrypto::KeyAlgorithm::SM2 ||
++      algorithm == &ncrypto::KeyAlgorithm::ED448 ||
+       algorithm == &ncrypto::KeyAlgorithm::X448 ||
+       algorithm == &ncrypto::KeyAlgorithm::ML_DSA_44 ||
+       algorithm == &ncrypto::KeyAlgorithm::ML_DSA_65 ||

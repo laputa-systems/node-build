@@ -284,7 +284,8 @@ async function main() {
     for (const source of ['argv', 'env']) {
       await run(`retired-option-${name}-${source}`, () => {
         const child = spawnSync(process.execPath, source === 'argv' ? [option, '-e', ''] : ['-e', ''], {
-          encoding: 'utf8', env: { ...process.env, OPENSSL_CONF: '', NODE_OPTIONS: source === 'env' ? option : '' },
+          encoding: 'utf8', timeout: 10000,
+          env: { ...process.env, OPENSSL_CONF: '', NODE_OPTIONS: source === 'env' ? option : '' },
         });
         if (child.status !== 0 && child.stderr.includes('is not supported by this Node.js build')) {
           throw Object.assign(new Error(child.stderr), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
@@ -297,7 +298,7 @@ async function main() {
     const config = path.resolve('retired-openssl.cnf');
     fs.writeFileSync(config, '[\n');
     const child = spawnSync(process.execPath, ['-e', ''], {
-      encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', OPENSSL_CONF: config },
+      encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_OPTIONS: '', OPENSSL_CONF: config },
     });
     fs.unlinkSync(config);
     if (child.status !== 0) throw Object.assign(new Error(child.stderr), { code: 'OPENSSL_CONFIG_LOADED' });
@@ -305,7 +306,7 @@ async function main() {
   });
   await run('openssl-ca-option-accepted', () => {
     const child = spawnSync(process.execPath, ['--use-openssl-ca', '-e', ''], {
-      encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', OPENSSL_CONF: '' },
+      encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_OPTIONS: '', OPENSSL_CONF: '' },
     });
     if (child.status !== 0) throw Object.assign(new Error(child.stderr), { code: 'OPENSSL_CA_REJECTED' });
     return Buffer.from('ok');
@@ -313,7 +314,9 @@ async function main() {
   await run('retired-options-hidden', () => {
     const options = ['--openssl-config', '--openssl-shared-config', '--openssl-legacy-provider', '--enable-fips',
       '--enable-fips-indicator-events', '--force-fips', '--secure-heap', '--secure-heap-min'];
-    const help = spawnSync(process.execPath, ['--help'], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+    const help = spawnSync(process.execPath, ['--help'], {
+      encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_OPTIONS: '' },
+    });
     if (help.status !== 0 || options.some((option) => process.allowedNodeEnvironmentFlags.has(option) ||
                                                      help.stdout.includes(option))) {
       throw Object.assign(new Error('retired option is listed'), { code: 'RETIRED_OPTION_LISTED' });
@@ -333,8 +336,8 @@ async function main() {
   }
   await run('retired-macs-hidden', () => {
     if (crypto.getMacs().some((name) => name.startsWith('kmac')) ||
-        crypto.subtle.supports('digest', { name: 'TurboSHAKE128', outputLength: 256 }) ||
-        crypto.subtle.supports('generateKey', { name: 'KMAC128', length: 128 })) {
+        SubtleCrypto.supports('digest', { name: 'TurboSHAKE128', outputLength: 256 }) ||
+        SubtleCrypto.supports('generateKey', { name: 'KMAC128', length: 128 })) {
       throw Object.assign(new Error('KMAC is listed'), { code: 'RETIRED_MAC_LISTED' });
     }
     return Buffer.from('ok');
@@ -366,6 +369,24 @@ async function main() {
   await run('retired-secp256k1-ecdh', () => crypto.createECDH('secp256k1'));
   await run('retired-secp256k1-convert', () => crypto.ECDH.convertKey(Buffer.from([4]), 'secp256k1'));
   await run('retired-secp256k1-convert-empty', () => crypto.ECDH.convertKey(Buffer.alloc(0), 'secp256k1'));
+  for (const curve of ['X448', 'ED448']) {
+    await run(`retired-ec-key-alias-${curve}`,
+              () => crypto.generateKeyPairSync('ec', { namedCurve: curve }));
+  }
+  for (const curve of ['SM2', 'sm2', 'SECP256K1', '1.3.132.0.10', '1.2.156.10197.1.301']) {
+    await run(`retired-ec-curve-${curve}`, () => crypto.generateKeyPairSync('ec', { namedCurve: curve }));
+  }
+  await run('retired-sm2-ecdh', () => crypto.createECDH('SM2'));
+  await run('retired-sm2-convert', () => crypto.ECDH.convertKey(Buffer.alloc(0), 'SM2'));
+  await run('retired-sm2-gost-hidden', () => {
+    if (crypto.getCurves().some((name) => /sm2|gost/i.test(name)) ||
+        crypto.getHashes().some((name) => /gost/i.test(name))) {
+      throw Object.assign(new Error('retired algorithm is listed'), { code: 'RETIRED_ALGORITHM_LISTED' });
+    }
+    return Buffer.from('ok');
+  });
+  await run('retired-gost-keygen', () => crypto.generateKeyPairSync('gost2012_256'));
+  await run('retired-gost-hash', () => crypto.createHash('md_gost12_256'));
   await run('retired-secp256k1-hidden', () => {
     if (crypto.getCurves().includes('secp256k1')) {
       throw Object.assign(new Error('secp256k1 is listed'), { code: 'RETIRED_CURVE_LISTED' });
@@ -385,7 +406,7 @@ async function main() {
     await run(`retired-web-keygen-${name}`, () => crypto.subtle.generateKey(name, false, usages));
   }
   const retiredKeys = path.join(fixtures, 'crypto', 'retired-keys');
-  for (const name of ['dh', 'dsa', 'ed448', 'x448', 'ec', 'ec-explicit',
+  for (const name of ['dh', 'dsa', 'ed448', 'x448', 'ec', 'ec-explicit', 'sm2',
                       'ml-dsa-44', 'ml-dsa-65', 'ml-dsa-87', 'ml-kem-512', 'ml-kem-1024']) {
     const privateKey = fs.readFileSync(path.join(retiredKeys, `${name}-private.pem`));
     const publicKey = fs.readFileSync(path.join(retiredKeys, `${name}-public.pem`));
@@ -417,6 +438,8 @@ async function main() {
     privateKey: fs.readFileSync(path.join(retiredKeys, 'x448-private.pem')),
     publicKey: fs.readFileSync(path.join(retiredKeys, 'x448-public.pem')),
   }));
+  await run('retired-x509-public-key', () =>
+    new crypto.X509Certificate(fs.readFileSync(path.join(retiredKeys, 'ec-certificate.pem'))).publicKey);
 
   await run('sha224-refused', () => crypto.createHash('sha224').update('abc').digest());
   await run('sha3-384-refused', () => crypto.createHash('sha3-384').update('abc').digest());
