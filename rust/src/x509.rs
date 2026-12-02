@@ -755,6 +755,11 @@ mod tests {
         let ber_scratch = Scratch(root.join(format!("x509-ber-corpus-{}", std::process::id())));
         fs::create_dir(&ber_scratch.0).unwrap();
         let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let ed25519 = ber_scratch.0.join("ed25519.cer");
+        let generator = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join("tests/fixtures/x509/ed25519-signed.js");
+        let generated = output(Command::new(&reference).arg(generator).arg(&ed25519));
+        assert!(generated.status.success(), "{}", String::from_utf8_lossy(&generated.stderr));
+        paths.push(ed25519);
         for (i, (input, _)) in ber_samples(&pem.contents).into_iter().enumerate() {
             let path = ber_scratch.0.join(format!("ber-{i}.cer"));
             fs::write(&path, input).unwrap();
@@ -810,7 +815,7 @@ mod tests {
                 if pem.label == "CERTIFICATE" { certificates.push((path, pem.contents)); }
             }
         }
-        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); let key;try{key=c.publicKey.export({format:'der',type:'spki'})}catch{} const flatten=n=>n.rdns.flatMap((set,i)=>set.map(a=>[i,a.oid,a.value===undefined?'-':Buffer.from(a.value).toString('hex')].join(':'))).join(';'); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,c.serialNumber,c.fingerprint,c.fingerprint256,c.fingerprint512,c.subjectName.raw,c.issuerName.raw,key,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000),flatten(c.subjectName),flatten(c.issuerName),...['subject','issuer'].map(k=>Object.entries(c.toLegacyObject()[k]).map(([key,value])=>Buffer.from(key).toString('hex')+':'+(Array.isArray(value)?value:[value]).map(v=>Buffer.from(v).toString('hex')).join(',')).join(';')),c.extensions.map(e=>[e.oid,e.critical?1:0,e.value.toString('hex')].join(':')).join(';'),c.keyUsage===undefined?undefined:c.keyUsage.join(','),String(Number(c.ca))]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
+        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); let key;try{key=c.publicKey.export({format:'der',type:'spki'})}catch{} const flatten=n=>n.rdns.flatMap((set,i)=>set.map(a=>[i,a.oid,a.value===undefined?'-':Buffer.from(a.value).toString('hex')].join(':'))).join(';'); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,c.serialNumber,c.fingerprint,c.fingerprint256,c.fingerprint512,c.subjectName.raw,c.issuerName.raw,key,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000),flatten(c.subjectName),flatten(c.issuerName),...['subject','issuer'].map(k=>Object.entries(c.toLegacyObject()[k]).map(([key,value])=>Buffer.from(key).toString('hex')+':'+(Array.isArray(value)?value:[value]).map(v=>Buffer.from(v).toString('hex')).join(',')).join(';')),c.extensions.map(e=>[e.oid,e.critical?1:0,e.value.toString('hex')].join(':')).join(';'),c.keyUsage===undefined?undefined:c.keyUsage.join(','),String(Number(c.ca))]; const span=(b,i)=>{let p=i+1;if((b[i]&31)===31){while(b[p++]&128){}}let n=b[p++];if(n===128){while(b[p]!==0||b[p+1]!==0)p=span(b,p);return p+2;}if(n&128){const k=n&127;n=0;for(let j=0;j<k;j++)n=n*256+b[p++];}return p+n;};let p=1,n=c.raw[p++];if(n&128)p+=n&127;let e=span(c.raw,p);vals.push(c.raw.subarray(p,e),c.signatureAlgorithmOid);p=e;e=span(c.raw,p);let sig;try{sig=c.signature.value}catch{}vals.push(sig,c.raw.subarray(p,e)); console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
         let result = output(Command::new(reference).args(["-e", js]).args(&paths));
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         let reference_output = String::from_utf8(result.stdout).unwrap();
@@ -948,12 +953,27 @@ mod tests {
             // SAFETY: cert is live and ca is writable.
             assert_eq!(unsafe { gshim_x509_ca(cert, &mut ca) }, 1, "{}", path.display());
             actual.push(format!("3{ca}"));
+            for field in 15..=18 {
+                let mut value = std::ptr::null_mut();
+                // SAFETY: cert is live and value is writable.
+                let status = unsafe { gshim_x509_get(cert, field, &mut value) };
+                if status == 0 { actual.push("-".to_owned()); continue; }
+                assert_eq!(status, 1, "{} field {}", path.display(), field);
+                let mut len = 0;
+                // SAFETY: value is live and len is writable.
+                let data = unsafe { gshim_x509_value_data(value, &mut len) };
+                // SAFETY: data points to len bytes owned by value.
+                let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+                actual.push(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+                // SAFETY: value was returned once by gshim_x509_get.
+                unsafe { gshim_x509_value_free(value) };
+            }
             // SAFETY: cert was returned once by gshim_x509_new.
             unsafe { gshim_x509_free(cert) };
             assert_eq!(actual.join(" "), expected, "{}", path.display());
             count += 1;
         }
-        assert!(count >= 332, "only {count} certificates compared");
+        assert!(count >= 333, "only {count} certificates compared");
         assert!(spki_count >= 250, "only {spki_count} public keys compared");
         eprintln!("compared {count} certificates and {spki_count} public keys");
     }
@@ -1035,6 +1055,28 @@ mod tests {
             // SAFETY: cert is an unreleased handle.
             unsafe { gshim_x509_free(cert) };
         }
+    }
+
+    #[test]
+    fn signed_fields_preserve_tbs_and_gate_non_byte_aligned_signatures() {
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let (_, mut outer, _) = tlv(&pem.contents).unwrap();
+        let tbs = super::take(&mut outer, 0x30).unwrap();
+        let algorithm = super::take(&mut outer, 0x30).unwrap();
+        let signature = super::take(&mut outer, 0x03).unwrap();
+        let cert = super::certificate_envelope(&pem.contents).unwrap();
+        assert_eq!(super::field_value(&cert, 15).unwrap().unwrap(), tbs);
+        assert_eq!(super::field_value(&cert, 16).unwrap().unwrap(), b"1.2.840.113549.1.1.11");
+        assert_eq!(super::field_value(&cert, 18).unwrap().unwrap(), algorithm);
+        let bits = super::content(signature, 0x03).unwrap();
+        assert_eq!(super::field_value(&cert, 17).unwrap().unwrap(), bits[1..]);
+        let mut unaligned = bits.to_vec();
+        unaligned[0] = 1;
+        let mut body = tbs.to_vec();
+        body.extend_from_slice(algorithm);
+        body.extend(super::der_value(0x03, &unaligned));
+        let cert = super::certificate_envelope(&super::der_sequence(&body)).unwrap();
+        assert!(super::field_value(&cert, 17).unwrap().is_none());
     }
 
     #[test]
@@ -1391,6 +1433,10 @@ struct CertificateExtension {
 
 pub struct X509Handle {
     raw_der: Vec<u8>,
+    signed_tbs: Vec<u8>,
+    signature_algorithm: Vec<u8>,
+    signature_oid: String,
+    signature_value: Option<Vec<u8>>,
     subject_entries: std::sync::OnceLock<Option<Vec<NameEntry>>>,
     issuer_entries: std::sync::OnceLock<Option<Vec<NameEntry>>>,
     key_usages: std::sync::OnceLock<Option<Vec<String>>>,
@@ -1670,7 +1716,13 @@ fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
     if !matches!(signature_tag, 0x03 | 0x23) { return None; }
     let signature = take(&mut outer, signature_tag)?;
     let canonical_signature = bit_string_der(signature)?;
+    let signature_bits = content(&canonical_signature, 0x03)?;
+    let signature_value = (signature_bits[0] == 0).then(|| signature_bits[1..].to_vec());
+    let (_, signature_oid) = Oid::from_der(content(&algorithm, 0x30)?).ok()?;
+    let signature_oid = signature_oid.to_id_string();
     if !outer.is_empty() { return None; }
+    let signed_tbs = tbs.to_vec();
+    let signature_algorithm = algorithm.clone();
     let mut raw = tbs.to_vec();
     raw.extend(algorithm);
     raw.extend(canonical_signature);
@@ -1704,7 +1756,7 @@ fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
         }
     }
     if !tbs.is_empty() { return None; }
-    Some(X509Handle { raw_der, subject_entries: std::sync::OnceLock::new(), issuer_entries: std::sync::OnceLock::new(), key_usages: std::sync::OnceLock::new(), valid_from, valid_to, serial_number, spki_der, subject: subject.to_vec(), issuer: issuer.to_vec(), extensions })
+    Some(X509Handle { raw_der, signed_tbs, signature_algorithm, signature_oid, signature_value, subject_entries: std::sync::OnceLock::new(), issuer_entries: std::sync::OnceLock::new(), key_usages: std::sync::OnceLock::new(), valid_from, valid_to, serial_number, spki_der, subject: subject.to_vec(), issuer: issuer.to_vec(), extensions })
 }
 
 /// # Safety
@@ -1745,6 +1797,10 @@ fn field_value(cert: &X509Handle, field: i32) -> Result<Option<Vec<u8>>, ()> {
         12 => return Ok(Some(cert.subject.clone())),
         13 => return Ok(Some(cert.issuer.clone())),
         14 => return Ok(Some(cert.spki_der.clone())),
+        15 => return Ok(Some(cert.signed_tbs.clone())),
+        16 => return Ok(Some(cert.signature_oid.as_bytes().to_vec())),
+        17 => return Ok(cert.signature_value.clone()),
+        18 => return Ok(Some(cert.signature_algorithm.clone())),
         9..=11 => {
             let algorithm = match field { 9 => super::DigestAlg::Sha1, 10 => super::DigestAlg::Sha256, 11 => super::DigestAlg::Sha512, _ => return Err(()) };
             return Ok(Some(fingerprint(&cert.raw_der, algorithm).into_bytes()));

@@ -62,6 +62,10 @@ enum {
   GSHIM_X509_SUBJECT_NAME_RAW = 12,
   GSHIM_X509_ISSUER_NAME_RAW = 13,
   GSHIM_X509_SPKI_DER = 14,
+  GSHIM_X509_SIGNED_TBS = 15,
+  GSHIM_X509_SIGNATURE_OID = 16,
+  GSHIM_X509_SIGNATURE_VALUE = 17,
+  GSHIM_X509_SIGNATURE_ALGORITHM_DER = 18,
 };
 
 enum {
@@ -78,7 +82,11 @@ enum {
  * cert; its byte span remains valid until value is freed. The writable length
  * slot passed to data must not alias value or its byte span. Empty values have
  * length zero. SPKI_DER contains normalized SubjectPublicKeyInfo; it does not
- * validate the key or assert support for its algorithm. */
+ * validate the key or assert support for its algorithm. SIGNED_TBS contains
+ * the original encoded TBSCertificate. SIGNATURE_VALUE is absent when the
+ * signature has unused bits. SIGNATURE_ALGORITHM_DER is the normalized outer
+ * AlgorithmIdentifier, including any parameters. These fields do not verify
+ * the signature or compare the inner and outer algorithms. */
 gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);
 void gshim_x509_free(gshim_x509* cert);
 int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
