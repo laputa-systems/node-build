@@ -33,12 +33,15 @@ class TrustStore {
   TrustStore& operator=(const TrustStore&) = delete;
   const rustls_root_cert_store* get() const { return store_; }
   bool empty() const { return empty_; }
+  const std::vector<std::string>& direct_trust_pem() const { return direct_trust_pem_; }
 
  private:
-  TrustStore(const rustls_root_cert_store* store, bool empty)
-      : store_(store), empty_(empty) {}
+  TrustStore(const rustls_root_cert_store* store, bool empty,
+             std::vector<std::string> direct_trust_pem)
+      : store_(store), empty_(empty), direct_trust_pem_(std::move(direct_trust_pem)) {}
   const rustls_root_cert_store* store_;
   bool empty_;
+  std::vector<std::string> direct_trust_pem_;
 };
 
 }
