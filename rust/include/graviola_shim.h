@@ -47,6 +47,7 @@ enum {
  * The public-only handle contains no private key and cannot sign or export it. */
 gshim_ed25519_key* gshim_ed25519_private_der(const uint8_t* der, size_t len);
 gshim_ed25519_key* gshim_ed25519_public_der(const uint8_t* der, size_t len);
+gshim_ed25519_key* gshim_ed25519_private_seed(const uint8_t* seed);
 gshim_ed25519_key* gshim_ed25519_private_raw(const uint8_t* seed, const uint8_t* public_key);
 gshim_ed25519_key* gshim_ed25519_public_raw(const uint8_t* public_key);
 gshim_ed25519_key* gshim_ed25519_public_only(const gshim_ed25519_key* key);

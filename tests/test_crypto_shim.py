@@ -168,7 +168,7 @@ class SymbolTest(unittest.TestCase):
         source = (REPO_ROOT / crypto_shim.CRATE_DIR / "src" / "lib.rs").read_text(encoding="utf-8")
         exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
         self.assertEqual(sorted(exported), self.declared)
-        self.assertEqual(len(self.declared), 32)
+        self.assertEqual(len(self.declared), 33)
 
     def nm(self, names, extra: str = "") -> str:
         lines = ["graviola_node_shim.o:"]

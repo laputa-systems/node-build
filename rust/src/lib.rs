@@ -776,6 +776,15 @@ pub unsafe extern "C" fn gshim_ed25519_public_der(der: *const u8, len: usize) ->
 }
 
 /// # Safety
+/// `seed` addresses 32 readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_ed25519_private_seed(seed: *const u8) -> *mut keys::Ed25519Key {
+    // SAFETY: the caller supplies the fixed-size readable range.
+    let Some(seed) = (unsafe { input(seed, 32) }) else { return core::ptr::null_mut() };
+    keys::Ed25519Key::private_seed(seed).map_or(core::ptr::null_mut(), |key| Box::into_raw(Box::new(key)))
+}
+
+/// # Safety
 /// Both pointers address 32 readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_ed25519_private_raw(seed: *const u8, public: *const u8) -> *mut keys::Ed25519Key {

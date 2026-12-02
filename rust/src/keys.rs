@@ -15,6 +15,10 @@ impl Ed25519Key {
         Ed25519VerifyingKey::from_spki_der(der).ok().map(Self::Public)
     }
 
+    pub(crate) fn private_seed(seed: &[u8]) -> Option<Self> {
+        Ed25519SigningKey::from_bytes(seed).ok().map(Self::Private)
+    }
+
     pub(crate) fn private_jwk(seed: &[u8], public: &[u8]) -> Option<Self> {
         let key = Ed25519SigningKey::from_bytes(seed).ok()?;
         (key.public_key().as_bytes() == public).then_some(Self::Private(key))
@@ -90,6 +94,7 @@ mod tests {
     #[test]
     fn ed25519_roundtrips_jwk_components_and_der() {
         let key = Ed25519Key::private_jwk(&SEED, &PUBLIC).unwrap();
+        assert_eq!(Ed25519Key::private_seed(&SEED).unwrap().public_bytes(), PUBLIC);
         assert_eq!(&*key.private_bytes().unwrap(), &SEED);
         assert_eq!(key.public_bytes(), PUBLIC);
         let projected = key.public_only().unwrap();
