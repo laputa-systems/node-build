@@ -239,7 +239,10 @@ Client and server constructors reject external PSK callbacks and identity hints
 with the same unsupported-operation code. Server ticket keys are managed by
 rustls. Supplying `ticketKeys` or calling `getTicketKeys()` or `setTicketKeys()`
 throws that code. Cluster workers establish TLS connections with independent
-server contexts and ticket keys.
+server contexts and ticket keys. TLS context options `pfx`, `dhparam`,
+`privateKeyIdentifier`, `privateKeyEngine` and `clientCertEngine` reject
+non-null values with the unsupported-operation code. An update rejected for
+one of these options leaves the existing server context in use.
 On a live socket, `renegotiate()` returns false and delivers
 `ERR_TLS_RENEGOTIATION_UNSUPPORTED` to its callback on the next tick.
 Retired client session import/export also reports errors. Certificate chains returned to
