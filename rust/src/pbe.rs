@@ -1,10 +1,17 @@
 use pkcs8::der::{Encode, asn1::OctetStringRef};
 use pkcs8::pkcs5::{EncryptionScheme, pbes2};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::keys::Ed25519Key;
 
 pub struct EncryptedPrivateKey(pub(crate) Vec<u8>);
+pub struct DecryptedPrivateKey(pub(crate) Zeroizing<Vec<u8>>);
+
+pub(crate) enum PlaintextResult {
+    Key(DecryptedPrivateKey),
+    Unsupported,
+    Invalid,
+}
 
 pub(crate) enum DecryptResult {
     Ed25519(Ed25519Key),
@@ -13,35 +20,48 @@ pub(crate) enum DecryptResult {
     Invalid,
 }
 
-pub(crate) fn decrypt(der: &[u8], password: &[u8]) -> DecryptResult {
-    let Ok(info) = pkcs8::EncryptedPrivateKeyInfoRef::try_from(der) else { return DecryptResult::Unsupported };
-    let EncryptionScheme::Pbes2(params) = info.encryption_algorithm else { return DecryptResult::Unsupported };
+pub(crate) fn decrypt_der(der: &[u8], password: &[u8]) -> PlaintextResult {
+    let Ok(info) = pkcs8::EncryptedPrivateKeyInfoRef::try_from(der) else { return PlaintextResult::Unsupported };
+    let EncryptionScheme::Pbes2(params) = info.encryption_algorithm else { return PlaintextResult::Unsupported };
     if !matches!(params.encryption,
         pbes2::EncryptionScheme::Aes128Cbc { .. } |
         pbes2::EncryptionScheme::Aes192Cbc { .. } |
         pbes2::EncryptionScheme::Aes256Cbc { .. }) {
-        return DecryptResult::Unsupported;
+        return PlaintextResult::Unsupported;
     }
     match &params.kdf {
         pbes2::Kdf::Pbkdf2(kdf) => {
             if kdf.iteration_count == 0 || kdf.iteration_count > pbes2::Pbkdf2Params::MAX_ITERATION_COUNT {
-                return DecryptResult::Unsupported;
+                return PlaintextResult::Unsupported;
             }
         }
         pbes2::Kdf::Scrypt(kdf) => {
             if crate::scrypt_params(kdf.cost_parameter, u64::from(kdf.block_size), u64::from(kdf.parallelization), 0).is_none() {
-                return DecryptResult::Unsupported;
+                return PlaintextResult::Unsupported;
             }
         }
-        _ => return DecryptResult::Unsupported,
+        _ => return PlaintextResult::Unsupported,
     }
     let mut buffer = Zeroizing::new(info.encrypted_data.as_bytes().to_vec());
-    let Ok(plaintext) = params.decrypt_in_place(password, &mut buffer) else { return DecryptResult::Invalid };
-    let Ok(private) = pkcs8::PrivateKeyInfoRef::try_from(plaintext) else { return DecryptResult::Invalid };
+    let Ok(plaintext) = params.decrypt_in_place(password, &mut buffer) else { return PlaintextResult::Invalid };
+    let len = plaintext.len();
+    if pkcs8::PrivateKeyInfoRef::try_from(plaintext).is_err() { return PlaintextResult::Invalid; }
+    buffer[len..].zeroize();
+    buffer.truncate(len);
+    PlaintextResult::Key(DecryptedPrivateKey(buffer))
+}
+
+pub(crate) fn decrypt(der: &[u8], password: &[u8]) -> DecryptResult {
+    let plaintext = match decrypt_der(der, password) {
+        PlaintextResult::Key(value) => value,
+        PlaintextResult::Unsupported => return DecryptResult::Unsupported,
+        PlaintextResult::Invalid => return DecryptResult::Invalid,
+    };
+    let Ok(private) = pkcs8::PrivateKeyInfoRef::try_from(plaintext.0.as_slice()) else { return DecryptResult::Invalid };
     if private.algorithm.oid != pkcs8::ObjectIdentifier::new_unwrap("1.3.101.112") {
         return DecryptResult::Other;
     }
-    match Ed25519Key::private_pkcs8(plaintext) {
+    match Ed25519Key::private_pkcs8(&plaintext.0) {
         Some(key) => DecryptResult::Ed25519(key),
         None => DecryptResult::Invalid,
     }
@@ -113,6 +133,26 @@ mod tests {
             encrypted_data: OctetStringRef::new(ciphertext).unwrap(),
         };
         assert!(matches!(decrypt(&info.to_der().unwrap(), b"password"), DecryptResult::Other));
+    }
+
+    #[test]
+    fn generic_decryption_borrows_plaintext_until_free() {
+        use crate::{gshim_pbe_decrypt_pkcs8, gshim_pbe_decrypted_data, gshim_pbe_decrypted_free};
+        let key = Ed25519Key::private_seed(&[42; 32]).unwrap();
+        let original = key.export_private_pkcs8().unwrap();
+        let encrypted = encrypt_der(&original, 3, b"a\0b").unwrap();
+        let mut handle = core::ptr::null_mut();
+        // SAFETY: live input buffers and a distinct writable slot are supplied.
+        unsafe {
+            assert_eq!(gshim_pbe_decrypt_pkcs8(encrypted.0.as_ptr(), encrypted.0.len(), b"a\0b".as_ptr(), 3, &mut handle), 1);
+            let mut len = 0;
+            let data = gshim_pbe_decrypted_data(handle, &mut len);
+            assert_eq!(core::slice::from_raw_parts(data, len), original.as_slice());
+            gshim_pbe_decrypted_free(handle);
+            handle = core::ptr::dangling_mut();
+            assert_eq!(gshim_pbe_decrypt_pkcs8(encrypted.0.as_ptr(), encrypted.0.len(), b"bad".as_ptr(), 3, &mut handle), -1);
+            assert!(handle.is_null());
+        }
     }
 
     #[test]

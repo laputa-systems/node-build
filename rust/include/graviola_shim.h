@@ -43,6 +43,7 @@ enum {
 
 typedef struct gshim_ed25519_key gshim_ed25519_key;
 typedef struct gshim_pbe_encrypted_key gshim_pbe_encrypted_key;
+typedef struct gshim_pbe_decrypted_key gshim_pbe_decrypted_key;
 
 enum {
   GSHIM_PBE_AES_128_CBC = 1,
@@ -86,6 +87,12 @@ void gshim_ed25519_free(gshim_ed25519_key* key);
  * -1 for invalid input or password, and -2 for an unsupported encoding.
  * The key slot must not alias either input range. */
 int gshim_ed25519_private_encrypted_der(const uint8_t* der, size_t der_len, const uint8_t* password, size_t password_len, gshim_ed25519_key** key);
+/* Generic decrypt: 1 success, -1 invalid input/password, -2 unsupported.
+ * The borrowed plaintext span remains live until its handle is freed; freeing
+ * zeroizes it. The output slot must not alias the inputs. */
+int gshim_pbe_decrypt_pkcs8(const uint8_t* der, size_t der_len, const uint8_t* password, size_t password_len, gshim_pbe_decrypted_key** out);
+const uint8_t* gshim_pbe_decrypted_data(const gshim_pbe_decrypted_key* decoded, size_t* length);
+void gshim_pbe_decrypted_free(gshim_pbe_decrypted_key* decoded);
 /* Encrypt borrowed PKCS#8 DER. Caller must clear its plaintext buffer.
  * Returned ciphertext uses the encrypted-data/free functions below. */
 gshim_pbe_encrypted_key* gshim_pbe_encrypt_pkcs8(const uint8_t* der, size_t der_len, int cipher, const uint8_t* password, size_t password_len);

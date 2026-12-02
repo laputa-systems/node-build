@@ -1127,6 +1127,41 @@ pub unsafe extern "C" fn gshim_ed25519_free(key: *mut keys::Ed25519Key) {
 }
 
 /// # Safety
+/// Inputs address readable ranges; the output slot is writable and non-aliasing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_pbe_decrypt_pkcs8(
+    der: *const u8, der_len: usize, password: *const u8, password_len: usize,
+    out: *mut *mut pbe::DecryptedPrivateKey,
+) -> i32 {
+    // SAFETY: the caller supplies the specified readable ranges and writable slot.
+    let (Some(der), Some(password), Some(out)) = (unsafe { input(der, der_len) }, unsafe { input(password, password_len) }, unsafe { out.as_mut() }) else { return -1 };
+    *out = core::ptr::null_mut();
+    match pbe::decrypt_der(der, password) {
+        pbe::PlaintextResult::Key(value) => { *out = Box::into_raw(Box::new(value)); 1 }
+        pbe::PlaintextResult::Invalid => -1,
+        pbe::PlaintextResult::Unsupported => -2,
+    }
+}
+
+/// # Safety
+/// `decoded` is live and `length` is writable and does not alias the handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_pbe_decrypted_data(decoded: *const pbe::DecryptedPrivateKey, length: *mut usize) -> *const u8 {
+    // SAFETY: the caller supplies a live handle and a writable length slot.
+    let (Some(decoded), Some(length)) = (unsafe { shared(decoded) }, unsafe { length.as_mut() }) else { return core::ptr::null() };
+    *length = decoded.0.len();
+    decoded.0.as_ptr()
+}
+
+/// # Safety
+/// `decoded` is null or an unreleased PBE plaintext handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_pbe_decrypted_free(decoded: *mut pbe::DecryptedPrivateKey) {
+    // SAFETY: ownership transfers once; the plaintext is zeroized on drop.
+    unsafe { release(decoded) };
+}
+
+/// # Safety
 /// `der` and `password` address readable ranges; `key` is writable and does
 /// not alias either input range.
 #[unsafe(no_mangle)]
