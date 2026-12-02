@@ -120,6 +120,10 @@ class SessionCore {
   // `&mut [u8]` (rustls_connection_read contract).
   ReadResult ReadPlaintext(uint8_t* buffer, size_t capacity, size_t* length);
 
+  std::optional<Error> ExportKeyingMaterial(
+      std::span<uint8_t> output, std::string_view label,
+      std::optional<std::span<const uint8_t>> context) const;
+
   void SendCloseNotify();
 
   bool IsHandshaking() const;

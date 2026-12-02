@@ -1,0 +1,74 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -2725,32 +2725,56 @@
+   Environment* env = Environment::GetCurrent(args);
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS keying material export are not supported");
+ 
+   uint32_t olen = args[0].As<Uint32>()->Value();
+   Utf8Value label(env->isolate(), args[1]);
+ 
+   auto bs = ArrayBuffer::NewBackingStore(
+-      env->isolate(), olen, BackingStoreInitializationMode::kUninitialized);
++      env->isolate(), olen, BackingStoreInitializationMode::kZeroInitialized);
+ 
+   ByteSource context;
+   bool use_context = !args[2]->IsUndefined();
+   if (use_context)
+     context = ByteSource::FromBuffer(args[2]);
+ 
+-  if (SSL_export_keying_material(
+-          w->ssl_.get(),
+-          static_cast<unsigned char*>(bs->Data()),
+-          olen,
+-          *label,
+-          label.length(),
+-          context.data<unsigned char>(),
+-          context.size(),
+-          use_context) != 1) {
+-    return ThrowCryptoError(
+-         env,
+-         ERR_get_error(),
+-         "SSL_export_keying_material");
++  std::optional<std::span<const uint8_t>> context_bytes;
++  if (use_context)
++    context_bytes.emplace(context.data<unsigned char>(), context.size());
++  if (!w->rustls_session_)
++    return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "TLS session is unavailable");
++  auto error = w->rustls_session_->ExportKeyingMaterial(
++      {static_cast<uint8_t*>(bs->Data()), olen},
++      std::string_view(*label, label.length()), context_bytes);
++  if (error) {
++    const char* code = nullptr;
++    const char* reason = nullptr;
++    const char* message = nullptr;
++    if (error->code == RUSTLS_RESULT_INVALID_PARAMETER && use_context &&
++        context.size() > 65535 && w->rustls_session_->ProtocolVersion() == 0x0303) {
++      code = "ERR_SSL_PASSED_INVALID_ARGUMENT";
++      reason = "passed invalid argument";
++      message = "error:0A080106:SSL routines::passed invalid argument";
++    } else if (error->code == RUSTLS_RESULT_INVALID_PARAMETER && label.length() > 249 &&
++               w->rustls_session_->ProtocolVersion() == 0x0304) {
++      code = "ERR_SSL_TLS_ILLEGAL_EXPORTER_LABEL";
++      reason = "tls illegal exporter label";
++      message = "error:0A00016F:SSL routines::tls illegal exporter label";
++    } else if (error->code == RUSTLS_RESULT_GENERAL &&
++               w->rustls_session_->ProtocolVersion() == 0x0304) {
++      code = "ERR_SSL_INTERNAL_ERROR";
++      reason = "internal error";
++      message = "error:0A0C0103:SSL routines::internal error";
++    }
++    if (code == nullptr)
++      return THROW_ERR_CRYPTO_OPERATION_FAILED(env, error->message.c_str());
++    Local<Object> exception;
++    if (!Exception::Error(OneByteString(env->isolate(), message))
++             ->ToObject(env->context()).ToLocal(&exception)) return;
++    if (!Set(env, exception, env->code_string(), code) ||
++        !Set(env, exception, FIXED_ONE_BYTE_STRING(env->isolate(), "library"), "SSL routines") ||
++        !Set(env, exception, FIXED_ONE_BYTE_STRING(env->isolate(), "reason"), reason)) return;
++    env->isolate()->ThrowException(exception);
++    return;
+   }
+ 
+   Local<ArrayBuffer> ab = ArrayBuffer::New(env->isolate(), std::move(bs));
