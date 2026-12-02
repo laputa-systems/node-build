@@ -1,0 +1,659 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -171,16 +171,12 @@
+  private:
+   ncrypto::SSLCtxPointer ctx_;
+   ncrypto::X509Pointer cert_;
+   ncrypto::X509Pointer issuer_;
+   // Non-owning cache for SSL_CTX_get_cert_store(ctx_.get())
+   X509_STORE* own_cert_store_cache_ = nullptr;
+-#ifndef OPENSSL_NO_ENGINE
+-  bool client_cert_engine_provided_ = false;
+-  ncrypto::EnginePointer private_key_engine_;
+-#endif  // !OPENSSL_NO_ENGINE
+   bool has_own_ca_ = false;
+   std::string session_id_context_;
+   uint32_t session_timeout_seconds_ = node_rustls::kDefaultServerSessionTimeoutSeconds;
+   int rustls_min_version_ = 0;
+   int rustls_max_version_ = 0;
+   uint64_t rustls_disabled_versions_ = 0;
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1,11 +1,10 @@
+ #include "crypto/crypto_context.h"
+ #include "base_object-inl.h"
+ #include "crypto/crypto_bio.h"
+ #include "crypto/crypto_common.h"
+-#include "crypto/crypto_pkcs12.h"
+ #include "crypto/crypto_tls_certificates.h"
+ #include "crypto/crypto_util.h"
+ #include "env-inl.h"
+ #include "memory_tracker-inl.h"
+ #include "ncrypto.h"
+ #include "node.h"
+@@ -34,19 +33,13 @@
+ #include <set>
+ 
+ namespace node {
+ 
+ using ncrypto::BIOPointer;
+ using ncrypto::ClearErrorOnReturn;
+-using ncrypto::CryptoErrorList;
+-using ncrypto::DHPointer;
+ using ncrypto::Digest;
+-#ifndef OPENSSL_NO_ENGINE
+-using ncrypto::EnginePointer;
+-#endif  // !OPENSSL_NO_ENGINE
+-using ncrypto::EVPKeyPointer;
+ using ncrypto::KeyAlgorithm;
+ using ncrypto::MarkPopErrorOnReturn;
+ using ncrypto::SSLPointer;
+ using ncrypto::StackOfX509;
+ using ncrypto::X509Pointer;
+ using ncrypto::X509View;
+@@ -2046,55 +2039,14 @@
+   if (!SSL_CTX_set1_sigalgs_list(sc->ctx_.get(), *sigalgs))
+     return ThrowCryptoError(env, ERR_get_error());
+ }
+ 
+ #ifndef OPENSSL_NO_ENGINE
+ void SecureContext::SetEngineKey(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-
+-  SecureContext* sc;
+-  ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+-
+-  CHECK_EQ(args.Length(), 2);
+-
+-  if (env->permission()->enabled()) [[unlikely]] {
+-    return THROW_ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED(
+-        env,
+-        "Programmatic selection of OpenSSL engines is unsupported while the "
+-        "experimental permission model is enabled");
+-  }
+-
+-  CryptoErrorList errors;
+-  Utf8Value engine_id(env->isolate(), args[1]);
+-  auto engine = EnginePointer::getEngineByName(*engine_id, &errors);
+-  if (!engine) {
+-    Local<Value> exception;
+-    if (errors.empty()) {
+-      errors.add(getNodeCryptoErrorString(NodeCryptoError::ENGINE_NOT_FOUND,
+-                                          *engine_id));
+-    }
+-    if (cryptoErrorListToException(env, errors).ToLocal(&exception))
+-      env->isolate()->ThrowException(exception);
+-    return;
+-  }
+-
+-  if (!engine.init(true /* finish on exit*/)) {
+-    return THROW_ERR_CRYPTO_OPERATION_FAILED(
+-        env, "Failure to initialize engine");
+-  }
+-
+-  Utf8Value key_name(env->isolate(), args[0]);
+-  auto key = engine.loadPrivateKey(*key_name);
+-
+-  if (!key)
+-    return ThrowCryptoError(env, ERR_get_error(), "ENGINE_load_private_key");
+-
+-  if (!SSL_CTX_use_PrivateKey(sc->ctx_.get(), key.get()))
+-    return ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_PrivateKey");
+-
+-  sc->private_key_engine_ = std::move(engine);
++  THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(Environment::GetCurrent(args),
++                                         "TLS engine keys are not supported");
+ }
+ #endif  // !OPENSSL_NO_ENGINE
+ 
+ Maybe<void> SecureContext::AddCert(Environment* env, BIOPointer&& bio) {
+   ClearErrorOnReturn clear_error_on_return;
+   // TODO(tniessen): this should be checked by the caller and not treated as ok
+@@ -2270,74 +2222,14 @@
+   if (curve != "auto" && !SSL_CTX_set1_curves_list(sc->ctx_.get(), *curve)) {
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to set ECDH curve");
+   }
+ }
+ 
+ void SecureContext::SetDHParam(const FunctionCallbackInfo<Value>& args) {
+-  SecureContext* sc;
+-  ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+-  Environment* env = sc->env();
+-  ClearErrorOnReturn clear_error_on_return;
+-
+-  CHECK_GE(args.Length(), 1);  // DH argument is mandatory
+-
+-  // If the user specified "auto" for dhparams, the JavaScript layer will pass
+-  // true to this function instead of the original string. Any other string
+-  // value will be interpreted as custom DH parameters below.
+-  if (args[0]->IsTrue()) {
+-#ifdef SSL_CTX_set_dh_auto
+-    CHECK(SSL_CTX_set_dh_auto(sc->ctx_.get(), true));
+-    return;
+-#else
+-    return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+-        env, "Automatic DH parameter selection is not supported");
+-#endif
+-  }
+-
+-  DHPointer dh;
+-  {
+-    BIOPointer bio(LoadBIO(env, args[0]));
+-    if (!bio)
+-      return;
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-    EVPKeyPointer params(PEM_read_bio_Parameters(bio.get(), nullptr));
+-    if (params && params.isA(KeyAlgorithm::DH)) dh.reset(params.release());
+-#else
+-    dh.reset(PEM_read_bio_DHparams(bio.get(), nullptr, nullptr, nullptr));
+-#endif
+-  }
+-
+-  // Invalid dhparam is silently discarded and DHE is no longer used.
+-  // TODO(tniessen): don't silently discard invalid dhparam.
+-  // TODO(panva): In a semver-major, reject non-DH parameter PEMs instead of
+-  // silently treating them as absent.
+-  if (!dh)
+-    return;
+-
+-  const int size = dh.getPrimeBits();
+-  if (size < 1024) {
+-    return THROW_ERR_INVALID_ARG_VALUE(
+-        env, "DH parameter is less than 1024 bits");
+-  } else if (size < 2048) {
+-    args.GetReturnValue().Set(FIXED_ONE_BYTE_STRING(
+-        env->isolate(), "DH parameter is less than 2048 bits"));
+-  }
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  EVPKeyPointer dh_pkey(dh.release());
+-  if (!SSL_CTX_set0_tmp_dh_pkey(sc->ctx_.get(), dh_pkey.get())) {
+-#else
+-  if (!SSL_CTX_set_tmp_dh(sc->ctx_.get(), dh.get())) {
+-#endif
+-    return THROW_ERR_CRYPTO_OPERATION_FAILED(
+-        env, "Error setting temp DH parameter");
+-  }
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  dh_pkey.release();
+-#endif
++  THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(Environment::GetCurrent(args),
++                                         "TLS DH parameters are not supported");
+ }
+ 
+ void SecureContext::SetMinProto(const FunctionCallbackInfo<Value>& args) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+ 
+@@ -2540,154 +2432,21 @@
+ void SecureContext::Close(const FunctionCallbackInfo<Value>& args) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+   sc->Reset();
+ }
+ 
+-namespace {
+-// The historical error shape for the TLS `pfx` option: the OpenSSL reason
+-// string, except for OpenSSL 3's bare "unsupported" error, which on its own
+-// says nothing useful.
+-// TODO(@jasnell): Should this use ThrowCryptoError?
+-// NOLINTNEXTLINE(runtime/int) -- matches ERR_get_error()
+-void ThrowPFXError(Environment* env, unsigned long err) {
+-#if OPENSSL_VERSION_MAJOR >= 3
+-  if (ERR_GET_REASON(err) == ERR_R_UNSUPPORTED) {
+-    return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+-        env, "Unsupported PKCS12 PFX data");
+-  }
+-#endif
+-
+-  const char* str = ERR_reason_error_string(err);
+-  str = str != nullptr ? str : "Unknown error";
+-  env->ThrowError(str);
+-}
+-}  // namespace
+-
+-// Takes .pfx or .p12 and password in string or buffer format
+ void SecureContext::LoadPKCS12(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-
+-  SecureContext* sc;
+-  ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+-  ClearErrorOnReturn clear_error_on_return;
+-
+-  if (args.Length() < 1) {
+-    return THROW_ERR_MISSING_ARGS(env, "PFX certificate argument is mandatory");
+-  }
+-
+-  BIOPointer in(LoadBIO(env, args[0]));
+-  if (!in) {
+-    return THROW_ERR_CRYPTO_OPERATION_FAILED(
+-        env, "Unable to load PFX certificate");
+-  }
+-
+-  // PKCS12_parse() takes a NUL-terminated C string; a view is not one, so copy
+-  // the bytes out. A passphrase is optional; nullptr means none was given.
+-  std::vector<char> pass_storage;
+-  const char* pass = nullptr;
+-  if (args.Length() >= 2) {
+-    THROW_AND_RETURN_IF_NOT_BUFFER(env, args[1], "Pass phrase");
+-    Local<ArrayBufferView> abv = args[1].As<ArrayBufferView>();
+-    size_t passlen = abv->ByteLength();
+-    pass_storage.resize(passlen + 1);
+-    abv->CopyContents(pass_storage.data(), passlen);
+-    pass_storage[passlen] = '\0';
+-    pass = pass_storage.data();
+-  }
+-
+-  // Free previous certs
+-  sc->issuer_.reset();
+-  sc->cert_.reset();
+-
+-  auto parsed = ParsePKCS12Bundle(in, pass);
+-  if (!parsed) {
+-    // Every parse failure carries the OpenSSL error that caused it, which is
+-    // all this path needs: ThrowPFXError() derives the same message it always
+-    // has, the UNSUPPORTED_ALGORITHM case included.
+-    return ThrowPFXError(env, parsed.openssl_error.value_or(0));
+-  }
+-
+-  // Unlike crypto.parsePKCS12(), TLS needs both halves of the pair.
+-  if (!parsed.value.key) {
+-    return THROW_ERR_CRYPTO_OPERATION_FAILED(
+-        env, "Unable to load private key from PFX data");
+-  }
+-
+-  if (!parsed.value.cert) {
+-    return THROW_ERR_CRYPTO_OPERATION_FAILED(
+-        env, "Unable to load certificate from PFX data");
+-  }
+-
+-  const StackOfX509& extra_certs = parsed.value.ca;
+-
+-  if (!SSL_CTX_use_certificate_chain(sc->ctx_.get(),
+-                                     std::move(parsed.value.cert),
+-                                     extra_certs.get(),
+-                                     &sc->cert_,
+-                                     &sc->issuer_)) {
+-    return ThrowPFXError(env, ERR_get_error());
+-  }
+-
+-  if (!SSL_CTX_use_PrivateKey(sc->ctx_.get(), parsed.value.key.get())) {
+-    return ThrowPFXError(env, ERR_get_error());
+-  }
+-
+-  // Add CA certs too
+-  for (OPENSSL_SIZE_T i = 0; i < sk_X509_num(extra_certs.get()); i++) {
+-    X509* ca = sk_X509_value(extra_certs.get(), i);
+-
+-    X509_STORE_add_cert(sc->GetCertStoreOwnedByThisSecureContext(), ca);
+-    CHECK_EQ(1, SSL_CTX_add_client_CA(sc->ctx_.get(), ca));
+-  }
++  THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(Environment::GetCurrent(args),
++                                         "TLS PKCS#12 is not supported");
+ }
+ 
+ #ifndef OPENSSL_NO_ENGINE
+-void SecureContext::SetClientCertEngine(
+-    const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-  CHECK_EQ(args.Length(), 1);
+-  CHECK(args[0]->IsString());
+-
+-  SecureContext* sc;
+-  ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+-
+-  MarkPopErrorOnReturn mark_pop_error_on_return;
+-
+-  // SSL_CTX_set_client_cert_engine does not itself support multiple
+-  // calls by cleaning up before overwriting the client_cert_engine
+-  // internal context variable.
+-  // Instead of trying to fix up this problem we in turn also do not
+-  // support multiple calls to SetClientCertEngine.
+-  CHECK(!sc->client_cert_engine_provided_);
+-
+-  if (env->permission()->enabled()) [[unlikely]] {
+-    return THROW_ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED(
+-        env,
+-        "Programmatic selection of OpenSSL engines is unsupported while the "
+-        "experimental permission model is enabled");
+-  }
+-
+-  CryptoErrorList errors;
+-  const Utf8Value engine_id(env->isolate(), args[0]);
+-  auto engine = EnginePointer::getEngineByName(*engine_id, &errors);
+-  if (!engine) {
+-    Local<Value> exception;
+-    if (errors.empty()) {
+-      errors.add(getNodeCryptoErrorString(NodeCryptoError::ENGINE_NOT_FOUND,
+-                                          *engine_id));
+-    }
+-    if (cryptoErrorListToException(env, errors).ToLocal(&exception))
+-      env->isolate()->ThrowException(exception);
+-    return;
+-  }
+-
+-  // Note that this takes another reference to `engine`.
+-  if (!engine.setClientCertEngine(sc->ctx_.get()))
+-    return ThrowCryptoError(env, ERR_get_error());
+-  sc->client_cert_engine_provided_ = true;
++void SecureContext::SetClientCertEngine(const FunctionCallbackInfo<Value>& args) {
++  THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(Environment::GetCurrent(args),
++                                         "TLS engine keys are not supported");
+ }
+ #endif  // !OPENSSL_NO_ENGINE
+ 
+ void SecureContext::CtxGetter(const FunctionCallbackInfo<Value>& info) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, info.This());
+--- a/lib/internal/tls/secure-context.js
++++ b/lib/internal/tls/secure-context.js
+@@ -8,13 +8,12 @@
+   StringPrototypeSplit,
+   StringPrototypeStartsWith,
+ } = primordials;
+ 
+ const {
+   codes: {
+-    ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED,
+     ERR_CRYPTO_UNSUPPORTED_OPERATION,
+     ERR_INVALID_ARG_TYPE,
+     ERR_INVALID_ARG_VALUE,
+   },
+ } = require('internal/errors');
+ 
+@@ -30,16 +29,12 @@
+   validateArray,
+   validateBuffer,
+   validateInt32,
+   validateObject,
+   validateString,
+ } = require('internal/validators');
+-
+-const {
+-  toBuf,
+-} = require('internal/crypto/util');
+ 
+ const {
+   crypto: {
+     TLS1_2_VERSION,
+     TLS1_3_VERSION,
+   },
+@@ -125,30 +120,45 @@
+   if (cipherSuites === '' && cipherList === '')
+     throw new ERR_INVALID_ARG_VALUE(name, ciphers);
+ 
+   return { cipherList, cipherSuites };
+ }
+ 
++function rejectEngineOption(value, name) {
++  if (value != null) {
++    validateString(value, name);
++    throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('TLS engine keys');
++  }
++}
++
++function validateContextOptions(options, name) {
++  rejectEngineOption(options.privateKeyIdentifier, `${name}.privateKeyIdentifier`);
++  rejectEngineOption(options.privateKeyEngine, `${name}.privateKeyEngine`);
++  rejectEngineOption(options.clientCertEngine, `${name}.clientCertEngine`);
++  if (options.pfx != null)
++    throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('TLS PKCS#12');
++  if (options.dhparam != null) {
++    validateKeyOrCertOption(`${name}.dhparam`, options.dhparam);
++    throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('TLS DH parameters');
++  }
++}
++
+ function configSecureContext(context, options = kEmptyObject, name = 'options') {
+   validateObject(options, name);
++  validateContextOptions(options, name);
+ 
+   const {
+     allowPartialTrustChain,
+     ca,
+     cert,
+     certificateCompression,
+     ciphers = getDefaultCiphers(),
+-    clientCertEngine,
+     crl,
+-    dhparam,
+     ecdhCurve = getDefaultEcdhCurve(),
+     key,
+     passphrase,
+-    pfx,
+-    privateKeyIdentifier,
+-    privateKeyEngine,
+     sessionIdContext,
+     sessionTimeout,
+     sigalgs,
+     ticketKeys,
+   } = options;
+ 
+@@ -253,50 +263,14 @@
+     if (sigalgs === '')
+       throw new ERR_INVALID_ARG_VALUE(`${name}.sigalgs`, sigalgs);
+ 
+     context.setSigalgs(sigalgs);
+   }
+ 
+-  if (privateKeyIdentifier !== undefined && privateKeyIdentifier !== null) {
+-    if (privateKeyEngine === undefined || privateKeyEngine === null) {
+-      // Engine is required when privateKeyIdentifier is present
+-      throw new ERR_INVALID_ARG_VALUE(`${name}.privateKeyEngine`,
+-                                      privateKeyEngine);
+-    }
+-    if (key) {
+-      // Both data key and engine key can't be set at the same time
+-      throw new ERR_INVALID_ARG_VALUE(`${name}.privateKeyIdentifier`,
+-                                      privateKeyIdentifier);
+-    }
+-
+-    if (typeof privateKeyIdentifier === 'string' &&
+-        typeof privateKeyEngine === 'string') {
+-      if (context.setEngineKey)
+-        context.setEngineKey(privateKeyIdentifier, privateKeyEngine);
+-      else
+-        throw new ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED();
+-    } else if (typeof privateKeyIdentifier !== 'string') {
+-      throw new ERR_INVALID_ARG_TYPE(`${name}.privateKeyIdentifier`,
+-                                     ['string', 'null', 'undefined'],
+-                                     privateKeyIdentifier);
+-    } else {
+-      throw new ERR_INVALID_ARG_TYPE(`${name}.privateKeyEngine`,
+-                                     ['string', 'null', 'undefined'],
+-                                     privateKeyEngine);
+-    }
+-  }
+-
+   validateString(ecdhCurve, `${name}.ecdhCurve`);
+   context.setECDHCurve(ecdhCurve);
+-
+-  if (dhparam !== undefined && dhparam !== null) {
+-    validateKeyOrCertOption(`${name}.dhparam`, dhparam);
+-    const warning = context.setDHParam(dhparam === 'auto' || dhparam);
+-    if (warning)
+-      process.emitWarning(warning, 'SecurityWarning');
+-  }
+ 
+   if (crl !== undefined && crl !== null) {
+     if (ArrayIsArray(crl)) {
+       for (const val of crl) {
+         validateKeyOrCertOption(`${name}.crl`, val);
+         context.addCRL(val);
+@@ -309,41 +283,12 @@
+ 
+   if (sessionIdContext !== undefined && sessionIdContext !== null) {
+     validateString(sessionIdContext, `${name}.sessionIdContext`);
+     context.setSessionIdContext(sessionIdContext);
+   }
+ 
+-  if (pfx !== undefined && pfx !== null) {
+-    if (ArrayIsArray(pfx)) {
+-      ArrayPrototypeForEach(pfx, (val) => {
+-        const raw = val.buf || val;
+-        const pass = val.passphrase || passphrase;
+-        if (pass !== undefined && pass !== null) {
+-          context.loadPKCS12(toBuf(raw), toBuf(pass));
+-        } else {
+-          context.loadPKCS12(toBuf(raw));
+-        }
+-      });
+-    } else if (passphrase) {
+-      context.loadPKCS12(toBuf(pfx), toBuf(passphrase));
+-    } else {
+-      context.loadPKCS12(toBuf(pfx));
+-    }
+-  }
+-
+-  if (typeof clientCertEngine === 'string') {
+-    if (typeof context.setClientCertEngine !== 'function')
+-      throw new ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED();
+-    else
+-      context.setClientCertEngine(clientCertEngine);
+-  } else if (clientCertEngine !== undefined && clientCertEngine !== null) {
+-    throw new ERR_INVALID_ARG_TYPE(`${name}.clientCertEngine`,
+-                                   ['string', 'null', 'undefined'],
+-                                   clientCertEngine);
+-  }
+-
+   if (ticketKeys !== undefined && ticketKeys !== null) {
+     validateBuffer(ticketKeys, `${name}.ticketKeys`);
+     if (ticketKeys.byteLength !== 48) {
+       throw new ERR_INVALID_ARG_VALUE(
+         `${name}.ticketKeys`,
+         ticketKeys.byteLength,
+@@ -356,8 +301,9 @@
+     validateInt32(sessionTimeout, `${name}.sessionTimeout`, 0);
+     context.setSessionTimeout(sessionTimeout);
+   }
+ }
+ 
+ module.exports = {
++  validateContextOptions,
+   configSecureContext,
+ };
+--- a/lib/internal/tls/wrap.js
++++ b/lib/internal/tls/wrap.js
+@@ -44,12 +44,13 @@
+ const assert = require('internal/assert');
+ const crypto = require('crypto');
+ const EE = require('events');
+ const net = require('net');
+ const tls = require('tls');
+ const common = require('internal/tls/common');
++const { validateContextOptions } = require('internal/tls/secure-context');
+ const { kReinitializeHandle } = require('internal/net');
+ const JSStreamSocket = require('internal/js_stream_socket');
+ const { Buffer } = require('buffer');
+ let debug = require('internal/util/debuglog').debuglog('tls', (fn) => {
+   debug = fn;
+ });
+@@ -1328,13 +1329,12 @@
+ //
+ // Options:
+ // - requestCert. Send verify request. Default to false.
+ // - rejectUnauthorized. Boolean, default to true.
+ // - key. string.
+ // - cert: string.
+-// - clientCertEngine: string.
+ // - ca: string or array of strings.
+ // - sessionTimeout: integer.
+ //
+ // emit 'secureConnection'
+ //   function (tlsSocket) { }
+ //
+@@ -1407,17 +1407,13 @@
+   return new Server(options, listener);
+ };
+ 
+ 
+ Server.prototype.setSecureContext = function(options) {
+   validateObject(options, 'options');
+-
+-  if (options.pfx)
+-    this.pfx = options.pfx;
+-  else
+-    this.pfx = undefined;
++  validateContextOptions(options, 'options');
+ 
+   if (options.key)
+     this.key = options.key;
+   else
+     this.key = undefined;
+ 
+@@ -1428,17 +1424,12 @@
+ 
+   if (options.cert)
+     this.cert = options.cert;
+   else
+     this.cert = undefined;
+ 
+-  if (options.clientCertEngine)
+-    this.clientCertEngine = options.clientCertEngine;
+-  else
+-    this.clientCertEngine = undefined;
+-
+   if (options.ca)
+     this.ca = options.ca;
+   else
+     this.ca = undefined;
+ 
+   if (options.minVersion)
+@@ -1466,17 +1457,12 @@
+   if (options.ciphers)
+     this.ciphers = options.ciphers;
+   else
+     this.ciphers = undefined;
+ 
+   this.ecdhCurve = options.ecdhCurve;
+-
+-  if (options.dhparam)
+-    this.dhparam = options.dhparam;
+-  else
+-    this.dhparam = undefined;
+ 
+   if (options.honorCipherOrder !== undefined)
+     this.honorCipherOrder = !!options.honorCipherOrder;
+   else
+     this.honorCipherOrder = true;
+ 
+@@ -1496,38 +1482,31 @@
+       .slice(0, 32);
+   }
+ 
+   if (options.sessionTimeout)
+     this.sessionTimeout = options.sessionTimeout;
+ 
+-  this.privateKeyIdentifier = options.privateKeyIdentifier;
+-  this.privateKeyEngine = options.privateKeyEngine;
+   this.certificateCompression = options.certificateCompression;
+ 
+   this._sharedCreds = tls.createSecureContext({
+-    pfx: this.pfx,
+     key: this.key,
+     passphrase: this.passphrase,
+     cert: this.cert,
+-    clientCertEngine: this.clientCertEngine,
+     ca: this.ca,
+     ciphers: this.ciphers,
+     sigalgs: this.sigalgs,
+     ecdhCurve: this.ecdhCurve,
+-    dhparam: this.dhparam,
+     minVersion: this.minVersion,
+     maxVersion: this.maxVersion,
+     secureProtocol: this.secureProtocol,
+     secureOptions: this.secureOptions,
+     honorCipherOrder: this.honorCipherOrder,
+     crl: this.crl,
+     sessionIdContext: this.sessionIdContext,
+     ticketKeys: options.ticketKeys,
+     sessionTimeout: this.sessionTimeout,
+-    privateKeyIdentifier: this.privateKeyIdentifier,
+-    privateKeyEngine: this.privateKeyEngine,
+     certificateCompression: this.certificateCompression,
+   });
+ };
+ 
+ 
+ Server.prototype.getTicketKeys = function getTicketKeys() {
