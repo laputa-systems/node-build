@@ -32,8 +32,10 @@ enum class ServerVerification {
   kRecord,
 };
 
+class TrustStore;
+
 struct ClientContextOptions {
-  std::string_view trusted_roots_pem;
+  const TrustStore& trusted_roots;
   ServerVerification server_verification = ServerVerification::kEnforce;
 };
 

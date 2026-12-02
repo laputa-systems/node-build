@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "rustls_client.h"
+#include "trust_store.h"
 
 #include "rustls_ffi.h"
 
@@ -582,9 +583,13 @@ int main(int argc, char** argv) {
 
   node_rustls::Error context_error;
   std::string roots = ReadFile(arguments.ca);
-  std::unique_ptr<node_rustls::ClientContext> context =
-      node_rustls::ClientContext::Create({roots, arguments.verification},
-                                         &context_error);
+  node_rustls::TrustSources sources;
+  sources.bundled = {roots};
+  auto trust_store = node_rustls::TrustStore::Build(sources, &context_error);
+  std::unique_ptr<node_rustls::ClientContext> context;
+  if (trust_store)
+    context = node_rustls::ClientContext::Create(
+        {*trust_store, arguments.verification}, &context_error);
 
   uint16_t port = 0;
   int listen_fd = Listen(&port);

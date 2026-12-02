@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "rustls_ffi.h"
+#include "trust_store.h"
 
 namespace node_rustls {
 
@@ -74,27 +75,10 @@ ClientContext::~ClientContext() { rustls_client_config_free(config_); }
 
 std::unique_ptr<ClientContext> ClientContext::Create(
     const ClientContextOptions& options, Error* error) {
-  rustls_root_cert_store_builder* roots_builder =
-      rustls_root_cert_store_builder_new();
-  rustls_result result = rustls_root_cert_store_builder_add_pem(
-      roots_builder,
-      reinterpret_cast<const uint8_t*>(options.trusted_roots_pem.data()),
-      options.trusted_roots_pem.size(),
-      true);
-  const rustls_root_cert_store* roots = nullptr;
-  if (result == RUSTLS_RESULT_OK)
-    result = rustls_root_cert_store_builder_build(roots_builder, &roots);
-  rustls_root_cert_store_builder_free(roots_builder);
-  if (result != RUSTLS_RESULT_OK) {
-    SetError(error, result);
-    return nullptr;
-  }
-
   rustls_web_pki_server_cert_verifier_builder* verifier_builder =
-      rustls_web_pki_server_cert_verifier_builder_new(roots);
-  rustls_root_cert_store_free(roots);
+      rustls_web_pki_server_cert_verifier_builder_new(options.trusted_roots.get());
   rustls_server_cert_verifier* verifier = nullptr;
-  result = rustls_web_pki_server_cert_verifier_builder_build(verifier_builder,
+  rustls_result result = rustls_web_pki_server_cert_verifier_builder_build(verifier_builder,
                                                              &verifier);
   rustls_web_pki_server_cert_verifier_builder_free(verifier_builder);
   if (result != RUSTLS_RESULT_OK) {
