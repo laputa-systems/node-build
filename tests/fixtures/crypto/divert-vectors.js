@@ -308,6 +308,10 @@ async function main() {
   await run('retired-secp256k1-ecdh', () => crypto.createECDH('secp256k1'));
   await run('retired-secp256k1-convert', () => crypto.ECDH.convertKey(Buffer.from([4]), 'secp256k1'));
   await run('retired-secp256k1-convert-empty', () => crypto.ECDH.convertKey(Buffer.alloc(0), 'secp256k1'));
+  for (const curve of ['X448', 'ED448']) {
+    await run(`retired-ec-key-alias-${curve}`,
+              () => crypto.generateKeyPairSync('ec', { namedCurve: curve }));
+  }
   await run('retired-secp256k1-hidden', () => {
     if (crypto.getCurves().includes('secp256k1')) {
       throw Object.assign(new Error('secp256k1 is listed'), { code: 'RETIRED_CURVE_LISTED' });
@@ -359,6 +363,8 @@ async function main() {
     privateKey: fs.readFileSync(path.join(retiredKeys, 'x448-private.pem')),
     publicKey: fs.readFileSync(path.join(retiredKeys, 'x448-public.pem')),
   }));
+  await run('retired-x509-public-key', () =>
+    new crypto.X509Certificate(fs.readFileSync(path.join(retiredKeys, 'ec-certificate.pem'))).publicKey);
 
   await run('sha224-refused', () => crypto.createHash('sha224').update('abc').digest());
   await run('sha3-384-refused', () => crypto.createHash('sha3-384').update('abc').digest());

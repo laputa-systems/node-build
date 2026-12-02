@@ -1,0 +1,14 @@
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -1214,6 +1214,11 @@
+ 
+ MaybeLocal<Object> KeyObjectHandle::Create(Environment* env,
+                                            const KeyObjectData& data) {
++  if (IsRetiredKey(data)) {
++    THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
++        env, "key algorithm is not supported by this Node.js build");
++    return {};
++  }
+   Local<Object> obj;
+   Local<Function> ctor = KeyObjectHandle::Initialize(env);
+   CHECK(!env->crypto_key_object_handle_constructor().IsEmpty());

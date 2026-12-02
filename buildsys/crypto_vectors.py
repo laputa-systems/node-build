@@ -163,6 +163,9 @@ def expectations() -> dict[str, Expectation]:
            for part in ("private", "public") for name in ("x448", "ed448")},
         "retired-dsa-sign-pem": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
         "retired-x448-derive-pem": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-x509-public-key": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-ec-key-alias-X448": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-ec-key-alias-ED448": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
         **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
             "prime-sync", "prime-async", "pkcs12", "engine", "secure-heap", "fips-get", "fips-set",
             "fips-property-get", "fips-property-set",
