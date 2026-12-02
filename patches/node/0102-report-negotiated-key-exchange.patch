@@ -1,0 +1,55 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -2101,21 +2101,37 @@
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+   Environment* env = Environment::GetCurrent(args);
+ 
+-  CHECK(w->ssl_);
+-  if (w->is_client()) {
+-    args.GetReturnValue().Set(Object::New(env->isolate()));
+-    return;
+-  }
+-
+-  // tmp key is available on only client
+-  if (w->is_server())
+-    return args.GetReturnValue().SetNull();
+-
+-  args.GetReturnValue().Set(GetEphemeralKey(env, w->ssl_)
+-      .FromMaybe(Local<Value>()));
+-
+-  // TODO(@sam-github) semver-major: else return ThrowCryptoError(env,
+-  // ERR_get_error())
++  if (w->is_server()) return args.GetReturnValue().SetNull();
++  auto* isolate = env->isolate();
++  if (!w->rustls_session_ || w->rustls_session_->IsHandshaking()) {
++    return args.GetReturnValue().Set(Object::New(isolate));
++  }
++
++  auto tmpl = env->ephemeral_key_template();
++  if (tmpl.IsEmpty()) {
++    static constexpr std::string_view names[] = {"type", "name", "size"};
++    tmpl = v8::DictionaryTemplate::New(isolate, names);
++    env->set_ephemeral_key_template(tmpl);
++  }
++  MaybeLocal<Value> values[] = {
++      v8::Undefined(isolate), v8::Undefined(isolate), v8::Undefined(isolate)};
++  std::string group = w->rustls_session_->KeyExchangeGroupName();
++  if (!group.empty()) {
++    int bits = 0;
++    if (group == "secp256r1") {
++      group = "prime256v1";
++      bits = 256;
++    } else if (group == "secp384r1") {
++      bits = 384;
++    } else if (group == "X25519") {
++      bits = 253;
++    }
++    values[0] = bits ? env->ecdh_string() : env->tls_group_string();
++    values[1] = OneByteString(isolate, group.data(), group.size());
++    if (bits) values[2] = Integer::New(isolate, bits);
++  }
++  args.GetReturnValue().Set(
++      NewDictionaryInstance(env->context(), tmpl, values).FromMaybe(Local<Object>()));
+ }
+ 
+ void TLSWrap::GetProtocol(const FunctionCallbackInfo<Value>& args) {

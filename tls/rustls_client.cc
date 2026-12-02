@@ -534,6 +534,12 @@ std::string SessionCore::CipherSuiteName() const {
   return std::string(name.data, name.len);
 }
 
+std::string SessionCore::KeyExchangeGroupName() const {
+  rustls_str group =
+      rustls_connection_get_negotiated_key_exchange_group_name(connection_);
+  return std::string(group.data, group.len);
+}
+
 std::string SessionCore::AlpnProtocol() const {
   const uint8_t* protocol = nullptr;
   size_t length = 0;

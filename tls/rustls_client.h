@@ -144,6 +144,7 @@ class SessionCore {
   bool TakeHandshakeDone();
   uint16_t ProtocolVersion() const;
   std::string CipherSuiteName() const;
+  std::string KeyExchangeGroupName() const;
   std::string AlpnProtocol() const;
   // Unset until the handshake completes.
   std::optional<CertificateVerdict> ServerCertVerdict() const;
