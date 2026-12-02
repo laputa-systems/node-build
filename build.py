@@ -256,10 +256,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "rustls-ffi":
         try:
-            from buildsys import rustls as rustls_driver
-
-            archive = rustls_driver.build(REPO_ROOT)
-        except rustls_driver.RustlsError as error:
+            archive = crypto_shim.build_archive(REPO_ROOT, "aarch64-apple-darwin")
+        except crypto_shim.CryptoShimError as error:
             return _fail(str(error))
         print(f"rustls-ffi: {archive}")
         return 0

@@ -223,7 +223,8 @@ class QualificationReceiptTest(unittest.TestCase):
             self.assertTrue((self.work / "smoke-work").is_dir())
             stage = str(self.root / "build" / self.triple / "stage").encode()
             source = str(self.root / "build" / "src" / f"node-v{product.NODE_VERSION}").encode()
-            shim = [str(self.root / "build" / "crypto-shim").encode(), str(self.root / "crypto-shim").encode()]
+            shim = [str(self.root / "build" / "crypto-shim").encode(), str(self.root / "rust").encode(),
+                    str(self.root / "build" / "rustls").encode()]
             validate.assert_called_once_with(extracted, "arm64", "26.0", [stage, *shim], [source], family="macos")
             run_smoke.assert_called_once_with(
                 extracted / "bin" / "node", extracted, extracted / "include" / "node",

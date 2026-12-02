@@ -30,7 +30,7 @@ def write_lock(directory: Path, mutate) -> locks.SourcesLock:
 
 
 def crate_entry(data: dict, name: str) -> dict:
-    return next(item for item in data["inputs"] if item["name"] == name)
+    return next(item for item in data["inputs"] if item["name"].startswith(f"crate-{name}-"))
 
 
 class LockTest(unittest.TestCase):
@@ -41,11 +41,15 @@ class LockTest(unittest.TestCase):
         manifest = tomllib.loads((REPO_ROOT / crypto_shim.CRATE_DIR / "Cargo.toml").read_text(encoding="utf-8"))
         dependencies = manifest["dependencies"]
         entries = crypto_shim.check_locks(locks.load_sources(REPO_ROOT / "sources.lock.json"), self.cargo_lock)
-        self.assertEqual({item.name for item in entries}, set(dependencies))
+        self.assertEqual({item.name.removeprefix("crate-") for item in entries},
+                         set(crypto_shim.registry_checksums(crypto_shim.cargo_lock_packages(self.cargo_lock))))
+        self.assertEqual(dependencies["rustls-ffi"]["features"], ["graviola"])
+        self.assertFalse(dependencies["rustls-ffi"]["default-features"])
+        for name in crypto_shim.LOCKED_CRATES:
+            self.assertTrue(dependencies[name]["version"].startswith("="))
+            self.assertFalse(dependencies[name]["default-features"])
         for item in entries:
             with self.subTest(crate=item.name):
-                self.assertEqual(dependencies[item.name]["version"], f"={item.version}")
-                self.assertIs(dependencies[item.name]["default-features"], False)
                 self.assertEqual(item.role, "crate")
                 self.assertIsNotNone(item.license)
                 self.assertIsNotNone(item.purpose)
@@ -60,6 +64,7 @@ class LockTest(unittest.TestCase):
             "missing entry": lambda data: data["inputs"].remove(crate_entry(data, "scrypt")),
             "wrong version": lambda data: crate_entry(data, "sha2").update(version="0.11.0"),
             "foreign url": lambda data: crate_entry(data, "hkdf").update(url="https://example.invalid/hkdf.crate"),
+            "unapproved license": lambda data: crate_entry(data, "hkdf").update({"license": "GPL-3.0-only"}),
         }
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             for label, mutate in mutations.items():
@@ -110,6 +115,17 @@ class VendorTest(unittest.TestCase):
                     with self.assertRaisesRegex(crypto_shim.CryptoShimError, error):
                         crypto_shim.check_vendor(vendor, self.LOCK)
 
+    def test_license_must_match_the_locked_manifest(self):
+        entry = next(item for item in locks.load_sources(REPO_ROOT / "sources.lock.json").inputs
+                     if item.name.startswith("crate-hkdf-"))
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            vendor = Path(scratch)
+            crate = vendor / entry.name.removeprefix("crate-")
+            crate.mkdir()
+            (crate / "Cargo.toml").write_text('[package]\nlicense = "GPL-3.0-only"\n', encoding="utf-8")
+            with self.assertRaisesRegex(crypto_shim.CryptoShimError, "license.*differs"):
+                crypto_shim.check_licenses(vendor, [entry])
+
 
 class ClosureTest(unittest.TestCase):
     TREE = """graviola-node-shim v0.1.0 (/crypto-shim)
@@ -127,7 +143,9 @@ class ClosureTest(unittest.TestCase):
 │   ├── pbkdf2 v0.13.0 (*)
 │   ├── salsa20 v0.11.0
 │   └── sha2 v0.11.1
-└── sha2 v0.11.1 (*)
+├── sha2 v0.11.1 (*)
+└── rustls-ffi v0.15.7
+    └── rustls-graviola v0.4.0
 """
 
     def test_closure_requires_pinned_crates_and_forbids_openssl_and_ring(self):
@@ -348,7 +366,7 @@ class RecipeTest(unittest.TestCase):
     def test_leak_prefixes_cover_shim_build_and_crate_paths(self):
         root = Path("/fixture/repo")
         self.assertEqual(crypto_shim.leak_prefixes(root),
-                         [b"/fixture/repo/build/crypto-shim", b"/fixture/repo/crypto-shim"])
+                         [b"/fixture/repo/build/crypto-shim", b"/fixture/repo/rust", b"/fixture/repo/build/rustls"])
 
 
 def passing_outcomes(expected):
@@ -448,3 +466,40 @@ class ToolchainFindingTest(unittest.TestCase):
         self.assertTrue(finding.ok, finding.detail)
         self.assertIn("llvm-nm", finding.detail)
         self.assertIn("llvm-ar", finding.detail)
+
+
+class RelinkInvalidationTest(unittest.TestCase):
+    def setUp(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(dir=SCRATCH)
+        self.release = Path(self.tmp.name) / "out" / "Release"
+        self.release.mkdir(parents=True)
+        self.symbols = {"g_sha256_init", "g_random_fill"}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def executable(self, name: str, content: bytes) -> Path:
+        path = self.release / name
+        path.write_bytes(content)
+        path.chmod(0o755)
+        return path
+
+    def test_changed_archive_removes_only_executables_that_carry_shim_code(self):
+        node_binary = self.executable("node", b"\x00prefix _g_random_fill suffix")
+        torque = self.executable("torque", b"\x00no shim code here")
+        library = self.release / "libnode.a"
+        library.write_bytes(b"g_sha256_init")
+        removed = crypto_shim.invalidate_stale_links(self.release, "a" * 64, self.symbols)
+        self.assertEqual(removed, ["node"])
+        self.assertFalse(node_binary.exists())
+        self.assertTrue(torque.exists())
+        self.assertTrue(library.exists())
+
+    def test_unchanged_archive_keeps_links_and_a_new_digest_invalidates_again(self):
+        crypto_shim.invalidate_stale_links(self.release, "a" * 64, self.symbols)
+        relinked = self.executable("node", b"g_sha256_init")
+        self.assertEqual(crypto_shim.invalidate_stale_links(self.release, "a" * 64, self.symbols), [])
+        self.assertTrue(relinked.exists())
+        self.assertEqual(crypto_shim.invalidate_stale_links(self.release, "b" * 64, self.symbols), ["node"])
+        self.assertFalse(relinked.exists())

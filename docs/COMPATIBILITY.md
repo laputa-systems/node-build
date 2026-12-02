@@ -23,7 +23,7 @@ built-in SQLite.
 ## Crypto served by Graviola (aarch64-apple-darwin)
 
 On macOS the `node:crypto` and WebCrypto entry points below call
-`crypto-shim` (Graviola 0.4.4 plus the RustCrypto `pbkdf2`, `scrypt`, and
+`rust` (Graviola 0.4.4 plus the RustCrypto `pbkdf2`, `scrypt`, and
 `hkdf` crates) through `patches/node/0001-graviola-crypto-divert.patch`.
 A diverted call that the shim cannot serve throws; it never falls back to
 OpenSSL.

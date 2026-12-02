@@ -455,9 +455,9 @@ class BuildReceiptTest(unittest.TestCase):
                 patch.object(node.crypto_shim, "prepare", return_value=SHIM_RECORD) as prepare,
                 patch.object(node.crypto_shim, "patch_node", return_value="node patch: already applied"),
             ):
-                node.build(root, triple, 1)
+                node.build(root, triple, 1, node.CompilerCache.NONE)
                 prepare.assert_called_once_with(root, source, triple)
-                configure.assert_called_once_with(source, root, triple, recipe)
+                configure.assert_called_once_with(source, root, triple, recipe, node.CompilerCache.NONE)
                 linked = make.call_args.args[1]
                 self.assertEqual(linked, {**recipe, "ldflags": [SHIM_RECORD["archive"]]})
                 self.assertEqual(node.configure_env(linked)["LDFLAGS"], SHIM_RECORD["archive"])
@@ -470,7 +470,7 @@ class BuildReceiptTest(unittest.TestCase):
                 make.reset_mock()
                 prepare.side_effect = node.crypto_shim.CryptoShimError("closure violated")
                 with self.assertRaisesRegex(node.BuildError, "crypto shim: closure violated"):
-                    node.build(root, triple, 1)
+                    node.build(root, triple, 1, node.CompilerCache.NONE)
                 make.assert_not_called()
 
     def test_build_receipt_records_only_an_unchanged_clean_checkout(self):

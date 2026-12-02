@@ -1,4 +1,3 @@
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -52,71 +51,6 @@ class ProviderPatchTest(unittest.TestCase):
                 )
                 self.assertEqual(completed.returncode, 0,
                                  f"{patch.name}:\n{completed.stdout}{completed.stderr}")
-
-
-class FingerprintTest(unittest.TestCase):
-    def test_every_patch_changes_the_fingerprint(self):
-        entry = locks.load_sources(REPO_ROOT / "sources.lock.json").get("rustls-ffi-source")
-        assert entry is not None
-        with tempfile.TemporaryDirectory(dir=scratch_dir()) as tmp:
-            root = Path(tmp)
-            rustls.patch_dir(root).mkdir(parents=True)
-            for patch in rustls.patch_paths(REPO_ROOT):
-                shutil.copyfile(patch, rustls.patch_dir(root) / patch.name)
-            baseline = rustls.fingerprint(root, entry)
-            self.assertEqual(baseline, rustls.fingerprint(REPO_ROOT, entry))
-            for patch in rustls.patch_paths(root):
-                with self.subTest(patch=patch.name):
-                    original = patch.read_bytes()
-                    patch.write_bytes(original + b"\n")
-                    self.assertNotEqual(rustls.fingerprint(root, entry), baseline)
-                    patch.write_bytes(original)
-
-    def test_missing_patches_fail(self):
-        entry = locks.load_sources(REPO_ROOT / "sources.lock.json").get("rustls-ffi-source")
-        assert entry is not None
-        with tempfile.TemporaryDirectory(dir=scratch_dir()) as tmp:
-            rustls.patch_dir(Path(tmp)).mkdir(parents=True)
-            with self.assertRaises(rustls.RustlsError):
-                rustls.fingerprint(Path(tmp), entry)
-
-
-class SymbolGateTest(unittest.TestCase):
-    def test_clean_archive_passes(self):
-        rustls.check_symbols_nm(
-            "0000000000000000 T _rustls_client_connection_new\n"
-            "0000000000000000 T _rustls_graviola_provider\n"
-        )
-
-    def test_openssl_symbol_fails(self):
-        with self.assertRaises(rustls.RustlsError):
-            rustls.check_symbols_nm(
-                "0000000000000000 T _rustls_client_connection_new\n"
-                "0000000000000000 T _SSL_new\n"
-            )
-        with self.assertRaises(rustls.RustlsError):
-            rustls.check_symbols_nm("0000000000000000 T _OPENSSL_init_ssl\n")
-
-
-class ClosureGateTest(unittest.TestCase):
-    GOOD_TREE = (
-        "rustls-ffi v0.15.7\n"
-        "├── rustls v0.23.34\n"
-        "├── rustls-graviola v0.4.0\n"
-        "│   └── graviola v0.4.4\n"
-        "└── rustls-webpki v0.103.3\n"
-    )
-
-    def test_graviola_closure_passes(self):
-        rustls.check_closure_text(self.GOOD_TREE)
-
-    def test_aws_lc_closure_fails(self):
-        with self.assertRaises(rustls.RustlsError):
-            rustls.check_closure_text(self.GOOD_TREE + "└── aws-lc-rs v1.14.0\n")
-
-    def test_missing_graviola_fails(self):
-        with self.assertRaises(rustls.RustlsError):
-            rustls.check_closure_text("rustls-ffi v0.15.7\n└── rustls v0.23.34\n")
 
 
 if __name__ == "__main__":

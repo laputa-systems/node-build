@@ -1,3 +1,4 @@
+use rustls_ffi as _;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
