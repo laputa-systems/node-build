@@ -1,3 +1,4 @@
+import json
 import os
 import select
 import shutil
@@ -10,6 +11,27 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class NodeTlsNativeTest(unittest.TestCase):
+    def test_cipher_order_versions_and_selected_sni_context(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixtures = REPO_ROOT / "tests/fixtures/tls"
+        script = fixtures / "node-cipher-restrictions.js"
+        env = {**os.environ, "NODE_RUSTLS_OWNED_CIPHERS": "1"}
+        env.pop("NODE_OPTIONS", None)
+        actual = json.loads(subprocess.check_output(
+            [str(binary), str(script), str(fixtures)], env=env, text=True, timeout=30))
+        env.pop("NODE_RUSTLS_OWNED_CIPHERS")
+        expected = json.loads(subprocess.check_output(
+            [reference, str(script), str(fixtures)], env=env, text=True, timeout=30))
+        self.assertEqual(actual[:-1], expected[:-1])
+        self.assertEqual(actual[-1], "rejected")
+        self.assertEqual(expected[-1], "TLSv1.2:TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384")
+
     def test_direct_trust_verifies_server_identity_and_purpose(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",

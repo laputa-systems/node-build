@@ -132,7 +132,10 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
       return nullptr;
     }
   }
-  result = rustls_server_config_builder_set_certified_keys(builder, &key, 1);
+  result = rustls_server_config_builder_set_ignore_client_order(
+      builder, options.prefer_server_cipher_order);
+  if (result == RUSTLS_RESULT_OK)
+    result = rustls_server_config_builder_set_certified_keys(builder, &key, 1);
   rustls_certified_key_free(stapled_key);
   if (result == RUSTLS_RESULT_OK)
     result = rustls_server_config_builder_set_ticket_timeout(builder, options.session_timeout_seconds);
