@@ -41,7 +41,9 @@ struct Arguments {
   size_t payload_size = 100000;
   size_t connections = 1;
   bool abrupt_close = false;
+  std::optional<std::vector<uint16_t>> cipher_suites;
   bool send_sni = true;
+  node_rustls::ProtocolVersions versions = node_rustls::ProtocolVersions::kTls12And13;
   node_rustls::ServerVerification verification =
       node_rustls::ServerVerification::kEnforce;
 };
@@ -114,6 +116,13 @@ Arguments ParseArguments(int argc, char** argv) {
       arguments.payload_size = std::strtoul(value.c_str(), nullptr, 10);
     } else if (flag == "--connections") {
       arguments.connections = std::strtoul(value.c_str(), nullptr, 10);
+    } else if (flag == "--cipher") {
+      arguments.cipher_suites = std::vector<uint16_t>{
+          static_cast<uint16_t>(std::strtoul(value.c_str(), nullptr, 16))};
+    } else if (flag == "--versions") {
+      if (value == "12") arguments.versions = node_rustls::ProtocolVersions::kTls12;
+      else if (value == "13") arguments.versions = node_rustls::ProtocolVersions::kTls13;
+      else if (value != "both") Die("--versions takes 12, 13 or both");
     } else if (flag == "--sni") {
       if (value != "send" && value != "omit") Die("--sni takes send or omit");
       arguments.send_sni = value == "send";
@@ -600,7 +609,8 @@ int main(int argc, char** argv) {
     context = node_rustls::ClientContext::Create(
         {*trust_store, arguments.verification,
          arguments.send_sni ? node_rustls::ServerNameIndication::kSend
-                            : node_rustls::ServerNameIndication::kOmit},
+                            : node_rustls::ServerNameIndication::kOmit,
+         arguments.versions, arguments.cipher_suites},
         &context_error);
 
   uint16_t port = 0;

@@ -192,7 +192,9 @@ own decision. Nothing deferred ships as "openssl-free".
 An explicit `SecureContext` CA list replaces the defaults, including when the
 list is empty. Otherwise a store set by `tls.setDefaultCACertificates()`
 replaces all defaults, including extra certificates; an empty user list is an
-empty store. Without either override, the store uses the bundled roots, adds
+empty store. An empty store rejects every issuer; relaxed verification may
+continue only after recording that verdict and verifying the handshake signature.
+Without either override, the store uses the bundled roots, adds
 system roots when enabled, or uses OpenSSL's certificate file and directory
 instead when `--use-openssl-ca` is selected. Extra certificates are appended
 to any of those default combinations. The OpenSSL and system options are
@@ -203,4 +205,16 @@ the client adapter consumes its resulting store. The Node integration must acqui
 semantics, including warnings for an unreadable extra file, before calling it.
 A rustls parse error is returned to the caller. The builder does not yet wire
 these sources into `SecureContext`. The client adapter can omit SNI independently
-of the name used to verify the certificate.
+of the name used to verify the certificate and can restrict protocol versions to
+TLS 1.2 or TLS 1.3. The adapter intersects configured cipher suite IDs with
+the rustls provider and fails if none are supported.
+
+The client TLSWrap uses rustls for handshakes and records. During the transition,
+SecureContext's OpenSSL CA objects are copied into rustls, and peer DER is
+converted with Node's existing X.509 implementation; T5b removes that conversion.
+The client refuses CRLs, auxiliary CA trust restrictions, client certificates,
+key logging, OCSP requests and keying-material export until their rustls paths
+are implemented. Retired client session import/export, PSK, trace, finished
+messages and renegotiation also report errors. Certificate chains returned to
+JavaScript currently contain the certificates sent by the peer; completing
+issuer chains from the trust store remains part of T5b.

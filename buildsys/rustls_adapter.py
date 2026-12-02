@@ -112,12 +112,16 @@ def run_loopback(binary: Path, *, ca: Path, cert: Path, key: Path, server_name: 
                  server_close: Literal["notify", "abrupt"] = "notify",
                  verify: Literal["enforce", "record"] = "enforce",
                  connections: int = 1, marker: Path | None = None,
-                 sni: Literal["send", "omit"] = "send") -> dict[str, str]:
+                 sni: Literal["send", "omit"] = "send",
+                 versions: Literal["both", "12", "13"] = "both",
+                 cipher: str | None = None) -> dict[str, str]:
     command = [str(binary), "--ca", str(ca), "--cert", str(cert), "--key", str(key),
                "--server-name", server_name, "--server-close", server_close,
-               "--verify", verify, "--connections", str(connections), "--sni", sni]
+               "--verify", verify, "--connections", str(connections), "--sni", sni, "--versions", versions]
     if alpn is not None:
         command += ["--alpn", alpn]
+    if cipher is not None:
+        command += ["--cipher", cipher]
     env = os.environ.copy()
     if marker is not None:
         env["GRAVIOLA_SHIM_MARKER"] = str(marker)

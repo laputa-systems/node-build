@@ -46,6 +46,8 @@ CRATE_DIR = Path("rust")
 HEADER = CRATE_DIR / "include" / "graviola_shim.h"
 NODE_HEADER = Path("deps/ncrypto/graviola_shim.h")
 NODE_PATCH = Path("patches/node/0001-graviola-crypto-divert.patch")
+TLS_SOURCES = ("node_peer_certificate.cc", "node_peer_certificate.h", "rustls_client.cc",
+               "rustls_client.h", "rustls_ffi.h", "trust_store.cc", "trust_store.h")
 LINK_STAMP = ".graviola-shim.sha256"
 LOCKED_CRATES = frozenset({
     "aes", "argon2", "cbc", "graviola", "hkdf", "hmac", "md-5", "pbkdf2", "scrypt", "sha1", "sha2", "subtle", "x509-parser", "zeroize",
@@ -511,9 +513,31 @@ def patch_node(repo_root: Path, source: Path) -> str:
     return status
 
 
+def install_tls_sources(repo_root: Path, source: Path) -> None:
+    target = source / "src" / "crypto" / "rustls"
+    target.mkdir(parents=True, exist_ok=True)
+    sources = [repo_root / "tls" / name for name in TLS_SOURCES]
+    sources.append(rustls.work_dir(repo_root) / "source" / "rustls-ffi-0.15.7" / "src" / "rustls.h")
+    for item in sources:
+        destination = target / item.name
+        data = item.read_bytes()
+        if destination.is_symlink():
+            raise CryptoShimError(f"TLS source destination is a symlink: {destination}")
+        if not destination.is_file() or destination.read_bytes() != data:
+            partial = destination.with_name(destination.name + ".partial")
+            if partial.is_symlink():
+                raise CryptoShimError(f"TLS source staging path is a symlink: {partial}")
+            try:
+                partial.write_bytes(data)
+                os.replace(partial, destination)
+            finally:
+                partial.unlink(missing_ok=True)
+
+
 def prepare(repo_root: Path, source: Path, triple: str) -> dict[str, str]:
     archive = build_archive(repo_root, triple)
     status = patch_node(repo_root, source)
+    install_tls_sources(repo_root, source)
     archive_sha256 = hashing.sha256_file(archive)
     invalidate_stale_links(
         source / "out" / "Release", archive_sha256,
