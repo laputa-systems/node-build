@@ -11,7 +11,7 @@ from pathlib import Path
 
 from buildlib import hashing, locks
 
-from buildsys import crypto_shim, inputs, recipes
+from buildsys import bootstrap, crypto_shim, inputs, recipes
 from buildsys.product import NODE_VERSION
 from buildsys.release import clean_build_revision
 
@@ -205,10 +205,14 @@ def needs_configure(source: Path, repo_root: Path, triple: str, recipe: dict) ->
     return recorded_fingerprint != recipe_fingerprint(recipe) or not (source / "config.mk").is_file()
 
 
-def run_configure(source: Path, repo_root: Path, triple: str, recipe: dict, cache: CompilerCache) -> None:
+def run_configure(source: Path, repo_root: Path, triple: str, recipe: dict, cache: CompilerCache,
+                  *, linker_dir: Path | None = None) -> None:
     command = recipes.configure_command(str(source), recipe)
+    env = configure_env(recipe)
+    if linker_dir is not None:
+        env["LDFLAGS"] = f"-B{linker_dir}/ {env['LDFLAGS']}"
     completed = subprocess.run(
-        command, cwd=source, env=compiler_cache_env(configure_env(recipe), cache, source),
+        command, cwd=source, env=compiler_cache_env(env, cache, source),
         capture_output=True, text=True, timeout=600, check=False,
     )
     if completed.returncode != 0:
@@ -308,24 +312,35 @@ def write_receipt(
 def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path:
     from buildsys.targets import target_for_triple
 
-    target_for_triple(triple)
+    target = target_for_triple(triple)
     recipe = recipes.recipe_for_triple(triple)
     sources_lock_sha256 = hashing.sha256_file(repo_root / "sources.lock.json")
     source_revision = clean_build_revision(repo_root)
+    linker: Path | None = None
+    if target.is_linux:
+        try:
+            linker = bootstrap.prepare_mold(repo_root, triple)
+        except bootstrap.BootstrapError as error:
+            raise BuildError(f"mold: {error}") from error
     source = ensure_extracted(repo_root, triple)
-    link_recipe = recipe
+    link_recipe = recipe if linker is None else {
+        **recipe, "ldflags": [f"-B{linker.parent}/", *recipe["ldflags"]],
+    }
     shim: crypto_shim.ShimReceipt | None = None
     if crypto_shim.links_shim(triple):
         try:
             shim = crypto_shim.prepare(repo_root, source, triple)
         except crypto_shim.CryptoShimError as error:
             raise BuildError(f"crypto shim: {error}") from error
-        link_recipe = {**recipe, "ldflags": [*recipe.get("ldflags", []), shim["archive"]]}
+        link_recipe = {**link_recipe, "ldflags": [*link_recipe.get("ldflags", []), shim["archive"]]}
     compiler_cache = {"kind": cache.value}
     if cache is CompilerCache.KACHE:
         compiler_cache["version"] = kache_version()
     if needs_configure(source, repo_root, triple, recipe):
-        run_configure(source, repo_root, triple, recipe, cache)
+        if linker is None:
+            run_configure(source, repo_root, triple, recipe, cache)
+        else:
+            run_configure(source, repo_root, triple, recipe, cache, linker_dir=linker.parent)
     run_make(source, link_recipe, jobs, work_dir(repo_root, triple) / "make.log", cache)
     binary = built_node(source)
     applied = apply_product_patches(source, triple)
@@ -335,6 +350,9 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         "patches": applied,
         "compiler_cache": compiler_cache,
     }
+    if linker is not None:
+        details["linker"] = {"final": source_record(bootstrap.mold_input(repo_root, triple)),
+                             "relocatable_prelink": "ld.bfd -r"}
     if shim is not None:
         try:
             applied.append(crypto_shim.patch_node(repo_root, source))

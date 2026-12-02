@@ -489,7 +489,7 @@ def build_archive(repo_root: Path, triple: str) -> tuple[Path, list[str]]:
         _run(["clang", "-r", "-nostdlib", "-arch", arch, "-Wl,-S", f"-Wl,-exported_symbols_list,{exports}",
               str(built), "-o", str(prelinked)], crate, env, "prelink")
     else:
-        _run(["ld", "-r", "--whole-archive", str(built), "--no-whole-archive", "-o", str(prelinked)],
+        _run(["ld.bfd", "-r", "--whole-archive", str(built), "--no-whole-archive", "-o", str(prelinked)],
              crate, env, "prelink")
         _run([str(_llvm_tool(env, "llvm-objcopy")), "--strip-debug", f"--keep-global-symbols={exports}",
               str(prelinked)], crate, env, "localize symbols")
