@@ -1,0 +1,119 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -13,6 +13,7 @@
+ #include "v8.h"
+ 
+ #include <array>
++#include <cstring>
+ #include <limits>
+ #include <numeric>
+ #include <string>
+@@ -1658,9 +1659,7 @@
+                      : MaybeLocal<Value>(Undefined(env->isolate()));
+ }
+ 
+-MaybeLocal<Object> X509ToObject(Environment* env, const X509View& cert) {
+-  EscapableHandleScope scope(env->isolate());
+-
++Local<DictionaryTemplate> X509DictionaryTemplate(Environment* env) {
+   auto tmpl = env->x509_dictionary_template();
+   if (tmpl.IsEmpty()) {
+     static constexpr std::string_view names[] = {
+@@ -1688,6 +1687,13 @@
+     env->set_x509_dictionary_template(tmpl);
+   }
+ 
++  return tmpl;
++}
++
++MaybeLocal<Object> X509ToObject(Environment* env, const X509View& cert) {
++  EscapableHandleScope scope(env->isolate());
++  auto tmpl = X509DictionaryTemplate(env);
++
+   const auto der = EncodeCertificate(cert);
+   std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> owned(
+       der.has_value() ? gshim_x509_new(der->data(), der->size()) : nullptr,
+@@ -2130,6 +2136,70 @@
+ 
+   if (!cert) return {};
+   return New(env, std::move(cert), ssl_certs, issuers_start);
++}
++
++v8::MaybeLocal<v8::Value> X509Certificate::OwnedToObject(Environment* env,
++                                                            const uint8_t* der,
++                                                            size_t len,
++                                                            bool* handled) {
++  *handled = false;
++  std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> cert(
++      gshim_x509_new(der, len), gshim_x509_free);
++  if (!cert) return {};
++  gshim_x509_value* raw_certificate = nullptr;
++  if (gshim_x509_get(cert.get(), GSHIM_X509_RAW_DER, &raw_certificate) != GSHIM_X509_PRESENT) return {};
++  std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> encoded(raw_certificate, gshim_x509_value_free);
++  size_t encoded_length = 0;
++  const uint8_t* encoded_data = gshim_x509_value_data(encoded.get(), &encoded_length);
++  if (encoded_length != len || std::memcmp(encoded_data, der, len) != 0) return {};
++  gshim_x509_value* raw_spki = nullptr;
++  if (gshim_x509_get(cert.get(), GSHIM_X509_SPKI_DER, &raw_spki) != GSHIM_X509_PRESENT) return {};
++  std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> spki(raw_spki, gshim_x509_value_free);
++  size_t spki_length = 0;
++  const uint8_t* spki_data = gshim_x509_value_data(spki.get(), &spki_length);
++  static constexpr uint8_t prefix[] = {0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
++  if (spki_length != sizeof(prefix) + 32 || std::memcmp(spki_data, prefix, sizeof(prefix)) != 0) return {};
++  int ca = 0;
++  if (gshim_x509_ca(cert.get(), &ca) != GSHIM_X509_PRESENT) return {};
++  EscapableHandleScope scope(env->isolate());
++  bool supported = true;
++  auto field = [&](int id) -> MaybeLocal<Value> {
++    bool available;
++    auto value = OwnedString(env, cert.get(), id, &available);
++    supported &= available;
++    return value;
++  };
++  auto name = [&](int id) -> MaybeLocal<Value> {
++    bool available;
++    auto value = OwnedName(env, cert.get(), id, true, &available);
++    supported &= available;
++    return value;
++  };
++  auto usages = [&]() -> MaybeLocal<Value> {
++    bool available;
++    auto value = OwnedUsages(env, cert.get(), &available);
++    supported &= available;
++    return value;
++  };
++  auto raw = [&]() -> MaybeLocal<Value> {
++    bool available;
++    auto value = OwnedRaw(env, cert.get(), &available);
++    supported &= available;
++    return value;
++  };
++  MaybeLocal<Value> values[] = {
++      name(GSHIM_X509_SUBJECT), name(GSHIM_X509_ISSUER),
++      field(GSHIM_X509_SUBJECT_ALT_NAME), field(GSHIM_X509_INFO_ACCESS),
++      Boolean::New(env->isolate(), ca != 0), Undefined(env->isolate()),
++      Undefined(env->isolate()), Undefined(env->isolate()), Undefined(env->isolate()),
++      field(GSHIM_X509_VALID_FROM), field(GSHIM_X509_VALID_TO),
++      field(GSHIM_X509_FINGERPRINT_SHA1), field(GSHIM_X509_FINGERPRINT_SHA256),
++      field(GSHIM_X509_FINGERPRINT_SHA512), usages(), field(GSHIM_X509_SERIAL_NUMBER),
++      raw(), Undefined(env->isolate()), Undefined(env->isolate()),
++  };
++  if (!supported) return {};
++  *handled = true;
++  return scope.EscapeMaybe(NewDictionaryInstance(env->context(), X509DictionaryTemplate(env), values));
+ }
+ 
+ v8::MaybeLocal<v8::Value> X509Certificate::toObject(Environment* env) {
+--- a/src/crypto/crypto_x509.h
++++ b/src/crypto/crypto_x509.h
+@@ -137,6 +137,10 @@
+   v8::MaybeLocal<v8::Value> toObject(Environment* env);
+   static v8::MaybeLocal<v8::Value> toObject(Environment* env,
+                                             const ncrypto::X509View& cert);
++  static v8::MaybeLocal<v8::Value> OwnedToObject(Environment* env,
++                                                const uint8_t* der,
++                                                size_t len,
++                                                bool* handled);
+ 
+   void MemoryInfo(MemoryTracker* tracker) const override;
+   SET_MEMORY_INFO_NAME(X509Certificate)

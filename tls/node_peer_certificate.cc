@@ -52,11 +52,17 @@ v8::MaybeLocal<v8::Value> RustlsPeerCertificate(
   size_t count = detailed ? chain.size() : 1;
   for (size_t i = count; i > 0; i--) {
     const auto& der = chain[i - 1];
-    const unsigned char* cursor = der.data();
-    ncrypto::X509Pointer cert(d2i_X509(nullptr, &cursor, der.size()));
-    if (!cert || cursor != der.data() + der.size()) return {};
+    bool handled = false;
     v8::Local<v8::Value> value;
-    if (!X509Certificate::toObject(env, cert.view()).ToLocal(&value)) return {};
+    auto owned = X509Certificate::OwnedToObject(env, der.data(), der.size(), &handled);
+    if (handled) {
+      if (!owned.ToLocal(&value)) return {};
+    } else {
+      const unsigned char* cursor = der.data();
+      ncrypto::X509Pointer cert(d2i_X509(nullptr, &cursor, der.size()));
+      if (!cert || cursor != der.data() + der.size()) return {};
+      if (!X509Certificate::toObject(env, cert.view()).ToLocal(&value)) return {};
+    }
     if (!issuer.IsEmpty() && value->IsObject() &&
         value.As<v8::Object>()
             ->Set(env->context(), env->issuercert_string(), issuer)

@@ -1,7 +1,10 @@
 import base64
+import json
 import os
+import ssl
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -169,6 +172,174 @@ class NodeX509NativeTest(unittest.TestCase):
             self.assertTrue({f"x509:{field}" for field in (1, 2, 3, 4, 6, 7, 8)} <= marks)
             self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:time", "x509:extensions", "x509:tbs", "x509:subject-name", "x509:issuer-name", "x509:signature", "x509:version", "sha1", "sha256", "sha512"} <= marks)
 
+    def test_owned_handle_is_reused_for_certificate_getters(self):
+        candidate = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        if not candidate.is_file():
+            self.skipTest("native Node artifact not built")
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            marker = Path(directory) / "marker"
+            env = os.environ.copy()
+            env.pop("NODE_OPTIONS", None)
+            env["GRAVIOLA_SHIM_MARKER"] = str(marker)
+            script = (
+                "const c=new(require('crypto').X509Certificate)(require('fs').readFileSync(process.argv[1]));"
+                "for(let i=0;i<3;i++){void c.subject;void c.issuer;void c.subjectName;"
+                "void c.extensions;void c.signature;void c.tbs;void c.ca;}"
+            )
+            subprocess.run(
+                [str(candidate), "-e", script, str(REPO_ROOT / "tests/fixtures/test-cert.pem")],
+                capture_output=True, text=True, check=True, timeout=30, env=env,
+            )
+            self.assertEqual(marker.read_text().splitlines().count("x509:new"), 1)
+
+    def test_ed25519_peer_details_use_owned_der(self):
+        candidate = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not candidate.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        version = subprocess.run(
+            [reference, "-p", "process.versions.node + '/' + process.versions.openssl"],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        self.assertEqual(version.stdout, "26.14.0/3.5.9\n")
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            root = Path(directory)
+            der, key, cert, ready, marker = (root / name for name in ("cert.der", "key.pem", "cert.pem", "ready", "marker"))
+            env = os.environ.copy()
+            env.pop("NODE_OPTIONS", None)
+            env.pop("GRAVIOLA_SHIM_MARKER", None)
+            subprocess.run(
+                [reference, str(REPO_ROOT / "tests/fixtures/x509/ed25519-signed.js"), str(der), str(key)],
+                capture_output=True, text=True, check=True, timeout=30, env=env,
+            )
+            cert.write_text(ssl.DER_cert_to_PEM_cert(der.read_bytes()))
+            server = subprocess.Popen(
+                [reference, str(REPO_ROOT / "tests/fixtures/x509/ed-peer-server.js"), str(cert), str(key), "0", str(ready)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env,
+            )
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.exists() and server.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists(), "Ed25519 TLS server did not start")
+                port = int(ready.read_text())
+                outputs = []
+                for binary in (reference, candidate):
+                    run_env = env.copy()
+                    if binary == candidate:
+                        run_env["GRAVIOLA_SHIM_MARKER"] = str(marker)
+                    result = subprocess.run(
+                        [str(binary), str(REPO_ROOT / "tests/fixtures/x509/ed-peer-client.js"), str(port)],
+                        capture_output=True, text=True, check=True, timeout=30, env=run_env,
+                    )
+                    outputs.append(result.stdout)
+                self.assertEqual(outputs[0], outputs[1])
+                strict_results = []
+                for binary in (reference, candidate):
+                    result = subprocess.run(
+                        [str(binary), str(REPO_ROOT / "tests/fixtures/x509/ed-peer-client.js"), str(port), "strict"],
+                        capture_output=True, text=True, check=True, timeout=30, env=env,
+                    )
+                    strict_results.append(result.stdout)
+                self.assertEqual(strict_results, ["DEPTH_ZERO_SELF_SIGNED_CERT\n"] * 2)
+                trusted_results = []
+                for binary in (reference, candidate):
+                    result = subprocess.run(
+                        [str(binary), str(REPO_ROOT / "tests/fixtures/x509/ed-peer-client.js"), str(port), "trusted", str(cert)],
+                        capture_output=True, text=True, check=True, timeout=30, env=env,
+                    )
+                    trusted_results.append(result.stdout)
+                self.assertEqual(trusted_results[0], trusted_results[1])
+                bad_host_results = []
+                for binary in (reference, candidate):
+                    result = subprocess.run(
+                        [str(binary), str(REPO_ROOT / "tests/fixtures/x509/ed-peer-client.js"), str(port), "bad-host", str(cert)],
+                        capture_output=True, text=True, check=True, timeout=30, env=env,
+                    )
+                    bad_host_results.append(result.stdout)
+                self.assertEqual(bad_host_results, ["ERR_TLS_CERT_ALTNAME_INVALID\n"] * 2)
+                marks = marker.read_text().splitlines()
+                self.assertGreaterEqual(marks.count("x509:spki"), 2)
+                self.assertEqual(marks.count("x509:new"), marks.count("x509:spki"))
+            finally:
+                if server.poll() is None:
+                    server.terminate()
+                try:
+                    server.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.communicate(timeout=10)
+
+    def test_rsa_peer_details_keep_fallback(self):
+        candidate = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not candidate.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        version = subprocess.run(
+            [reference, "-p", "process.versions.node + '/' + process.versions.openssl"],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        self.assertEqual(version.stdout, "26.14.0/3.5.9\n")
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            root = Path(directory)
+            cert = REPO_ROOT / "tests/fixtures/test-cert.pem"
+            key = REPO_ROOT / "tests/fixtures/test-key.pem"
+            ready, marker = root / "ready", root / "marker"
+            env = os.environ.copy()
+            env.pop("NODE_OPTIONS", None)
+            env.pop("NODE_EXTRA_CA_CERTS", None)
+            env.pop("GRAVIOLA_SHIM_MARKER", None)
+            server = subprocess.Popen(
+                [reference, str(REPO_ROOT / "tests/fixtures/x509/ed-peer-server.js"), str(cert), str(key), "0", str(ready)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env,
+            )
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.exists() and server.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.exists(), "RSA TLS server did not start")
+                port = ready.read_text()
+                outputs = []
+                for binary in (reference, candidate):
+                    run_env = env.copy()
+                    if binary == candidate:
+                        run_env["GRAVIOLA_SHIM_MARKER"] = str(marker)
+                    result = subprocess.run(
+                        [str(binary), str(REPO_ROOT / "tests/fixtures/x509/rsa-peer-client.js"), port, str(cert)],
+                        capture_output=True, text=True, check=False, timeout=30, env=run_env,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    outputs.append(result.stdout)
+                stock, product = (json.loads(output) for output in outputs)
+                self.assertEqual(stock[1:], product[1:])
+                marks = marker.read_text().splitlines()
+                self.assertGreaterEqual(marks.count("x509:spki"), 2)
+                self.assertNotIn("x509:p256", marks)
+                self.assertGreater(marks.count("x509:new"), marks.count("x509:spki"))
+            finally:
+                if server.poll() is None:
+                    server.terminate()
+                try:
+                    server.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.communicate(timeout=10)
+
     def test_tls_peer_fields_match_locked_reference(self):
         candidate = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
@@ -205,6 +376,9 @@ class NodeX509NativeTest(unittest.TestCase):
             marks = set(marker.read_text().splitlines())
             self.assertTrue({f"x509:{field}" for field in (3, 6, 7, 8)} <= marks)
             self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:subject-name", "x509:issuer-name", "sha1", "sha256", "sha512"} <= marks)
+            calls = marker.read_text().splitlines()
+            self.assertGreaterEqual(calls.count("x509:p256"), 2)
+            self.assertEqual(calls.count("x509:new"), calls.count("x509:p256"))
 
 
 if __name__ == "__main__":
