@@ -29,6 +29,11 @@ GRAVIOLA_PATCH = Path("patches/graviola/0001-sha3-copy.patch")
 GRAVIOLA_ORIGINAL_SHA256 = "212db37775cc314d8c357965259490fe8b3ddc55665b77496ffd504aa5fa0ece"
 GRAVIOLA_PATCHED_SHA256 = "59118a78425d9c450fd83b579e15725940851517993c0ba3a9c14f5e2169f727"
 GRAVIOLA_STREAM_PATCH = Path("patches/graviola/0002-streaming-aead.patch")
+PKCS5_CRATE = "pkcs5-0.8.1"
+PKCS5_FILE = "src/pbes2/encryption.rs"
+PKCS5_PATCH = Path("patches/pkcs5/0001-zeroize-derived-key.patch")
+PKCS5_ORIGINAL_SHA256 = "67fe07d1f37a41319a8aa6636ce4b49bdf12c84d00215c9f2490c53748885366"
+PKCS5_PATCHED_SHA256 = "82840e107eb4f0806aadaa10783b0f13059692ca454689912eb8fb0f87a0fa50"
 GRAVIOLA_ED25519_PATCH = Path("patches/graviola/0003-ed25519-validation.patch")
 GRAVIOLA_ED25519_FILES = {
     "src/high/ed25519.rs": (
@@ -79,7 +84,7 @@ TLS_SOURCES = ("node_peer_certificate.cc", "node_peer_certificate.h", "rustls_cl
                "rustls_client.h", "rustls_ffi.h", "trust_store.cc", "trust_store.h")
 LINK_STAMP = ".graviola-shim.sha256"
 LOCKED_CRATES = frozenset({
-    "aes", "argon2", "cbc", "graviola", "hkdf", "hmac", "md-5", "pbkdf2", "scrypt", "sha1", "sha2", "subtle", "time", "x509-parser", "zeroize",
+    "aes", "argon2", "cbc", "graviola", "hkdf", "hmac", "md-5", "pbkdf2", "pkcs8", "scrypt", "sha1", "sha2", "subtle", "time", "x509-parser", "zeroize",
 })
 REQUIRED_CRATES = LOCKED_CRATES | {"rustls-ffi", "rustls-graviola"}
 ALLOWED_LICENSES = frozenset({
@@ -222,6 +227,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
         for crate, source, result, label in (
             (GRAVIOLA_CRATE, GRAVIOLA_FILE, GRAVIOLA_PATCHED_SHA256, "Graviola"),
             (ARGON2_CRATE, ARGON2_FILE, ARGON2_PATCHED_SHA256, "Argon2"),
+            (PKCS5_CRATE, PKCS5_FILE, PKCS5_PATCHED_SHA256, "PKCS5"),
         ):
             if name != crate or not patched:
                 continue
@@ -406,6 +412,12 @@ def patch_webpki(repo_root: Path, vendor: Path) -> None:
         raise CryptoShimError(f"cannot patch webpki: {error}") from error
 
 
+def patch_pkcs5(repo_root: Path, vendor: Path) -> None:
+    patch_crate(repo_root, vendor, crate_name=PKCS5_CRATE, source=PKCS5_FILE,
+                patch=PKCS5_PATCH, original=PKCS5_ORIGINAL_SHA256,
+                result=PKCS5_PATCHED_SHA256, label="PKCS5")
+
+
 def patch_argon2(repo_root: Path, vendor: Path) -> None:
     patch_crate(repo_root, vendor, crate_name=ARGON2_CRATE, source=ARGON2_FILE,
                 patch=ARGON2_PATCH, original=ARGON2_ORIGINAL_SHA256,
@@ -572,6 +584,7 @@ def fetch(repo_root: Path) -> Path:
         patch_graviola_rsa_keys(repo_root, staging)
         patch_argon2(repo_root, staging)
         patch_webpki(repo_root, staging)
+        patch_pkcs5(repo_root, staging)
         check_vendor(staging, cargo_lock_text)
     except CryptoShimError:
         shutil.rmtree(staging, ignore_errors=True)
@@ -587,7 +600,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
         return tuple(f"--cfg=node_build_patch_{hashing.sha256_file(repo_root / path)}"
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
-                                  GRAVIOLA_RSA_KEYS_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH))
+                                  GRAVIOLA_RSA_KEYS_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, PKCS5_PATCH))
     except OSError as error:
         raise CryptoShimError(f"cannot hash crate patch: {error}") from error
 

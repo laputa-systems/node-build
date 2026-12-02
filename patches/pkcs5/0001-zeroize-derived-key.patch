@@ -1,0 +1,60 @@
+--- a/src/pbes2/encryption.rs
++++ b/src/pbes2/encryption.rs
+@@ -2,6 +2,7 @@
+ 
+ use super::{EncryptionScheme, Kdf, Parameters, Pbkdf2Params, Pbkdf2Prf, ScryptParams};
+ use crate::{Error, Result};
++use aes::cipher::zeroize::{Zeroize, Zeroizing};
+ use aes_gcm::{KeyInit as GcmKeyInit, Nonce, Tag, aead::AeadInOut};
+ use cbc::cipher::{
+     BlockCipherDecrypt, BlockCipherEncrypt, BlockModeDecrypt, BlockModeEncrypt, KeyInit, KeyIvInit,
+@@ -166,10 +167,15 @@
+ }
+ 
+ /// Encryption key as derived by PBKDF2
+-// TODO(tarcieri): zeroize?
+ struct EncryptionKey {
+     buffer: [u8; MAX_KEY_LEN],
+     length: usize,
++}
++
++impl Drop for EncryptionKey {
++    fn drop(&mut self) {
++        self.buffer.zeroize();
++    }
+ }
+ 
+ impl EncryptionKey {
+@@ -234,7 +240,7 @@
+         <D as EagerHash>::Core: Sync,
+         <D as BlockSizeUser>::BlockSize: IsLess<U256, Output = True> + NonZero,
+     {
+-        let mut buffer = [0u8; MAX_KEY_LEN];
++        let mut buffer = Zeroizing::new([0u8; MAX_KEY_LEN]);
+ 
+         pbkdf2_hmac::<D>(
+             password,
+@@ -243,12 +249,12 @@
+             &mut buffer[..length],
+         );
+ 
+-        Self { buffer, length }
++        Self { buffer: *buffer, length }
+     }
+ 
+     /// Derive key using scrypt.
+     fn derive_with_scrypt(password: &[u8], params: &ScryptParams, length: usize) -> Result<Self> {
+-        let mut buffer = [0u8; MAX_KEY_LEN];
++        let mut buffer = Zeroizing::new([0u8; MAX_KEY_LEN]);
+         scrypt(
+             password,
+             params.salt.as_ref(),
+@@ -259,7 +265,7 @@
+             oid: super::SCRYPT_OID,
+         })?;
+ 
+-        Ok(Self { buffer, length })
++        Ok(Self { buffer: *buffer, length })
+     }
+ 
+     /// Get the key material as a slice
