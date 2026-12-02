@@ -315,6 +315,30 @@ class PatchApplicationTest(unittest.TestCase):
             self.assertTrue(crypto_shim.patch_node(repo, source).endswith(": applied"))
             self.assertEqual((source / crypto_shim.NODE_HEADER).read_text(encoding="utf-8"), "contract v2\n")
 
+    def test_tls_sources_install_the_pinned_ffi_header_and_refresh_changes(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            repo = Path(scratch) / "repo"
+            source = Path(scratch) / "source"
+            (repo / "tls").mkdir(parents=True)
+            for name in crypto_shim.TLS_SOURCES:
+                (repo / "tls" / name).write_text(name, encoding="utf-8")
+            ffi = repo / "build/rustls/source/rustls-ffi-0.15.7/src/rustls.h"
+            ffi.parent.mkdir(parents=True)
+            ffi.write_text("pinned ffi", encoding="utf-8")
+            crypto_shim.install_tls_sources(repo, source)
+            target = source / "src/crypto/rustls"
+            self.assertEqual((target / "rustls.h").read_text(), "pinned ffi")
+            (repo / "tls" / "rustls_client.cc").write_text("updated", encoding="utf-8")
+            crypto_shim.install_tls_sources(repo, source)
+            self.assertEqual((target / "rustls_client.cc").read_text(), "updated")
+            (target / "rustls_client.cc").unlink()
+            outside = Path(scratch) / "outside"
+            outside.write_text("preserved", encoding="utf-8")
+            (target / "rustls_client.cc").symlink_to(outside)
+            with self.assertRaisesRegex(crypto_shim.CryptoShimError, "symlink"):
+                crypto_shim.install_tls_sources(repo, source)
+            self.assertEqual(outside.read_text(), "preserved")
+
 
 class NodePatchTest(unittest.TestCase):
     def test_node_patch_targets_the_crypto_divert_files(self):

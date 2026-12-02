@@ -1,0 +1,863 @@
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -25,6 +25,7 @@
+ #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
+ 
+ #include "crypto/crypto_context.h"
++#include "crypto/rustls/rustls_client.h"
+ 
+ #include "async_wrap.h"
+ #include "stream_wrap.h"
+@@ -198,6 +199,12 @@
+ 
+   static void SSLInfoCallback(const SSL* ssl_, int where, int ret);
+   void InitSSL();
++  bool StartRustls();
++  void DrainRustls();
++  void ReadRustls();
++  void WriteRustls();
++  void RustlsError(const node_rustls::Error& error);
++  void RustlsHandshakeDone();
+   // SSL has a "clear" text (unencrypted) side (to/from the node API) and
+   // encrypted ("enc") text side (to/from the underlying socket/stream).
+   // On each side data flows "in" or "out" of SSL context.
+@@ -315,6 +322,11 @@
+   Kind kind_;
+   ncrypto::SSLSessionPointer next_sess_;
+   ncrypto::SSLPointer ssl_;
++  std::unique_ptr<node_rustls::ClientContext> rustls_context_;
++  std::unique_ptr<node_rustls::ClientSession> rustls_session_;
++  std::vector<std::string> rustls_alpn_;
++  size_t rustls_pending_offset_ = 0;
++  bool rustls_handshake_callback_running_ = false;
+   v8::Global<v8::ArrayBufferView> ocsp_response_;
+   BaseObjectPtr<SecureContext> sni_context_;
+   BaseObjectPtr<SecureContext> sc_;
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -20,6 +20,10 @@
+ // USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 
+ #include "crypto/crypto_tls.h"
++#include "crypto/crypto_x509.h"
++#include "crypto/rustls/trust_store.h"
++#include "crypto/rustls/node_peer_certificate.h"
++#include "crypto/rustls/rustls_ffi.h"
+ #include <cstdio>
+ #include "async_wrap-inl.h"
+ #include "crypto/crypto_bio.h"
+@@ -670,6 +674,218 @@
+   }
+ }
+ 
++bool TLSWrap::StartRustls() {
++  if (SSL_CTX_get0_certificate(sc_->ctx().get()) != nullptr) {
++    RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
++                 "TLS client certificates are not supported", false});
++    return false;
++  }
++  X509_STORE* source = SSL_CTX_get_cert_store(sc_->ctx().get());
++  ncrypto::BIOPointer pem(BIO_new(BIO_s_mem()));
++  if (!pem || X509_STORE_lock(source) != 1) {
++    RustlsError({RUSTLS_RESULT_IO, "Cannot read client CA store", false});
++    return false;
++  }
++  STACK_OF(X509_OBJECT)* objects = X509_STORE_get0_objects(source);
++  bool ok = true;
++  bool has_crl = false;
++  bool has_auxiliary_trust = false;
++  for (int i = 0; i < sk_X509_OBJECT_num(objects); i++) {
++    X509_OBJECT* object = sk_X509_OBJECT_value(objects, i);
++    if (X509_OBJECT_get_type(object) == X509_LU_CRL) {
++      has_crl = true;
++      break;
++    }
++    X509* cert = X509_OBJECT_get0_X509(object);
++    if (cert && (sk_ASN1_OBJECT_num(X509_get0_trust_objects(cert)) > 0 ||
++                 sk_ASN1_OBJECT_num(X509_get0_reject_objects(cert)) > 0)) {
++      has_auxiliary_trust = true;
++      break;
++    }
++    if (X509_OBJECT_get_type(object) == X509_LU_X509 &&
++        PEM_write_bio_X509(pem.get(), cert) != 1) {
++      ok = false;
++      break;
++    }
++  }
++  X509_STORE_unlock(source);
++  if (has_crl) {
++    RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
++                 "TLS client certificate revocation lists are not supported", false});
++    return false;
++  }
++  if (has_auxiliary_trust) {
++    RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
++                 "CA auxiliary trust restrictions are not supported", false});
++    return false;
++  }
++  if (!ok) {
++    RustlsError({RUSTLS_RESULT_IO, "Cannot encode client CA store", false});
++    return false;
++  }
++  if (sc_->uses_openssl_paths()) {
++    std::vector<X509Pointer> certs;
++    GetOpenSSLHashedCertificates(&certs);
++    for (const auto& cert : certs) {
++      if (sk_ASN1_OBJECT_num(X509_get0_trust_objects(cert.get())) > 0 ||
++          sk_ASN1_OBJECT_num(X509_get0_reject_objects(cert.get())) > 0) {
++        RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
++                     "CA auxiliary trust restrictions are not supported", false});
++        return false;
++      }
++      if (PEM_write_bio_X509(pem.get(), cert.get()) != 1) {
++        RustlsError({RUSTLS_RESULT_IO, "Cannot encode system CA store", false});
++        return false;
++      }
++    }
++  }
++  char* data = nullptr;
++  long length = BIO_get_mem_data(pem.get(), &data);
++  if (length < 0) {
++    RustlsError({RUSTLS_RESULT_IO, "Cannot read encoded CA store", false});
++    return false;
++  }
++  std::string roots(data == nullptr ? "" : data, static_cast<size_t>(length));
++  node_rustls::TrustSources sources;
++  sources.bundled = {roots};
++  node_rustls::Error error;
++  auto store = node_rustls::TrustStore::Build(sources, &error);
++  if (!store) {
++    RustlsError(error);
++    return false;
++  }
++  auto sni = servername_.empty() ? node_rustls::ServerNameIndication::kOmit
++                                 : node_rustls::ServerNameIndication::kSend;
++  long minimum = SSL_CTX_get_min_proto_version(sc_->ctx().get());
++  long maximum = SSL_CTX_get_max_proto_version(sc_->ctx().get());
++  uint64_t disabled = SSL_CTX_get_options(sc_->ctx().get());
++  bool tls12 = (minimum == 0 || minimum <= TLS1_2_VERSION) &&
++               (maximum == 0 || maximum >= TLS1_2_VERSION) &&
++               !(disabled & SSL_OP_NO_TLSv1_2);
++  bool tls13 = (minimum == 0 || minimum <= TLS1_3_VERSION) &&
++               (maximum == 0 || maximum >= TLS1_3_VERSION) &&
++               !(disabled & SSL_OP_NO_TLSv1_3);
++  if (!tls12 && !tls13) {
++    RustlsError({RUSTLS_RESULT_BUILDER_INCOMPATIBLE_TLS_VERSIONS,
++                 "No supported TLS versions", false});
++    return false;
++  }
++  auto versions = tls12 && tls13 ? node_rustls::ProtocolVersions::kTls12And13
++                  : tls12 ? node_rustls::ProtocolVersions::kTls12
++                          : node_rustls::ProtocolVersions::kTls13;
++  std::vector<uint16_t> ciphers;
++  STACK_OF(SSL_CIPHER)* configured = SSL_CTX_get_ciphers(sc_->ctx().get());
++  for (int i = 0; i < sk_SSL_CIPHER_num(configured); i++)
++    ciphers.push_back(SSL_CIPHER_get_protocol_id(sk_SSL_CIPHER_value(configured, i)));
++  rustls_context_ = node_rustls::ClientContext::Create(
++      {*store, node_rustls::ServerVerification::kRecord, sni, versions, ciphers}, &error);
++  if (!rustls_context_) {
++    RustlsError(error);
++    return false;
++  }
++  node_rustls::ClientSessionOptions options;
++  options.server_name = servername_.empty() ? "localhost" : servername_;
++  options.alpn_protocols = rustls_alpn_;
++  rustls_session_ = node_rustls::ClientSession::Create(*rustls_context_, options, &error);
++  if (!rustls_session_) {
++    RustlsError(error);
++    return false;
++  }
++  DrainRustls();
++  return true;
++}
++
++void TLSWrap::DrainRustls() {
++  std::span<const uint8_t> views[16];
++  while (rustls_session_ && rustls_session_->PendingEncryptedSize() != 0) {
++    size_t count = rustls_session_->PeekEncrypted(views, arraysize(views));
++    CHECK_NE(count, 0);
++    size_t consumed = 0;
++    for (size_t i = 0; i < count; i++) {
++      NodeBIO::FromBIO(enc_out_)->Write(
++          reinterpret_cast<const char*>(views[i].data()), views[i].size());
++      consumed += views[i].size();
++    }
++    rustls_session_->ConsumeEncrypted(consumed);
++  }
++}
++
++void TLSWrap::RustlsError(const node_rustls::Error& error) {
++  HandleScope handle_scope(env()->isolate());
++  Context::Scope context_scope(env()->context());
++  Local<Value> err = Exception::Error(OneByteString(env()->isolate(), error.message));
++  MakeCallback(env()->onerror_string(), 1, &err);
++}
++
++void TLSWrap::RustlsHandshakeDone() {
++  if (!rustls_session_->TakeHandshakeDone()) return;
++  flags_.established = true;
++  HandleScope handle_scope(env()->isolate());
++  Context::Scope context_scope(env()->context());
++  Local<Value> callback;
++  if (object()->Get(env()->context(), env()->onhandshakedone_string())
++          .ToLocal(&callback) && callback->IsFunction()) {
++    BaseObjectPtr<TLSWrap> strong_ref{this};
++    rustls_handshake_callback_running_ = true;
++    MakeCallback(callback.As<Function>(), 0, nullptr);
++    rustls_handshake_callback_running_ = false;
++  }
++}
++
++void TLSWrap::ReadRustls() {
++  if (!rustls_session_ || flags_.eof) return;
++  RustlsHandshakeDone();
++  if (!rustls_session_) return;
++  for (;;) {
++    uint8_t out[kClearOutChunkSize]{};
++    size_t length = 0;
++    auto result = rustls_session_->ReadPlaintext(out, sizeof(out), &length);
++    DrainRustls();
++    if (result == node_rustls::ReadResult::kData) {
++      size_t offset = 0;
++      while (offset < length) {
++        uv_buf_t buf = EmitAlloc(length - offset);
++        size_t count = std::min(static_cast<size_t>(buf.len), length - offset);
++        memcpy(buf.base, out + offset, count);
++        EmitRead(count, buf);
++        if (!rustls_session_) return;
++        offset += count;
++      }
++      continue;
++    }
++    if (result == node_rustls::ReadResult::kClosed ||
++        result == node_rustls::ReadResult::kTruncated) {
++      flags_.eof = true;
++      EmitRead(UV_EOF);
++    } else if (result == node_rustls::ReadResult::kError) {
++      node_rustls::Error error = *rustls_session_->error();
++      RustlsError(error);
++    }
++    return;
++  }
++}
++
++void TLSWrap::WriteRustls() {
++  if (!rustls_session_ || !pending_cleartext_input_ || !flags_.established ||
++      rustls_handshake_callback_running_) return;
++  auto* data = static_cast<const uint8_t*>(pending_cleartext_input_->Data());
++  size_t length = pending_cleartext_input_->ByteLength();
++  size_t accepted = 0;
++  if (!rustls_session_->WritePlaintext(data + rustls_pending_offset_,
++                                       length - rustls_pending_offset_, &accepted)) {
++    flags_.write_callback_scheduled = true;
++    node_rustls::Error error = *rustls_session_->error();
++    InvokeQueued(UV_EPROTO, error.message.c_str());
++    return;
++  }
++  rustls_pending_offset_ += accepted;
++  if (rustls_pending_offset_ == length) {
++    pending_cleartext_input_.reset();
++    rustls_pending_offset_ = 0;
++  }
++  DrainRustls();
++}
++
+ void TLSWrap::Start(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* wrap;
+   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+@@ -677,13 +893,11 @@
+   CHECK(!wrap->flags_.started);
+   wrap->flags_.started = true;
+ 
+-  // Send ClientHello handshake
+   CHECK(wrap->is_client());
+-  // Seems odd to read when when we want to send, but SSL_read() triggers a
+-  // handshake if a session isn't established, and handshake will cause
+-  // encrypted data to become available for output.
+-  wrap->ClearOut();
++  if (!wrap->StartRustls()) return;
+   wrap->EncOut();
++  return;
++
+ }
+ 
+ void TLSWrap::SSLInfoCallback(const SSL* ssl_, int where, int ret) {
+@@ -868,6 +1082,10 @@
+ }
+ 
+ void TLSWrap::ClearOut() {
++  if (is_client()) {
++    ReadRustls();
++    return;
++  }
+   Debug(this, "Trying to read cleartext output");
+ 
+   // No reads after EOF
+@@ -1028,6 +1246,10 @@
+ }
+ 
+ void TLSWrap::ClearIn() {
++  if (is_client()) {
++    WriteRustls();
++    return;
++  }
+   Debug(this, "Trying to write cleartext input");
+ 
+   if (ssl_ == nullptr) {
+@@ -1139,6 +1361,29 @@
+     ClearError();
+     error_ = "Write after DestroySSL";
+     return UV_EPROTO;
++  }
++
++  if (is_client()) {
++    if (!rustls_session_) return UV_EPROTO;
++    size_t length = 0;
++    for (size_t i = 0; i < count; i++) length += bufs[i].len;
++    CHECK(!current_write_);
++    current_write_.reset(w->GetAsyncWrap());
++    if (length != 0) {
++      auto bs = ArrayBuffer::NewBackingStore(
++          env()->isolate(), length, BackingStoreInitializationMode::kUninitialized);
++      size_t offset = 0;
++      for (size_t i = 0; i < count; i++) {
++        memcpy(static_cast<char*>(bs->Data()) + offset, bufs[i].base, bufs[i].len);
++        offset += bufs[i].len;
++      }
++      pending_cleartext_input_ = std::move(bs);
++      WriteRustls();
++    }
++    flags_.in_dowrite = true;
++    EncOut();
++    flags_.in_dowrite = false;
++    return 0;
+   }
+ 
+   size_t length = 0;
+@@ -1317,6 +1562,12 @@
+   if (flags_.eof) return;
+ 
+   if (nread < 0)  {
++    if (is_client() && rustls_session_ && nread == UV_EOF) {
++      rustls_session_->ReceiveEof();
++      ReadRustls();
++      if (!flags_.eof) { flags_.eof = true; EmitRead(UV_EOF); }
++      return;
++    }
+     // Error should be emitted only after all data was read
+     ClearOut();
+ 
+@@ -1334,9 +1585,26 @@
+   // calls anymore.
+   CHECK(ssl_);
+ 
+-  // Commit the amount of data actually read into the peeked/allocated buffer
+-  // from the underlying stream.
+   NodeBIO::FromBIO(enc_in_)->Commit(nread);
++  if (is_client()) {
++    size_t available = 0;
++    char* data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
++    while (available != 0 && rustls_session_) {
++      bool ok = rustls_session_->ReceiveEncrypted(
++          reinterpret_cast<const uint8_t*>(data), available);
++      NodeBIO::FromBIO(enc_in_)->Read(nullptr, available);
++      if (!ok) {
++        node_rustls::Error error = *rustls_session_->error();
++        DrainRustls();
++        EncOut();
++        RustlsError(error);
++        return;
++      }
++      data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
++    }
++    Cycle();
++    return;
++  }
+ 
+   // Cycle OpenSSL's state
+   Cycle();
+@@ -1362,7 +1630,12 @@
+ 
+   MarkPopErrorOnReturn mark_pop_error_on_return;
+ 
+-  if (ssl_) {
++  if (is_client()) {
++    if (rustls_session_) {
++      rustls_session_->SendCloseNotify();
++      DrainRustls();
++    }
++  } else if (ssl_) {
+     SSLLibraryCallScope ssl_library_call_scope(this);
+     if (SSL_shutdown(ssl_.get()) == 0) SSL_shutdown(ssl_.get());
+   }
+@@ -1387,7 +1660,8 @@
+   if (!pending_shutdown_ || !ssl_) return;
+ 
+   const bool can_send_close_notify =
+-      SSL_is_init_finished(ssl_.get()) && !is_awaiting_new_session();
++      (is_client() ? flags_.established : SSL_is_init_finished(ssl_.get())) &&
++      !is_awaiting_new_session();
+   if (!can_send_close_notify) {
+     Debug(this, "Holding deferred shutdown, cannot send close_notify yet");
+     return;
+@@ -1407,6 +1681,7 @@
+   CHECK(args[0]->IsBoolean());
+   CHECK(args[1]->IsBoolean());
+   CHECK_NOT_NULL(wrap->ssl_);
++  if (wrap->is_client()) return;
+ 
+   int verify_mode;
+   if (wrap->is_server()) {
+@@ -1441,6 +1716,7 @@
+ void TLSWrap::EnableKeylogCallback(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* wrap;
+   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
++  if (wrap->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS client key logging is not supported");
+   CHECK(wrap->sc_);
+   wrap->sc_->SetKeylogCallback(KeylogCallback);
+ }
+@@ -1458,6 +1734,7 @@
+ void TLSWrap::EnableTrace(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* wrap;
+   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
++  if (wrap->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS client trace is not supported");
+ 
+ #if HAVE_SSL_TRACE
+   if (wrap->ssl_) {
+@@ -1503,6 +1780,8 @@
+   }
+ 
+   env()->external_memory_accounter()->Decrease(env()->isolate(), kExternalSize);
++  rustls_session_.reset();
++  rustls_context_.reset();
+   ssl_.reset();
+ 
+   enc_in_ = nullptr;
+@@ -1546,6 +1825,11 @@
+   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+ 
+   CHECK_NOT_NULL(wrap->ssl_);
++  if (wrap->is_client()) {
++    if (wrap->servername_.empty()) args.GetReturnValue().Set(false);
++    else args.GetReturnValue().Set(OneByteString(args.GetIsolate(), wrap->servername_));
++    return;
++  }
+ 
+   auto servername = wrap->ssl_.getServerName();
+   if (servername.has_value()) {
+@@ -1569,7 +1853,7 @@
+   CHECK(wrap->ssl_);
+ 
+   Utf8Value servername(args.GetIsolate(), args[0].As<String>());
+-  SSL_set_tlsext_host_name(wrap->ssl_.get(), *servername);
++  wrap->servername_ = std::string(*servername, servername.length());
+ }
+ 
+ // The connection's server name is fixed by its first ClientHello: later ones (a
+@@ -1664,6 +1948,7 @@
+ void TLSWrap::EnablePskCallback(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* wrap;
+   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
++  if (wrap->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS client PSK is not supported");
+   CHECK_NOT_NULL(wrap->ssl_);
+ 
+   SSL_set_psk_server_callback(wrap->ssl_.get(), PskServerCallback);
+@@ -1877,7 +2162,16 @@
+   ArrayBufferViewContents<uint8_t> protos(args[0].As<ArrayBufferView>());
+   SSL* ssl = w->ssl_.get();
+   if (w->is_client()) {
+-    CHECK_EQ(0, SSL_set_alpn_protos(ssl, protos.data(), protos.length()));
++    size_t offset = 0;
++    w->rustls_alpn_.clear();
++    while (offset < protos.length()) {
++      size_t length = protos.data()[offset++];
++      CHECK_NE(length, 0);
++      CHECK_LE(length, protos.length() - offset);
++      w->rustls_alpn_.emplace_back(
++          reinterpret_cast<const char*>(protos.data() + offset), length);
++      offset += length;
++    }
+   } else {
+     w->alpn_protos_ = std::vector<unsigned char>(
+         protos.data(), protos.data() + protos.length());
+@@ -1919,6 +2213,14 @@
+   Environment* env = w->env();
+ 
+   bool abbreviated = args.Length() < 1 || !args[0]->IsTrue();
++  if (w->is_client()) {
++    if (!w->rustls_session_) return;
++    Local<Value> value;
++    if (RustlsPeerCertificate(env, w->rustls_session_->PeerCertificates(),
++                              !abbreviated).ToLocal(&value))
++      args.GetReturnValue().Set(value);
++    return;
++  }
+ 
+   Local<Value> ret;
+   if (GetPeerCert(
+@@ -1934,6 +2236,15 @@
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+   Environment* env = w->env();
+ 
++  if (w->is_client()) {
++    if (!w->rustls_session_) return;
++    Local<Object> value;
++    if (RustlsPeerX509Certificate(env, w->rustls_session_->PeerCertificates())
++            .ToLocal(&value))
++      args.GetReturnValue().Set(value);
++    return;
++  }
++
+   X509Certificate::GetPeerCertificateFlag flag = w->is_server()
+       ? X509Certificate::GetPeerCertificateFlag::SERVER
+       : X509Certificate::GetPeerCertificateFlag::NONE;
+@@ -1946,7 +2257,9 @@
+ void TLSWrap::HasPeerCertificate(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  bool has_peer_cert = static_cast<bool>(X509Pointer::PeerFrom(w->ssl_));
++  bool has_peer_cert = w->is_client()
++      ? w->rustls_session_ && !w->rustls_session_->PeerCertificates().empty()
++      : static_cast<bool>(X509Pointer::PeerFrom(w->ssl_));
+   args.GetReturnValue().Set(has_peer_cert);
+ }
+ 
+@@ -1974,6 +2287,7 @@
+ 
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
++  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS finished messages are not supported");
+ 
+   // We cannot just pass nullptr to SSL_get_finished()
+   // because it would further be propagated to memcpy(),
+@@ -2002,6 +2316,7 @@
+ 
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
++  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS finished messages are not supported");
+ 
+   // We cannot just pass nullptr to SSL_get_peer_finished()
+   // because it would further be propagated to memcpy(),
+@@ -2030,6 +2345,10 @@
+ 
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
++  if (w->is_client()) {
++    if (!w->flags_.started) return;
++    return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS client session export is not supported");
++  }
+ 
+   SSL_SESSION* sess = SSL_get_session(w->ssl_.get());
+   if (sess == nullptr)
+@@ -2056,6 +2375,7 @@
+ 
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
++  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS client session import are not supported");
+ 
+   if (args.Length() < 1)
+     return THROW_ERR_MISSING_ARGS(env, "Session argument is mandatory");
+@@ -2073,7 +2393,7 @@
+ void TLSWrap::IsSessionReused(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  bool yes = SSL_session_reused(w->ssl_.get());
++  bool yes = w->is_client() ? false : SSL_session_reused(w->ssl_.get());
+   args.GetReturnValue().Set(yes);
+ }
+ 
+@@ -2082,12 +2402,32 @@
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+ 
+-  // XXX(bnoordhuis) The UNABLE_TO_GET_ISSUER_CERT error when there is no
+-  // peer certificate is questionable but it's compatible with what was
+-  // here before.
+-  long x509_verify_error =  // NOLINT(runtime/int)
+-      w->ssl_.verifyPeerCertificate().value_or(
+-          X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT);
++  long x509_verify_error;
++  if (w->is_client()) {
++    x509_verify_error = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT;
++    auto verdict = w->rustls_session_ ? w->rustls_session_->ServerCertVerdict()
++                                      : std::nullopt;
++    if (verdict) {
++      if (!verdict->chain_error) {
++        x509_verify_error = X509_V_OK;
++      } else {
++        switch (verdict->chain_error->code) {
++          case RUSTLS_RESULT_CERT_EXPIRED: x509_verify_error = X509_V_ERR_CERT_HAS_EXPIRED; break;
++          case RUSTLS_RESULT_CERT_NOT_YET_VALID: x509_verify_error = X509_V_ERR_CERT_NOT_YET_VALID; break;
++          case RUSTLS_RESULT_CERT_REVOKED: x509_verify_error = X509_V_ERR_CERT_REVOKED; break;
++          case RUSTLS_RESULT_CERT_BAD_SIGNATURE: x509_verify_error = X509_V_ERR_CERT_SIGNATURE_FAILURE; break;
++          case RUSTLS_RESULT_CERT_UNKNOWN_ISSUER:
++            x509_verify_error = RustlsUnknownIssuerError(w->rustls_session_->PeerCertificates());
++            break;
++          case RUSTLS_RESULT_CERT_INVALID_PURPOSE: x509_verify_error = X509_V_ERR_INVALID_PURPOSE; break;
++          default: x509_verify_error = X509_V_ERR_APPLICATION_VERIFICATION; break;
++        }
++      }
++    }
++  } else {
++    x509_verify_error = w->ssl_.verifyPeerCertificate().value_or(
++        X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT);
++  }
+ 
+   if (x509_verify_error == X509_V_OK)
+     return args.GetReturnValue().SetNull();
+@@ -2112,6 +2452,19 @@
+   Environment* env = Environment::GetCurrent(args);
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
++  if (w->is_client()) {
++    if (!w->rustls_session_ || w->rustls_session_->IsHandshaking()) return;
++    std::string name = w->rustls_session_->CipherSuiteName();
++    if (name.starts_with("TLS13_")) name.replace(0, 6, "TLS_");
++    Local<Object> result = Object::New(env->isolate());
++    const char* version = w->rustls_session_->ProtocolVersion() == 0x0304
++                              ? "TLSv1.3" : "TLSv1.2";
++    if (!Set(env, result, FIXED_ONE_BYTE_STRING(env->isolate(), "name"), name) ||
++        !Set(env, result, FIXED_ONE_BYTE_STRING(env->isolate(), "standardName"), name) ||
++        !Set(env, result, FIXED_ONE_BYTE_STRING(env->isolate(), "version"), version)) return;
++    args.GetReturnValue().Set(result);
++    return;
++  }
+   args.GetReturnValue().Set(
+       GetCipherInfo(env, w->ssl_).FromMaybe(Local<Object>()));
+ }
+@@ -2217,6 +2570,7 @@
+   Environment* env = Environment::GetCurrent(args);
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
++  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS keying material export are not supported");
+ 
+   uint32_t olen = args[0].As<Uint32>()->Value();
+   Utf8Value label(env->isolate(), args[1]);
+@@ -2260,6 +2614,7 @@
+ void TLSWrap::Renegotiate(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
++  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS renegotiation are not supported");
+   ClearErrorOnReturn clear_error_on_return;
+   if (SSL_renegotiate(w->ssl_.get()) != 1)
+     return ThrowCryptoError(w->env(), ERR_get_error());
+@@ -2268,6 +2623,7 @@
+ void TLSWrap::GetTLSTicket(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
++  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS client ticket export are not supported");
+   Environment* env = w->env();
+ 
+   SSL_SESSION* sess = SSL_get_session(w->ssl_.get());
+@@ -2308,6 +2664,7 @@
+ void TLSWrap::RequestOCSP(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
++  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS client OCSP response requests are not supported");
+ 
+   SSL_set_tlsext_status_type(w->ssl_.get(), TLSEXT_STATUSTYPE_ocsp);
+ }
+@@ -2318,6 +2675,10 @@
+   Environment* env = Environment::GetCurrent(args);
+ 
+   CHECK(w->ssl_);
++  if (w->is_client()) {
++    args.GetReturnValue().Set(Object::New(env->isolate()));
++    return;
++  }
+ 
+   // tmp key is available on only client
+   if (w->is_server())
+@@ -2333,6 +2694,13 @@
+ void TLSWrap::GetProtocol(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
++  if (w->is_client()) {
++    if (!w->rustls_session_) return;
++    const char* version = w->rustls_session_->ProtocolVersion() == 0x0304
++                              ? "TLSv1.3" : "TLSv1.2";
++    args.GetReturnValue().Set(OneByteString(args.GetIsolate(), version));
++    return;
++  }
+   args.GetReturnValue().Set(
+       OneByteString(args.GetIsolate(), SSL_get_version(w->ssl_.get())));
+ }
+@@ -2345,7 +2713,14 @@
+   const unsigned char* alpn_proto;
+   unsigned int alpn_proto_len;
+ 
+-  SSL_get0_alpn_selected(w->ssl_.get(), &alpn_proto, &alpn_proto_len);
++  std::string rustls_alpn;
++  if (w->is_client()) {
++    if (w->rustls_session_) rustls_alpn = w->rustls_session_->AlpnProtocol();
++    alpn_proto = reinterpret_cast<const unsigned char*>(rustls_alpn.data());
++    alpn_proto_len = rustls_alpn.size();
++  } else {
++    SSL_get0_alpn_selected(w->ssl_.get(), &alpn_proto, &alpn_proto_len);
++  }
+ 
+   Local<Value> result;
+   if (alpn_proto_len == 0) {
+@@ -2403,6 +2778,7 @@
+   Environment* env = Environment::GetCurrent(args);
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
++  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS max send fragment are not supported");
+   int val;
+   if (args[0]->Int32Value(env->context()).To(&val)) {
+     int32_t ret = SSL_set_max_send_fragment(w->ssl_.get(), val);
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -10,9 +10,7 @@
+ #include "memory_tracker.h"
+ #include "v8.h"
+ 
+-#ifdef NODE_OPENSSL_HAS_CERT_COMP
+ #include <vector>
+-#endif
+ 
+ namespace node {
+ namespace crypto {
+@@ -26,6 +24,8 @@
+ X509_STORE* NewRootCertStore(Environment* env);
+ 
+ X509_STORE* GetOrCreateRootCertStore(Environment* env);
++bool HasUserRootCertificates(Environment* env);
++void GetOpenSSLHashedCertificates(std::vector<ncrypto::X509Pointer>* certs);
+ 
+ // Installs the certificate verification callback that applies the SPKI
+ // blocklist (and, on OpenSSL 4.1+, the CN name-constraint handling) to every
+@@ -55,6 +55,7 @@
+   // True if CA certificates were added with addCACert(), as opposed to the
+   // context relying on the default root store.
+   bool has_own_ca() const { return has_own_ca_; }
++  bool uses_openssl_paths() const { return uses_openssl_paths_; }
+   const std::string& session_id_context() const { return session_id_context_; }
+ 
+   // Non-const ctx() that allows for non-default initialization of
+@@ -211,6 +212,7 @@
+   size_t cert_comp_prefs_len_ = 0;
+   std::vector<CompressedCertData> compressed_certs_;
+ #endif
++  bool uses_openssl_paths_ = false;
+ };
+ 
+ }  // namespace crypto
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -115,6 +115,10 @@
+   return env->root_cert_store.get();
+ }
+ 
++bool HasUserRootCertificates(Environment* env) {
++  return GetRootCertStore(env)->certs_from_users != nullptr;
++}
++
+ X509_STORE* GetOrCreateRootCertStore(Environment* env) {
+   RootCertStore* root_certs = GetRootCertStore(env);
+   if (!root_certs->store) root_certs->store.reset(NewRootCertStore(env));
+@@ -851,6 +855,72 @@
+ 
+   if (!cert_dir.empty()) {
+     LoadCertsFromDir(system_store_certs, cert_dir.c_str());
++  }
++}
++
++static void LoadHashedOpenSSLCerts(std::vector<X509Pointer>* certs,
++                                   const std::string& directory) {
++  uv_fs_t request;
++  int result = uv_fs_scandir(nullptr, &request, directory.c_str(), 0, nullptr);
++  if (result < 0) {
++    uv_fs_req_cleanup(&request);
++    return;
++  }
++  std::set<std::string> names;
++  uv_dirent_t entry;
++  while (uv_fs_scandir_next(&request, &entry) == 0) names.emplace(entry.name);
++  uv_fs_req_cleanup(&request);
++  for (const std::string& name : names) {
++    if (name.size() < 10 || name[8] != '.') continue;
++    uint32_t hash = 0;
++    bool valid = true;
++    for (size_t i = 0; i < 8; i++) {
++      char c = name[i];
++      uint32_t digit;
++      if (c >= '0' && c <= '9') digit = c - '0';
++      else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
++      else { valid = false; break; }
++      hash = (hash << 4) | digit;
++    }
++    if (!valid || name.size() > 8 + 1 + 10) continue;
++    size_t suffix = 0;
++    for (size_t i = 9; i < name.size(); i++) {
++      if (name[i] < '0' || name[i] > '9') { valid = false; break; }
++      suffix = suffix * 10 + (name[i] - '0');
++      if (suffix > names.size()) { valid = false; break; }
++    }
++    if (!valid || name.substr(9) != std::to_string(suffix)) continue;
++    for (size_t i = 0; i < suffix; i++) {
++      if (!names.contains(name.substr(0, 9) + std::to_string(i))) {
++        valid = false;
++        break;
++      }
++    }
++    if (!valid) continue;
++    std::vector<X509Pointer> parsed;
++    LoadCertsFromFile(&parsed, (directory + "/" + name).c_str());
++    for (auto& cert : parsed) {
++      if (X509_subject_name_hash(cert.get()) == hash)
++        certs->emplace_back(std::move(cert));
++    }
++  }
++}
++
++void GetOpenSSLHashedCertificates(std::vector<X509Pointer>* certs) {
++  std::string file;
++  if (!credentials::SafeGetenv(X509_get_default_cert_file_env(), &file))
++    file = X509_get_default_cert_file();
++  if (!file.empty()) LoadCertsFromFile(certs, file.c_str());
++  std::string dirs;
++  if (!credentials::SafeGetenv(X509_get_default_cert_dir_env(), &dirs))
++    dirs = X509_get_default_cert_dir();
++  size_t start = 0;
++  while (start < dirs.size()) {
++    size_t end = dirs.find(':', start);
++    std::string dir = dirs.substr(start, end - start);
++    if (!dir.empty()) LoadHashedOpenSSLCerts(certs, dir);
++    if (end == std::string::npos) break;
++    start = end + 1;
+   }
+ }
+ 
+@@ -1690,6 +1760,7 @@
+   cert_.reset();
+   issuer_.reset();
+   has_own_ca_ = false;
++  uses_openssl_paths_ = false;
+ }
+ 
+ SecureContext::~SecureContext() {
+@@ -2066,6 +2137,11 @@
+ }
+ 
+ void SecureContext::SetRootCerts() {
++  {
++    Mutex::ScopedLock lock(node::per_process::cli_options_mutex);
++    uses_openssl_paths_ = node::per_process::cli_options->ssl_openssl_cert_store &&
++                          !HasUserRootCertificates(env());
++  }
+   ClearErrorOnReturn clear_error_on_return;
+   UseDefaultRootCertStore(env(), ctx_.get());
+ }
+--- a/node.gyp
++++ b/node.gyp
+@@ -414,6 +414,9 @@
+       'src/crypto/crypto_pkcs12.cc',
+       'src/crypto/crypto_scrypt.cc',
+       'src/crypto/crypto_tls.cc',
++      'src/crypto/rustls/node_peer_certificate.cc',
++      'src/crypto/rustls/rustls_client.cc',
++      'src/crypto/rustls/trust_store.cc',
+       'src/crypto/crypto_x509.cc',
+       'src/crypto/crypto_argon2.h',
+       'src/crypto/crypto_bio.h',
