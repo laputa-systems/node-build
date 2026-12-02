@@ -31,7 +31,7 @@ typedef struct {
   void* state;
 } GAesGcmCtx;
 
-int g_aesgcm_init(GAesGcmCtx* ctx, const uint8_t key[32], const uint8_t nonce[12], int encrypt);
+int g_aesgcm_init(GAesGcmCtx* ctx, const uint8_t* key, size_t key_len, const uint8_t nonce[12], int encrypt, int alg);
 int g_aesgcm_aad(GAesGcmCtx* ctx, const uint8_t* aad, size_t len);
 int g_aesgcm_update(GAesGcmCtx* ctx, const uint8_t* data, size_t len);
 int g_aesgcm_set_tag(GAesGcmCtx* ctx, const uint8_t tag[16]);
@@ -41,6 +41,42 @@ void g_aesgcm_reset(GAesGcmCtx* ctx);
 size_t g_aesgcm_pending(GAesGcmCtx* ctx);
 
 int g_random_fill(uint8_t* out, size_t len);
+
+typedef struct {
+  _Alignas(8) unsigned char opaque[256];
+} GSha384Ctx;
+
+int g_sha384_init(GSha384Ctx* ctx);
+int g_sha384_update(GSha384Ctx* ctx, const uint8_t* data, size_t len);
+int g_sha384_clone(GSha384Ctx* dst, const GSha384Ctx* src);
+int g_sha384_final(GSha384Ctx* ctx, uint8_t out[48]);
+
+typedef struct {
+  _Alignas(8) unsigned char opaque[256];
+} GSha512Ctx;
+
+int g_sha512_init(GSha512Ctx* ctx);
+int g_sha512_update(GSha512Ctx* ctx, const uint8_t* data, size_t len);
+int g_sha512_clone(GSha512Ctx* dst, const GSha512Ctx* src);
+int g_sha512_final(GSha512Ctx* ctx, uint8_t out[64]);
+
+typedef struct {
+  _Alignas(8) unsigned char opaque[512];
+} GHmac384Ctx;
+
+int g_hmac_sha384_init(GHmac384Ctx* ctx, const uint8_t* key, size_t key_len);
+int g_hmac_sha384_update(GHmac384Ctx* ctx, const uint8_t* data, size_t len);
+int g_hmac_sha384_clone(GHmac384Ctx* dst, const GHmac384Ctx* src);
+int g_hmac_sha384_final(GHmac384Ctx* ctx, uint8_t out[48]);
+
+typedef struct {
+  _Alignas(8) unsigned char opaque[1024];
+} GHmac512Ctx;
+
+int g_hmac_sha512_init(GHmac512Ctx* ctx, const uint8_t* key, size_t key_len);
+int g_hmac_sha512_update(GHmac512Ctx* ctx, const uint8_t* data, size_t len);
+int g_hmac_sha512_clone(GHmac512Ctx* dst, const GHmac512Ctx* src);
+int g_hmac_sha512_final(GHmac512Ctx* ctx, uint8_t out[64]);
 
 #ifdef __cplusplus
 }

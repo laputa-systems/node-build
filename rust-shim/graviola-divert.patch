@@ -1,5 +1,5 @@
 --- .work/tmp/pristine/node-v26.14.0/deps/ncrypto/ncrypto.h	2026-11-30 14:29:19
-+++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.h	2026-12-01 17:46:30
++++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.h	2026-12-01 17:55:52
 @@ -12,6 +12,8 @@
  #include <openssl/rsa.h>
  #include <openssl/ssl.h>
@@ -32,20 +32,25 @@
  };
  
  // Known key algorithms are identified by provider names, never synthetic NIDs.
-@@ -1995,6 +2010,12 @@
+@@ -1995,6 +2010,17 @@
  
   private:
    DeleteFnPtr<EVP_MD_CTX, EVP_MD_CTX_free> ctx_;
 +  // Spike: when true, digest calls are served by the Graviola shim instead
-+  // of OpenSSL. Set only by digestInit for SHA-256; always cleared by reset
++  // of OpenSSL. Set only by digestInit for SHA-2; always cleared by reset
 +  // and transferred by the move operations below. Mutable so const helpers
 +  // (copyTo target, size queries) can carry divert state like the EVP path.
++  // gsha_nid_ selects the served digest (NID_sha256/384/512); each family
++  // has its own state buffer because the Rust contexts are distinct types.
 +  mutable bool graviola_sha256_ = false;
 +  mutable GSha256Ctx gsha_{};
++  mutable GSha384Ctx gsha384_{};
++  mutable GSha512Ctx gsha512_{};
++  mutable int gsha_nid_ = 0;
  };
  
  #if !OPENSSL_WITH_EVP_MAC
-@@ -2140,8 +2161,11 @@
+@@ -2140,8 +2166,11 @@
    NCRYPTO_DISALLOW_COPY(HMACCtxPointer)
    ~HMACCtxPointer();
  
@@ -59,18 +64,21 @@
    void reset();
  
    bool init(const Buffer<const void>& buf, const Digest& md);
-@@ -2162,6 +2186,9 @@
+@@ -2162,6 +2191,12 @@
    EVPMacCtxPointer ctx_;
    const EVP_MD* md_ = nullptr;
    size_t md_size_ = 0;
-+  // Spike: HMAC-SHA256 divert state (mirrors the digest divert above).
++  // Spike: HMAC-SHA-2 divert state (mirrors the digest divert above).
 +  mutable bool graviola_hmac_ = false;
 +  mutable GHmacCtx ghm_{};
++  mutable GHmac384Ctx ghm384_{};
++  mutable GHmac512Ctx ghm512_{};
++  mutable int ghm_nid_ = 0;
  };
  #endif  // OPENSSL_WITH_EVP_MAC
  
 --- .work/tmp/pristine/node-v26.14.0/deps/ncrypto/ncrypto.cc	2026-11-30 14:29:19
-+++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.cc	2026-12-01 17:49:55
++++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.cc	2026-12-01 17:55:47
 @@ -1,4 +1,6 @@
  #include "ncrypto.h"
 +// Spike: Graviola SHA-256 divert (node-build openssl-spike worktree only).
@@ -197,38 +205,17 @@
    return EVP_CIPHER_CTX_ctrl(
        ctx_.get(), EVP_CTRL_AEAD_SET_TAG, length, nullptr);
  }
-@@ -6073,11 +6079,15 @@
- }
- 
- int CipherCtxPointer::getBlockSize() const {
-+  // Spike: the diverted context was never EVP-initialized; AES block size.
-+  if (graviola_aesgcm_) return 16;
-   if (!ctx_) return 0;
-   return EVP_CIPHER_CTX_block_size(ctx_.get());
- }
- 
- int CipherCtxPointer::getMode() const {
-+  // Spike: report GCM for diverted contexts.
-+  if (graviola_aesgcm_) return EVP_CIPH_GCM_MODE;
-   if (!ctx_) return 0;
-   return EVP_CIPHER_CTX_mode(ctx_.get());
- }
-@@ -6136,17 +6146,42 @@
- }
- 
- int CipherCtxPointer::getNid() const {
-+  // Spike: report the stashed algorithm for diverted contexts.
-+  if (graviola_aesgcm_) return NID_aes_256_gcm;
-   if (!ctx_) return 0;
+@@ -6140,13 +6146,40 @@
    return EVP_CIPHER_CTX_nid(ctx_.get());
  }
  
 +// Spike: fail closed. CipherBase initializes in two steps -- the first call
 +// names the cipher with null key/iv, the second supplies key/iv with a null
 +// Cipher -- so the algorithm NID is stashed from whichever call carries it.
-+// Only AES-256-GCM with a recorded 32-byte key, 12-byte IV and 16-byte tag
-+// is served, via the Graviola shim with no EVP calls. Every other shape
-+// returns false: an explicit error, never a silent OpenSSL path.
++// Served shapes (AES-128/256-GCM and ChaCha20-Poly1305, 12-byte IV, 16-byte
++// tag, matching key length) run entirely through the Graviola shim with no
++// EVP calls. Every other shape returns false: an explicit error, never a
++// silent OpenSSL path.
  bool CipherCtxPointer::init(const Cipher& cipher,
                              bool encrypt,
                              const unsigned char* key,
@@ -244,12 +231,15 @@
 +    return EVP_CipherInit_ex(ctx_.get(), cipher, nullptr, nullptr, nullptr,
 +                             encrypt ? 1 : 0) == 1;
 +  }
-+  if (gcm_cipher_nid_ != NID_aes_256_gcm || gcm_key_len_ != 32 ||
-+      gcm_iv_len_ != 12 || gcm_tag_len_ != 16) {
++  int alg = 0;
++  if (gcm_cipher_nid_ == NID_aes_128_gcm && gcm_key_len_ == 16) alg = 1;
++  if (gcm_cipher_nid_ == NID_aes_256_gcm && gcm_key_len_ == 32) alg = 1;
++  if (gcm_cipher_nid_ == NID_chacha20_poly1305 && gcm_key_len_ == 32) alg = 2;
++  if (alg == 0 || gcm_iv_len_ != 12 || gcm_tag_len_ != 16) {
 +    graviola_aesgcm_ = false;
 +    return false;
 +  }
-+  if (g_aesgcm_init(&ggcm_, key, iv, encrypt ? 1 : 0) != 1) {
++  if (g_aesgcm_init(&ggcm_, key, gcm_key_len_, iv, encrypt ? 1 : 0, alg) != 1) {
 +    graviola_aesgcm_ = false;
 +    return false;
 +  }
@@ -258,7 +248,7 @@
  }
  
  bool CipherCtxPointer::update(const Buffer<const unsigned char>& in,
-@@ -6154,6 +6189,27 @@
+@@ -6154,6 +6187,27 @@
                                int* out_len,
                                bool finalize) {
    if (!ctx_) return false;
@@ -286,7 +276,7 @@
    if (!finalize) {
      return EVP_CipherUpdate(ctx_.get(), out, out_len, in.data, in.len) == 1;
    }
-@@ -6162,9 +6218,21 @@
+@@ -6162,9 +6216,21 @@
  
  bool CipherCtxPointer::getAeadTag(size_t len, unsigned char* out) {
    if (!ctx_) return false;
@@ -308,7 +298,7 @@
  // ============================================================================
  
  ECDSASigPointer::ECDSASigPointer() : sig_(nullptr) {}
-@@ -8073,11 +8141,19 @@
+@@ -8073,11 +8139,27 @@
  
  EVPMDCtxPointer::EVPMDCtxPointer(EVP_MD_CTX* ctx) : ctx_(ctx) {}
  
@@ -317,30 +307,59 @@
 -    : ctx_(other.release()) {}
 +    : ctx_(other.release()),
 +      graviola_sha256_(other.graviola_sha256_),
-+      gsha_(other.gsha_) {
++      gsha_(other.gsha_),
++      gsha384_(other.gsha384_),
++      gsha512_(other.gsha512_),
++      gsha_nid_(other.gsha_nid_) {
 +  other.graviola_sha256_ = false;
++  other.gsha_nid_ = 0;
 +}
  
  EVPMDCtxPointer& EVPMDCtxPointer::operator=(EVPMDCtxPointer&& other) noexcept {
    ctx_.reset(other.release());
 +  graviola_sha256_ = other.graviola_sha256_;
 +  gsha_ = other.gsha_;
++  gsha384_ = other.gsha384_;
++  gsha512_ = other.gsha512_;
++  gsha_nid_ = other.gsha_nid_;
 +  other.graviola_sha256_ = false;
++  other.gsha_nid_ = 0;
    return *this;
  }
  
-@@ -8087,15 +8163,35 @@
+@@ -8087,15 +8169,62 @@
  
  void EVPMDCtxPointer::reset(EVP_MD_CTX* ctx) {
    ctx_.reset(ctx);
 +  // Spike: a reset context is never diverted.
 +  graviola_sha256_ = false;
++  gsha_nid_ = 0;
  }
  
-+// Spike: SHA-256 digests are served by the Graviola shim; everything else
-+// falls through to OpenSSL.
-+bool IsGraviolaSha256(const EVP_MD* digest) {
-+  return digest != nullptr && EVP_MD_get_type(digest) == NID_sha256;
++// Spike: SHA-2 digests are served by the Graviola shim; everything else
++// fails closed. Returns the NID when served, 0 otherwise.
++int GraviolaShaNid(const EVP_MD* digest) {
++  if (digest == nullptr) return 0;
++  switch (EVP_MD_get_type(digest)) {
++    case NID_sha256:
++    case NID_sha384:
++    case NID_sha512:
++      return EVP_MD_get_type(digest);
++    default:
++      return 0;
++  }
++}
++
++size_t GraviolaShaSize(int nid) {
++  if (nid == NID_sha384) return 48;
++  if (nid == NID_sha512) return 64;
++  return 32;
++}
++
++const EVP_MD* GraviolaShaEvp(int nid) {
++  if (nid == NID_sha384) return EVP_sha384();
++  if (nid == NID_sha512) return EVP_sha512();
++  return EVP_sha256();
 +}
 +
  EVP_MD_CTX* EVPMDCtxPointer::release() {
@@ -350,59 +369,75 @@
  bool EVPMDCtxPointer::digestInit(const EVP_MD* digest) {
    if (!ctx_) return false;
 -  return EVP_DigestInit_ex(ctx_.get(), digest, nullptr) > 0;
-+  // Spike: fail closed. Only SHA-256 is served, via the Graviola shim with
-+  // no EVP calls. Every other digest is an explicit error, never a silent
-+  // OpenSSL path.
-+  if (!IsGraviolaSha256(digest)) {
++  // Spike: fail closed. Only SHA-256/384/512 are served, via the Graviola
++  // shim with no EVP calls. Every other digest is an explicit error, never
++  // a silent OpenSSL path.
++  int nid = GraviolaShaNid(digest);
++  if (nid == 0) {
 +    graviola_sha256_ = false;
 +    return false;
 +  }
-+  if (g_sha256_init(&gsha_) != 1) {
++  int ok = 0;
++  if (nid == NID_sha256) ok = g_sha256_init(&gsha_);
++  if (nid == NID_sha384) ok = g_sha384_init(&gsha384_);
++  if (nid == NID_sha512) ok = g_sha512_init(&gsha512_);
++  if (ok != 1) {
 +    graviola_sha256_ = false;
 +    return false;
 +  }
 +  graviola_sha256_ = true;
++  gsha_nid_ = nid;
 +  return true;
  }
  
  #if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(4, 0)
-@@ -8108,6 +8204,10 @@
+@@ -8108,6 +8237,16 @@
  
  bool EVPMDCtxPointer::digestUpdate(const Buffer<const void>& in) {
    if (!ctx_) return false;
 +  if (graviola_sha256_) {
-+    return g_sha256_update(&gsha_, static_cast<const unsigned char*>(in.data),
-+                           in.len) == 1;
++    auto* bytes = static_cast<const unsigned char*>(in.data);
++    if (gsha_nid_ == NID_sha256)
++      return g_sha256_update(&gsha_, bytes, in.len) == 1;
++    if (gsha_nid_ == NID_sha384)
++      return g_sha384_update(&gsha384_, bytes, in.len) == 1;
++    if (gsha_nid_ == NID_sha512)
++      return g_sha512_update(&gsha512_, bytes, in.len) == 1;
++    return false;
 +  }
    return EVP_DigestUpdate(ctx_.get(), in.data, in.len) > 0;
  }
  
-@@ -8131,6 +8231,12 @@
+@@ -8130,6 +8269,16 @@
+   if (!ctx_) return false;
  
    auto ptr = static_cast<unsigned char*>(buf->data);
- 
-+  // Spike: diverted SHA-256 finalizes through the Graviola shim.
-+  if (graviola_sha256_) {
-+    if (buf->len < 32) return false;
-+    return g_sha256_final(&gsha_, ptr) == 1;
-+  }
 +
++  // Spike: diverted SHA-2 finalizes through the Graviola shim.
++  if (graviola_sha256_) {
++    size_t want = GraviolaShaSize(gsha_nid_);
++    if (buf->len < want) return false;
++    if (gsha_nid_ == NID_sha256) return g_sha256_final(&gsha_, ptr) == 1;
++    if (gsha_nid_ == NID_sha384) return g_sha384_final(&gsha384_, ptr) == 1;
++    if (gsha_nid_ == NID_sha512) return g_sha512_final(&gsha512_, ptr) == 1;
++    return false;
++  }
+ 
    int ret = (buf->len == getExpectedSize())
                  ? EVP_DigestFinal_ex(ctx_.get(), ptr, nullptr)
-                 : EVP_DigestFinalXOF(ctx_.get(), ptr, buf->len);
-@@ -8142,25 +8248,41 @@
+@@ -8142,25 +8291,46 @@
  }
  
  size_t EVPMDCtxPointer::getExpectedSize() {
 +  // Spike: the diverted context was never EVP-initialized.
-+  if (graviola_sha256_) return 32;
++  if (graviola_sha256_) return GraviolaShaSize(gsha_nid_);
    if (!ctx_) return 0;
    return EVP_MD_CTX_size(ctx_.get());
  }
  
  size_t EVPMDCtxPointer::getDigestSize() const {
 +  // Spike: the diverted context was never EVP-initialized.
-+  if (graviola_sha256_) return 32;
++  if (graviola_sha256_) return GraviolaShaSize(gsha_nid_);
    return EVP_MD_size(getDigest());
  }
  
@@ -410,13 +445,13 @@
 +  // Spike: report the algorithm identity for diverted contexts. The sole
 +  // caller (Hash copy) uses it to construct the target before copyTo
 +  // transfers the shim state; no EVP calls run on the uninitialized ctx_.
-+  if (graviola_sha256_) return EVP_sha256();
++  if (graviola_sha256_) return GraviolaShaEvp(gsha_nid_);
    if (!ctx_) return nullptr;
    return GetDigestCtxMd(ctx_.get());
  }
  
  bool EVPMDCtxPointer::hasXofFlag() const {
-+  // Spike: SHA-256 is never XOF.
++  // Spike: no served SHA-2 digest is XOF.
 +  if (graviola_sha256_) return false;
    if (!ctx_) return false;
    return (EVP_MD_flags(getDigest()) & EVP_MD_FLAG_XOF) == EVP_MD_FLAG_XOF;
@@ -425,14 +460,19 @@
  bool EVPMDCtxPointer::copyTo(const EVPMDCtxPointer& other) const {
 +  // Spike: clone shim state instead of EVP_MD_CTX_copy for diverted hashes.
 +  if (graviola_sha256_) {
-+    if (g_sha256_clone(&other.gsha_, &gsha_) != 1) return false;
++    int ok = 0;
++    if (gsha_nid_ == NID_sha256) ok = g_sha256_clone(&other.gsha_, &gsha_);
++    if (gsha_nid_ == NID_sha384) ok = g_sha384_clone(&other.gsha384_, &gsha384_);
++    if (gsha_nid_ == NID_sha512) ok = g_sha512_clone(&other.gsha512_, &gsha512_);
++    if (ok != 1) return false;
 +    other.graviola_sha256_ = true;
++    other.gsha_nid_ = gsha_nid_;
 +    return true;
 +  }
    if (!ctx_ || !other) return {};
    if (EVP_MD_CTX_copy(other.get(), ctx_.get()) != 1) return false;
    return true;
-@@ -8610,13 +8732,17 @@
+@@ -8610,13 +8780,21 @@
  HMACCtxPointer::HMACCtxPointer(EVPMacPointer&& mac, EVPMacCtxPointer&& ctx)
      : mac_(std::move(mac)), ctx_(std::move(ctx)) {}
  
@@ -444,36 +484,54 @@
 -      md_size_(other.md_size_) {
 +      md_size_(other.md_size_),
 +      graviola_hmac_(other.graviola_hmac_),
-+      ghm_(other.ghm_) {
++      ghm_(other.ghm_),
++      ghm384_(other.ghm384_),
++      ghm512_(other.ghm512_),
++      ghm_nid_(other.ghm_nid_) {
    other.md_ = nullptr;
    other.md_size_ = 0;
 +  other.graviola_hmac_ = false;
++  other.ghm_nid_ = 0;
  }
  
  HMACCtxPointer& HMACCtxPointer::operator=(HMACCtxPointer&& other) noexcept {
-@@ -8625,8 +8751,11 @@
+@@ -8625,8 +8803,15 @@
    ctx_ = std::move(other.ctx_);
    md_ = other.md_;
    md_size_ = other.md_size_;
 +  graviola_hmac_ = other.graviola_hmac_;
 +  ghm_ = other.ghm_;
++  ghm384_ = other.ghm384_;
++  ghm512_ = other.ghm512_;
++  ghm_nid_ = other.ghm_nid_;
    other.md_ = nullptr;
    other.md_size_ = 0;
 +  other.graviola_hmac_ = false;
++  other.ghm_nid_ = 0;
    return *this;
  }
  
-@@ -8639,29 +8768,43 @@
+@@ -8639,29 +8824,63 @@
    mac_.reset();
    md_ = nullptr;
    md_size_ = 0;
 +  // Spike: a reset context is never diverted.
 +  graviola_hmac_ = false;
++  ghm_nid_ = 0;
  }
  
-+// Spike: HMAC-SHA256 is served by the Graviola shim; other MACs fall through.
-+bool IsGraviolaHmac(const Digest& md) {
-+  return md && EVP_MD_get_type(md.get()) == NID_sha256;
++// Spike: HMAC-SHA-2 is served by the Graviola shim; other MACs fail closed.
++// Returns the NID when served, 0 otherwise.
++int GraviolaHmacNid(const Digest& md) {
++  if (!md) return 0;
++  switch (EVP_MD_get_type(md.get())) {
++    case NID_sha256:
++    case NID_sha384:
++    case NID_sha512:
++      return EVP_MD_get_type(md.get());
++    default:
++      return 0;
++  }
 +}
 +
  bool HMACCtxPointer::init(const Buffer<const void>& buf, const Digest& md) {
@@ -490,63 +548,81 @@
 -  };
 -
 -  if (!ctx_.init(buf, params)) return false;
-+  // Spike: fail closed. Only HMAC-SHA256 is served, via the Graviola shim
++  // Spike: fail closed. Only HMAC-SHA-2 is served, via the Graviola shim
 +  // with no EVP_MAC calls. Every other MAC is an explicit error, never a
 +  // silent OpenSSL path.
-+  if (!IsGraviolaHmac(md)) {
++  int nid = GraviolaHmacNid(md);
++  if (nid == 0) {
 +    graviola_hmac_ = false;
 +    return false;
 +  }
-+  if (g_hmac_sha256_init(&ghm_,
-+                         static_cast<const unsigned char*>(buf.data),
-+                         buf.len) != 1) {
++  auto* key = static_cast<const unsigned char*>(buf.data);
++  int ok = 0;
++  if (nid == NID_sha256) ok = g_hmac_sha256_init(&ghm_, key, buf.len);
++  if (nid == NID_sha384) ok = g_hmac_sha384_init(&ghm384_, key, buf.len);
++  if (nid == NID_sha512) ok = g_hmac_sha512_init(&ghm512_, key, buf.len);
++  if (ok != 1) {
 +    graviola_hmac_ = false;
 +    return false;
 +  }
 +  graviola_hmac_ = true;
++  ghm_nid_ = nid;
    md_ = md.get();
 -  md_size_ = md.size();
-+  md_size_ = 32;
++  md_size_ = GraviolaShaSize(nid);
    return true;
  }
  
  bool HMACCtxPointer::update(const Buffer<const void>& buf) {
    if (!ctx_) return false;
 +  if (graviola_hmac_) {
-+    return g_hmac_sha256_update(&ghm_,
-+                                static_cast<const unsigned char*>(buf.data),
-+                                buf.len) == 1;
++    auto* bytes = static_cast<const unsigned char*>(buf.data);
++    if (ghm_nid_ == NID_sha256)
++      return g_hmac_sha256_update(&ghm_, bytes, buf.len) == 1;
++    if (ghm_nid_ == NID_sha384)
++      return g_hmac_sha384_update(&ghm384_, bytes, buf.len) == 1;
++    if (ghm_nid_ == NID_sha512)
++      return g_hmac_sha512_update(&ghm512_, bytes, buf.len) == 1;
++    return false;
 +  }
    return ctx_.update(buf);
  }
  
-@@ -8677,6 +8820,17 @@
+@@ -8676,6 +8895,20 @@
+ 
  bool HMACCtxPointer::digestInto(Buffer<void>* buf) {
    if (!ctx_) return false;
- 
++
 +  // Spike: diverted HMAC finalizes through the Graviola shim.
 +  if (graviola_hmac_) {
-+    if (buf->len < 32) return false;
-+    if (g_hmac_sha256_final(&ghm_, static_cast<unsigned char*>(buf->data)) !=
-+        1) {
-+      return false;
-+    }
-+    buf->len = 32;
++    auto* out = static_cast<unsigned char*>(buf->data);
++    size_t want = GraviolaShaSize(ghm_nid_);
++    if (buf->len < want) return false;
++    int ok = 0;
++    if (ghm_nid_ == NID_sha256) ok = g_hmac_sha256_final(&ghm_, out);
++    if (ghm_nid_ == NID_sha384) ok = g_hmac_sha384_final(&ghm384_, out);
++    if (ghm_nid_ == NID_sha512) ok = g_hmac_sha512_final(&ghm512_, out);
++    if (ok != 1) return false;
++    buf->len = want;
 +    return true;
 +  }
-+
+ 
    size_t len = buf->len;
    if (EVP_MAC_final(
-           ctx_.get(), static_cast<unsigned char*>(buf->data), &len, buf->len) !=
-@@ -8688,6 +8842,15 @@
+@@ -8688,6 +8921,20 @@
  }
  
  HMACCtxPointer HMACCtxPointer::clone() const {
 +  // Spike: clone shim state instead of EVP_MAC_CTX_dup for diverted HMACs.
 +  if (graviola_hmac_) {
 +    HMACCtxPointer result;
-+    if (g_hmac_sha256_clone(&result.ghm_, &ghm_) != 1) return {};
++    int ok = 0;
++    if (ghm_nid_ == NID_sha256) ok = g_hmac_sha256_clone(&result.ghm_, &ghm_);
++    if (ghm_nid_ == NID_sha384) ok = g_hmac_sha384_clone(&result.ghm384_, &ghm384_);
++    if (ghm_nid_ == NID_sha512) ok = g_hmac_sha512_clone(&result.ghm512_, &ghm512_);
++    if (ok != 1) return {};
 +    result.graviola_hmac_ = true;
++    result.ghm_nid_ = ghm_nid_;
 +    result.md_ = md_;
 +    result.md_size_ = md_size_;
 +    return result;

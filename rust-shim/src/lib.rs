@@ -6,13 +6,17 @@
 // boundary on valid input; hardening (catch_unwind, zeroization) is an
 // explicit follow-up, not this prototype.
 use graviola::hashing::hmac::Hmac;
-use graviola::hashing::{Hash, HashContext, HashOutput, Sha256};
+use graviola::hashing::{Hash, HashContext, HashOutput, Sha256, Sha384, Sha512};
 
-/// Streaming SHA-256 context; named via the public `Hash` trait because the
-/// concrete context type is not re-exported.
+/// Streaming SHA-2 contexts; named via the public `Hash` trait because the
+/// concrete context types are not re-exported.
 type Ctx = <Sha256 as Hash>::Context;
-/// Streaming HMAC-SHA-256; `Hmac` derives `Clone`, so copy works natively.
+type Ctx384 = <Sha384 as Hash>::Context;
+type Ctx512 = <Sha512 as Hash>::Context;
+/// Streaming HMAC-SHA-2; `Hmac` derives `Clone`, so copy works natively.
 type HmacCtx = Hmac<Sha256>;
+type Hmac384Ctx = Hmac<Sha384>;
+type Hmac512Ctx = Hmac<Sha512>;
 
 /// Opaque SHA-256 streaming context. Sized generously; the compile-time
 /// asserts below fail the build if Graviola's context outgrows it.
@@ -95,16 +99,40 @@ pub struct GHmacCtx {
 // runs one encrypt/decrypt at final. Unbounded buffering is an explicit
 // spike limitation, not a production design.
 
-use graviola::aead::AesGcm;
+use graviola::aead::{AesGcm, ChaCha20Poly1305};
+
+/// AEAD backend selected at init. Both providers expose the same one-shot
+/// encrypt/decrypt shape over 12-byte nonces and 16-byte tags.
+enum Backend {
+    Aes(AesGcm),
+    Cha(ChaCha20Poly1305),
+}
 
 struct AesGcmState {
-    enc: AesGcm,
+    enc: Backend,
     nonce: [u8; 12],
     encrypt: bool,
     aad: Vec<u8>,
     data: Vec<u8>,
     tag: [u8; 16],
     has_tag: bool,
+}
+
+impl AesGcmState {
+    fn encrypt_inout(&self, buf: &mut [u8], tag_out: &mut [u8; 16]) {
+        match &self.enc {
+            Backend::Aes(enc) => enc.encrypt(&self.nonce, &self.aad, buf, tag_out),
+            Backend::Cha(enc) => enc.encrypt(&self.nonce, &self.aad, buf, tag_out),
+        }
+    }
+
+    fn decrypt_inout(&self, buf: &mut [u8], tag: &[u8]) -> bool {
+        let ok = match &self.enc {
+            Backend::Aes(enc) => enc.decrypt(&self.nonce, &self.aad, buf, tag),
+            Backend::Cha(enc) => enc.decrypt(&self.nonce, &self.aad, buf, tag),
+        };
+        ok.is_ok()
+    }
 }
 
 /// Handle; null means uninitialized. Freed by reset; final keeps it alive
@@ -152,31 +180,45 @@ fn aes_slot(raw: *mut GAesGcmCtx) -> Option<*mut AesGcmState> {
     Some(handle)
 }
 
+/// `alg`: 1 = AES-GCM (16- or 32-byte key), 2 = ChaCha20-Poly1305
+/// (32-byte key). Anything else fails closed.
 #[no_mangle]
 pub extern "C" fn g_aesgcm_init(
     ctx: *mut GAesGcmCtx,
-    key32: *const u8,
+    key: *const u8,
+    key_len: usize,
     nonce12: *const u8,
     encrypt: i32,
+    alg: i32,
 ) -> i32 {
-    if ctx.is_null() || key32.is_null() || nonce12.is_null() {
+    if ctx.is_null() || key.is_null() || nonce12.is_null() {
         return 0;
     }
-    // SAFETY: 32 key + 12 nonce bytes readable per caller contract.
-    let (key, nonce) = unsafe {
+    if key_len == 0 {
+        return 0;
+    }
+    // SAFETY: key readable for key_len and nonce for 12 bytes per contract.
+    let (key_bytes, nonce) = unsafe {
         (
-            core::slice::from_raw_parts(key32, 32),
+            core::slice::from_raw_parts(key, key_len),
             core::slice::from_raw_parts(nonce12, 12),
         )
-    };
-    let Ok(key): Result<[u8; 32], _> = key.try_into() else {
-        return 0;
     };
     let Ok(nonce): Result<[u8; 12], _> = nonce.try_into() else {
         return 0;
     };
+    let enc = match alg {
+        1 if key_len == 16 || key_len == 32 => Backend::Aes(AesGcm::new(key_bytes)),
+        2 if key_len == 32 => {
+            let Ok(key32): Result<[u8; 32], _> = key_bytes.try_into() else {
+                return 0;
+            };
+            Backend::Cha(ChaCha20Poly1305::new(key32))
+        }
+        _ => return 0,
+    };
     let state = Box::new(AesGcmState {
-        enc: AesGcm::new(&key),
+        enc,
         nonce,
         encrypt: encrypt != 0,
         aad: Vec::new(),
@@ -185,7 +227,7 @@ pub extern "C" fn g_aesgcm_init(
         has_tag: false,
     });
     unsafe { (*ctx).state = Box::into_raw(state) };
-    mark("aes-256-gcm");
+    mark(if alg == 2 { "chacha20-poly1305" } else { "aes-gcm" });
     1
 }
 
@@ -255,7 +297,7 @@ pub extern "C" fn g_aesgcm_final(
     out_buf.copy_from_slice(&st.data);
     let ok = if st.encrypt {
         let mut tag = [0u8; 16];
-        st.enc.encrypt(&st.nonce, &st.aad, out_buf, &mut tag);
+        st.encrypt_inout(out_buf, &mut tag);
         st.tag = tag;
         st.has_tag = true;
         true
@@ -263,7 +305,7 @@ pub extern "C" fn g_aesgcm_final(
         if !st.has_tag {
             return 0;
         }
-        st.enc.decrypt(&st.nonce, &st.aad, out_buf, &st.tag).is_ok()
+        st.decrypt_inout(out_buf, &st.tag)
     };
     if !ok {
         return 0;
@@ -422,6 +464,306 @@ pub extern "C" fn g_sha256_final(ctx: *mut GSha256Ctx, out32: *mut u8) -> i32 {
         HashOutput::Sha256(bytes) => {
             // SAFETY: out32 points to >= 32 writable bytes by caller contract.
             unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out32, 32) };
+            1
+        }
+        _ => 0,
+    }
+}
+
+// --- SHA-384 (explicit parallel of the SHA-256 block) -----------------------
+
+#[repr(C, align(8))]
+pub struct GSha384Ctx {
+    opaque: [u8; 256],
+}
+
+const _: () = assert!(core::mem::size_of::<Option<Ctx384>>() <= 256);
+const _: () = assert!(core::mem::align_of::<Option<Ctx384>>() <= 8);
+
+fn slot384(raw: *mut GSha384Ctx) -> Option<*mut Option<Ctx384>> {
+    if raw.is_null() {
+        return None;
+    }
+    Some(unsafe { (*raw).opaque.as_mut_ptr() as *mut Option<Ctx384> })
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha384_init(ctx: *mut GSha384Ctx) -> i32 {
+    let Some(slot) = slot384(ctx) else { return 0 };
+    unsafe { slot.write(Some(Sha384::new())) };
+    mark("sha384");
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha384_update(ctx: *mut GSha384Ctx, data: *const u8, len: usize) -> i32 {
+    let Some(slot) = slot384(ctx) else { return 0 };
+    if len == 0 {
+        return 1;
+    }
+    if data.is_null() {
+        return 0;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    let Some(state) = (unsafe { (*slot).as_mut() }) else {
+        return 0;
+    };
+    state.update(bytes);
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha384_clone(dst: *mut GSha384Ctx, src: *const GSha384Ctx) -> i32 {
+    let (Some(d), Some(s)) = (slot384(dst), slot384(src as *mut GSha384Ctx)) else {
+        return 0;
+    };
+    let Some(state) = (unsafe { (*s).as_ref() }) else {
+        return 0;
+    };
+    unsafe { d.write(Some(state.clone())) };
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha384_final(ctx: *mut GSha384Ctx, out48: *mut u8) -> i32 {
+    let Some(slot) = slot384(ctx) else { return 0 };
+    if out48.is_null() {
+        return 0;
+    }
+    let taken = unsafe { (*slot).take() };
+    let Some(state) = taken else { return 0 };
+    match state.finish() {
+        HashOutput::Sha384(bytes) => {
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out48, 48) };
+            1
+        }
+        _ => 0,
+    }
+}
+
+// --- SHA-512 (explicit parallel of the SHA-256 block) -----------------------
+
+#[repr(C, align(8))]
+pub struct GSha512Ctx {
+    opaque: [u8; 256],
+}
+
+const _: () = assert!(core::mem::size_of::<Option<Ctx512>>() <= 256);
+const _: () = assert!(core::mem::align_of::<Option<Ctx512>>() <= 8);
+
+fn slot512(raw: *mut GSha512Ctx) -> Option<*mut Option<Ctx512>> {
+    if raw.is_null() {
+        return None;
+    }
+    Some(unsafe { (*raw).opaque.as_mut_ptr() as *mut Option<Ctx512> })
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha512_init(ctx: *mut GSha512Ctx) -> i32 {
+    let Some(slot) = slot512(ctx) else { return 0 };
+    unsafe { slot.write(Some(Sha512::new())) };
+    mark("sha512");
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha512_update(ctx: *mut GSha512Ctx, data: *const u8, len: usize) -> i32 {
+    let Some(slot) = slot512(ctx) else { return 0 };
+    if len == 0 {
+        return 1;
+    }
+    if data.is_null() {
+        return 0;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    let Some(state) = (unsafe { (*slot).as_mut() }) else {
+        return 0;
+    };
+    state.update(bytes);
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha512_clone(dst: *mut GSha512Ctx, src: *const GSha512Ctx) -> i32 {
+    let (Some(d), Some(s)) = (slot512(dst), slot512(src as *mut GSha512Ctx)) else {
+        return 0;
+    };
+    let Some(state) = (unsafe { (*s).as_ref() }) else {
+        return 0;
+    };
+    unsafe { d.write(Some(state.clone())) };
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha512_final(ctx: *mut GSha512Ctx, out64: *mut u8) -> i32 {
+    let Some(slot) = slot512(ctx) else { return 0 };
+    if out64.is_null() {
+        return 0;
+    }
+    let taken = unsafe { (*slot).take() };
+    let Some(state) = taken else { return 0 };
+    match state.finish() {
+        HashOutput::Sha512(bytes) => {
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out64, 64) };
+            1
+        }
+        _ => 0,
+    }
+}
+
+// --- HMAC-SHA-384 (explicit parallel of the HMAC-SHA-256 block) -------------
+
+#[repr(C, align(8))]
+pub struct GHmac384Ctx {
+    opaque: [u8; 512],
+}
+
+const _: () = assert!(core::mem::size_of::<Option<Hmac384Ctx>>() <= 512);
+const _: () = assert!(core::mem::align_of::<Option<Hmac384Ctx>>() <= 8);
+
+fn hslot384(raw: *mut GHmac384Ctx) -> Option<*mut Option<Hmac384Ctx>> {
+    if raw.is_null() {
+        return None;
+    }
+    Some(unsafe { (*raw).opaque.as_mut_ptr() as *mut Option<Hmac384Ctx> })
+}
+
+#[no_mangle]
+pub extern "C" fn g_hmac_sha384_init(ctx: *mut GHmac384Ctx, key: *const u8, key_len: usize) -> i32 {
+    let Some(slot) = hslot384(ctx) else { return 0 };
+    if key_len > 0 && key.is_null() {
+        return 0;
+    }
+    let key_bytes = if key_len == 0 {
+        &[][..]
+    } else {
+        unsafe { core::slice::from_raw_parts(key, key_len) }
+    };
+    unsafe { slot.write(Some(Hmac384Ctx::new(key_bytes))) };
+    mark("hmac-sha384");
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_hmac_sha384_update(ctx: *mut GHmac384Ctx, data: *const u8, len: usize) -> i32 {
+    let Some(slot) = hslot384(ctx) else { return 0 };
+    if len == 0 {
+        return 1;
+    }
+    if data.is_null() {
+        return 0;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    let Some(state) = (unsafe { (*slot).as_mut() }) else {
+        return 0;
+    };
+    state.update(bytes);
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_hmac_sha384_clone(dst: *mut GHmac384Ctx, src: *const GHmac384Ctx) -> i32 {
+    let (Some(d), Some(s)) = (hslot384(dst), hslot384(src as *mut GHmac384Ctx)) else {
+        return 0;
+    };
+    let Some(state) = (unsafe { (*s).as_ref() }) else {
+        return 0;
+    };
+    unsafe { d.write(Some(state.clone())) };
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_hmac_sha384_final(ctx: *mut GHmac384Ctx, out48: *mut u8) -> i32 {
+    let Some(slot) = hslot384(ctx) else { return 0 };
+    if out48.is_null() {
+        return 0;
+    }
+    let taken = unsafe { (*slot).take() };
+    let Some(state) = taken else { return 0 };
+    match state.finish() {
+        HashOutput::Sha384(bytes) => {
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out48, 48) };
+            1
+        }
+        _ => 0,
+    }
+}
+
+// --- HMAC-SHA-512 (explicit parallel of the HMAC-SHA-256 block) -------------
+
+#[repr(C, align(8))]
+pub struct GHmac512Ctx {
+    opaque: [u8; 1024],
+}
+
+const _: () = assert!(core::mem::size_of::<Option<Hmac512Ctx>>() <= 1024);
+const _: () = assert!(core::mem::align_of::<Option<Hmac512Ctx>>() <= 8);
+
+fn hslot512(raw: *mut GHmac512Ctx) -> Option<*mut Option<Hmac512Ctx>> {
+    if raw.is_null() {
+        return None;
+    }
+    Some(unsafe { (*raw).opaque.as_mut_ptr() as *mut Option<Hmac512Ctx> })
+}
+
+#[no_mangle]
+pub extern "C" fn g_hmac_sha512_init(ctx: *mut GHmac512Ctx, key: *const u8, key_len: usize) -> i32 {
+    let Some(slot) = hslot512(ctx) else { return 0 };
+    if key_len > 0 && key.is_null() {
+        return 0;
+    }
+    let key_bytes = if key_len == 0 {
+        &[][..]
+    } else {
+        unsafe { core::slice::from_raw_parts(key, key_len) }
+    };
+    unsafe { slot.write(Some(Hmac512Ctx::new(key_bytes))) };
+    mark("hmac-sha512");
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_hmac_sha512_update(ctx: *mut GHmac512Ctx, data: *const u8, len: usize) -> i32 {
+    let Some(slot) = hslot512(ctx) else { return 0 };
+    if len == 0 {
+        return 1;
+    }
+    if data.is_null() {
+        return 0;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    let Some(state) = (unsafe { (*slot).as_mut() }) else {
+        return 0;
+    };
+    state.update(bytes);
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_hmac_sha512_clone(dst: *mut GHmac512Ctx, src: *const GHmac512Ctx) -> i32 {
+    let (Some(d), Some(s)) = (hslot512(dst), hslot512(src as *mut GHmac512Ctx)) else {
+        return 0;
+    };
+    let Some(state) = (unsafe { (*s).as_ref() }) else {
+        return 0;
+    };
+    unsafe { d.write(Some(state.clone())) };
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_hmac_sha512_final(ctx: *mut GHmac512Ctx, out64: *mut u8) -> i32 {
+    let Some(slot) = hslot512(ctx) else { return 0 };
+    if out64.is_null() {
+        return 0;
+    }
+    let taken = unsafe { (*slot).take() };
+    let Some(state) = taken else { return 0 };
+    match state.finish() {
+        HashOutput::Sha512(bytes) => {
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out64, 64) };
             1
         }
         _ => 0,
