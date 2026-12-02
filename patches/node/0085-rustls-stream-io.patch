@@ -1,0 +1,662 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -639,12 +639,6 @@
+   SSL_set_mode(ssl_.get(), SSL_MODE_RELEASE_BUFFERS);
+ #endif  // SSL_MODE_RELEASE_BUFFERS
+ 
+-  // This is default in 1.1.1, but set it anyway, Cycle() doesn't currently
+-  // re-call ClearIn() if SSL_read() returns SSL_ERROR_WANT_READ, so data can be
+-  // left sitting in the incoming enc_in_ and never get processed.
+-  // - https://wiki.openssl.org/index.php/TLS1.3#Non-application_data_records
+-  SSL_set_mode(ssl_.get(), SSL_MODE_AUTO_RETRY);
+-
+   SSL_set_app_data(ssl_.get(), this);
+ 
+   if (is_server()) sc_->SetSelectSNIContextCallback(AcknowledgeServerName);
+@@ -1126,14 +1120,6 @@
+         InvokeQueued(0);
+       } else {
+         Debug(this, "No pending cleartext input, inside DoWrite()");
+-        // TODO(@sam-github, @addaleax) If in_dowrite_ is true, appdata was
+-        // passed to SSL_write().  If we are here, the data was not encrypted to
+-        // enc_out_ yet.  Calling Done() "works", but since the write is not
+-        // flushed, its too soon.  Just returning and letting the next EncOut()
+-        // call Done() passes the test suite, but without more careful analysis,
+-        // its not clear if it is always correct. Not calling Done() could block
+-        // data flow, so for now continue to call Done(), just do it in the next
+-        // tick.
+         BaseObjectPtr<TLSWrap> strong_ref{this};
+         env()->SetImmediate([this, strong_ref](Environment* env) {
+           InvokeQueued(0);
+@@ -1190,16 +1176,6 @@
+     return;
+   }
+ 
+-  if (current_empty_write_) {
+-    Debug(this, "Had empty write");
+-    BaseObjectPtr<AsyncWrap> current_empty_write =
+-        std::move(current_empty_write_);
+-    current_empty_write_.reset();
+-    WriteWrap* finishing = WriteWrap::FromObject(current_empty_write);
+-    finishing->Done(status);
+-    return;
+-  }
+-
+   if (ssl_ == nullptr) {
+     Debug(this, "ssl_ == nullptr, marking as cancelled");
+     status = UV_ECANCELED;
+@@ -1228,225 +1204,11 @@
+   }
+ 
+   // Ensure that the progress will be made and `InvokeQueued` will be called.
+-  ClearIn();
++  WriteRustls();
+ 
+   // Try writing more data
+   write_size_ = 0;
+   EncOut();
+-}
+-
+-void TLSWrap::ClearOut() {
+-  ReadRustls();
+-  return;
+-  Debug(this, "Trying to read cleartext output");
+-
+-  // No reads after EOF
+-  if (flags_.eof) {
+-    Debug(this, "Returning from ClearOut(), EOF reached");
+-    return;
+-  }
+-
+-  if (ssl_ == nullptr) {
+-    Debug(this, "Returning from ClearOut(), ssl_ == nullptr");
+-    return;
+-  }
+-
+-  MarkPopErrorOnReturn mark_pop_error_on_return;
+-
+-  char out[kClearOutChunkSize];
+-  int length = 0;
+-  int read;
+-
+-  // Emits out[0, length). Returns false if JS destroyed the SSL context.
+-  auto emit = [&]() {
+-    char* current = out;
+-    while (length > 0) {
+-      int avail = length;
+-
+-      uv_buf_t buf = EmitAlloc(avail);
+-      if (static_cast<int>(buf.len) < avail)
+-        avail = buf.len;
+-      memcpy(buf.base, current, avail);
+-      EmitRead(avail, buf);
+-
+-      // Caveat emptor: OnRead() calls into JS land which can result in
+-      // the SSL context object being destroyed.  We have to carefully
+-      // check that ssl_ != nullptr afterwards.
+-      if (ssl_ == nullptr) {
+-        Debug(this, "Returning from read loop, ssl_ == nullptr");
+-        return false;
+-      }
+-
+-      length -= avail;
+-      current += avail;
+-    }
+-    return true;
+-  };
+-
+-  for (;;) {
+-    {
+-      SSLLibraryCallScope ssl_library_call_scope(this);
+-      if (ERR_set_mark() != 0) ERR_clear_error();
+-      read = SSL_read(ssl_.get(), out + length, kClearOutChunkSize - length);
+-    }
+-    Debug(this, "Read %d bytes of cleartext output", read);
+-
+-    if (read <= 0) break;
+-    length += read;
+-
+-    // SSL_read() returns at most one record. If the next record is already
+-    // buffered, decrypt it into the same chunk instead of emitting one read
+-    // per record. This is limited to application data records that are too
+-    // long to be empty: other record types can trigger callbacks, e.g. for
+-    // renegotiation, that have to run after the preceding data has been
+-    // emitted, and SSL_read() skips over empty records to whatever follows.
+-    // With read-ahead disabled, enc_in_ is at a record boundary after a
+-    // successful read. The header need not be followed by a complete record:
+-    // SSL_read() can return WANT_READ, and the path below emits the batch.
+-    size_t pending;
+-    const unsigned char* next = reinterpret_cast<const unsigned char*>(
+-        NodeBIO::FromBIO(enc_in_)->Peek(&pending));
+-    if (length < kClearOutChunkSize && pending >= SSL3_RT_HEADER_LENGTH &&
+-        next[0] == SSL3_RT_APPLICATION_DATA &&
+-        (next[3] << 8 | next[4]) > SSL3_RT_MAX_ENCRYPTED_OVERHEAD) {
+-      continue;
+-    }
+-
+-    if (!emit()) return;
+-  }
+-
+-  // We need to check whether an error occurred or the connection was
+-  // shutdown cleanly (SSL_ERROR_ZERO_RETURN) even when read == 0.
+-  // See node#1642 and SSL_read(3SSL) for details. SSL_get_error must be
+-  // called immediately after SSL_read, without calling into JS, which may
+-  // change OpenSSL's error queue, modify ssl_, or even destroy ssl_
+-  // altogether. Data that was read before the failure is emitted once the
+-  // error has been captured, before it is reported.
+-  if (read <= 0) {
+-    HandleScope handle_scope(env()->isolate());
+-    Local<Value> error;
+-    int err = SSL_get_error(ssl_.get(), read);
+-    switch (err) {
+-      case SSL_ERROR_ZERO_RETURN:
+-        if (!emit()) return;
+-        if (!flags_.eof) {
+-          flags_.eof = true;
+-          EmitRead(UV_EOF);
+-        }
+-        return;
+-
+-      case SSL_ERROR_SSL:
+-      case SSL_ERROR_SYSCALL:
+-        {
+-          unsigned long ssl_err = ERR_peek_error();  // NOLINT(runtime/int)
+-
+-          Local<Context> context = env()->isolate()->GetCurrentContext();
+-          if (context.IsEmpty()) [[unlikely]]
+-            return;
+-          const std::string error_str = GetBIOError();
+-          Local<String> message = OneByteString(env()->isolate(), error_str);
+-          if (message.IsEmpty()) [[unlikely]]
+-            return;
+-          error = Exception::Error(message);
+-          if (error.IsEmpty()) [[unlikely]]
+-            return;
+-          Local<Object> obj;
+-          if (!error->ToObject(context).ToLocal(&obj)) [[unlikely]]
+-            return;
+-
+-          const char* ls = ERR_lib_error_string(ssl_err);
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-          const char* fs = nullptr;
+-#else
+-          const char* fs = ERR_func_error_string(ssl_err);
+-#endif
+-          const char* rs = ERR_reason_error_string(ssl_err);
+-          if (!Set(env(), obj, env()->library_string(), ls) ||
+-              !Set(env(), obj, env()->function_string(), fs) ||
+-              !Set(env(), obj, env()->reason_string(), rs, false)) return;
+-          // SSL has no API to recover the error name from the number, so we
+-          // transform reason strings like "this error" to "ERR_SSL_THIS_ERROR",
+-          // which ends up being close to the original error macro name.
+-          std::string code(rs);
+-          // TODO(RaisinTen): Pass an appropriate execution policy when it is
+-          // implemented in our supported compilers.
+-          std::transform(code.begin(), code.end(), code.begin(),
+-                         [](char c) { return c == ' ' ? '_' : ToUpper(c); });
+-          if (!Set(env(), obj,
+-                   env()->code_string(), ("ERR_SSL_" + code).c_str())) return;
+-        }
+-        break;
+-
+-      default:
+-        emit();
+-        return;
+-    }
+-
+-    if (!emit()) {
+-      Debug(this, "Got SSL error (%d) but not calling onerror", err);
+-      return;
+-    }
+-
+-    Debug(this, "Got SSL error (%d), calling onerror", err);
+-    // When TLS Alert are stored in wbio,
+-    // it should be flushed to socket before destroyed.
+-    if (BIO_pending(enc_out_) != 0)
+-      EncOut();
+-
+-    MakeCallback(env()->onerror_string(), 1, &error);
+-  }
+-}
+-
+-void TLSWrap::ClearIn() {
+-  WriteRustls();
+-  return;
+-  Debug(this, "Trying to write cleartext input");
+-
+-  if (ssl_ == nullptr) {
+-    Debug(this, "Returning from ClearIn(), ssl_ == nullptr");
+-    return;
+-  }
+-
+-  if (!pending_cleartext_input_ ||
+-      pending_cleartext_input_->ByteLength() == 0) {
+-    Debug(this, "Returning from ClearIn(), no pending data");
+-    return;
+-  }
+-
+-  std::unique_ptr<BackingStore> bs = std::move(pending_cleartext_input_);
+-  MarkPopErrorOnReturn mark_pop_error_on_return;
+-
+-  NodeBIO::FromBIO(enc_out_)->set_allocate_tls_hint(bs->ByteLength());
+-  int written;
+-  {
+-    SSLLibraryCallScope ssl_library_call_scope(this);
+-    if (ERR_set_mark() != 0) ERR_clear_error();
+-    written = SSL_write(ssl_.get(), bs->Data(), bs->ByteLength());
+-  }
+-  Debug(this, "Writing %zu bytes, written = %d", bs->ByteLength(), written);
+-  CHECK(written == -1 || written == static_cast<int>(bs->ByteLength()));
+-
+-  // All written
+-  if (written != -1) {
+-    Debug(this, "Successfully wrote all data to SSL");
+-    return;
+-  }
+-
+-  // Error or partial write
+-  int err = SSL_get_error(ssl_.get(), written);
+-  if (err == SSL_ERROR_SSL || err == SSL_ERROR_SYSCALL) {
+-    Debug(this, "Got SSL error (%d)", err);
+-    flags_.write_callback_scheduled = true;
+-    // TODO(@sam-github) Should forward an error object with
+-    // .code/.function/.etc, if possible.
+-    InvokeQueued(UV_EPROTO, GetBIOError().c_str());
+-    return;
+-  }
+-
+-  Debug(this, "Pushing data back");
+-  // Push back the not-yet-written data. This can be skipped in the error
+-  // case because no further writes would succeed anyway.
+-  pending_cleartext_input_ = std::move(bs);
+ }
+ 
+ std::string TLSWrap::diagnostic_name() const {
+@@ -1513,186 +1275,24 @@
+     return UV_EPROTO;
+   }
+ 
+-  if (is_client() || is_server()) {
+-    size_t length = 0;
+-    for (size_t i = 0; i < count; i++) length += bufs[i].len;
+-    CHECK(!current_write_);
+-    current_write_.reset(w->GetAsyncWrap());
+-    if (length != 0) {
+-      auto bs = ArrayBuffer::NewBackingStore(
+-          env()->isolate(), length, BackingStoreInitializationMode::kUninitialized);
+-      size_t offset = 0;
+-      for (size_t i = 0; i < count; i++) {
+-        memcpy(static_cast<char*>(bs->Data()) + offset, bufs[i].base, bufs[i].len);
+-        offset += bufs[i].len;
+-      }
+-      pending_cleartext_input_ = std::move(bs);
+-      WriteRustls();
+-    }
+-    flags_.in_dowrite = true;
+-    EncOut();
+-    flags_.in_dowrite = false;
+-    return 0;
+-  }
+-
+   size_t length = 0;
+-  size_t i;
+-  size_t nonempty_i = 0;
+-  size_t nonempty_count = 0;
+-  for (i = 0; i < count; i++) {
+-    length += bufs[i].len;
+-    if (bufs[i].len > 0) {
+-      nonempty_i = i;
+-      nonempty_count += 1;
+-    }
+-  }
+-
+-  // If we got here from a call inside the OpenSSL/BoringSSL stack, we need to
+-  // defer reentrant write calls:
+-  if (in_ssl_library_call()) {
+-    Debug(this, "Deferring write issued from the SSL library's stack");
+-    CHECK(!current_write_);
+-    current_write_.reset(w->GetAsyncWrap());
+-
+-    if (length > 0) {
+-      CHECK(!pending_cleartext_input_ ||
+-            pending_cleartext_input_->ByteLength() == 0);
+-      std::unique_ptr<BackingStore> bs = ArrayBuffer::NewBackingStore(
+-          env()->isolate(),
+-          length,
+-          BackingStoreInitializationMode::kUninitialized);
+-      size_t offset = 0;
+-      for (i = 0; i < count; i++) {
+-        memcpy(
+-            static_cast<char*>(bs->Data()) + offset, bufs[i].base, bufs[i].len);
+-        offset += bufs[i].len;
+-      }
+-      pending_cleartext_input_ = std::move(bs);
+-    }
+-
+-    ScheduleDeferredCycle();
+-    return 0;
+-  }
+-
+-  // We want to trigger a Write() on the underlying stream to drive the stream
+-  // system, but don't want to encrypt empty buffers into a TLS frame, so see
+-  // if we can find something to Write().
+-  // First, call ClearOut(). It does an SSL_read(), which might cause handshake
+-  // or other internal messages to be encrypted. If it does, write them later
+-  // with EncOut().
+-  // If there is still no encrypted output, call Write(bufs) on the underlying
+-  // stream. Since the bufs are empty, it won't actually write non-TLS data
+-  // onto the socket, we just want the side-effects. After, make sure the
+-  // WriteWrap was accepted by the stream, or that we call Done() on it.
+-  if (length == 0) {
+-    Debug(this, "Empty write");
+-    // When the write comes from JS running inside Cycle(), for example from a
+-    // stream listener in ClearOut(), the cycle reads and encrypts any pending
+-    // data once that JS returns. Reading here would hand the next record to
+-    // the listener while it is still processing the current one.
+-    if (cycle_depth_ == 0) ClearOut();
+-    if (BIO_pending(enc_out_) == 0) {
+-      Debug(this, "No pending encrypted output, writing to underlying stream");
+-      CHECK(!current_empty_write_);
+-      current_empty_write_.reset(w->GetAsyncWrap());
+-      StreamWriteResult res =
+-          underlying_stream()->Write(bufs, count, send_handle);
+-      if (!res.async) {
+-        BaseObjectPtr<TLSWrap> strong_ref{this};
+-        env()->SetImmediate([this, strong_ref](Environment* env) {
+-          OnStreamAfterWrite(WriteWrap::FromObject(current_empty_write_), 0);
+-        });
+-      }
+-      return 0;
+-    }
+-  }
+-
+-  // Store the current write wrap
++  for (size_t i = 0; i < count; i++) length += bufs[i].len;
+   CHECK(!current_write_);
+   current_write_.reset(w->GetAsyncWrap());
+-
+-  // Write encrypted data to underlying stream and call Done().
+-  if (length == 0) {
+-    EncOut();
+-    return 0;
+-  }
+-
+-  std::unique_ptr<BackingStore> bs;
+-  MarkPopErrorOnReturn mark_pop_error_on_return;
+-
+-  int written = 0;
+-
+-  // It is common for zero length buffers to be written,
+-  // don't copy data if there there is one buffer with data
+-  // and one or more zero length buffers.
+-  // _http_outgoing.js writes a zero length buffer in
+-  // in OutgoingMessage.prototype.end.  If there was a large amount
+-  // of data supplied to end() there is no sense allocating
+-  // and copying it when it could just be used.
+-
+-  if (nonempty_count != 1) {
+-    bs = ArrayBuffer::NewBackingStore(
+-        env()->isolate(),
+-        length,
+-        BackingStoreInitializationMode::kUninitialized);
++  if (length != 0) {
++    auto bs = ArrayBuffer::NewBackingStore(
++        env()->isolate(), length, BackingStoreInitializationMode::kUninitialized);
+     size_t offset = 0;
+-    for (i = 0; i < count; i++) {
+-      memcpy(static_cast<char*>(bs->Data()) + offset,
+-             bufs[i].base, bufs[i].len);
++    for (size_t i = 0; i < count; i++) {
++      memcpy(static_cast<char*>(bs->Data()) + offset, bufs[i].base, bufs[i].len);
+       offset += bufs[i].len;
+     }
+-
+-    NodeBIO::FromBIO(enc_out_)->set_allocate_tls_hint(length);
+-    {
+-      SSLLibraryCallScope ssl_library_call_scope(this);
+-      if (ERR_set_mark() != 0) ERR_clear_error();
+-      written = SSL_write(ssl_.get(), bs->Data(), length);
+-    }
+-  } else {
+-    // Only one buffer: try to write directly, only store if it fails
+-    uv_buf_t* buf = &bufs[nonempty_i];
+-    NodeBIO::FromBIO(enc_out_)->set_allocate_tls_hint(buf->len);
+-    {
+-      SSLLibraryCallScope ssl_library_call_scope(this);
+-      if (ERR_set_mark() != 0) ERR_clear_error();
+-      written = SSL_write(ssl_.get(), buf->base, buf->len);
+-    }
+-
+-    if (written == -1) {
+-      bs = ArrayBuffer::NewBackingStore(
+-          env()->isolate(),
+-          length,
+-          BackingStoreInitializationMode::kUninitialized);
+-      memcpy(bs->Data(), buf->base, buf->len);
+-    }
+-  }
+-
+-  CHECK(written == -1 || written == static_cast<int>(length));
+-  Debug(this, "Writing %zu bytes, written = %d", length, written);
+-
+-  if (written == -1) {
+-    // If we stopped writing because of an error, it's fatal, discard the data.
+-    int err = SSL_get_error(ssl_.get(), written);
+-    if (err == SSL_ERROR_SSL || err == SSL_ERROR_SYSCALL) {
+-      // TODO(@jasnell): What are we doing with the error?
+-      Debug(this, "Got SSL error (%d), returning UV_EPROTO", err);
+-      current_write_.reset();
+-      return UV_EPROTO;
+-    }
+-
+-    Debug(this, "Saving data for later write");
+-    // Otherwise, save unwritten data so it can be written later by ClearIn().
+-    CHECK(!pending_cleartext_input_ ||
+-          pending_cleartext_input_->ByteLength() == 0);
+     pending_cleartext_input_ = std::move(bs);
+-  }
+-
+-  // Write any encrypted/handshake output that may be ready.
+-  // Guard against sync call of current_write_->Done(), its unsupported.
++    WriteRustls();
++  }
+   flags_.in_dowrite = true;
+   EncOut();
+   flags_.in_dowrite = false;
+-
+   return 0;
+ }
+ 
+@@ -1718,7 +1318,7 @@
+       return;
+     }
+     // Error should be emitted only after all data was read
+-    ClearOut();
++    ReadRustls();
+ 
+     if (nread == UV_EOF) {
+       // underlying stream already should have also called ReadStop on itself
+@@ -1778,30 +1378,24 @@
+     }
+   }
+   if (is_server() && !rustls_session_ && !StartRustlsServer()) return;
+-  if (is_client() || is_server()) {
+-    size_t available = 0;
+-    char* data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
+-    while (available != 0 && rustls_session_) {
+-      bool ok = rustls_session_->ReceiveEncrypted(
+-          reinterpret_cast<const uint8_t*>(data), available);
+-      NodeBIO::FromBIO(enc_in_)->Read(nullptr, available);
+-      std::optional<node_rustls::Error> error;
+-      if (!ok) error = *rustls_session_->error();
+-      DrainRustls();
+-      EmitRustlsKeyLog();
+-      if (!rustls_session_) return;
+-      if (error) {
+-        EncOut();
+-        RustlsError(*error);
+-        return;
+-      }
+-      data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
+-    }
+-    Cycle();
+-    return;
+-  }
+-
+-  // Cycle OpenSSL's state
++  size_t available = 0;
++  char* data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
++  while (available != 0 && rustls_session_) {
++    bool ok = rustls_session_->ReceiveEncrypted(
++        reinterpret_cast<const uint8_t*>(data), available);
++    NodeBIO::FromBIO(enc_in_)->Read(nullptr, available);
++    std::optional<node_rustls::Error> error;
++    if (!ok) error = *rustls_session_->error();
++    DrainRustls();
++    EmitRustlsKeyLog();
++    if (!rustls_session_) return;
++    if (error) {
++      EncOut();
++      RustlsError(*error);
++      return;
++    }
++    data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
++  }
+   Cycle();
+ }
+ 
+@@ -1812,9 +1406,7 @@
+ int TLSWrap::DoShutdown(ShutdownWrap* req_wrap) {
+   Debug(this, "DoShutdown()");
+ 
+-  // We must not call SSL_shutdown from inside the TLS library stack, so
+-  // defer if required:
+-  if (in_ssl_library_call() || (rustls_acceptor_ && !rustls_session_)) {
++  if (rustls_acceptor_ && !rustls_session_) {
+     Debug(this, "Deferring shutdown until the handshake completes");
+     CHECK(!pending_shutdown_);
+     pending_shutdown_.reset(req_wrap->GetAsyncWrap());
+@@ -1822,8 +1414,6 @@
+     ScheduleDeferredCycle();
+     return 0;
+   }
+-
+-  MarkPopErrorOnReturn mark_pop_error_on_return;
+ 
+   if (rustls_session_) {
+     rustls_session_->SendCloseNotify();
+@@ -2806,25 +2396,15 @@
+ }
+ 
+ void TLSWrap::Cycle() {
+-  // With no loop to extend, cycling now would re-enter the SSL library.
+-  if (cycle_depth_ == 0 && in_ssl_library_call()) {
+-    Debug(this, "Deferring cycle requested from the SSL library's stack");
+-    ScheduleDeferredCycle();
+-    return;
+-  }
+-
+   // Prevent recursion
+   if (++cycle_depth_ > 1)
+     return;
+ 
+   for (; cycle_depth_ > 0; cycle_depth_--) {
+-    ClearIn();
+-    ClearOut();
+-    // ClearOut() could defer a write/shutdown, so we ClearIn() again now
+-    // to avoid needing a second pass:
+-    ClearIn();
++    WriteRustls();
++    ReadRustls();
++    WriteRustls();
+     FlushPendingShutdown();
+-    // EncIn() doesn't exist, it happens via stream listener callbacks.
+     EncOut();
+   }
+ }
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -57,23 +57,6 @@
+ 
+   enum class UnderlyingStreamWriteStatus { kHasActive, kVacancy };
+ 
+-  // The SSL library's state machine is not reentrant. Node holds this scope
+-  // across every call into it, so that JS the SSL library invokes on its own
+-  // stack is recognised and kept from re-entering.
+-  class SSLLibraryCallScope {
+-   public:
+-    explicit SSLLibraryCallScope(TLSWrap* wrap) : wrap_(wrap) {
+-      wrap_->ssl_library_call_depth_++;
+-    }
+-    ~SSLLibraryCallScope() { wrap_->ssl_library_call_depth_--; }
+-
+-    SSLLibraryCallScope(const SSLLibraryCallScope&) = delete;
+-    SSLLibraryCallScope& operator=(const SSLLibraryCallScope&) = delete;
+-
+-   private:
+-    TLSWrap* wrap_;
+-  };
+-
+   static void Initialize(v8::Local<v8::Object> target,
+                          v8::Local<v8::Value> unused,
+                          v8::Local<v8::Context> context,
+@@ -212,30 +195,14 @@
+   void WriteRustls();
+   void RustlsError(const node_rustls::Error& error);
+   void RustlsHandshakeDone();
+-  // SSL has a "clear" text (unencrypted) side (to/from the node API) and
+-  // encrypted ("enc") text side (to/from the underlying socket/stream).
+-  // On each side data flows "in" or "out" of SSL context.
+-  //
+-  // EncIn() doesn't exist. Encrypted data is pushed from underlying stream into
+-  // enc_in_ via the stream listener's OnStreamAlloc()/OnStreamRead() interface.
+-  void EncOut();  // Write encrypted data from enc_out_ to underlying stream.
+-  void ClearIn();  // SSL_write() clear data "in" to SSL.
+-  void ClearOut();  // SSL_read() clear text "out" from SSL.
++  void EncOut();
+   void Destroy();
+ 
+   // Call Done() on outstanding WriteWrap request.
+   void InvokeQueued(int status, const char* error_str = nullptr);
+ 
+-  // Drive the SSL state machine by attempting to SSL_read() and SSL_write() to
+-  // it. Transparent handshakes mean SSL_read() might trigger I/O on the
+-  // underlying stream even if there is no clear text to read or write.
+   void Cycle();
+ 
+-  inline bool in_ssl_library_call() const {
+-    return ssl_library_call_depth_ > 0;
+-  }
+-
+-  // Setup Cycle() after a library call, to flush anything DoWrite() held back
+   void ScheduleDeferredCycle();
+ 
+   // Flush a shutdown held back by DoShutdown(), if there is one.
+@@ -331,15 +298,11 @@
+   std::string servername_;
+ 
+   // BIO buffers hold encrypted data.
+-  BIO* enc_in_ = nullptr;   // StreamListener fills this for SSL_read().
+-  BIO* enc_out_ = nullptr;  // SSL_write()/handshake fills this for EncOut().
+-  // Waiting for ClearIn() to pass to SSL_write().
++  BIO* enc_in_ = nullptr;
++  BIO* enc_out_ = nullptr;
+   std::unique_ptr<v8::BackingStore> pending_cleartext_input_;
+   size_t write_size_ = 0;
+   BaseObjectPtr<AsyncWrap> current_write_;
+-  BaseObjectPtr<AsyncWrap> current_empty_write_;
+-  // Set when DoShutdown() was called while the SSL library was on the stack,
+-  // and so has yet to send close_notify.
+   BaseObjectPtr<AsyncWrap> pending_shutdown_;
+   std::string error_;
+ 
+@@ -373,9 +336,6 @@
+ 
+   int cycle_depth_ = 0;
+ 
+-  // Nesting depth of calls into the SSL library. See SSLLibraryCallScope.
+-  int ssl_library_call_depth_ = 0;
+-
+   // SSL_set_cert_cb
+   CertCb cert_cb_ = nullptr;
+   void* cert_cb_arg_ = nullptr;
