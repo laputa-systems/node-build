@@ -29,6 +29,12 @@ GRAVIOLA_PATCH = Path("patches/graviola/0001-sha3-copy.patch")
 GRAVIOLA_ORIGINAL_SHA256 = "212db37775cc314d8c357965259490fe8b3ddc55665b77496ffd504aa5fa0ece"
 GRAVIOLA_PATCHED_SHA256 = "59118a78425d9c450fd83b579e15725940851517993c0ba3a9c14f5e2169f727"
 GRAVIOLA_STREAM_PATCH = Path("patches/graviola/0002-streaming-aead.patch")
+RUSTLS_GRAVIOLA_CRATE = "rustls-graviola-0.4.0"
+RUSTLS_GRAVIOLA_PATCH = Path("patches/rustls-graviola/0001-zeroize-key-der.patch")
+RUSTLS_GRAVIOLA_FILES = {
+    "Cargo.toml": ("205e6861d8fdda36e6670d0f45a6d6c2dee158818f662b2c7b4903ae155241b8", "af9b178e57ca2434c2253d43e8a6a2e5fd39e88f40b918cf96d910eba0646e33"),
+    "src/sign.rs": ("572e7304260bd21907ee6c95b5c7b62cc6e0c4719ddfc0e568f27be0b58a2bc4", "0e7b10fab7ec74a4a01165ce54cc3ca9ebaccaf9127f822001ba70661e4b953b"),
+}
 PKCS5_CRATE = "pkcs5-0.8.1"
 PKCS5_FILE = "src/pbes2/encryption.rs"
 PKCS5_PATCH = Path("patches/pkcs5/0001-zeroize-derived-key.patch")
@@ -250,6 +256,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             (RUSTLS_CRATE, RUSTLS_CLIENT_FILE, RUSTLS_CLIENT_PATCHED_SHA256, "rustls client"),
             (RUSTLS_CRATE, RUSTLS_VERIFY_FILE, RUSTLS_VERIFY_PATCHED_SHA256, "rustls verifier"),
             (PKCS5_CRATE, PKCS5_FILE, PKCS5_PATCHED_SHA256, "PKCS5"),
+            *((RUSTLS_GRAVIOLA_CRATE, source, result, "rustls-graviola") for source, (_, result) in RUSTLS_GRAVIOLA_FILES.items()),
             *((crate, source, result, "PBE cleanup") for crate, source, _, _, result in PBE_SECRET_PATCHES),
         ):
             if name != crate or not patched:
@@ -424,6 +431,31 @@ def patch_rustls(repo_root: Path, vendor: Path) -> None:
     patch_crate(repo_root, vendor, crate_name=RUSTLS_CRATE, source=RUSTLS_VERIFY_FILE,
                 patch=RUSTLS_VERIFY_PATCH, original=RUSTLS_VERIFY_ORIGINAL_SHA256,
                 result=RUSTLS_VERIFY_PATCHED_SHA256, label="rustls verifier")
+
+
+def patch_rustls_graviola(repo_root: Path, vendor: Path) -> None:
+    crate = vendor / RUSTLS_GRAVIOLA_CRATE
+    record_path = crate / ".cargo-checksum.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        files = record["files"]
+        patch_path = repo_root / RUSTLS_GRAVIOLA_PATCH
+        targets = {item.path for item in node_patches.parse_patch(patch_path.read_text(encoding="utf-8"))}
+        if targets != set(RUSTLS_GRAVIOLA_FILES):
+            raise CryptoShimError("rustls-graviola patch targets differ from the pinned files")
+        for source, (original, _) in RUSTLS_GRAVIOLA_FILES.items():
+            if hashing.sha256_file(crate / source) != original or files.get(source) != original:
+                raise CryptoShimError(f"original rustls-graviola {source} differs from its pinned checksum")
+        node_patches.apply_patch(crate, patch_path)
+        for source, (_, result) in RUSTLS_GRAVIOLA_FILES.items():
+            if hashing.sha256_file(crate / source) != result:
+                raise CryptoShimError(f"patched rustls-graviola {source} differs from its pinned checksum")
+            files[source] = result
+        record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+    except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
+        raise CryptoShimError(f"cannot patch rustls-graviola: {error}") from error
+
+
 def patch_pkcs5(repo_root: Path, vendor: Path) -> None:
     patch_crate(repo_root, vendor, crate_name=PKCS5_CRATE, source=PKCS5_FILE,
                 patch=PKCS5_PATCH, original=PKCS5_ORIGINAL_SHA256,
@@ -558,6 +590,11 @@ def check_vendor_lock(build_lock_text: str, vendor_lock_text: str) -> None:
             if not isinstance(deps, list) or "sha1" not in deps or "subtle" not in deps:
                 raise CryptoShimError("build lock does not include Graviola RSA dependencies")
             package["dependencies"] = [dep for dep in deps if dep not in {"sha1", "subtle"}]
+        if package.get("name") == "rustls-graviola" and package.get("version") == "0.4.0":
+            deps = package.get("dependencies")
+            if not isinstance(deps, list) or "zeroize" not in deps:
+                raise CryptoShimError("build lock does not include rustls-graviola zeroize")
+            package["dependencies"] = [dep for dep in deps if dep != "zeroize"]
     if build != vendor:
         raise CryptoShimError("vendor lock differs from the pre-patch build lock")
 
@@ -602,6 +639,7 @@ def fetch(repo_root: Path) -> Path:
         patch_argon2(repo_root, staging)
         patch_webpki(repo_root, staging)
         patch_rustls(repo_root, staging)
+        patch_rustls_graviola(repo_root, staging)
         patch_pkcs5(repo_root, staging)
         patch_pbe_secrets(repo_root, staging)
         check_vendor(staging, cargo_lock_text)
@@ -620,7 +658,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, ARGON2_PATCH,
                                   WEBPKI_PATCH, PKCS5_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH,
-                                  RUSTLS_VERIFY_PATCH, *(entry[2] for entry in PBE_SECRET_PATCHES)))
+                                  RUSTLS_VERIFY_PATCH, RUSTLS_GRAVIOLA_PATCH, *(entry[2] for entry in PBE_SECRET_PATCHES)))
     except OSError as error:
         raise CryptoShimError(f"cannot hash crate patch: {error}") from error
 

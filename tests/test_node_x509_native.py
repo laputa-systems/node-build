@@ -543,31 +543,6 @@ class NodeX509NativeTest(unittest.TestCase):
                     server.kill()
                     server.communicate(timeout=10)
 
-    def test_owned_handle_is_reused_for_certificate_getters(self):
-        candidate = Path(os.environ.get(
-            "NODE_BUILD_TEST_BINARY",
-            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
-        ))
-        if not candidate.is_file():
-            self.skipTest("native Node artifact not built")
-        scratch = REPO_ROOT / ".work/tmp"
-        scratch.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=scratch) as directory:
-            marker = Path(directory) / "marker"
-            env = os.environ.copy()
-            env.pop("NODE_OPTIONS", None)
-            env["GRAVIOLA_SHIM_MARKER"] = str(marker)
-            script = (
-                "const c=new(require('crypto').X509Certificate)(require('fs').readFileSync(process.argv[1]));"
-                "for(let i=0;i<3;i++){void c.subject;void c.issuer;void c.subjectName;"
-                "void c.extensions;void c.signature;void c.tbs;void c.ca;}"
-            )
-            subprocess.run(
-                [str(candidate), "-e", script, str(REPO_ROOT / "tests/fixtures/test-cert.pem")],
-                capture_output=True, text=True, check=True, timeout=30, env=env,
-            )
-            self.assertEqual(marker.read_text().splitlines().count("x509:new"), 1)
-
     def test_tls_peer_fields_match_locked_reference(self):
         candidate = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",

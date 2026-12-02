@@ -52,9 +52,12 @@ uint32_t ConfigureCryptoProvider(const std::optional<std::vector<uint16_t>>& cip
                                  const rustls_crypto_provider** provider);
 std::vector<uint16_t> ProtocolVersionList(ProtocolVersions versions);
 
-struct IdentityPem {
+enum class PrivateKeyEncoding { kPem, kPkcs8Der };
+
+struct EncodedIdentity {
   std::string_view certificate;
   std::string_view private_key;
+  PrivateKeyEncoding private_key_encoding = PrivateKeyEncoding::kPem;
 };
 
 struct ClientContextOptions {
@@ -63,7 +66,7 @@ struct ClientContextOptions {
   ServerNameIndication server_name_indication = ServerNameIndication::kSend;
   ProtocolVersions protocol_versions = ProtocolVersions::kTls12And13;
   std::optional<std::vector<uint16_t>> cipher_suites;
-  std::optional<IdentityPem> identity = std::nullopt;
+  std::optional<EncodedIdentity> identity = std::nullopt;
   KeyLogging key_logging = KeyLogging::kDisabled;
   bool request_ocsp = false;
 };

@@ -435,6 +435,32 @@ class VendorTest(unittest.TestCase):
                 with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched PBE cleanup"):
                     crypto_shim.check_vendor(vendor, cargo)
 
+    def test_rustls_graviola_patch_checks_both_pinned_files(self):
+        old, new = b"before\n", b"after\n"
+        before, after = hashlib.sha256(old).hexdigest(), hashlib.sha256(new).hexdigest()
+        cargo = f'[[package]]\nname = "rustls-graviola"\nversion = "0.4.0"\nsource = "{CRATES_IO}"\nchecksum = "{"11" * 32}"\n'
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            vendor = self.vendor(root, {"rustls-graviola-0.4.0": "11" * 32})
+            crate = vendor / "rustls-graviola-0.4.0"
+            (crate / "src").mkdir()
+            for name in ("Cargo.toml", "src/sign.rs"):
+                (crate / name).write_bytes(old)
+            record = crate / ".cargo-checksum.json"
+            record.write_text(json.dumps({"package": "11" * 32, "files": {
+                "Cargo.toml": before, "src/sign.rs": before}}))
+            path = root / "provider.patch"
+            path.write_text("".join(f"--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-before\n+after\n"
+                                    for name in ("Cargo.toml", "src/sign.rs")))
+            files = {name: (before, after) for name in ("Cargo.toml", "src/sign.rs")}
+            with patch.object(crypto_shim, "RUSTLS_GRAVIOLA_PATCH", Path("provider.patch")), \
+                 patch.object(crypto_shim, "RUSTLS_GRAVIOLA_FILES", files):
+                crypto_shim.patch_rustls_graviola(root, vendor)
+                crypto_shim.check_vendor(vendor, cargo)
+                (crate / "src/sign.rs").write_bytes(b"tampered\n")
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched rustls-graviola"):
+                    crypto_shim.check_vendor(vendor, cargo)
+
     def test_patch_rustflags_change_when_patch_changes(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
@@ -443,7 +469,7 @@ class VendorTest(unittest.TestCase):
                          crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.ARGON2_PATCH,
                          crypto_shim.WEBPKI_PATCH, crypto_shim.PKCS5_PATCH,
                          crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH,
-                         crypto_shim.RUSTLS_VERIFY_PATCH,
+                         crypto_shim.RUSTLS_VERIFY_PATCH, crypto_shim.RUSTLS_GRAVIOLA_PATCH,
                          *(entry[2] for entry in crypto_shim.PBE_SECRET_PATCHES)):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -451,7 +477,7 @@ class VendorTest(unittest.TestCase):
             before = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
             after = crypto_shim.patch_rustflags(root)
-            self.assertEqual(len(before), 11 + len(crypto_shim.PBE_SECRET_PATCHES))
+            self.assertEqual(len(before), 12 + len(crypto_shim.PBE_SECRET_PATCHES))
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
             self.assertEqual(before[2], after[2])
@@ -465,7 +491,7 @@ class VendorTest(unittest.TestCase):
             self.assertNotEqual(web_changed[7], crypto_shim.patch_rustflags(root)[7])
             original = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.PBE_SECRET_PATCHES[0][2]).write_text("changed", encoding="utf-8")
-            self.assertNotEqual(original[11], crypto_shim.patch_rustflags(root)[11])
+            self.assertNotEqual(original[12], crypto_shim.patch_rustflags(root)[12])
             after_webpki = crypto_shim.patch_rustflags(root)
             self.assertNotEqual(after, after_webpki)
             (root / crypto_shim.RUSTLS_PATCH).write_text("changed", encoding="utf-8")

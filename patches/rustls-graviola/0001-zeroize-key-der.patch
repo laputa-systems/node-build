@@ -1,0 +1,59 @@
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -51,6 +51,9 @@
+ 
+ [dependencies.graviola]
+ version = "0.4.0"
++
++[dependencies.zeroize]
++version = "1.9"
+ 
+ [dependencies.rustls]
+ version = "0.23.18"
+--- a/src/sign.rs
++++ b/src/sign.rs
+@@ -5,6 +5,7 @@
+ use graviola::signing::{ecdsa, eddsa, rsa};
+ use rustls::pki_types::SubjectPublicKeyInfoDer;
+ use rustls::{SignatureScheme, pki_types, sign};
++use zeroize::Zeroizing;
+ 
+ #[derive(Debug)]
+ pub(super) struct Provider;
+@@ -14,7 +15,8 @@
+         &self,
+         key_der: pki_types::PrivateKeyDer<'static>,
+     ) -> Result<Arc<dyn sign::SigningKey>, rustls::Error> {
+-        match key_der {
++        let key_der = Zeroizing::new(key_der);
++        match &*key_der {
+             pki_types::PrivateKeyDer::Pkcs8(p8) => load_pkcs8(p8),
+             pki_types::PrivateKeyDer::Pkcs1(p1) => load_pkcs1(p1),
+             pki_types::PrivateKeyDer::Sec1(sec1) => load_sec1(sec1),
+@@ -24,7 +26,7 @@
+ }
+ 
+ fn load_pkcs8(
+-    key_der: pki_types::PrivatePkcs8KeyDer<'static>,
++    key_der: &pki_types::PrivatePkcs8KeyDer<'_>,
+ ) -> Result<Arc<dyn sign::SigningKey>, rustls::Error> {
+     if let Ok(rsa) = rsa::SigningKey::from_pkcs8_der(key_der.secret_pkcs8_der()) {
+         return Ok(Arc::new(Rsa(Arc::new(rsa))));
+@@ -48,7 +50,7 @@
+ }
+ 
+ fn load_pkcs1(
+-    key_der: pki_types::PrivatePkcs1KeyDer<'static>,
++    key_der: &pki_types::PrivatePkcs1KeyDer<'_>,
+ ) -> Result<Arc<dyn sign::SigningKey>, rustls::Error> {
+     let rsa = rsa::SigningKey::from_pkcs1_der(key_der.secret_pkcs1_der())
+         .map_err(|err| rustls::Error::General(format!("cannot parse RSA key: {err:?}")))?;
+@@ -57,7 +59,7 @@
+ }
+ 
+ fn load_sec1(
+-    key_der: pki_types::PrivateSec1KeyDer<'static>,
++    key_der: &pki_types::PrivateSec1KeyDer<'_>,
+ ) -> Result<Arc<dyn sign::SigningKey>, rustls::Error> {
+     if let Ok(ecp256) = ecdsa::SigningKey::<ecdsa::P256>::from_sec1_der(key_der.secret_sec1_der()) {
+         return Ok(Arc::new(EcdsaP256(Arc::new(ecp256))));

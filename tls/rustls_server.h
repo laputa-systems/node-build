@@ -14,6 +14,8 @@ struct rustls_accepted;
 
 namespace node_rustls {
 
+class CertifiedIdentity;
+
 class TrustStore;
 
 inline constexpr uint32_t kDefaultServerSessionTimeoutSeconds = 2 * 60 * 60;
@@ -41,8 +43,7 @@ struct ServerContextCacheKey {
 };
 
 struct ServerContextOptions {
-  std::string_view certificate_pem;
-  std::string_view private_key_pem;
+  const CertifiedIdentity& identity;
   std::vector<std::string> alpn_protocols;
   ProtocolVersions protocol_versions = ProtocolVersions::kTls12And13;
   std::optional<std::vector<uint16_t>> cipher_suites;

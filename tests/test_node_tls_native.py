@@ -10,6 +10,26 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class NodeTlsNativeTest(unittest.TestCase):
+    def test_owned_ed25519_identity_and_sni_chain(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        if not binary.is_file():
+            self.skipTest("native Node artifact not built")
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            marker = Path(directory) / "marker"
+            env = {**os.environ, "GRAVIOLA_SHIM_MARKER": str(marker)}
+            env.pop("NODE_OPTIONS", None)
+            subprocess.run([str(binary), str(REPO_ROOT / "tests/fixtures/tls/owned-ed25519-identity.cjs")],
+                           check=True, timeout=30, env=env)
+            services = marker.read_text().splitlines()
+            self.assertIn("ed25519-import-private-der", services)
+            self.assertIn("ed25519-import-encrypted-der", services)
+            self.assertIn("rustls-server-handshake", services)
+
     def test_direct_trust_verifies_server_identity_and_purpose(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",

@@ -12,7 +12,7 @@ namespace node_rustls {
 
 class CertifiedIdentity {
  public:
-  static std::unique_ptr<CertifiedIdentity> Create(const IdentityPem& pem, Error* error);
+  static std::unique_ptr<CertifiedIdentity> Create(const EncodedIdentity& pem, Error* error);
   ~CertifiedIdentity();
   CertifiedIdentity(const CertifiedIdentity&) = delete;
   CertifiedIdentity& operator=(const CertifiedIdentity&) = delete;
