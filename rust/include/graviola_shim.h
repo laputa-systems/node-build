@@ -92,6 +92,14 @@ int gshim_x509_name_entry(const gshim_x509* cert, int field, size_t index,
 int gshim_x509_extension_count(const gshim_x509* cert, size_t* count);
 int gshim_x509_extension(const gshim_x509* cert, size_t index, int* critical,
                           gshim_x509_value** oid, gshim_x509_value** value);
+/* key_usage_count returns PRESENT for a decoded extended-key-usage list,
+ * ABSENT when the extension is absent, duplicated or malformed, and ERROR for
+ * an invalid argument. key_usage returns PRESENT for an owned OID value,
+ * ABSENT for an unavailable list or out-of-range index, and ERROR for invalid
+ * arguments. Output slots must not alias cert or its owned memory. */
+int gshim_x509_key_usage_count(const gshim_x509* cert, size_t* count);
+int gshim_x509_key_usage(const gshim_x509* cert, size_t index,
+                          gshim_x509_value** value);
 /* time returns PRESENT with epoch seconds, ABSENT for an invalid date, and
  * ERROR for an invalid handle or field. seconds must not alias cert or its
  * owned memory; the slot is cleared before validation. */
