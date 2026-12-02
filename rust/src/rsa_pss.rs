@@ -52,9 +52,6 @@ fn hash_algorithm(input: &[u8]) -> Option<PssHash> {
         "2.16.840.1.101.3.4.2.1" => Some(PssHash::Sha256),
         "2.16.840.1.101.3.4.2.2" => Some(PssHash::Sha384),
         "2.16.840.1.101.3.4.2.3" => Some(PssHash::Sha512),
-        "2.16.840.1.101.3.4.2.8" => Some(PssHash::Sha3_256),
-        "2.16.840.1.101.3.4.2.9" => Some(PssHash::Sha3_384),
-        "2.16.840.1.101.3.4.2.10" => Some(PssHash::Sha3_512),
         _ => None,
     }
 }
@@ -161,6 +158,11 @@ mod tests {
         }
         let (algorithm, _) = decode(1, include_bytes!("../../tests/fixtures/crypto/stock-pss-unrestricted.spki")).unwrap();
         assert!(matches!(algorithm, RsaAlgorithm::Pss { restrictions: None, .. }));
+        let mut sha3 = include_bytes!("../../tests/fixtures/crypto/stock-pss-mgf384.spki").to_vec();
+        let sha256_oid = [0x06, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 1];
+        let at = sha3.windows(sha256_oid.len()).position(|value| value == sha256_oid).unwrap();
+        sha3[at + sha256_oid.len() - 1] = 8;
+        assert!(decode(1, &sha3).is_none());
         let mut trailing = include_bytes!("../../tests/fixtures/crypto/stock-pss-mgf384.spki").to_vec();
         trailing.push(0);
         assert!(decode(1, &trailing).is_none());

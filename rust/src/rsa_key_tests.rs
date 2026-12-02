@@ -221,6 +221,16 @@ fn pss_restrictions_survive_import_projection_export_and_operations() {
     assert_eq!(unsafe { gshim_rsa_sign_prehashed(private, 1, 6, 31, hash.as_ptr(), hash.len(),
         signed.as_mut_ptr(), signed.len(), &mut len) }, 0);
     // SAFETY: handle and disjoint input/output buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_sign_prehashed(private, 1, 6, -2, hash.as_ptr(), hash.len(),
+        signed.as_mut_ptr(), signed.len(), &mut len) }, 0);
+    // SAFETY: handle and disjoint input/output buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_sign_prehashed(private, 1, 6, -3, hash.as_ptr(), hash.len(),
+        signed.as_mut_ptr(), signed.len(), &mut len) }, 1);
+    // SAFETY: handle and readable buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_verify_prehashed(public, 1, 6, -2, hash.as_ptr(), hash.len(), signed.as_ptr(), len) }, 1);
+    // SAFETY: handle and readable buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_verify_prehashed(public, 1, 6, -3, hash.as_ptr(), hash.len(), signed.as_ptr(), len) }, 1);
+    // SAFETY: handle and disjoint input/output buffers are valid.
     assert_eq!(unsafe { gshim_rsa_sign_prehashed(private, 1, 6, 32, hash.as_ptr(), hash.len(),
         signed.as_mut_ptr(), signed.len(), &mut len) }, 1);
     // SAFETY: handle and readable buffers are valid.

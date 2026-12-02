@@ -241,7 +241,14 @@ pub unsafe extern "C" fn gshim_rsa_sign_prehashed(
             let Some((params, minimum)) = pss_parameters(key, digest, algorithm) else { return 0 };
             let Some((bits, _)) = public_parameters(key) else { return 0 };
             let Some(maximum) = ((bits as usize - 1).div_ceil(8)).checked_sub(hash.len() + 2) else { return 0 };
-            let requested = match salt { -1 => hash.len(), -2 => maximum, n if n >= 0 => n as usize, _ => return 0 };
+            let restricted = matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Pss { restrictions: Some(_), .. });
+            let requested = match salt {
+                -1 => hash.len(),
+                -2 if !restricted => maximum,
+                -3 => maximum,
+                n if n >= 0 => n as usize,
+                _ => return 0,
+            };
             if requested < minimum || requested > maximum { return 0; }
             private.signing_key().sign_pss_prehashed_with_mgf1(params, hash, PssSignSalt::Exact(requested), &mut result)
         }
@@ -285,6 +292,12 @@ pub unsafe extern "C" fn gshim_rsa_verify_prehashed(
             let mode = match salt {
                 -1 if hash.len() >= minimum => PssVerifySalt::Digest,
                 -2 => PssVerifySalt::AtLeast(minimum),
+                -3 => {
+                    let Some((bits, _)) = public_parameters(key) else { return 0 };
+                    let Some(maximum) = ((bits as usize - 1).div_ceil(8)).checked_sub(hash.len() + 2) else { return 0 };
+                    if maximum < minimum { return 0; }
+                    PssVerifySalt::Exact(maximum)
+                }
                 n if n >= 0 && n as usize >= minimum => PssVerifySalt::Exact(n as usize),
                 _ => return 0,
             };

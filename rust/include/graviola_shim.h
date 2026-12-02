@@ -301,7 +301,8 @@ gshim_rsa_key* gshim_rsa_public_only(const gshim_rsa_key* key);
 void gshim_rsa_free(gshim_rsa_key* key);
 /* RSA signatures consume a digest identified by GSHIM_SHA*. Padding is 1 for
  * PKCS#1 v1.5 or 6 for PSS. PSS salt -1 means digest length; -2 means maximum
- * for signing and automatic for verification; nonnegative values are exact. */
+ * for signing and automatic for verification; -3 is maximum in either mode.
+ * Restricted PSS keys reject -2 for signing. Nonnegative values are exact. */
 int gshim_rsa_sign_prehashed(const gshim_rsa_key* key, int digest, int padding, int salt_len,
                             const uint8_t* hash, size_t hash_len,
                             uint8_t* out, size_t out_cap, size_t* out_len);
