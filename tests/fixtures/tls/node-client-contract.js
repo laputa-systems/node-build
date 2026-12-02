@@ -69,8 +69,12 @@ function request(port, options) {
 async function run() {
   if (process.env.NODE_RUSTLS_SERVER_CONTRACT === '1') {
     for (const create of [tls.createServer, tls.connect, (options) => new tls.TLSSocket(null, options)]) {
-      assert.throws(() => create({ port: 1, enableTrace: true }), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
-      assert.throws(() => create({ port: 1, enableTrace: 'true' }), { code: 'ERR_INVALID_ARG_TYPE' });
+      for (const options of [{ enableTrace: true }, { pskCallback() {} }, { pskIdentityHint: 'client' }]) {
+        assert.throws(() => create({ port: 1, ...options }), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
+      }
+      for (const options of [{ enableTrace: 'true' }, { pskCallback: 1 }, { pskIdentityHint: 1 }]) {
+        assert.throws(() => create({ port: 1, ...options }), { code: 'ERR_INVALID_ARG_TYPE' });
+      }
     }
   }
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

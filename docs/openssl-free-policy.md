@@ -221,7 +221,9 @@ until their rustls paths are implemented. Both rustls roles export TLS keying
 material. Both roles throw `ERR_CRYPTO_OPERATION_FAILED` from `getFinished()`
 and `getPeerFinished()`. TLS trace requests throw `ERR_CRYPTO_UNSUPPORTED_OPERATION`
 from socket and server constructors or from a live socket’s `enableTrace()`.
-Retired client session import/export, PSK and renegotiation also report errors. Certificate chains returned to
+Client and server constructors reject external PSK callbacks and identity hints
+with the same unsupported-operation code. TLS session tickets still work.
+Retired client session import/export and renegotiation also report errors. Certificate chains returned to
 JavaScript currently contain the certificates sent by the peer; completing
 issuer chains from the trust store remains part of T5b.
 
