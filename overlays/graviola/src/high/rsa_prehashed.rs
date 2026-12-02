@@ -197,8 +197,11 @@ impl VerifyingKey {
     pub fn recover_pkcs1_message<'a>(&self, signature: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
         let _entry = Entry::new_public();
         let k = self.0.modulus_len_bytes();
+        if signature.is_empty() || signature.len() > k { return Err(Error::BadSignature); }
+        let mut normalized = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+        normalized.0[k - signature.len()..k].copy_from_slice(signature);
         let mut encoded = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
-        self.decode_signature(signature, k, &mut encoded.0)?;
+        self.decode_signature(&normalized.0[..k], k, &mut encoded.0)?;
         if encoded.0[0] != 0 || encoded.0[1] != 1 { return Err(Error::BadSignature); }
         let Some(end) = encoded.0[2..k].iter().position(|&byte| byte != 0xff).map(|n| n + 2) else {
             return Err(Error::BadSignature);

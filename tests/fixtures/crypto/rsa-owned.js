@@ -54,6 +54,14 @@ assert.throws(() => crypto.privateEncrypt({ key: privateKey, padding: crypto.con
 const badRecoveredSignature = Buffer.from(recoveredSignature);
 badRecoveredSignature[0] ^= 1;
 assert.throws(() => crypto.publicDecrypt({ key: publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, badRecoveredSignature));
+const leadingKey = crypto.createPrivateKey({ key: fs.readFileSync(path.join(__dirname, 'stock-rsa-2050.pk8')), format: 'der', type: 'pkcs8' });
+const leadingPublic = crypto.createPublicKey(leadingKey);
+const leadingSignature = fs.readFileSync(path.join(__dirname, 'stock-rsa-2050-leading-zero.sig'));
+const leadingMessage = fs.readFileSync(path.join(__dirname, 'stock-rsa-2050-leading-zero.msg'));
+assert.equal(leadingSignature[0], 0);
+assert.deepEqual(crypto.publicDecrypt({ key: leadingPublic, padding: crypto.constants.RSA_PKCS1_PADDING }, leadingSignature.subarray(1)),
+  Buffer.concat([Buffer.from('3031300d060960864801650304020105000420', 'hex'), crypto.createHash('sha256').update(leadingMessage).digest()]));
+assert.equal(crypto.verify('sha256', leadingMessage, leadingPublic, leadingSignature.subarray(1)), false);
 const label = Buffer.from('oaep label');
 const ciphertext = crypto.publicEncrypt({ key: publicKey, oaepHash: 'sha256', oaepLabel: label }, message);
 assert.deepEqual(crypto.privateDecrypt({ key: privateKey, oaepHash: 'sha256', oaepLabel: label }, ciphertext), message);
