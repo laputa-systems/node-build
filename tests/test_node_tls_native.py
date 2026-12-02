@@ -22,7 +22,7 @@ class NodeTlsNativeTest(unittest.TestCase):
         scratch.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=scratch) as directory:
             marker = Path(directory) / "marker"
-            env = {**os.environ, "GRAVIOLA_SHIM_MARKER": str(marker)}
+            env = {**os.environ, "GRAVIOLA_SHIM_MARKER": str(marker), "NODE_RUSTLS_CONTRACT": "1"}
             env.pop("NODE_OPTIONS", None)
             subprocess.run([str(binary), str(REPO_ROOT / "tests/fixtures/tls/owned-ed25519-identity.cjs")],
                            check=True, timeout=30, env=env)

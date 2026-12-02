@@ -40,6 +40,16 @@ assert.throws(() => tls.createSecureContext({cert:pem(selectedCert), key:encrypt
 assert.doesNotThrow(() => tls.createSecureContext({cert:pem(selectedCert), key:emptyKey, passphrase:''}));
 const alternate = tls.createSecureContext({cert:pem(selectedCert) + pem(caCert), key:encryptedKey, passphrase:'sec\0ret'});
 assert.throws(() => alternate.context.setKey(wrongKey));
+if (process.env.NODE_RUSTLS_CONTRACT === '1') {
+  for (const [method, args] of [['loadPKCS12', [Buffer.from('invalid')]],
+                                 ['setDHParam', [true]],
+                                 ['setEngineKey', ['key', 'engine']],
+                                 ['setClientCertEngine', ['engine']]]) {
+    if (typeof alternate.context[method] === 'function')
+      assert.throws(() => alternate.context[method](...args), {code:'ERR_CRYPTO_UNSUPPORTED_OPERATION'});
+  }
+}
+
 const server = tls.createServer({cert:pem(primaryCert) + pem(caCert), key:primaryKey,
   requestCert:true, rejectUnauthorized:false,
   SNICallback(host, callback) { assert.equal(host, 'selected.test'); callback(null, alternate); }},
