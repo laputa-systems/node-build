@@ -1,0 +1,214 @@
+--- a/src/crypto/crypto_keys.h
++++ b/src/crypto/crypto_keys.h
+@@ -22,10 +22,6 @@
+ namespace node_rustls { class CertifiedIdentity; }
+ 
+ namespace node::crypto {
+-std::unique_ptr<node_rustls::CertifiedIdentity> TryImportTlsEcIdentity(
+-    std::string_view chain,
+-    const ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig& config,
+-    const ncrypto::Buffer<const unsigned char>& input);
+ struct Ed25519KeyDeleter {
+   void operator()(gshim_ed25519_key* key) const { gshim_ed25519_free(key); }
+ };
+@@ -34,6 +30,13 @@
+   void operator()(gshim_rsa_key* key) const { gshim_rsa_free(key); }
+ };
+ using OwnedRsaKey = std::unique_ptr<gshim_rsa_key, RsaKeyDeleter>;
++using TlsPrivateKey = std::variant<std::monostate, OwnedRsaKey,
++                                   std::unique_ptr<node_rustls::CertifiedIdentity>>;
++TlsPrivateKey TryImportTlsPrivateKey(
++    std::string_view ec_chain,
++    const ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig& config,
++    const ncrypto::Buffer<const unsigned char>& input);
++
+ struct OwnedRsaPssInfo {
+   int kind;
+   int hash;
+@@ -86,9 +89,6 @@
+                                         ncrypto::EVPKeyPointer&& pkey);
+ 
+   // Returns nullopt for non-Ed25519 PEM; an empty value indicates a thrown error.
+-  static OwnedRsaKey TryImportTlsRsaPrivatePem(
+-      const ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig& config,
+-      const ncrypto::Buffer<const unsigned char>& input);
+   static std::optional<KeyObjectData> TryImportEd25519PrivatePem(
+       Environment* env, const ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig& config,
+       const ncrypto::Buffer<const unsigned char>& input);
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -970,30 +970,26 @@
+ };
+ }  // namespace
+ 
+-OwnedRsaKey KeyObjectData::TryImportTlsRsaPrivatePem(
+-    const EVPKeyPointer::PrivateKeyEncodingConfig& config,
++TlsPrivateKey TryImportTlsPrivateKey(
++    std::string_view ec_chain, const EVPKeyPointer::PrivateKeyEncodingConfig& config,
+     const ncrypto::Buffer<const unsigned char>& input) {
+   ClearErrorOnReturn clear_errors;
+   TlsPrivateKeyDer key(input);
+   if (key.IsTraditional(PemKeyKind::RsaPrivate))
+     return OwnedRsaKey(gshim_rsa_import_der(GSHIM_RSA_PRIVATE_PKCS1, key.der().data, key.der().len));
+-  if (!key.ReadPkcs8(config) ||
+-      gshim_key_classify_der(GSHIM_RSA_PRIVATE_PKCS8, key.der().data, key.der().len) !=
+-          GSHIM_KEY_ALGORITHM_RSA) return {};
+-  return OwnedRsaKey(gshim_rsa_import_der(GSHIM_RSA_PRIVATE_PKCS8, key.der().data, key.der().len));
+-}
+-
+-std::unique_ptr<node_rustls::CertifiedIdentity> TryImportTlsEcIdentity(
+-    std::string_view chain, const EVPKeyPointer::PrivateKeyEncodingConfig& config,
+-    const ncrypto::Buffer<const unsigned char>& input) {
+-  ClearErrorOnReturn clear_errors;
+-  TlsPrivateKeyDer key(input);
+-  if (key.IsTraditional(PemKeyKind::EcPrivate))
++  if (key.IsTraditional(PemKeyKind::EcPrivate)) {
++    if (ec_chain.empty()) return {};
+     return node_rustls::CertifiedIdentity::Create(
+-        {chain, {reinterpret_cast<const char*>(input.data), input.len}}, nullptr);
+-  if (!key.ReadPkcs8(config)) return nullptr;
++        {ec_chain, {reinterpret_cast<const char*>(input.data), input.len}}, nullptr);
++  }
++  if (!key.ReadPkcs8(config)) return {};
++  auto der = key.der();
++  if (gshim_key_classify_der(GSHIM_RSA_PRIVATE_PKCS8, der.data, der.len) ==
++      GSHIM_KEY_ALGORITHM_RSA)
++    return OwnedRsaKey(gshim_rsa_import_der(GSHIM_RSA_PRIVATE_PKCS8, der.data, der.len));
++  if (ec_chain.empty()) return {};
+   return node_rustls::CertifiedIdentity::Create(
+-      {chain, {reinterpret_cast<const char*>(key.der().data), key.der().len},
++      {ec_chain, {reinterpret_cast<const char*>(der.data), der.len},
+        node_rustls::PrivateKeyEncoding::kPkcs8Der}, nullptr);
+ }
+ 
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -171,6 +171,14 @@
+   void Reset();
+ 
+  private:
++  struct CertificateSlot {
++    ncrypto::X509Pointer leaf;
++    std::string chain;
++  };
++  CertificateSlot rsa_certificate_;
++  CertificateSlot ec_certificate_;
++  std::string EncodeRustlsCertificateChain() const;
++  bool SelectCertificate(Environment* env, X509* leaf);
+   std::optional<KeyObjectData> owned_key_;
+   std::optional<KeyObjectData> rsa_key_;
+   std::unique_ptr<node_rustls::CertifiedIdentity> ec_identity_;
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1786,6 +1786,8 @@
+ }
+ 
+ inline void SecureContext::Reset() {
++  rsa_certificate_ = {};
++  ec_certificate_ = {};
+   ec_identity_.reset();
+   rustls_identity_.reset();
+   rsa_key_.reset();
+@@ -1988,6 +1990,20 @@
+ }
+ 
+ std::string SecureContext::RustlsCertificateChain() const {
++  auto* leaf = SSL_CTX_get0_certificate(ctx_.get());
++  if (leaf && leaf == rsa_certificate_.leaf.get()) return rsa_certificate_.chain;
++  if (leaf && leaf == ec_certificate_.leaf.get()) return ec_certificate_.chain;
++  return EncodeRustlsCertificateChain();
++}
++
++bool SecureContext::SelectCertificate(Environment* env, X509* leaf) {
++  if (!leaf || leaf == SSL_CTX_get0_certificate(ctx_.get())) return true;
++  if (SSL_CTX_use_certificate(ctx_.get(), leaf) == 1) return true;
++  ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_certificate");
++  return false;
++}
++
++std::string SecureContext::EncodeRustlsCertificateChain() const {
+   auto* cert = SSL_CTX_get0_certificate(ctx_.get());
+   auto pem = BIOPointer::NewMem();
+   if (!cert || !pem || PEM_write_bio_X509(pem.get(), cert) != 1) return {};
+@@ -2066,12 +2082,14 @@
+       THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env, "RSA-PSS TLS identities are not supported");
+       return Nothing<void>();
+     }
+-    auto* cert = SSL_CTX_get0_certificate(ctx_.get());
++    auto* cert = rsa_certificate_.leaf.get();
++    if (!cert) cert = SSL_CTX_get0_certificate(ctx_.get());
+     if (cert && !RsaMatchesCertificate(cert, key.GetRsa())) {
+       ERR_raise(ERR_LIB_X509, X509_R_KEY_VALUES_MISMATCH);
+       ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_PrivateKey");
+       return Nothing<void>();
+     }
++    if (!SelectCertificate(env, cert)) return Nothing<void>();
+     rsa_key_ = key.addRef();
+     owned_key_.reset();
+     return JustVoid();
+@@ -2111,24 +2129,20 @@
+       config.passphrase = ncrypto::DataPointer::Copy({passphrase.data(), passphrase.size()});
+     }
+     auto* cert = SSL_CTX_get0_certificate(sc->ctx_.get());
+-    if (IsEcCertificate(cert)) {
+-      auto chain = sc->RustlsCertificateChain();
+-      auto identity = TryImportTlsEcIdentity(
+-          chain, config, {reinterpret_cast<const unsigned char*>(pem), static_cast<size_t>(length)});
+-      if (identity) {
+-        sc->ec_identity_ = std::move(identity);
+-        sc->rustls_identity_.reset();
+-        sc->owned_key_.reset();
+-        return;
+-      }
+-    }
+-    if (!cert || IsRsaCertificate(cert)) {
+-      auto rsa = KeyObjectData::TryImportTlsRsaPrivatePem(
+-          config, {reinterpret_cast<const unsigned char*>(pem), static_cast<size_t>(length)});
+-      if (rsa) {
+-        sc->UseKey(env, KeyObjectData::CreateRsa(kKeyTypePrivate, std::move(rsa)));
+-        return;
+-      }
++    auto candidate = TryImportTlsPrivateKey(sc->ec_certificate_.chain, config,
++        {reinterpret_cast<const unsigned char*>(pem), static_cast<size_t>(length)});
++    if (auto* ec = std::get_if<std::unique_ptr<node_rustls::CertifiedIdentity>>(&candidate);
++        ec && *ec) {
++      if (!sc->SelectCertificate(env, sc->ec_certificate_.leaf.get())) return;
++      sc->ec_identity_ = std::move(*ec);
++      sc->rustls_identity_.reset();
++      sc->owned_key_.reset();
++      return;
++    }
++    if (auto* rsa = std::get_if<OwnedRsaKey>(&candidate);
++        rsa && *rsa && (!cert || sc->rsa_certificate_.leaf || IsRsaCertificate(cert))) {
++      sc->UseKey(env, KeyObjectData::CreateRsa(kKeyTypePrivate, std::move(*rsa)));
++      return;
+     }
+     auto parsed = KeyObjectData::TryImportEd25519PrivatePem(
+         env, config, {reinterpret_cast<const unsigned char*>(pem), static_cast<size_t>(length)});
+@@ -2199,10 +2213,22 @@
+     return Nothing<void>();
+   }
+   auto* cert = SSL_CTX_get0_certificate(ctx_.get());
+-  if (ec_identity_ && IsEcCertificate(cert)) {
+-    auto chain = RustlsCertificateChain();
+-    if (chain != ec_identity_->certificate_chain())
+-      ec_identity_ = ec_identity_->WithCertificateChain(chain);
++  CertificateSlot* slot = nullptr;
++  if (IsEcCertificate(cert)) slot = &ec_certificate_;
++  if (IsRsaCertificate(cert)) slot = &rsa_certificate_;
++  if (slot) {
++    auto chain = EncodeRustlsCertificateChain();
++    if (chain.empty() || X509_up_ref(cert) != 1) {
++      *slot = {};
++      if (IsEcCertificate(cert)) ec_identity_.reset();
++      if (IsRsaCertificate(cert)) rsa_key_.reset();
++      THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Cannot retain TLS certificate");
++      return Nothing<void>();
++    }
++    *slot = {X509Pointer(cert), std::move(chain)};
++    if (slot == &ec_certificate_ && ec_identity_ &&
++        slot->chain != ec_identity_->certificate_chain())
++      ec_identity_ = ec_identity_->WithCertificateChain(slot->chain);
+   }
+   if (rsa_key_ && IsRsaCertificate(cert) && !RsaMatchesCertificate(cert, rsa_key_->GetRsa()))
+     rsa_key_.reset();

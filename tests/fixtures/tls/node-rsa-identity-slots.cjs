@@ -88,6 +88,13 @@ async function run() {
       cert: [first.cert, second.cert], key: [first.key, second.key],
     });
     await expectPeer(multiple, second);
+
+    for (const keys of [[second.key, first.key], [first.key]]) {
+      const inactive = tls.createSecureContext({
+        cert: [first.cert, second.cert], key: keys,
+      });
+      await expectPeer(inactive, first);
+    }
   }
 }
 
