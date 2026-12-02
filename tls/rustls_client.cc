@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 
 #include "rustls_ffi.h"
 #include "trust_store.h"
@@ -194,8 +195,14 @@ bool ClientSession::Process() {
     Fail(result);
     return false;
   }
-  if (!handshake_done_ && !rustls_connection_is_handshaking(connection_))
+  if (!handshake_done_ && !rustls_connection_is_handshaking(connection_)) {
     handshake_done_ = true;
+    const char* marker = std::getenv("GRAVIOLA_SHIM_MARKER");
+    if (marker != nullptr && marker[0] != '\0') {
+      std::ofstream output(marker, std::ios::app);
+      output << "rustls-client-handshake\n";
+    }
+  }
   return true;
 }
 

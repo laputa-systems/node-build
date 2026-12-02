@@ -34,12 +34,12 @@ class LoopbackTest(unittest.TestCase):
                  alpn: str | None = None,
                  server_close: Literal["notify", "abrupt"] = "notify",
                  verify: Literal["enforce", "record"] = "enforce",
-                 connections: int = 1) -> dict[str, str]:
+                 connections: int = 1, marker: Path | None = None) -> dict[str, str]:
         fixtures = rustls_adapter.fixtures_dir(REPO_ROOT)
         return rustls_adapter.run_loopback(
             self.binary, ca=fixtures / roots, cert=fixtures / chain, key=fixtures / key,
             server_name=server_name, alpn=alpn, server_close=server_close,
-            verify=verify, connections=connections,
+            verify=verify, connections=connections, marker=marker,
         )
 
     def assert_echoed(self, report: dict[str, str], connection: int = 1) -> None:
@@ -81,6 +81,21 @@ class LoopbackTest(unittest.TestCase):
         self.assert_echoed(report)
         self.assertEqual(report["client.alpn"], "http/1.1", report)
         self.assert_verdict(report, chain=VERIFIED, name=VERIFIED)
+
+    def test_marker_records_only_completed_client_handshakes(self):
+        scratch_root = REPO_ROOT / ".work" / "tmp"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch_root) as scratch:
+            marker = Path(scratch) / "marker"
+            rejected = self.run_case(roots="ca.pem", chain="rogue-server.pem",
+                                     key="rogue-server-key.pem", server_name="localhost",
+                                     marker=marker)
+            self.assert_rejected(rejected, CERT_UNKNOWN_ISSUER)
+            self.assertFalse(marker.exists())
+            accepted = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                                     server_name="localhost", marker=marker)
+            self.assert_echoed(accepted)
+            self.assertEqual(marker.read_text().splitlines(), ["rustls-client-handshake"])
 
     def test_untrusted_issuer_is_rejected(self):
         report = self.run_case(roots="ca.pem", chain="rogue-server.pem",
