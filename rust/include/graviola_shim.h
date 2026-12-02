@@ -32,6 +32,29 @@ enum {
   GSHIM_CHACHA20_POLY1305 = 3,
 };
 
+typedef struct gshim_ed25519_key gshim_ed25519_key;
+
+enum {
+  GSHIM_ED25519_PUBLIC_RAW = 1,
+  GSHIM_ED25519_PRIVATE_RAW = 2,
+  GSHIM_ED25519_PUBLIC_SPKI = 3,
+  GSHIM_ED25519_PRIVATE_PKCS8 = 4,
+};
+
+/* DER inputs use PKCS#8 for private keys and SPKI for public keys. Raw inputs
+ * are 32 bytes. A private raw input must include its matching public key.
+ * Export buffers must be exactly 32, 44, or 48 bytes for raw, SPKI, or PKCS#8.
+ * The public-only handle contains no private key and cannot sign or export it. */
+gshim_ed25519_key* gshim_ed25519_private_der(const uint8_t* der, size_t len);
+gshim_ed25519_key* gshim_ed25519_public_der(const uint8_t* der, size_t len);
+gshim_ed25519_key* gshim_ed25519_private_raw(const uint8_t* seed, const uint8_t* public_key);
+gshim_ed25519_key* gshim_ed25519_public_raw(const uint8_t* public_key);
+gshim_ed25519_key* gshim_ed25519_public_only(const gshim_ed25519_key* key);
+int gshim_ed25519_export(const gshim_ed25519_key* key, int format, uint8_t* out, size_t out_len);
+int gshim_ed25519_sign(const gshim_ed25519_key* key, const uint8_t* message, size_t len, uint8_t* signature);
+int gshim_ed25519_verify(const gshim_ed25519_key* key, const uint8_t* message, size_t len, const uint8_t* signature, size_t signature_len);
+void gshim_ed25519_free(gshim_ed25519_key* key);
+
 typedef struct gshim_digest gshim_digest;
 typedef struct gshim_hmac gshim_hmac;
 typedef struct gshim_aead gshim_aead;
