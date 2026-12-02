@@ -1,0 +1,21 @@
+'use strict';
+const tls = require('node:tls');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const strict = process.argv[3] === 'strict';
+const trusted = process.argv[3] === 'trusted';
+const badHost = process.argv[3] === 'bad-host';
+const socket = tls.connect({ host: '127.0.0.1', port: Number(process.argv[2]), servername: badHost ? 'wrong.test' : 'example.test', rejectUnauthorized: strict || trusted || badHost, ...(trusted || badHost ? { ca: fs.readFileSync(process.argv[4]) } : {}) });
+socket.on('secureConnect', () => {
+  assert.equal(strict || badHost, false);
+  assert.equal(socket.authorized, trusted);
+  const fields = ['subject', 'issuer', 'subjectaltname', 'infoAccess', 'ca', 'modulus', 'exponent', 'pubkey', 'bits', 'valid_from', 'valid_to', 'fingerprint', 'fingerprint256', 'fingerprint512', 'ext_key_usage', 'serialNumber', 'raw', 'asn1Curve', 'nistCurve'];
+  const pick = (cert) => Object.fromEntries(fields.map((field) => [field, cert[field]]));
+  const peer = socket.getPeerCertificate();
+  assert.equal(peer.subjectaltname, 'DNS:example.test');
+  assert.ok(peer.infoAccess);
+  assert.deepEqual(peer.ext_key_usage, ['1.3.6.1.5.5.7.3.1']);
+  console.log(JSON.stringify([socket.authorized, socket.authorizationError, pick(peer), pick(socket.getPeerCertificate(true))]));
+  socket.end();
+});
+socket.on('error', (error) => { if (strict || badHost) console.log(error.code); else { console.error(error); process.exitCode = 1; } });

@@ -210,8 +210,10 @@ TLS 1.2 or TLS 1.3. The adapter intersects configured cipher suite IDs with
 the rustls provider and fails if none are supported.
 
 The client TLSWrap uses rustls for handshakes and records. During the transition,
-SecureContext's OpenSSL CA objects are copied into rustls, and peer DER is
-converted with Node's existing X.509 implementation; T5b removes that conversion.
+SecureContext's OpenSSL CA objects are copied into rustls. Legacy peer details
+for byte-identical DER with an SPKI that normalizes to the Ed25519 encoding use owned inspection;
+other peer details and X509Certificate handles still use Node's existing X.509
+conversion. T5b must remove the remaining conversion.
 The client refuses CRLs, auxiliary CA trust restrictions, client certificates,
 key logging, OCSP requests and keying-material export until their rustls paths
 are implemented. Retired client session import/export, PSK, trace, finished
