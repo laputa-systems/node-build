@@ -22,12 +22,13 @@ const server = https.createServer({ key: read('server-key.pem'), cert: read('ser
                                     req.on('end', () => res.end(body || payload));
                                   });
 server.on('secureConnection', (socket) => {
-  if (process.env.NODE_RUSTLS_SERVER_CONTRACT === '1') checkFinished(socket);
+  if (process.env.NODE_RUSTLS_SERVER_CONTRACT === '1') checkRetiredSocketMethods(socket);
   serverNames.push(socket.servername || '');
   socket.on('data', (chunk) => { plaintextBytes += chunk.length; });
 });
 
-function checkFinished(socket) {
+function checkRetiredSocketMethods(socket) {
+  assert.throws(() => socket.enableTrace(), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
   for (const method of ['getFinished', 'getPeerFinished']) {
     assert.throws(() => socket[method](), { code: 'ERR_CRYPTO_OPERATION_FAILED' });
   }
@@ -46,7 +47,7 @@ function request(port, options) {
     req.on('socket', (socket) => {
       socket.once('secureConnect', () => {
         if (process.env.NODE_RUSTLS_CONTRACT === '1') {
-          checkFinished(socket);
+          checkRetiredSocketMethods(socket);
           assert.equal(socket.exportKeyingMaterial(16, 'test').length, 16);
         }
         connection = {
@@ -66,6 +67,12 @@ function request(port, options) {
 }
 
 async function run() {
+  if (process.env.NODE_RUSTLS_SERVER_CONTRACT === '1') {
+    for (const create of [tls.createServer, tls.connect, (options) => new tls.TLSSocket(null, options)]) {
+      assert.throws(() => create({ port: 1, enableTrace: true }), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
+      assert.throws(() => create({ port: 1, enableTrace: 'true' }), { code: 'ERR_INVALID_ARG_TYPE' });
+    }
+  }
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
   try {
