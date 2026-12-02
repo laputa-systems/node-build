@@ -1,5 +1,5 @@
 --- .work/tmp/pristine/node-v26.14.0/deps/ncrypto/ncrypto.h	2026-11-30 14:29:19
-+++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.h	2026-12-01 17:11:57
++++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.h	2026-12-01 17:32:24
 @@ -12,6 +12,8 @@
  #include <openssl/rsa.h>
  #include <openssl/ssl.h>
@@ -22,8 +22,32 @@
  };
  
  #if !OPENSSL_WITH_EVP_MAC
+@@ -2140,8 +2148,11 @@
+   NCRYPTO_DISALLOW_COPY(HMACCtxPointer)
+   ~HMACCtxPointer();
+ 
+-  inline bool operator==(std::nullptr_t) noexcept { return ctx_ == nullptr; }
+-  inline operator bool() const { return ctx_ != nullptr; }
++  inline bool operator==(std::nullptr_t) noexcept {
++    return ctx_ == nullptr && !graviola_hmac_;
++  }
++  // Spike: a diverted context is usable despite its null EVP state.
++  inline operator bool() const { return ctx_ != nullptr || graviola_hmac_; }
+   void reset();
+ 
+   bool init(const Buffer<const void>& buf, const Digest& md);
+@@ -2162,6 +2173,9 @@
+   EVPMacCtxPointer ctx_;
+   const EVP_MD* md_ = nullptr;
+   size_t md_size_ = 0;
++  // Spike: HMAC-SHA256 divert state (mirrors the digest divert above).
++  mutable bool graviola_hmac_ = false;
++  mutable GHmacCtx ghm_{};
+ };
+ #endif  // OPENSSL_WITH_EVP_MAC
+ 
 --- .work/tmp/pristine/node-v26.14.0/deps/ncrypto/ncrypto.cc	2026-11-30 14:29:19
-+++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.cc	2026-12-01 17:12:47
++++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.cc	2026-12-01 17:32:16
 @@ -1,4 +1,6 @@
  #include "ncrypto.h"
 +// Spike: Graviola SHA-256 divert (node-build openssl-spike worktree only).
@@ -147,3 +171,110 @@
    if (!ctx_ || !other) return {};
    if (EVP_MD_CTX_copy(other.get(), ctx_.get()) != 1) return false;
    return true;
+@@ -8610,13 +8660,17 @@
+ HMACCtxPointer::HMACCtxPointer(EVPMacPointer&& mac, EVPMacCtxPointer&& ctx)
+     : mac_(std::move(mac)), ctx_(std::move(ctx)) {}
+ 
++// Spike: transfer the HMAC divert state with the context.
+ HMACCtxPointer::HMACCtxPointer(HMACCtxPointer&& other) noexcept
+     : mac_(std::move(other.mac_)),
+       ctx_(std::move(other.ctx_)),
+       md_(other.md_),
+-      md_size_(other.md_size_) {
++      md_size_(other.md_size_),
++      graviola_hmac_(other.graviola_hmac_),
++      ghm_(other.ghm_) {
+   other.md_ = nullptr;
+   other.md_size_ = 0;
++  other.graviola_hmac_ = false;
+ }
+ 
+ HMACCtxPointer& HMACCtxPointer::operator=(HMACCtxPointer&& other) noexcept {
+@@ -8625,8 +8679,11 @@
+   ctx_ = std::move(other.ctx_);
+   md_ = other.md_;
+   md_size_ = other.md_size_;
++  graviola_hmac_ = other.graviola_hmac_;
++  ghm_ = other.ghm_;
+   other.md_ = nullptr;
+   other.md_size_ = 0;
++  other.graviola_hmac_ = false;
+   return *this;
+ }
+ 
+@@ -8639,10 +8696,29 @@
+   mac_.reset();
+   md_ = nullptr;
+   md_size_ = 0;
++  // Spike: a reset context is never diverted.
++  graviola_hmac_ = false;
+ }
+ 
++// Spike: HMAC-SHA256 is served by the Graviola shim; other MACs fall through.
++bool IsGraviolaHmac(const Digest& md) {
++  return md && EVP_MD_get_type(md.get()) == NID_sha256;
++}
++
+ bool HMACCtxPointer::init(const Buffer<const void>& buf, const Digest& md) {
+   if (!ctx_ || !md) return false;
++  if (IsGraviolaHmac(md)) {
++    if (g_hmac_sha256_init(&ghm_,
++                           static_cast<const unsigned char*>(buf.data),
++                           buf.len) != 1) {
++      return false;
++    }
++    graviola_hmac_ = true;
++    md_ = md.get();
++    md_size_ = 32;
++    return true;
++  }
++  graviola_hmac_ = false;
+   if (md.get() == md_) return ctx_.init(buf);
+ 
+   const char* md_name = EVP_MD_get0_name(md);
+@@ -8662,6 +8738,11 @@
+ 
+ bool HMACCtxPointer::update(const Buffer<const void>& buf) {
+   if (!ctx_) return false;
++  if (graviola_hmac_) {
++    return g_hmac_sha256_update(&ghm_,
++                                static_cast<const unsigned char*>(buf.data),
++                                buf.len) == 1;
++  }
+   return ctx_.update(buf);
+ }
+ 
+@@ -8677,6 +8758,17 @@
+ bool HMACCtxPointer::digestInto(Buffer<void>* buf) {
+   if (!ctx_) return false;
+ 
++  // Spike: diverted HMAC finalizes through the Graviola shim.
++  if (graviola_hmac_) {
++    if (buf->len < 32) return false;
++    if (g_hmac_sha256_final(&ghm_, static_cast<unsigned char*>(buf->data)) !=
++        1) {
++      return false;
++    }
++    buf->len = 32;
++    return true;
++  }
++
+   size_t len = buf->len;
+   if (EVP_MAC_final(
+           ctx_.get(), static_cast<unsigned char*>(buf->data), &len, buf->len) !=
+@@ -8688,6 +8780,15 @@
+ }
+ 
+ HMACCtxPointer HMACCtxPointer::clone() const {
++  // Spike: clone shim state instead of EVP_MAC_CTX_dup for diverted HMACs.
++  if (graviola_hmac_) {
++    HMACCtxPointer result;
++    if (g_hmac_sha256_clone(&result.ghm_, &ghm_) != 1) return {};
++    result.graviola_hmac_ = true;
++    result.md_ = md_;
++    result.md_size_ = md_size_;
++    return result;
++  }
+   if (!ctx_) return {};
+   EVPMacCtxPointer ctx(EVP_MAC_CTX_dup(ctx_.get()));
+   if (!ctx) return {};

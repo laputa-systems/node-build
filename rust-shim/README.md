@@ -1,9 +1,10 @@
 # Graviola SHA-256 spike (node-build openssl-spike worktree only)
 
-Proves a Graviola primitive can serve a real `node:crypto` path: Node 26.14.0
-`EVPMDCtxPointer` SHA-256 init/update/final is diverted to `graviola::hashing`
-through the C ABI in `src/lib.rs`, with `node:crypto` otherwise untouched
-(still OpenSSL-linked).
+Proves Graviola primitives can serve real `node:crypto` paths: Node 26.14.0
+`EVPMDCtxPointer` SHA-256 init/update/final/clone and `HMACCtxPointer`
+(EVP_MAC backend) HMAC-SHA-256 init/update/final/clone are diverted to
+`graviola::hashing` through the C ABI in `src/lib.rs`, with `node:crypto`
+otherwise untouched (still OpenSSL-linked).
 
 ## Layout
 
@@ -32,9 +33,14 @@ GRAVIOLA_SHIM_MARKER=$PWD/.work/tmp/shim-marker \
 
 ## Proven (2026-12-01, aarch64-apple-darwin)
 
-- `qualify`: 18/18 smoke checks pass; marker file present.
+- `qualify`: 18/18 smoke checks pass; marker file confirms the shim served
+  both digests.
 - Streaming multi-update, 100 KB multi-block (matches `shasum -a 256`),
   and mid-stream `hash.copy()` all return correct digests.
+- HMAC-SHA-256: RFC 4231 case 2, split updates, 100-byte key (key-hash path),
+  empty key/data all match Python/OpenSSL. Node's `Hmac` has no JS `.copy()`,
+  so the shim clone path is compile-covered; the digest clone is
+  runtime-verified via `hash.copy()`.
 - `nm`: zero `SSL_`/`EVP_`/`BIO_` text symbols attributable to OpenSSL in
   the no-SSL baseline (separate build); mbedtls/X.509 hits are LIEF's
   bundled copy for SEA tooling.
