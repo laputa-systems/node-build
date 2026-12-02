@@ -54,6 +54,17 @@ def varied_subject_certificate():
     return tlv(0x30, tbs + der[tbs_end:])
 
 
+def unknown_signature_certificate():
+    pem = (REPO_ROOT / "tests/fixtures/test-cert.pem").read_bytes()
+    der = base64.b64decode(b"".join(pem.splitlines()[1:-1]))
+    _, outer, _ = read_tlv(der, 0)
+    _, _, tbs_end = read_tlv(der, outer)
+    _, _, algorithm_end = read_tlv(der, tbs_end)
+    unknown_oid = tlv(0x06, b"\x2b\x06\x01\x04\x01\x86\x8d\x1f\x01")
+    algorithm = tlv(0x30, unknown_oid + tlv(0x05, b""))
+    return tlv(0x30, der[outer:tbs_end] + algorithm + der[algorithm_end:])
+
+
 class NodeX509NativeTest(unittest.TestCase):
     def test_certificate_getters_match_locked_reference(self):
         candidate = Path(os.environ.get(
@@ -87,6 +98,15 @@ class NodeX509NativeTest(unittest.TestCase):
             varied = Path(directory) / "varied-name.cer"
             varied.write_bytes(varied_subject_certificate())
             paths.append(varied)
+            unknown = Path(directory) / "unknown-signature.cer"
+            unknown.write_bytes(unknown_signature_certificate())
+            paths.append(unknown)
+            ed25519 = Path(directory) / "ed25519.cer"
+            subprocess.run(
+                [reference, str(REPO_ROOT / "tests/fixtures/x509/ed25519-signed.js"), str(ed25519)],
+                capture_output=True, text=True, check=True, timeout=30, env=env,
+            )
+            paths.append(ed25519)
             for binary in (reference, candidate):
                 run_env = env.copy()
                 if binary == candidate:
@@ -102,7 +122,7 @@ class NodeX509NativeTest(unittest.TestCase):
             self.assertEqual(outputs[0], outputs[1])
             marks = set(marker.read_text().splitlines())
             self.assertTrue({f"x509:{field}" for field in (1, 2, 3, 4, 6, 7, 8)} <= marks)
-            self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:time", "x509:extensions", "x509:tbs", "x509:subject-name", "x509:issuer-name", "sha1", "sha256", "sha512"} <= marks)
+            self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:time", "x509:extensions", "x509:tbs", "x509:subject-name", "x509:issuer-name", "x509:signature", "sha1", "sha256", "sha512"} <= marks)
 
     def test_tls_peer_fields_match_locked_reference(self):
         candidate = Path(os.environ.get(
