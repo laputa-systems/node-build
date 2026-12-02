@@ -7,8 +7,9 @@
 /*
  * C ABI of the graviola-node-shim static library.
  *
- * Every int-returning function returns 1 on success and 0 on failure; a
- * failure never falls back to another implementation. A pointer argument
+ * Int-returning functions return 1 on success and 0 on failure, except
+ * gshim_x509_get, whose three outcomes are defined below. A failure never
+ * falls back to another implementation. A pointer argument
  * paired with a zero length may be NULL. Handles come from the matching
  * *_new function and are released with the matching *_free function, which
  * accepts NULL.
@@ -35,6 +36,33 @@ enum {
 typedef struct gshim_digest gshim_digest;
 typedef struct gshim_hmac gshim_hmac;
 typedef struct gshim_aead gshim_aead;
+typedef struct gshim_x509 gshim_x509;
+typedef struct gshim_x509_value gshim_x509_value;
+
+enum {
+  GSHIM_X509_SUBJECT = 1,
+  GSHIM_X509_ISSUER = 2,
+  GSHIM_X509_SUBJECT_ALT_NAME = 3,
+  GSHIM_X509_INFO_ACCESS = 4,
+  GSHIM_X509_RAW_DER = 5,
+};
+
+enum {
+  GSHIM_X509_ERROR = -1,
+  GSHIM_X509_ABSENT = 0,
+  GSHIM_X509_PRESENT = 1,
+};
+
+/* The input is DER; trailing bytes are ignored. get clears its writable value
+ * slot and returns PRESENT, ABSENT for a missing extension, or ERROR. The slot
+ * must not alias cert or its owned memory. A value is owned independently of
+ * cert; its byte span remains valid until value is freed. The writable length
+ * slot passed to data must not alias value or its byte span. Empty values have length zero. */
+gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);
+void gshim_x509_free(gshim_x509* cert);
+int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
+const uint8_t* gshim_x509_value_data(const gshim_x509_value* value, size_t* len);
+void gshim_x509_value_free(gshim_x509_value* value);
 
 /* Returns NULL for an algorithm the shim does not serve. */
 gshim_digest* gshim_digest_new(int alg);

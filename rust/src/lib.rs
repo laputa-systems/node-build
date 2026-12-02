@@ -1,3 +1,5 @@
+mod x509;
+mod x509_oids;
 use rustls_ffi as _;
 use std::io::Write;
 use std::path::PathBuf;

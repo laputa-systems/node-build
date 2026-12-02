@@ -1,0 +1,636 @@
+use x509_parser::prelude::{FromDer, GeneralName};
+use x509_parser::nom::Parser;
+use x509_parser::der_parser::asn1_rs::{Any, Oid};
+use x509_parser::der_parser::asn1_rs::ToDer;
+
+fn escaped(bytes: &[u8], unicode: bool, prefix: Option<&str>) -> Vec<u8> {
+    let safe = bytes.iter().all(|&b| {
+        !matches!(b, b'"' | b'\\' | b',' | b'\'') &&
+            if unicode { b >= b' ' && b != 0x7f } else { (b' '..=b'~').contains(&b) }
+    });
+    let mut out = Vec::new();
+    if !safe { out.push(b'"'); }
+    if let Some(prefix) = prefix { out.extend_from_slice(prefix.as_bytes()); out.push(b':'); }
+    if safe {
+        out.extend_from_slice(bytes);
+    } else {
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            match b {
+                b'\\' => out.extend_from_slice(b"\\\\"),
+                b'"' => out.extend_from_slice(b"\\\""),
+                b' '..=b'~' if b != b',' => out.push(b),
+                0x80..=0xff if unicode => out.push(b),
+                _ => out.extend_from_slice(format!("\\u{b:04x}").as_bytes())
+            }
+            i += 1;
+        }
+        out.push(b'"');
+    }
+    out
+}
+
+fn tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, input) = input.split_first()?;
+    let (&first, input) = input.split_first()?;
+    let (len, input) = if first & 0x80 == 0 {
+        (usize::from(first), input)
+    } else {
+        let count = usize::from(first & 0x7f);
+        if count == 0 || count > std::mem::size_of::<usize>() || input.len() < count || input[0] == 0 {
+            return None;
+        }
+        let mut len = 0usize;
+        for &byte in &input[..count] { len = len.checked_mul(256)?.checked_add(usize::from(byte))?; }
+        if len < 128 { return None; }
+        (len, &input[count..])
+    };
+    if input.len() < len { return None; }
+    Some((tag, &input[..len], &input[len..]))
+}
+
+fn simple_san(tag: u8, bytes: &[u8]) -> Option<Vec<u8>> {
+    let prefix = match tag {
+        0x81 => "email:",
+        0x82 => "DNS:",
+        0x86 => "URI:",
+        _ => return None,
+    };
+    let mut output = prefix.as_bytes().to_vec();
+    output.extend(escaped(bytes, false, None));
+    Some(output)
+}
+
+fn object_names(oid: &[u8]) -> Option<(Option<&'static str>, Option<&'static str>)> {
+    let objects = super::x509_oids::OBJECT_NAMES;
+    let index = objects.binary_search_by(|entry| entry.0.cmp(oid)).ok()?;
+    Some((objects[index].1, objects[index].2))
+}
+
+fn parse_name(input: &[u8]) -> Option<Vec<Vec<(Oid<'_>, Any<'_>)>>> {
+    let mut sequence = content(input, 0x30)?;
+    let mut rdns = Vec::new();
+    while !sequence.is_empty() {
+        let mut set = content(take(&mut sequence, 0x31)?, 0x31)?;
+        if set.is_empty() { return None; }
+        let mut attrs = Vec::new();
+        while !set.is_empty() {
+            let mut attribute = content(take(&mut set, 0x30)?, 0x30)?;
+            let (rest, oid) = Oid::from_der(attribute).ok()?;
+            attribute = rest;
+            let (rest, value) = Any::from_der(attribute).ok()?;
+            if !rest.is_empty() { return None; }
+            attrs.push((oid, value));
+        }
+        rdns.push(attrs);
+    }
+    Some(rdns)
+}
+
+pub(crate) fn name(encoded: &[u8], rfc2253: bool) -> Option<Vec<u8>> {
+    let mut rdns = parse_name(encoded)?;
+    if rfc2253 { rdns.reverse(); }
+    let mut result = Vec::new();
+    for (r, mut attrs) in rdns.into_iter().enumerate() {
+        if r != 0 { result.extend_from_slice(if rfc2253 { b"," } else { b"\n" }); }
+        if rfc2253 { attrs.reverse(); }
+        for (a, (oid, any)) in attrs.iter().enumerate() {
+            if a != 0 { result.extend_from_slice(if rfc2253 { b"+" } else { b" + " }); }
+            let names = object_names(oid.as_bytes());
+            let numeric = oid.to_id_string();
+            let label = match names {
+                Some((Some(short), _)) => short,
+                Some((None, _)) => return None,
+                None => &numeric,
+            };
+            result.extend_from_slice(label.as_bytes());
+            result.push(b'=');
+            let tag = any.tag().0;
+            if rfc2253 && (names.is_none() || !matches!(tag, 12 | 18..=20 | 22..=24 | 26 | 28 | 30)) {
+                result.push(b'#');
+                for b in any.to_der_vec().ok()? { result.extend_from_slice(format!("{b:02X}").as_bytes()); }
+                continue;
+            }
+            let bytes = match tag {
+                3 => any.data.get(1..)?.iter().map(|&b| char::from(b)).collect::<String>().into_bytes(),
+                12 => any.data.to_vec(),
+                28 if any.data.len() % 4 == 0 => {
+                    let mut text = String::new();
+                    for &b in any.data.as_chunks::<4>().0 {
+                        text.push(char::from_u32(u32::from_be_bytes(b))?);
+                    }
+                    text.into_bytes()
+                }
+                30 if any.data.len() % 2 == 0 => String::from_utf16(&any.data.as_chunks::<2>().0.iter().map(|&b| u16::from_be_bytes(b)).collect::<Vec<_>>()).ok()?.into_bytes(),
+                28 | 30 => return None,
+                _ => any.data.iter().map(|&b| char::from(b)).collect::<String>().into_bytes(),
+            };
+            for (i, &b) in bytes.iter().enumerate() {
+                if b < 32 || b == 127 {
+                    if rfc2253 { result.push(b); } else { result.extend_from_slice(format!("\\{b:02X}").as_bytes()); }
+                } else if matches!(b, b',' | b'+' | b'"' | b'\\' | b'<' | b'>' | b';') || (i == 0 && matches!(b, b' ' | b'#')) || (i + 1 == bytes.len() && b == b' ') {
+                    result.push(b'\\'); result.push(b);
+                } else { result.push(b); }
+            }
+        }
+    }
+    Some(result)
+}
+
+fn general_name(input: &[u8]) -> Option<(Vec<u8>, &[u8])> {
+    let (tag, content, rest) = tlv(input)?;
+    if let Some(simple) = simple_san(tag, content) { return Some((simple, rest)); }
+    if tag == 0xa4 {
+        let mut out = b"DirName:".to_vec();
+        out.extend(escaped(&name(content, true)?, true, None));
+        return Some((out, rest));
+    }
+    let consumed = input.len() - rest.len();
+    let (_, parsed) = GeneralName::from_der(&input[..consumed]).ok()?;
+    let value = match parsed {
+        GeneralName::IPAddress(b) => {
+            let address = match b.len() {
+                4 => format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3]),
+                16 => b.as_chunks::<2>().0.iter().map(|&c| format!("{:X}", u16::from_be_bytes(c))).collect::<Vec<_>>().join(":"),
+                n => format!("<invalid length={n}>"),
+            };
+            format!("IP Address:{address}").into_bytes()
+        }
+        GeneralName::RegisteredID(oid) => format!("Registered ID:{}", oid.to_id_string()).into_bytes(),
+        GeneralName::X400Address(_) => b"X400Name:<unsupported>".to_vec(),
+        GeneralName::EDIPartyName(_) => b"EdiPartyName:<unsupported>".to_vec(),
+        GeneralName::OtherName(oid, data) => {
+            let (tag, wrapped, after) = tlv(data)?;
+            if tag != 0xa0 || !after.is_empty() { return None; }
+            let (tag, value, after) = tlv(wrapped)?;
+            if !after.is_empty() { return None; }
+            let (prefix, unicode, value_tag) = match oid.to_id_string().as_str() {
+                "1.3.6.1.5.5.7.8.5" => ("XmppAddr", true, 0x0c),
+                "1.3.6.1.5.5.7.8.7" => ("SRVName", false, 0x16),
+                "1.3.6.1.5.5.7.8.8" => ("NAIRealm", true, 0x0c),
+                "1.3.6.1.5.5.7.8.9" => ("SmtpUTF8Mailbox", true, 0x0c),
+                "1.3.6.1.4.1.311.20.2.3" => ("UPN", true, 0x0c),
+                _ => return Some((b"othername:<unsupported>".to_vec(), rest)),
+            };
+            if tag != value_tag { b"othername:<unsupported>".to_vec() }
+            else {
+                let mut out = b"othername:".to_vec();
+                out.extend(escaped(value, unicode, Some(prefix))); out
+            }
+        },
+        _ => return None,
+    };
+    Some((value, rest))
+}
+
+pub(crate) fn subject_alt_name(der: &[u8]) -> Option<Vec<u8>> {
+    let (tag, mut names, remaining) = tlv(der)?;
+    if tag != 0x30 || !remaining.is_empty() || names.is_empty() { return None; }
+    let mut out = Vec::new();
+    while !names.is_empty() {
+        let (value, rest) = general_name(names)?;
+        if !out.is_empty() { out.extend_from_slice(b", "); }
+        out.extend(value);
+        names = rest;
+    }
+    Some(out)
+}
+
+pub(crate) fn info_access(der: &[u8]) -> Option<Vec<u8>> {
+    let (tag, mut descriptions, remaining) = tlv(der)?;
+    if tag != 0x30 || !remaining.is_empty() || descriptions.is_empty() { return None; }
+    let mut out = Vec::new();
+    while !descriptions.is_empty() {
+        let (tag, description, rest) = tlv(descriptions)?;
+        if tag != 0x30 { return None; }
+        let (location, oid) = x509_parser::der_parser::Oid::from_der(description).ok()?;
+        let numeric = oid.to_id_string();
+        let method = match object_names(oid.as_bytes()) {
+            Some((short, long)) => long.or(short)?,
+            None => &numeric,
+        };
+        let (value, rest_location) = general_name(location)?;
+        if !rest_location.is_empty() { return None; }
+        if !out.is_empty() { out.push(b'\n'); }
+        out.extend_from_slice(method.as_bytes());
+        out.extend_from_slice(b" - ");
+        out.extend(value);
+        descriptions = rest;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{escaped, simple_san, tlv};
+
+    #[test]
+    fn der_lengths_reject_truncation_and_nonminimal_encoding() {
+        assert_eq!(tlv(&[0x82, 1, b'a', 9]), Some((0x82, &b"a"[..], &b"\x09"[..])));
+        assert!(tlv(&[0x82, 2, b'a']).is_none());
+        assert!(tlv(&[0x82, 0x81, 1, b'a']).is_none());
+        assert!(tlv(&[0x82, 0x80, 0, 0]).is_none());
+        assert!(super::subject_alt_name(&[0x30, 0x0a, 0xa0, 0x08, 0x06, 0x02, 0x2a, 0x03, 0xa0, 0x02, 0x0c, 0x01]).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires the locked Node source and a stock Node 26.14.0 reference"]
+    fn golden_node_certificate_fields() {
+        use super::{gshim_x509_free, gshim_x509_get, gshim_x509_new, gshim_x509_value_data, gshim_x509_value_free};
+        use std::{fs, path::{Path, PathBuf}, process::{Child, Command, Output, Stdio}, sync::atomic::{AtomicUsize, Ordering}, thread, time::{Duration, Instant}};
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+        struct ChildGuard(Option<Child>);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                if let Some(child) = self.0.as_mut() { let _ = child.kill(); let _ = child.wait(); }
+            }
+        }
+        fn output(command: &mut Command) -> Output {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join(".work/tmp");
+            fs::create_dir_all(&root).unwrap();
+            let scratch = Scratch(root.join(format!("x509-reference-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))));
+            fs::create_dir(&scratch.0).unwrap();
+            let stdout = scratch.0.join("stdout");
+            let stderr = scratch.0.join("stderr");
+            let mut child = ChildGuard(Some(command.stdout(Stdio::from(fs::File::create(&stdout).unwrap())).stderr(Stdio::from(fs::File::create(&stderr).unwrap())).spawn().unwrap()));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let status = loop {
+                if let Some(status) = child.0.as_mut().unwrap().try_wait().unwrap() { break status; }
+                assert!(Instant::now() < deadline, "reference Node exceeded 30 seconds");
+                thread::sleep(Duration::from_millis(10));
+            };
+            child.0.take();
+            Output { status, stdout: fs::read(stdout).unwrap(), stderr: fs::read(stderr).unwrap() }
+        }
+        fn visit(path: &Path, files: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(path).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() { visit(&path, files); }
+                else if path.extension().is_some_and(|extension| extension == "cer") || fs::read(&path).unwrap().windows(27).any(|w| w == b"-----BEGIN CERTIFICATE-----") { files.push(path); }
+            }
+        }
+        let source = PathBuf::from(std::env::var_os("NODE_SOURCE").unwrap());
+        let reference = PathBuf::from(std::env::var_os("NODE_REFERENCE").unwrap());
+        let version = output(Command::new(&reference).args(["-p", "process.versions.node + '/' + process.versions.openssl"]));
+        assert!(version.status.success());
+        assert_eq!(version.stdout, b"26.14.0/3.5.9\n");
+        let mut paths = Vec::new();
+        visit(&source.join("test/fixtures/keys"), &mut paths);
+        for i in 0..31 { paths.push(source.join(format!("test/fixtures/x509-escaping/alt-{i}-cert.pem"))); }
+        for i in 0..5 { paths.push(source.join(format!("test/fixtures/x509-escaping/info-{i}-cert.pem"))); }
+        paths.sort();
+        let mut certificates = Vec::new();
+        for path in &paths {
+            let bytes = fs::read(path).unwrap();
+            if path.extension().is_some_and(|extension| extension == "cer") && !bytes.windows(27).any(|w| w == b"-----BEGIN CERTIFICATE-----") {
+                certificates.push((path, bytes));
+                continue;
+            }
+            for pem in x509_parser::pem::Pem::iter_from_buffer(&bytes) {
+                let pem = pem.unwrap();
+                if pem.label == "CERTIFICATE" { certificates.push((path, pem.contents)); }
+            }
+        }
+        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
+        let result = output(Command::new(reference).args(["-e", js]).args(&paths));
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        let reference_output = String::from_utf8(result.stdout).unwrap();
+        let lines: Vec<_> = reference_output.lines().collect();
+        assert_eq!(lines.len(), certificates.len());
+        let mut count = 0;
+        for ((path, der), expected) in certificates.iter().zip(lines) {
+            assert_ne!(expected, "error", "reference rejected {}", path.display());
+            // SAFETY: the DER buffer is readable throughout this call.
+            let cert = unsafe { gshim_x509_new(der.as_ptr(), der.len()) };
+            assert!(!cert.is_null(), "{}", path.display());
+            let mut actual = Vec::new();
+            for field in 1..=5 {
+                let mut value = std::ptr::null_mut();
+                // SAFETY: cert is live and value is writable.
+                let status = unsafe { gshim_x509_get(cert, field, &mut value) };
+                if status == 0 { actual.push("-".to_owned()); continue; }
+                assert_eq!(status, 1, "{} field {}", path.display(), field);
+                let mut len = 0;
+                // SAFETY: value is live and len is writable.
+                let data = unsafe { gshim_x509_value_data(value, &mut len) };
+                // SAFETY: data points to len bytes owned by value.
+                let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+                actual.push(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+                // SAFETY: value was returned once by gshim_x509_get.
+                unsafe { gshim_x509_value_free(value) };
+            }
+            // SAFETY: cert was returned once by gshim_x509_new.
+            unsafe { gshim_x509_free(cert) };
+            assert_eq!(actual.join(" "), expected, "{}", path.display());
+            count += 1;
+        }
+        assert!(count >= 89, "only {count} certificates compared");
+    }
+
+    #[test]
+    fn abi_distinguishes_values_absence_and_errors() {
+        use super::{gshim_x509_free, gshim_x509_get, gshim_x509_new, gshim_x509_value_data, gshim_x509_value_free};
+        // SAFETY: a null input is valid when the length is zero.
+        assert!(unsafe { gshim_x509_new(std::ptr::null(), 0) }.is_null());
+        // SAFETY: null handles are accepted by the destructor.
+        unsafe { gshim_x509_free(std::ptr::null_mut()) };
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        // SAFETY: the DER bytes remain readable for the call.
+        let cert = unsafe { gshim_x509_new(pem.contents.as_ptr(), pem.contents.len()) };
+        assert!(!cert.is_null());
+        let mut value = std::ptr::null_mut();
+        // SAFETY: cert is live and value is a writable slot.
+        assert_eq!(unsafe { gshim_x509_get(cert, 3, &mut value) }, 1);
+        let mut len = 0;
+        // SAFETY: value is live and len is writable.
+        let data = unsafe { gshim_x509_value_data(value, &mut len) };
+        // SAFETY: data points to len bytes owned by the live value.
+        assert_eq!(unsafe { std::slice::from_raw_parts(data, len) }, b"DNS:localhost, IP Address:127.0.0.1");
+        let mut invalid = value;
+        // SAFETY: the null handle is allowed and invalid is a writable slot.
+        assert_eq!(unsafe { gshim_x509_get(std::ptr::null(), 1, &mut invalid) }, -1);
+        assert!(invalid.is_null());
+        // SAFETY: value was returned once by gshim_x509_get.
+        unsafe { gshim_x509_value_free(value) };
+        // SAFETY: cert is live and value is writable.
+        assert_eq!(unsafe { gshim_x509_get(cert, 4, &mut value) }, 0);
+        assert!(value.is_null());
+        // SAFETY: cert is live and value is writable.
+        assert_eq!(unsafe { gshim_x509_get(cert, 999, &mut value) }, -1);
+        assert!(value.is_null());
+        // SAFETY: cert was returned once by gshim_x509_new.
+        unsafe { gshim_x509_free(cert) };
+    }
+
+    #[test]
+    fn object_names_match_node_for_known_and_unknown_identifiers() {
+        use super::{info_access, name, object_names};
+        let names = super::super::x509_oids::OBJECT_NAMES;
+        assert!(names.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert_eq!(object_names(&[0x2b]), Some((Some("ORG"), Some("org"))));
+        assert_eq!(object_names(&[0x55, 0x04, 0x2a]), Some((Some("GN"), Some("givenName"))));
+        assert_eq!(object_names(&[0x55, 0x04, 0x7f]), None);
+        assert_eq!(info_access(&[0x30, 0x10, 0x30, 0x0e, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x03, 0x86, 0x02, b'h', b'i']).unwrap(), b"AD Time Stamping - URI:hi");
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        for (attribute, expected) in [(0x2a, "GN=localhost"), (0x7f, "2.5.4.127=localhost")] {
+            let mut der = pem.contents.clone();
+            let indices: Vec<_> = der.windows(5).enumerate().filter_map(|(i, bytes)| (bytes == [6, 3, 0x55, 4, 3]).then_some(i)).collect();
+            assert_eq!(indices.len(), 2);
+            for i in indices { der[i + 4] = attribute; }
+            let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
+            assert_eq!(name(cert.subject().as_raw(), false).unwrap(), expected.as_bytes());
+            assert_eq!(name(cert.issuer().as_raw(), false).unwrap(), expected.as_bytes());
+        }
+    }
+
+    #[test]
+    fn non_string_subject_is_accepted_and_printed() {
+        use super::{gshim_x509_free, gshim_x509_get, gshim_x509_new, gshim_x509_value_data, gshim_x509_value_free};
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let mut der = pem.contents;
+        let pattern = b"\x06\x03\x55\x04\x03\x0c\x09localhost";
+        let offset = der.windows(pattern.len()).rposition(|bytes| bytes == pattern).unwrap();
+        der[offset + 5] = 3;
+        der[offset + 7] = 0;
+        // SAFETY: DER is readable for this call.
+        let cert = unsafe { gshim_x509_new(der.as_ptr(), der.len()) };
+        assert!(!cert.is_null());
+        let mut value = std::ptr::null_mut();
+        // SAFETY: cert is live and value is writable.
+        assert_eq!(unsafe { gshim_x509_get(cert, 1, &mut value) }, 1);
+        let mut len = 0;
+        // SAFETY: value is live and len is writable.
+        let data = unsafe { gshim_x509_value_data(value, &mut len) };
+        // SAFETY: data points to len bytes owned by value.
+        assert_eq!(unsafe { std::slice::from_raw_parts(data, len) }, b"CN=ocalhost");
+        // SAFETY: each handle is released once.
+        unsafe { gshim_x509_value_free(value) };
+        // SAFETY: cert is an unreleased handle.
+        unsafe { gshim_x509_free(cert) };
+    }
+
+    #[test]
+    fn malformed_validity_does_not_hide_names_or_san() {
+        use super::{gshim_x509_free, gshim_x509_get, gshim_x509_new, gshim_x509_value_data, gshim_x509_value_free};
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let mut der = pem.contents;
+        let offset = der.windows(13).position(|bytes| bytes == b"261026020925Z").unwrap();
+        der[offset + 2..offset + 4].copy_from_slice(b"13");
+        assert!(x509_parser::parse_x509_certificate(&der).is_err());
+        // SAFETY: DER is readable for this call.
+        let cert = unsafe { gshim_x509_new(der.as_ptr(), der.len()) };
+        assert!(!cert.is_null());
+        for (field, expected) in [(1, &b"CN=localhost"[..]), (3, &b"DNS:localhost, IP Address:127.0.0.1"[..]), (5, der.as_slice())] {
+            let mut value = std::ptr::null_mut();
+            // SAFETY: cert is live and value is writable.
+            assert_eq!(unsafe { gshim_x509_get(cert, field, &mut value) }, 1);
+            let mut len = 0;
+            // SAFETY: value is live and len is writable.
+            let data = unsafe { gshim_x509_value_data(value, &mut len) };
+            // SAFETY: data points to len bytes owned by value.
+            assert_eq!(unsafe { std::slice::from_raw_parts(data, len) }, expected);
+            // SAFETY: value was returned once by gshim_x509_get.
+            unsafe { gshim_x509_value_free(value) };
+        }
+        // SAFETY: cert was returned once by gshim_x509_new.
+        unsafe { gshim_x509_free(cert) };
+    }
+
+    #[test]
+    fn malformed_san_is_not_reported_as_absent() {
+        use super::{gshim_x509_free, gshim_x509_get, gshim_x509_new};
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let (_, parsed) = x509_parser::parse_x509_certificate(&pem.contents).unwrap();
+        let san = parsed.extensions().iter().find(|e| e.oid.to_id_string() == "2.5.29.17").unwrap().value;
+        let offset = pem.contents.windows(san.len()).position(|w| w == san).unwrap();
+        for (index, replacement) in [(offset, 0x31), (offset + 1, 0)] {
+            let mut der = pem.contents.clone();
+            der[index] = replacement;
+            // SAFETY: the DER buffer is readable throughout this call.
+            let cert = unsafe { gshim_x509_new(der.as_ptr(), der.len()) };
+            assert!(!cert.is_null());
+            let mut value = std::ptr::null_mut();
+            // SAFETY: cert is live and value is writable.
+            assert_eq!(unsafe { gshim_x509_get(cert, 3, &mut value) }, -1);
+            assert!(value.is_null());
+            // SAFETY: cert was returned once by gshim_x509_new.
+            unsafe { gshim_x509_free(cert) };
+        }
+    }
+
+    #[test]
+    fn node_alt_name_escaping() {
+        assert_eq!(simple_san(0x82, b"ex\xe4mple.com").unwrap(), b"DNS:\"ex\\u00e4mple.com\"");
+        assert_eq!(String::from_utf8(escaped(b"good.example.com", false, None)).unwrap(), "good.example.com");
+        assert_eq!(String::from_utf8(escaped(b"good.example.com, DNS:evil.example.com", false, None)).unwrap(), "\"good.example.com\\u002c DNS:evil.example.com\"");
+        assert_eq!(String::from_utf8(escaped(b"ex\xe4mple.com", false, None)).unwrap(), "\"ex\\u00e4mple.com\"");
+        assert_eq!(String::from_utf8(escaped(b"a\0b", false, Some("SRVName"))).unwrap(), "\"SRVName:a\\u0000b\"");
+        assert_eq!(String::from_utf8(escaped("München,C=DE".as_bytes(), true, None)).unwrap(), "\"München\\u002cC=DE\"");
+    }
+}
+
+pub struct X509Handle {
+    raw_der: Vec<u8>,
+    subject: Vec<u8>,
+    issuer: Vec<u8>,
+    subject_alt_name: Option<Vec<u8>>,
+    info_access: Option<Vec<u8>>,
+}
+
+pub struct X509Value {
+    bytes: Vec<u8>,
+}
+
+fn take<'a>(input: &mut &'a [u8], expected: u8) -> Option<&'a [u8]> {
+    let before = *input;
+    let (tag, _, rest) = tlv(before)?;
+    if tag != expected { return None; }
+    *input = rest;
+    Some(&before[..before.len() - rest.len()])
+}
+
+fn content(input: &[u8], expected: u8) -> Option<&[u8]> {
+    let (tag, content, rest) = tlv(input)?;
+    if tag != expected || !rest.is_empty() { return None; }
+    Some(content)
+}
+
+fn name_der(input: &[u8]) -> Option<()> {
+    parse_name(input).map(|_| ())
+}
+
+fn algorithm_der(input: &[u8]) -> Option<()> {
+    let (rest, _) = x509_parser::x509::AlgorithmIdentifier::from_der(input).ok()?;
+    rest.is_empty().then_some(())
+}
+
+fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
+    let (tag, mut outer, trailing) = tlv(data)?;
+    if tag != 0x30 { return None; }
+    let raw_der = data[..data.len() - trailing.len()].to_vec();
+    let tbs = take(&mut outer, 0x30)?;
+    algorithm_der(take(&mut outer, 0x30)?)?;
+    let signature = content(take(&mut outer, 0x03)?, 0x03)?;
+    if signature.is_empty() || signature[0] > 7 || !outer.is_empty() { return None; }
+    let mut tbs = content(tbs, 0x30)?;
+    if tbs.first() == Some(&0xa0) {
+        let mut version = content(take(&mut tbs, 0xa0)?, 0xa0)?;
+        if content(take(&mut version, 0x02)?, 0x02)?.is_empty() || !version.is_empty() { return None; }
+    }
+    if content(take(&mut tbs, 0x02)?, 0x02)?.is_empty() { return None; }
+    algorithm_der(take(&mut tbs, 0x30)?)?;
+    let issuer = take(&mut tbs, 0x30)?;
+    name_der(issuer)?;
+    let mut validity = content(take(&mut tbs, 0x30)?, 0x30)?;
+    for _ in 0..2 {
+        let tag = *validity.first()?;
+        if !matches!(tag, 0x17 | 0x18) { return None; }
+        take(&mut validity, tag)?;
+    }
+    if !validity.is_empty() { return None; }
+    let subject = take(&mut tbs, 0x30)?;
+    name_der(subject)?;
+    let spki = take(&mut tbs, 0x30)?;
+    let (rest, _) = x509_parser::x509::SubjectPublicKeyInfo::from_der(spki).ok()?;
+    if !rest.is_empty() { return None; }
+    for tag in [0x81, 0x82] {
+        if tbs.first() == Some(&tag) { take(&mut tbs, tag)?; }
+    }
+    let mut subject_alt_name = None;
+    let mut info_access = None;
+    if tbs.first() == Some(&0xa3) {
+        let extensions = content(take(&mut tbs, 0xa3)?, 0xa3)?;
+        let mut extensions = content(extensions, 0x30)?;
+        while !extensions.is_empty() {
+            let encoded = take(&mut extensions, 0x30)?;
+            let (rest, extension) = x509_parser::extensions::X509ExtensionParser::new()
+                .with_deep_parse_extensions(false).parse(encoded).ok()?;
+            if !rest.is_empty() { return None; }
+            match extension.oid.to_id_string().as_str() {
+                "2.5.29.17" if subject_alt_name.is_none() => subject_alt_name = Some(extension.value.to_vec()),
+                "1.3.6.1.5.5.7.1.1" if info_access.is_none() => info_access = Some(extension.value.to_vec()),
+                _ => {}
+            }
+        }
+    }
+    if !tbs.is_empty() { return None; }
+    Some(X509Handle { raw_der, subject: subject.to_vec(), issuer: issuer.to_vec(), subject_alt_name, info_access })
+}
+
+/// # Safety
+/// The input is `len` readable bytes for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_new(data: *const u8, len: usize) -> *mut X509Handle {
+    // SAFETY: input memory is readable by the caller's contract.
+    let Some(data) = (unsafe { super::input(data, len) }) else { return std::ptr::null_mut() };
+    let Some(cert) = certificate_envelope(data) else { return std::ptr::null_mut() };
+    Box::into_raw(Box::new(cert))
+}
+
+/// # Safety
+/// `cert` is null or an unreleased handle from `gshim_x509_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_free(cert: *mut X509Handle) {
+    // SAFETY: caller supplies null or an unreleased handle.
+    unsafe { super::release(cert) }
+}
+
+fn field_value(cert: &X509Handle, field: i32) -> Result<Option<Vec<u8>>, ()> {
+    let result = match field {
+        1 | 2 => {
+            let encoded = if field == 1 { &cert.subject } else { &cert.issuer };
+            name(encoded, false)
+        }
+        3 | 4 => {
+            let extension = if field == 3 { &cert.subject_alt_name } else { &cert.info_access };
+            let Some(extension) = extension else { return Ok(None) };
+            if field == 3 { subject_alt_name(extension) } else { info_access(extension) }
+        }
+        5 => return Ok(Some(cert.raw_der.clone())),
+        _ => return Err(()),
+    };
+    result.map(Some).ok_or(())
+}
+
+/// # Safety
+/// `cert` is live and `value` is writable and does not alias its owned memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_get(cert: *const X509Handle, field: i32, value: *mut *mut X509Value) -> i32 {
+    // SAFETY: caller supplies null or a writable pointer slot.
+    let Some(value) = (unsafe { value.as_mut() }) else { return -1 };
+    *value = std::ptr::null_mut();
+    // SAFETY: caller supplies null or a live handle.
+    let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
+    let bytes = match field_value(cert, field) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return 0,
+        Err(()) => return -1,
+    };
+    *value = Box::into_raw(Box::new(X509Value { bytes }));
+    1
+}
+
+/// # Safety
+/// `value` is live and `len` is writable and does not alias its owned memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_value_data(value: *const X509Value, len: *mut usize) -> *const u8 {
+    // SAFETY: caller supplies null or a live handle.
+    let Some(value) = (unsafe { super::shared(value) }) else { return std::ptr::null() };
+    // SAFETY: caller supplies null or a writable length slot.
+    let Some(len) = (unsafe { len.as_mut() }) else { return std::ptr::null() };
+    *len = value.bytes.len();
+    value.bytes.as_ptr()
+}
+
+/// # Safety
+/// `value` is null or an unreleased handle returned by `gshim_x509_get`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_value_free(value: *mut X509Value) {
+    // SAFETY: caller supplies null or an unreleased handle.
+    unsafe { super::release(value) }
+}

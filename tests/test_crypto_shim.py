@@ -15,7 +15,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from buildlib import locks
 
-from buildsys import crypto_shim, crypto_vectors, node, node_patches, recipes
+from buildsys import crypto_shim, crypto_vectors, node, node_patches, recipes, x509_oids
 
 SCRATCH = REPO_ROOT / ".work" / "tmp"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
@@ -144,6 +144,7 @@ class ClosureTest(unittest.TestCase):
 │   ├── salsa20 v0.11.0
 │   └── sha2 v0.11.1
 ├── sha2 v0.11.1 (*)
+├── x509-parser v0.16.0
 └── rustls-ffi v0.15.7
     └── rustls-graviola v0.4.0
 """
@@ -159,16 +160,36 @@ class ClosureTest(unittest.TestCase):
                 crypto_shim.check_closure_text(tree)
 
 
+class X509ObjectNamesTest(unittest.TestCase):
+    def test_generator_preserves_reference_lookup_for_duplicate_identifiers(self):
+        source = """static const unsigned char so[9517] = { 0x2b, 0x2a, };
+static const ASN1_OBJECT nid_objs[NUM_NID] = {
+    {NULL, NULL, NID_undef},
+    {"ORG", "org", NID_org, 1, &so[0]},
+    {"other", "other long", NID_other, 1, &so[0]},
+    {"next", "next long", NID_next, 1, &so[1]},
+};
+static const unsigned int obj_objs[NUM_OBJ] = { 0, 3, 1, 2, };
+"""
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            path = Path(scratch) / "obj_dat.h"
+            path.write_text(source, encoding="utf-8")
+            result = x509_oids.generate(path)
+        self.assertIn('(b"\\x2b", Some("ORG"), Some("org"))', result)
+        self.assertIn('(b"\\x2a", Some("next"), Some("next long"))', result)
+        self.assertNotIn('Some("other")', result)
+
+
 class SymbolTest(unittest.TestCase):
     def setUp(self):
         self.header = (REPO_ROOT / crypto_shim.HEADER).read_text(encoding="utf-8")
         self.declared = sorted(crypto_shim.header_functions(self.header))
 
     def test_rust_exports_match_the_header_contract(self):
-        source = (REPO_ROOT / crypto_shim.CRATE_DIR / "src" / "lib.rs").read_text(encoding="utf-8")
+        source = "\n".join(path.read_text(encoding="utf-8") for path in (REPO_ROOT / crypto_shim.CRATE_DIR / "src").glob("*.rs"))
         exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
         self.assertEqual(sorted(exported), self.declared)
-        self.assertEqual(len(self.declared), 23)
+        self.assertEqual(len(self.declared), 28)
 
     def nm(self, names, extra: str = "") -> str:
         lines = ["graviola_node_shim.o:"]
