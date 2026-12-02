@@ -37,6 +37,30 @@ class NodeTlsNativeTest(unittest.TestCase):
                     verdict = "rejected" if mode == "client-required" and expected != "ok" else expected
                     self.assertEqual(result.stdout.strip(), verdict)
 
+    def test_default_ca_file_can_contain_inactive_crls(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        if not binary.is_file():
+            self.skipTest("native Node artifact not built")
+        fixtures = REPO_ROOT / "tests/fixtures/tls/crl"
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            bundle = Path(directory) / "ca-and-crl.pem"
+            bundle.write_bytes((fixtures / "ca.pem").read_bytes() +
+                               (fixtures / "revoked-crl.pem").read_bytes())
+            env = {**os.environ, "SSL_CERT_FILE": str(bundle), "SSL_CERT_DIR": ""}
+            for mode in ("server-default-ca", "client-default-ca"):
+                with self.subTest(mode=mode):
+                    result = subprocess.run(
+                        [str(binary), "--use-openssl-ca", str(fixtures.parent / "node-crl-reference.js"),
+                         str(fixtures), mode, "revoked"],
+                        check=True, capture_output=True, text=True, timeout=15, env=env,
+                    )
+                    self.assertEqual(result.stdout.strip(), "ok")
+
     def test_negotiated_ephemeral_key_groups(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",

@@ -1,0 +1,51 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -29,7 +29,6 @@
+ 
+ X509_STORE* GetOrCreateRootCertStore(Environment* env);
+ void GetOpenSSLHashedCertificates(std::vector<ncrypto::X509Pointer>* certs);
+-bool OpenSSLDefaultFileHasCrl();
+ 
+ // Installs the certificate verification callback that applies the SPKI
+ // blocklist (and, on OpenSSL 4.1+, the CN name-constraint handling) to every
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -911,20 +911,6 @@
+   }
+ }
+ 
+-bool OpenSSLDefaultFileHasCrl() {
+-  std::string file;
+-  if (!credentials::SafeGetenv(X509_get_default_cert_file_env(), &file))
+-    file = X509_get_default_cert_file();
+-  if (file.empty()) return false;
+-  ClearErrorOnReturn clear_error_on_return;
+-  BIOPointer bio(BIO_new_file(file.c_str(), "r"));
+-  X509_CRL* crl = bio ? PEM_read_bio_X509_CRL(bio.get(), nullptr, NoPasswordCallback, nullptr)
+-                      : nullptr;
+-  bool found = crl != nullptr;
+-  X509_CRL_free(crl);
+-  return found;
+-}
+-
+ void GetOpenSSLHashedCertificates(std::vector<X509Pointer>* certs) {
+   std::string file;
+   if (!credentials::SafeGetenv(X509_get_default_cert_file_env(), &file))
+@@ -1212,7 +1198,6 @@
+   }
+   if (openssl_paths) {
+     trust.SetOpenSslPaths();
+-    if (OpenSSLDefaultFileHasCrl()) trust.AddCrl({});
+     std::string file;
+     if (!credentials::SafeGetenv(X509_get_default_cert_file_env(), &file))
+       file = X509_get_default_cert_file();
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -371,7 +371,6 @@
+   SecureContext* owner = selected ? selected : sc_.get();
+   node_rustls::ContextTrust trust = owner->rustls_trust();
+   if (trust.openssl_paths()) {
+-    if (OpenSSLDefaultFileHasCrl()) trust.AddCrl({});
+     std::vector<X509Pointer> certs;
+     GetOpenSSLHashedCertificates(&certs);
+     for (const auto& cert : certs) RecordCACertificate(&trust, cert.get());

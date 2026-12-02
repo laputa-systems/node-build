@@ -79,8 +79,8 @@ dynamic dependencies for `bin/node`.
 In the development build, rustls checks explicit PEM revocation lists from the
 TLS `crl` option for server and client certificates. With
 `rejectUnauthorized: false`, the socket reports the verification result in
-`authorizationError`. With OpenSSL default CA paths, configuring a CRL or finding one
-in the default CA file still prevents the handshake. Directly trusted leaves require a verifiable
+`authorizationError`. Loading a CRL in the default CA file does not enable revocation checking.
+An explicit CRL combined with OpenSSL default CA paths still prevents the handshake. Directly trusted leaves require a verifiable
 chain when revocation checking is enabled.
 
 Rustls handles server ticket resumption. A server requesting a client certificate
