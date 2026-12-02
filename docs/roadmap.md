@@ -4,15 +4,22 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-OpenSSL-free campaign, integration branch `product/openssl-free` (pushed), run under run-until-done authority. Landed: the policy with decisions 1–12 (`docs/openssl-free-policy.md`; decision 8 is the architecture, 9–12 amend verdicts from measurement), phase 1 rustls-ffi vendoring, T2a client adapter, the recording verifier (`patches/rustls-ffi/0002-*`), C1 crypto diverts on aarch64-apple-darwin (qualify 19/19), and the `doctor` Rust toolchain check.
+Paused 2026-12-02 in the OpenSSL-free campaign before S0a/S0b wrote code. Resume with "resume the roadmap"; first make native iteration cheap (C/C++ compiler cache for node builds), then start S0a and S0b in parallel.
 
-**Winding down** (2026-12-02): no new lanes. In flight: `product/shim-relink` (stable shim archive name, relink only shim consumers; native proof build running), **S0a** and **S0b**.
+Last accepted revision: `product/openssl-free` at `2e6f602` (pushed): policy decisions 1–12, rustls-ffi vendoring, T2a adapter, recording verifier, C1 diverts (qualify 19/19 on aarch64-apple-darwin), `doctor` Rust check. Controller suite green except `test_lock_matches_host` (host Xcode/SDK 27.2 vs lock 27.1/27.0).
 
-`spike/openssl-graviola` (worktree `.work/wt/openssl-spike`) is reference material and is never merged.
+Parked branches:
+- `product/shim-relink` (`e97b03a`): stable shim archive name; relink only executables containing shim symbols. Unit-tested; native proof (full build, no-op rebuild, forced digest change relinks only node) was stopped for cost. Retry: run that proof, then merge. S0a absorbs it.
+- `product/s0a` (`1dbdbd7`): S0a start point (integration head merged with shim-relink); no work yet.
+- `spike/openssl-graviola` (`.work/wt/openssl-spike`): reference only, never merged.
+
+S0a notes: `buildsys/rustls.py` runs `cargo vendor` during build (breaks the sealed build); `sources.lock.json` pins only top-level crates; make rustls-ffi a non-member path dependency with `default-features = false, features = ["graviola"]` so ring/aws-lc stay out of the lock (check with `cargo tree` first); the unified `lib.rs` needs `use rustls_ffi as _;`; `rustls-platform-verifier` brings `security-framework`, `core-foundation`, `jni` and `openssl-probe`, which need license checks.
+
+S0b notes: move `Hunk`…`apply_patch` from `crypto_shim.py` to `buildsys/node_patches.py`, touching only `patch_node`'s first line and one import; a hunk must match exactly at one position after the previous hunk (zero is drift, two or more is an error); the series stays darwin-only until L1; product patches stay in `buildsys/node.py`; overlays apply before patches and a file both overlaid and patched is rejected.
 
 ## Sequence
 
-1. S0a, S0b — foundations (parallel).
+1. Node build compiler cache, then S0a, S0b — foundations (parallel).
 2. L1, T4a, T5a, C2a, C2c, R2 — parallel after S0a/S0b, disjoint files.
 3. T2b, then T3a, T3b; C2b1–C2b4 in order; C2d.
 4. T4b, T5b, then R1.
