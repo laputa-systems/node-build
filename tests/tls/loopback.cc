@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "rustls_client.h"
+#include "trust_store.h"
 
 #include "rustls_ffi.h"
 
@@ -40,12 +41,14 @@ struct Arguments {
   size_t payload_size = 100000;
   size_t connections = 1;
   bool abrupt_close = false;
+  bool send_sni = true;
   node_rustls::ServerVerification verification =
       node_rustls::ServerVerification::kEnforce;
 };
 
 struct ServerReport {
   bool handshake_complete = false;
+  std::string server_name;
   bool close_notify = false;
   bool peer_eof = false;
   size_t received = 0;
@@ -111,6 +114,9 @@ Arguments ParseArguments(int argc, char** argv) {
       arguments.payload_size = std::strtoul(value.c_str(), nullptr, 10);
     } else if (flag == "--connections") {
       arguments.connections = std::strtoul(value.c_str(), nullptr, 10);
+    } else if (flag == "--sni") {
+      if (value != "send" && value != "omit") Die("--sni takes send or omit");
+      arguments.send_sni = value == "send";
     } else if (flag == "--verify") {
       if (value != "enforce" && value != "record")
         Die("--verify takes enforce or record");
@@ -267,8 +273,11 @@ void Serve(int listen_fd,
       report->error = RustlsErrorText(result);
       break;
     }
-    if (!rustls_connection_is_handshaking(connection))
+    if (!rustls_connection_is_handshaking(connection)) {
       report->handshake_complete = true;
+      rustls_str name = rustls_server_connection_get_server_name(connection);
+      if (name.data != nullptr) report->server_name.assign(name.data, name.len);
+    }
     for (;;) {
       size_t received = 0;
       result = rustls_connection_read(
@@ -560,6 +569,7 @@ void WriteReport(std::ostringstream& out,
         << "\n";
   out << server_prefix << "handshake="
       << (server.handshake_complete ? "complete" : "failed") << "\n";
+  out << server_prefix << "server_name=" << server.server_name << "\n";
   out << server_prefix << "received=" << server.received << "\n";
   out << server_prefix << "close_notify=" << (server.close_notify ? 1 : 0)
       << "\n";
@@ -582,9 +592,16 @@ int main(int argc, char** argv) {
 
   node_rustls::Error context_error;
   std::string roots = ReadFile(arguments.ca);
-  std::unique_ptr<node_rustls::ClientContext> context =
-      node_rustls::ClientContext::Create({roots, arguments.verification},
-                                         &context_error);
+  node_rustls::TrustSources sources;
+  sources.bundled = {roots};
+  auto trust_store = node_rustls::TrustStore::Build(sources, &context_error);
+  std::unique_ptr<node_rustls::ClientContext> context;
+  if (trust_store)
+    context = node_rustls::ClientContext::Create(
+        {*trust_store, arguments.verification,
+         arguments.send_sni ? node_rustls::ServerNameIndication::kSend
+                            : node_rustls::ServerNameIndication::kOmit},
+        &context_error);
 
   uint16_t port = 0;
   int listen_fd = Listen(&port);

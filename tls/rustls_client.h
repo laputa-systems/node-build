@@ -32,9 +32,14 @@ enum class ServerVerification {
   kRecord,
 };
 
+class TrustStore;
+
+enum class ServerNameIndication { kSend, kOmit };
+
 struct ClientContextOptions {
-  std::string_view trusted_roots_pem;
+  const TrustStore& trusted_roots;
   ServerVerification server_verification = ServerVerification::kEnforce;
+  ServerNameIndication server_name_indication = ServerNameIndication::kSend;
 };
 
 class ClientContext {

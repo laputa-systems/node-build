@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 
 #include "rustls_ffi.h"
+#include "trust_store.h"
 
 namespace node_rustls {
 
@@ -74,27 +76,10 @@ ClientContext::~ClientContext() { rustls_client_config_free(config_); }
 
 std::unique_ptr<ClientContext> ClientContext::Create(
     const ClientContextOptions& options, Error* error) {
-  rustls_root_cert_store_builder* roots_builder =
-      rustls_root_cert_store_builder_new();
-  rustls_result result = rustls_root_cert_store_builder_add_pem(
-      roots_builder,
-      reinterpret_cast<const uint8_t*>(options.trusted_roots_pem.data()),
-      options.trusted_roots_pem.size(),
-      true);
-  const rustls_root_cert_store* roots = nullptr;
-  if (result == RUSTLS_RESULT_OK)
-    result = rustls_root_cert_store_builder_build(roots_builder, &roots);
-  rustls_root_cert_store_builder_free(roots_builder);
-  if (result != RUSTLS_RESULT_OK) {
-    SetError(error, result);
-    return nullptr;
-  }
-
   rustls_web_pki_server_cert_verifier_builder* verifier_builder =
-      rustls_web_pki_server_cert_verifier_builder_new(roots);
-  rustls_root_cert_store_free(roots);
+      rustls_web_pki_server_cert_verifier_builder_new(options.trusted_roots.get());
   rustls_server_cert_verifier* verifier = nullptr;
-  result = rustls_web_pki_server_cert_verifier_builder_build(verifier_builder,
+  rustls_result result = rustls_web_pki_server_cert_verifier_builder_build(verifier_builder,
                                                              &verifier);
   rustls_web_pki_server_cert_verifier_builder_free(verifier_builder);
   if (result != RUSTLS_RESULT_OK) {
@@ -104,6 +89,8 @@ std::unique_ptr<ClientContext> ClientContext::Create(
 
   rustls_client_config_builder* builder = rustls_client_config_builder_new();
   rustls_client_config_builder_set_server_verifier(builder, verifier);
+  rustls_client_config_builder_set_enable_sni(
+      builder, options.server_name_indication == ServerNameIndication::kSend);
   rustls_server_cert_verifier_free(verifier);
   rustls_client_config_builder_set_record_server_cert_verdict(
       builder, options.server_verification == ServerVerification::kRecord);
@@ -210,8 +197,14 @@ bool ClientSession::Process() {
     Fail(result);
     return false;
   }
-  if (!handshake_done_ && !rustls_connection_is_handshaking(connection_))
+  if (!handshake_done_ && !rustls_connection_is_handshaking(connection_)) {
     handshake_done_ = true;
+    const char* marker = std::getenv("GRAVIOLA_SHIM_MARKER");
+    if (marker != nullptr && marker[0] != '\0') {
+      std::ofstream output(marker, std::ios::app);
+      output << "rustls-client-handshake\n";
+    }
+  }
   return true;
 }
 
