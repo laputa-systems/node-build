@@ -620,6 +620,7 @@ class ConfigureMarkerTest(unittest.TestCase):
             config.touch()
             self.assertFalse(node.needs_configure(source, root, triple, recipe))
 
+    @patch.object(node, "PATCH_LEVEL", 4)
     def test_recipe_fingerprint_binds_order_independent_recipe_and_patch_level(self):
         recipe = {"configure": ["--prefix=/usr"], "cflags": ["-g", "-O2"]}
         serialized = b'{"patch_level": 4, "recipe": {"cflags": ["-g", "-O2"], "configure": ["--prefix=/usr"]}}'
