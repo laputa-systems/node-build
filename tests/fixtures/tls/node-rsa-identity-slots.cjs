@@ -11,9 +11,9 @@ const read = (name) => fs.readFileSync(path.join(__dirname, name));
 const rsa = { cert: read('../test-cert.pem'), key: read('../test-key.pem') };
 const ec = { cert: read('server.pem'), key: read('server-key.pem') };
 
-async function expectPeer(context, identity, issuer) {
+async function expectPeer(context, identity, issuer, defaultIdentity = identity === rsa ? ec : rsa) {
   const server = tls.createServer({
-    ...(identity === rsa ? ec : rsa),
+    ...defaultIdentity,
     SNICallback: (_name, select) => select(null, context),
   }, (peer) => peer.end());
   server.listen(0, '127.0.0.1');
@@ -29,6 +29,32 @@ async function expectPeer(context, identity, issuer) {
     if (issuer) assert.deepEqual(peer.issuerCertificate.raw, new X509Certificate(issuer).raw);
   } finally {
     client.destroy();
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+async function expectClientIdentity(context, expected) {
+  const server = tls.createServer({ ...ec, ca: read('client-ca.pem'), requestCert: true, rejectUnauthorized: false }, (peer) => {
+    const cert = peer.getPeerCertificate();
+    if (expected) assert.deepEqual(cert.raw, new X509Certificate(expected.cert).raw);
+    else assert.deepEqual(cert, {});
+    peer.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const client = tls.connect({
+      host: '127.0.0.1', port: server.address().port,
+      secureContext: context, servername: 'localhost',
+    });
+    try {
+      await once(client, 'secureConnect');
+      client.resume();
+      await once(client, 'end');
+    } finally {
+      client.destroy();
+    }
+  } finally {
     await new Promise((resolve) => server.close(resolve));
   }
 }
@@ -74,6 +100,28 @@ async function run() {
   late.context.setKey(rsa.key);
   late.context.setCert(rsa.cert);
   await expectPeer(late, rsa);
+
+  for (const pem of [
+    ecKey.export({ type: 'sec1', format: 'pem' }),
+    ecKey.export({ type: 'pkcs8', format: 'pem' }),
+    encryptedEc,
+  ]) {
+    for (const existing of [undefined, other]) {
+      const pending = tls.createSecureContext({ ...existing, ca: issuer });
+      pending.context.setKey(pem, passphrase);
+      await expectClientIdentity(pending, existing);
+      pending.context.setCert(ec.cert);
+      await expectPeer(pending, ec);
+    }
+  }
+
+  const switched = tls.createSecureContext(rsa);
+  switched.context.setKey(encryptedEc, passphrase);
+  await expectPeer(switched, ec, undefined, ec);
+  switched.context.setKey(rsa.key);
+  await expectPeer(switched, rsa);
+  switched.context.setCert(ec.cert);
+  await expectPeer(switched, ec);
 
   for (const [first, second] of [[rsa, ec], [ec, rsa]]) {
     const context = tls.createSecureContext(first);

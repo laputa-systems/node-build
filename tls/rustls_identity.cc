@@ -4,6 +4,28 @@
 
 namespace node_rustls {
 
+void SigningKeyDeleter::operator()(rustls_signing_key* key) const { rustls_signing_key_free(key); }
+
+OwnedSigningKey LoadEcSigningKey(const uint8_t* der, size_t length) {
+  rustls_signing_key* key = nullptr;
+  if (rustls_default_crypto_provider_load_ecdsa_der(der, length, &key) != RUSTLS_RESULT_OK)
+    return {};
+  return OwnedSigningKey(key);
+}
+
+std::unique_ptr<CertifiedIdentity> CertifiedIdentity::Bind(std::string_view chain, OwnedSigningKey key) {
+  if (chain.empty() || !key) return nullptr;
+  const rustls_certified_key* bound = nullptr;
+  auto result = rustls_certified_key_build_with_signing_key(
+      reinterpret_cast<const uint8_t*>(chain.data()), chain.size(), key.release(), &bound);
+  if (result != RUSTLS_RESULT_OK) return nullptr;
+  if (rustls_certified_key_keys_match(bound) != RUSTLS_RESULT_OK) {
+    rustls_certified_key_free(bound);
+    return nullptr;
+  }
+  return std::unique_ptr<CertifiedIdentity>(new CertifiedIdentity(bound, chain));
+}
+
 CertifiedIdentity::~CertifiedIdentity() { rustls_certified_key_free(key_); }
 
 std::unique_ptr<CertifiedIdentity> CertifiedIdentity::WithCertificateChain(std::string_view chain) const {

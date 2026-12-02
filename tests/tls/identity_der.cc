@@ -17,6 +17,15 @@ int main(int argc, char** argv) {
   assert(argc == 3);
   const auto certificate = Read(argv[1]);
   const auto key = Read(argv[2]);
+  auto der = reinterpret_cast<const uint8_t*>(key.data());
+  rustls_signing_key* ed25519 = nullptr;
+  assert(rustls_default_crypto_provider_load_pkcs8_der(der, key.size(), &ed25519) == RUSTLS_RESULT_OK);
+  auto* unchanged_key = ed25519;
+  assert(rustls_default_crypto_provider_load_ecdsa_der(der, key.size(), &unchanged_key) ==
+         RUSTLS_RESULT_PRIVATE_KEY_PARSE_ERROR);
+  assert(unchanged_key == ed25519);
+  constexpr auto malformed_chain = "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----";
+  assert(!node_rustls::CertifiedIdentity::Bind(malformed_chain, node_rustls::OwnedSigningKey(ed25519)));
   node_rustls::Error error;
   node_rustls::EncodedIdentity material{
       certificate, key, node_rustls::PrivateKeyEncoding::kPkcs8Der};
