@@ -49,7 +49,7 @@ def reproduce(repo_root: Path, triple: str, jobs: int) -> dict:
     retained: list[Path] = []
     for attempt in (1, 2):
         wipe_tree(repo_root, triple)
-        binary = node_driver.build(repo_root, triple, jobs)
+        binary = node_driver.build(repo_root, triple, jobs, node_driver.CompilerCache.NONE)
         raw = binary.read_bytes()
         normalized = normalize_for_triple(binary, triple)
         kept = keep / f"attempt-{attempt}-node"

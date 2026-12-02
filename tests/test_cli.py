@@ -2,7 +2,7 @@ import io
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import build
 from buildsys import budgets, comparison, reproduce
@@ -70,10 +70,14 @@ class TargetAdmissionTest(unittest.TestCase):
             redirect_stderr(io.StringIO()) as stderr,
         ):
             self.assertEqual(build.main(["build"]), 0)
+            self.assertEqual(build.main(["build", "--cc-cache", "kache"]), 0)
             self.assertEqual(build.main(["reproduce", "--target", explicit, "--jobs", "3"]), 0)
-        compile_node.assert_called_once_with(build.REPO_ROOT, native, 10)
+        self.assertEqual(compile_node.call_args_list, [
+            call(build.REPO_ROOT, native, 10, build.node.CompilerCache.NONE),
+            call(build.REPO_ROOT, native, 10, build.node.CompilerCache.KACHE),
+        ])
         rebuild.assert_called_once_with(build.REPO_ROOT, explicit, 3)
-        self.assertEqual(stdout.getvalue(), "built: /fixture/node\nreproduce verdict: same\n")
+        self.assertEqual(stdout.getvalue(), "built: /fixture/node\nbuilt: /fixture/node\nreproduce verdict: same\n")
         self.assertEqual(stderr.getvalue(), "")
 
 

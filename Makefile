@@ -1,6 +1,7 @@
 PYTHON ?= sh bootstrap/buildlib-run --
 TARGET ?= aarch64-apple-darwin
 JOBS ?= 10
+CC_CACHE ?= none
 BOOTSTRAP ?= bootstrap/buildlib-run
 
 .PHONY: test coverage build verify package repro controller-test fetch doctor clean lint setup bench bench-check bench-list
@@ -12,7 +13,7 @@ doctor:
 	$(PYTHON) build.py doctor --target $(TARGET)
 
 build: fetch
-	$(PYTHON) build.py build --target $(TARGET) --jobs $(JOBS)
+	$(PYTHON) build.py build --target $(TARGET) --jobs $(JOBS) --cc-cache $(CC_CACHE)
 	$(PYTHON) build.py package --target $(TARGET)
 
 package:

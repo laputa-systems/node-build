@@ -18,13 +18,13 @@ make lint
 make clean
 ```
 
-`build` fetches, compiles, and packages one target; `verify` qualifies the archive and checks
+`build` fetches, compiles, and packages one target; `CC_CACHE=kache` (`--cc-cache kache`) caches C/C++ compiles for development builds (see [Reproduction](docs/REPRODUCE.md#compiler-cache)); `verify` qualifies the archive and checks
 its size budgets. The steps are also available directly:
 
 ```text
 python3 build.py doctor
 python3 build.py fetch --target <triple>
-python3 build.py build --target <triple>
+python3 build.py build --target <triple> [--cc-cache kache]
 python3 build.py qualify --target <triple>
 python3 build.py package --target <triple>
 python3 build.py reproduce --target <triple>

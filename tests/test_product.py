@@ -272,8 +272,8 @@ class ReproduceReceiptTest(unittest.TestCase):
                     (directory / "old").write_bytes(b"previous")
             remaining = iter(images)
 
-            def build_fresh(repo, target, jobs):
-                self.assertEqual((repo, target, jobs), (root, triple, 3))
+            def build_fresh(repo, target, jobs, cache):
+                self.assertEqual((repo, target, jobs, cache), (root, triple, 3, node.CompilerCache.NONE))
                 self.assertFalse(work.exists())
                 self.assertFalse(source.exists())
                 source.mkdir()
