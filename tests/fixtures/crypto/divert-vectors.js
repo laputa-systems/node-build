@@ -197,6 +197,20 @@ async function main() {
   await run('hkdf-sha1-rfc5869-4',
             () => crypto.hkdfSync('sha1', Buffer.alloc(11, 0x0b), hkdfSalt, hkdfInfo, 42));
 
+  await run('retired-prime-sync', () => crypto.generatePrimeSync(16));
+  await run('retired-prime-async', () => crypto.generatePrime(16, () => {}));
+  await run('retired-pkcs12', () => crypto.parsePKCS12(Buffer.alloc(0)));
+  await run('retired-engine', () => crypto.setEngine('dynamic'));
+  await run('retired-secure-heap', () => crypto.secureHeapUsed());
+  await run('retired-fips-get', () => crypto.getFips());
+  await run('retired-fips-set', () => crypto.setFips(0));
+  await run('retired-fips-property-get', () => crypto.fips);
+  await run('retired-fips-property-set', () => { crypto.fips = 0; });
+  for (const name of ['verifySpkac', 'exportPublicKey', 'exportChallenge']) {
+    await run(`retired-spkac-static-${name}`, () => crypto.Certificate[name](Buffer.from('invalid')));
+    await run(`retired-spkac-instance-${name}`, () => new crypto.Certificate()[name](Buffer.from('invalid')));
+  }
+
   await run('sha224-refused', () => crypto.createHash('sha224').update('abc').digest());
   await run('sha3-384-refused', () => crypto.createHash('sha3-384').update('abc').digest());
   await run('shake256-refused', () => crypto.createHash('shake256').update('abc').digest());

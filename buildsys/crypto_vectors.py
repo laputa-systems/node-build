@@ -119,6 +119,13 @@ def refused(code: str | None, *tags: str) -> Refused:
 def expectations() -> dict[str, Expectation]:
     data = pattern()
     expected: dict[str, Expectation] = {
+        **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
+            "prime-sync", "prime-async", "pkcs12", "engine", "secure-heap", "fips-get", "fips-set",
+            "fips-property-get", "fips-property-set",
+            "spkac-static-verifySpkac", "spkac-instance-verifySpkac",
+            "spkac-static-exportPublicKey", "spkac-instance-exportPublicKey",
+            "spkac-static-exportChallenge", "spkac-instance-exportChallenge",
+        )},
         "sha256-abc": served("sha256", SHA256_ABC),
         "sha384-abc": served("sha384", SHA384_ABC),
         "sha512-abc": served("sha512", (

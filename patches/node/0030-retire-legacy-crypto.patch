@@ -1,0 +1,480 @@
+--- a/lib/crypto.js
++++ b/lib/crypto.js
+@@ -36,14 +36,11 @@
+ assertCrypto();
+ 
+ const {
+-  ERR_CRYPTO_FIPS_FORCED,
+-  ERR_WORKER_UNSUPPORTED_OPERATION,
++  ERR_CRYPTO_UNSUPPORTED_OPERATION,
+ } = require('internal/errors').codes;
+ const constants = internalBinding('constants').crypto;
+ const { getOptionValue } = require('internal/options');
+ const {
+-  getFipsCrypto,
+-  setFipsCrypto,
+   timingSafeEqual,
+ } = internalBinding('crypto');
+ const {
+@@ -139,12 +136,6 @@
+   return webcrypto;
+ }
+ 
+-let ownsProcessState;
+-function lazyOwnsProcessState() {
+-  ownsProcessState ??= require('internal/worker').ownsProcessState;
+-  return ownsProcessState;
+-}
+-
+ // These helper functions are needed because the constructors can
+ // use new, in which case V8 cannot inline the recursive constructor call
+ function createHash(algorithm, options) {
+@@ -263,19 +254,11 @@
+ };
+ 
+ function getFips() {
+-  return getOptionValue('--force-fips') ? 1 : getFipsCrypto();
++  throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('FIPS');
+ }
+ 
+-function setFips(val) {
+-  if (getOptionValue('--force-fips')) {
+-    if (val) return;
+-    throw new ERR_CRYPTO_FIPS_FORCED();
+-  } else {
+-    if (!lazyOwnsProcessState()) {
+-      throw new ERR_WORKER_UNSUPPORTED_OPERATION('Calling crypto.setFips()');
+-    }
+-    setFipsCrypto(val);
+-  }
++function setFips() {
++  throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('FIPS');
+ }
+ 
+ function getRandomValues(array) {
+--- a/lib/internal/errors.js
++++ b/lib/internal/errors.js
+@@ -1192,6 +1192,7 @@
+ E('ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE',
+   'Invalid key object type %s, expected %s.', TypeError);
+ E('ERR_CRYPTO_INVALID_MAC', 'Invalid MAC: %s', TypeError);
++E('ERR_CRYPTO_UNSUPPORTED_OPERATION', '%s is not supported by this Node.js build', Error);
+ E('ERR_CRYPTO_INVALID_STATE', 'Invalid state for operation %s', Error);
+ E('ERR_CRYPTO_INVALID_X509_CERTIFICATE',
+   'Invalid X.509 certificate: %s', Error);
+--- a/lib/internal/crypto/certificate.js
++++ b/lib/internal/crypto/certificate.js
+@@ -1,53 +1,22 @@
+ 'use strict';
+ 
+-const {
+-  certExportChallenge,
+-  certExportPublicKey,
+-  certVerifySpkac,
+-} = internalBinding('crypto');
++const { ERR_CRYPTO_UNSUPPORTED_OPERATION } = require('internal/errors').codes;
+ 
+-const {
+-  getArrayBufferOrView,
+-} = require('internal/crypto/util');
+-
+-// The functions contained in this file cover the SPKAC format
+-// (also referred to as Netscape SPKI). A general description of
+-// the format can be found at https://en.wikipedia.org/wiki/SPKAC
+-
+-function verifySpkac(spkac, encoding) {
+-  return certVerifySpkac(
+-    getArrayBufferOrView(spkac, 'spkac', encoding));
++function rejectSpkac() {
++  throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('SPKAC');
+ }
+ 
+-function exportPublicKey(spkac, encoding) {
+-  return certExportPublicKey(
+-    getArrayBufferOrView(spkac, 'spkac', encoding));
+-}
+-
+-function exportChallenge(spkac, encoding) {
+-  return certExportChallenge(
+-    getArrayBufferOrView(spkac, 'spkac', encoding));
+-}
+-
+-// The legacy implementation of this exposed the Certificate
+-// object and required that users create an instance before
+-// calling the member methods. This API pattern has been
+-// deprecated, however, as the method implementations do not
+-// rely on any object state.
+-
+-// For backwards compatibility reasons, this cannot be converted into a
+-// ES6 Class.
+ function Certificate() {
+   if (!(this instanceof Certificate))
+     return new Certificate();
+ }
+ 
+-Certificate.prototype.verifySpkac = verifySpkac;
+-Certificate.prototype.exportPublicKey = exportPublicKey;
+-Certificate.prototype.exportChallenge = exportChallenge;
++Certificate.prototype.verifySpkac = rejectSpkac;
++Certificate.prototype.exportPublicKey = rejectSpkac;
++Certificate.prototype.exportChallenge = rejectSpkac;
+ 
+-Certificate.exportChallenge = exportChallenge;
+-Certificate.exportPublicKey = exportPublicKey;
+-Certificate.verifySpkac = verifySpkac;
++Certificate.exportChallenge = rejectSpkac;
++Certificate.exportPublicKey = rejectSpkac;
++Certificate.verifySpkac = rejectSpkac;
+ 
+ module.exports = Certificate;
+--- a/lib/internal/crypto/random.js
++++ b/lib/internal/crypto/random.js
+@@ -7,11 +7,8 @@
+   ArrayPrototypePush,
+   ArrayPrototypeShift,
+   ArrayPrototypeSplice,
+-  BigInt,
+   BigIntPrototypeToString,
+-  DataView,
+   DataViewPrototypeGetByteLength,
+-  DataViewPrototypeGetUint8,
+   DateNow,
+   FunctionPrototypeBind,
+   FunctionPrototypeCall,
+@@ -19,7 +16,6 @@
+   NumberIsNaN,
+   NumberIsSafeInteger,
+   NumberPrototypeToString,
+-  StringFromCharCodeApply,
+   StringPrototypePadStart,
+   TypedArrayPrototypeFill,
+   TypedArrayPrototypeGetBuffer,
+@@ -32,7 +28,6 @@
+ 
+ const {
+   RandomBytesJob,
+-  RandomPrimeJob,
+   CheckPrimeJob,
+   kCryptoJobAsync,
+   kCryptoJobSync,
+@@ -49,6 +44,7 @@
+ 
+ const {
+   codes: {
++    ERR_CRYPTO_UNSUPPORTED_OPERATION,
+     ERR_INVALID_ARG_TYPE,
+     ERR_OPERATION_FAILED,
+     ERR_OUT_OF_RANGE,
+@@ -527,120 +523,16 @@
+   validateBoolean(disableEntropyCache, 'options.disableEntropyCache');
+ 
+   return disableEntropyCache ? getUnbufferedUUIDv7() : getBufferedUUIDv7();
+-}
+-
+-function createRandomPrimeJob(type, size, options) {
+-  validateObject(options, 'options');
+-
+-  const {
+-    safe = false,
+-    bigint = false,
+-  } = options;
+-  let {
+-    add,
+-    rem,
+-  } = options;
+-
+-  validateBoolean(safe, 'options.safe');
+-  validateBoolean(bigint, 'options.bigint');
+-
+-  if (add !== undefined) {
+-    if (typeof add === 'bigint') {
+-      add = unsignedBigIntToBuffer(add, 'options.add');
+-    } else if (!isAnyArrayBuffer(add) && !isArrayBufferView(add)) {
+-      throw new ERR_INVALID_ARG_TYPE(
+-        'options.add',
+-        [
+-          'ArrayBuffer',
+-          'TypedArray',
+-          'Buffer',
+-          'DataView',
+-          'bigint',
+-        ],
+-        add);
+-    }
+-  }
+-
+-  if (rem !== undefined) {
+-    if (typeof rem === 'bigint') {
+-      rem = unsignedBigIntToBuffer(rem, 'options.rem');
+-    } else if (!isAnyArrayBuffer(rem) && !isArrayBufferView(rem)) {
+-      throw new ERR_INVALID_ARG_TYPE(
+-        'options.rem',
+-        [
+-          'ArrayBuffer',
+-          'TypedArray',
+-          'Buffer',
+-          'DataView',
+-          'bigint',
+-        ],
+-        rem);
+-    }
+-  }
+-
+-  const job = new RandomPrimeJob(type, size, safe, add, rem);
+-  job.result = bigint ? arrayBufferToUnsignedBigInt : (p) => p;
+-  return job;
+ }
+ 
+-function generatePrime(size, options, callback) {
+-  validateInt32(size, 'size', 1);
+-  if (typeof options === 'function') {
+-    callback = options;
+-    options = kEmptyObject;
+-  }
+-  validateFunction(callback, 'callback');
+-
+-  const job = createRandomPrimeJob(kCryptoJobAsync, size, options);
+-  job.ondone = (err, prime) => {
+-    if (err) {
+-      callback(err);
+-      return;
+-    }
+-
+-    callback(
+-      undefined,
+-      job.result(prime));
+-  };
+-  job.run();
++function generatePrime() {
++  throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('prime generation');
+ }
+ 
+-function generatePrimeSync(size, options = kEmptyObject) {
+-  validateInt32(size, 'size', 1);
+-
+-  const job = createRandomPrimeJob(kCryptoJobSync, size, options);
+-  const { 0: err, 1: prime } = job.run();
+-  if (err)
+-    throw err;
+-  return job.result(prime);
++function generatePrimeSync() {
++  throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('prime generation');
+ }
+ 
+-/**
+- * 48 is the ASCII code for '0', 97 is the ASCII code for 'a'.
+- * @param {number} number An integer between 0 and 15.
+- * @returns {number} corresponding to the ASCII code of the hex representation
+- *   of the parameter.
+- */
+-const numberToHexCharCode = (number) => (number < 10 ? 48 : 87) + number;
+-
+-/**
+- * @param {ArrayBuffer} buf An ArrayBuffer.
+- * @returns {bigint}
+- */
+-function arrayBufferToUnsignedBigInt(buf) {
+-  const length = ArrayBufferPrototypeGetByteLength(buf);
+-  const chars = Array(length * 2);
+-  const view = new DataView(buf);
+-
+-  for (let i = 0; i < length; i++) {
+-    const val = DataViewPrototypeGetUint8(view, i);
+-    chars[2 * i] = numberToHexCharCode(val >> 4);
+-    chars[2 * i + 1] = numberToHexCharCode(val & 0xf);
+-  }
+-
+-  return BigInt(`0x${StringFromCharCodeApply(chars)}`);
+-}
+-
+ function unsignedBigIntToBuffer(bigint, name) {
+   if (bigint < 0) {
+     throw new ERR_OUT_OF_RANGE(name, '>= 0', bigint);
+--- a/lib/internal/crypto/keys.js
++++ b/lib/internal/crypto/keys.js
+@@ -1,14 +1,12 @@
+ 'use strict';
+ 
+ const {
+-  ArrayPrototypeMap,
+   ObjectDefineProperties,
+   ObjectPrototypeHasOwnProperty,
+   ObjectSetPrototypeOf,
+   StringPrototypeIncludes,
+   StringPrototypeStartsWith,
+   SymbolToStringTag,
+-  TypedArrayPrototypeIncludes,
+   Uint8Array,
+ } = primordials;
+ 
+@@ -36,7 +34,6 @@
+   kKeyEncodingPKCS8,
+   kKeyEncodingSPKI,
+   kKeyEncodingSEC1,
+-  parsePKCS12: _parsePKCS12,
+ } = internalBinding('crypto');
+ 
+ const {
+@@ -55,6 +52,7 @@
+ const {
+   codes: {
+     ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS,
++    ERR_CRYPTO_UNSUPPORTED_OPERATION,
+     ERR_CRYPTO_INVALID_KEY_OBJECT_TYPE,
+     ERR_ILLEGAL_CONSTRUCTOR,
+     ERR_INVALID_ARG_TYPE,
+@@ -65,7 +63,6 @@
+ 
+ const {
+   getArrayBufferOrView,
+-  getBufferSourceBytes,
+   bigIntArrayToUnsignedBigInt,
+   normalizeAlgorithm,
+   hasAnyNotIn,
+@@ -814,64 +811,9 @@
+               type ?? null, passphrase ?? null, namedCurve ?? null);
+   return new PublicKeyObject(handle);
+ }
+-
+-/**
+- * Parses a PKCS#12 (.p12 / .pfx) bundle. Returns an object holding the first
+- * private key as `privateKey`, the certificate associated with it as
+- * `certificate`, and every other certificate in the bundle as an array in
+- * `additionalCertificates`. `privateKey` and `certificate` are null when the
+- * bundle contains none.
+- * @param {ArrayBuffer|Buffer|TypedArray|DataView} bundle
+- * @param {object} [options]
+- * @returns {object}
+- */
+-function parsePKCS12(bundle, options = kEmptyObject) {
+-  if (!isArrayBufferView(bundle) && !isAnyArrayBuffer(bundle)) {
+-    throw new ERR_INVALID_ARG_TYPE(
+-      'bundle',
+-      ['ArrayBuffer', 'TypedArray', 'DataView', 'Buffer'],
+-      bundle);
+-  }
+ 
+-  validateObject(options, 'options');
+-  const { passphrase } = options;
+-
+-  // `undefined` means no passphrase, '' a zero-length one. OpenSSL accepts
+-  // either PKCS#12 password encoding for both, so they behave the same.
+-  let passBuf;
+-  if (passphrase !== undefined) {
+-    passBuf = getArrayBufferOrView(passphrase, 'options.passphrase', 'utf8');
+-    // OpenSSL takes the passphrase as a NUL-terminated C string, so one
+-    // containing a NUL byte would be truncated there and the bundle opened
+-    // with only the bytes before it. A PKCS#12 password cannot represent an
+-    // embedded NUL anyway, so reject it outright.
+-    if (TypedArrayPrototypeIncludes(getBufferSourceBytes(passBuf), 0)) {
+-      throw new ERR_INVALID_ARG_VALUE(
+-        'options.passphrase', passphrase, 'must not contain null bytes');
+-    }
+-    // The binding reads the passphrase as a view; wrap a bare ArrayBuffer.
+-    if (isAnyArrayBuffer(passBuf)) passBuf = Buffer.from(passBuf);
+-  }
+-
+-  // Likewise, the binding reads the bundle as a view.
+-  const bundleBuf = isAnyArrayBuffer(bundle) ? Buffer.from(bundle) : bundle;
+-
+-  const {
+-    0: keyHandle,
+-    1: certHandle,
+-    2: otherHandles,
+-  } = _parsePKCS12(bundleBuf, passBuf);
+-
+-  // Required lazily: internal/crypto/x509 depends on this module.
+-  const { InternalX509Certificate } = require('internal/crypto/x509');
+-
+-  return {
+-    privateKey: keyHandle === null ? null : new PrivateKeyObject(keyHandle),
+-    certificate:
+-      certHandle === null ? null : new InternalX509Certificate(certHandle),
+-    additionalCertificates:
+-      ArrayPrototypeMap(otherHandles, (h) => new InternalX509Certificate(h)),
+-  };
++function parsePKCS12() {
++  throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('PKCS#12');
+ }
+ 
+ /**
+--- a/lib/internal/crypto/util.js
++++ b/lib/internal/crypto/util.js
+@@ -40,8 +40,6 @@
+   getCurves: _getCurves,
+   getHashes: _getHashes,
+   getMacs: _getMacs,
+-  setEngine: _setEngine,
+-  secureHeapUsed: _secureHeapUsed,
+   getCachedAliases,
+   getCachedMacAliases,
+   getOpenSSLSecLevelCrypto: getOpenSSLSecLevel,
+@@ -66,20 +64,11 @@
+   return fips;
+ }
+ 
+-const { getOptionValue } = require('internal/options');
+-
+-const {
+-  crypto: {
+-    ENGINE_METHOD_ALL,
+-  },
+-} = internalBinding('constants');
+-
+ const normalizeHashName = require('internal/crypto/hashnames');
+ 
+ const {
+   codes: {
+-    ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED,
+-    ERR_CRYPTO_ENGINE_UNKNOWN,
++    ERR_CRYPTO_UNSUPPORTED_OPERATION,
+     ERR_INVALID_ARG_TYPE,
+   },
+   hideStackFrames,
+@@ -87,7 +76,6 @@
+ 
+ const {
+   validateArray,
+-  validateNumber,
+   validateString,
+ } = require('internal/validators');
+ 
+@@ -212,20 +200,8 @@
+ const getCurves = cachedArrayByFipsGeneration(
+   () => filterDuplicateStrings(_getCurves()));
+ 
+-function setEngine(id, flags) {
+-  validateString(id, 'id');
+-  if (flags)
+-    validateNumber(flags, 'flags');
+-  flags = flags >>> 0;
+-
+-  // Use provided engine for everything by default
+-  if (flags === 0)
+-    flags = ENGINE_METHOD_ALL;
+-
+-  if (typeof _setEngine !== 'function')
+-    throw new ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED();
+-  if (!_setEngine(id, flags))
+-    throw new ERR_CRYPTO_ENGINE_UNKNOWN(id);
++function setEngine() {
++  throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('engines');
+ }
+ 
+ const getArrayBufferOrView = hideStackFrames((buffer, name, encoding) => {
+@@ -1258,14 +1234,7 @@
+ }
+ 
+ function secureHeapUsed() {
+-  const val = _secureHeapUsed();
+-  if (val === undefined)
+-    return { total: 0, used: 0, utilization: 0, min: 0 };
+-  const used = Number(_secureHeapUsed());
+-  const total = Number(getOptionValue('--secure-heap'));
+-  const min = Number(getOptionValue('--secure-heap-min'));
+-  const utilization = used / total;
+-  return { total, used, utilization, min };
++  throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('secure heap');
+ }
+ 
+ module.exports = {
