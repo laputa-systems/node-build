@@ -121,7 +121,8 @@ fn parse_name(input: &[u8]) -> Option<Vec<Vec<(Oid<'_>, Any<'_>)>>> {
             let (rest, oid) = Oid::from_der(attribute).ok()?;
             attribute = rest;
             let (rest, value) = Any::from_der(attribute).ok()?;
-            if !rest.is_empty() { return None; }
+            if !rest.is_empty() || value.class() != x509_parser::der_parser::asn1_rs::Class::Universal ||
+                !matches!(value.tag().0, 3 | 7..=9 | 11..=16 | 18..=20 | 22 | 28..=30) { return None; }
             match value.tag().0 {
                 3 if value.data.first().is_none_or(|&unused| unused > 7) => return None,
                 12 => { std::str::from_utf8(value.data).ok()?; }
@@ -667,6 +668,7 @@ mod tests {
             vec![group(vec![attribute(cn, 0x1e, b"\x00")])],
             vec![group(vec![attribute(cn, 0x1c, b"\x00\x11\x00\x00")])],
             vec![group(vec![attribute(cn, 0x03, b"\x08a")])],
+            vec![group(vec![attribute(cn, 0x02, b"\x01")])],
         ];
         let (_, outer, _) = tlv(der).unwrap();
         let tbs = super::take(&mut &outer[..], 0x30).unwrap();
@@ -2288,6 +2290,11 @@ fn peer_eligible(cert: &X509Handle) -> bool {
     if !rest.is_empty() || parsed.extensions().iter().any(|extension| extension.parsed_extension().error().is_some()) { return false; }
     if cert.version.is_none() || cert.signature_value.is_none() || time_value(cert.valid_from.tag, &cert.valid_from.value).is_none() ||
         time_value(cert.valid_to.tag, &cert.valid_to.value).is_none() || ca_status(&cert.extensions).is_none() { return false; }
+    for encoded in [&cert.subject, &cert.issuer] {
+        let Some(name) = parse_name(encoded) else { return false };
+        if name.iter().flatten().any(|(_, value)| value.class() != x509_parser::der_parser::asn1_rs::Class::Universal ||
+            value.header.constructed() || !matches!(value.tag().0, 3 | 12 | 18 | 19 | 20 | 22 | 28 | 30)) { return false; }
+    }
     for field in [1, 2, 3, 4] {
         if field_value(cert, field).is_err() { return false; }
     }

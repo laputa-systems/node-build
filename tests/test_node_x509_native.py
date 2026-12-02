@@ -34,7 +34,7 @@ def read_tlv(data, offset):
     return data[start], offset, offset + size
 
 
-def varied_subject_certificate():
+def varied_subject_certificate(invalid=False):
     pem = (REPO_ROOT / "tests/fixtures/test-cert.pem").read_bytes()
     der = base64.b64decode(b"".join(pem.splitlines()[1:-1]))
     _, outer, _ = read_tlv(der, 0)
@@ -51,7 +51,8 @@ def varied_subject_certificate():
     unknown = b"\x2a\x03\x04"
     first = tlv(0x31, attribute(cn, 0x0c, b"first\x00value") + attribute(unknown, 0x0c, b"other"))
     second = tlv(0x31, attribute(cn, 0x1e, "München".encode("utf-16-be")))
-    third = tlv(0x31, attribute(b"\x55\x04\x0a", 0x02, b"\x01"))
+    third = tlv(0x31, attribute(b"\x55\x04\x0a", 0x02 if invalid else 0x03,
+                                b"\x01" if invalid else b"\x00\x01"))
     subject = tlv(0x30, first + second + third)
     tbs = tlv(0x30, der[body:subject_start] + subject + der[subject_end:tbs_end])
     return tlv(0x30, tbs + der[tbs_end:])
@@ -144,6 +145,9 @@ class NodeX509NativeTest(unittest.TestCase):
             varied = Path(directory) / "varied-name.cer"
             varied.write_bytes(varied_subject_certificate())
             paths.append(varied)
+            invalid_name = Path(directory) / "invalid-integer-name.cer"
+            invalid_name.write_bytes(varied_subject_certificate(invalid=True))
+            paths.append(invalid_name)
             unknown = Path(directory) / "unknown-signature.cer"
             unknown.write_bytes(unknown_signature_certificate())
             paths.append(unknown)
