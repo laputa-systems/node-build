@@ -8,6 +8,12 @@ const privateDer = Buffer.concat([Buffer.from('302e020100300506032b657004220420'
 const publicDer = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), publicBytes]);
 const privateKey = crypto.createPrivateKey({key: privateDer, format: 'der', type: 'pkcs8'});
 const publicKey = crypto.createPublicKey({key: publicDer, format: 'der', type: 'spki'});
+const rawPrivate = crypto.createPrivateKey({key: seed, format: 'raw-private', asymmetricKeyType: 'ed25519'});
+const rawPublic = crypto.createPublicKey({key: publicBytes, format: 'raw-public', asymmetricKeyType: 'ed25519'});
+assert.deepEqual(rawPrivate.export({format: 'raw-private'}), seed);
+assert.deepEqual(rawPublic.export({format: 'raw-public'}), publicBytes);
+assert.deepEqual(crypto.sign(null, Buffer.alloc(0), rawPrivate), signature);
+assert.equal(crypto.verify(null, Buffer.alloc(0), rawPublic, signature), true);
 assert.deepEqual(crypto.sign(null, Buffer.alloc(0), privateKey), signature);
 assert.equal(crypto.verify(null, Buffer.alloc(0), publicKey, signature), true);
 assert.deepEqual(crypto.sign(null, Buffer.alloc(0), {key: privateDer, format: 'der', type: 'pkcs8'}), signature);
