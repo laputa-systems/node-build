@@ -70,6 +70,8 @@ enum {
   GSHIM_X509_SIGNATURE_PARAMETERS_DER = 20,
   GSHIM_X509_TBS_SIGNATURE_ALGORITHM_DER = 21,
   GSHIM_X509_P256_PUBLIC_RAW = 22,
+  GSHIM_X509_RSA_MODULUS = 23,
+  GSHIM_X509_RSA_EXPONENT = 24,
 };
 
 enum {
@@ -94,7 +96,9 @@ enum {
  * absent for unregistered OIDs; SIGNATURE_PARAMETERS_DER is absent when no
  * parameters are encoded. TBS_SIGNATURE_ALGORITHM_DER is the normalized inner
  * AlgorithmIdentifier, separate from the outer algorithm for caller checks.
- * P256_PUBLIC_RAW is present only for a validated uncompressed P-256 point. */
+ * P256_PUBLIC_RAW is present only for a validated uncompressed P-256 point.
+ * RSA_MODULUS and RSA_EXPONENT are present only for supported positive,
+ * canonical RSA public keys; the exponent includes the 0x prefix. */
 gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);
 void gshim_x509_free(gshim_x509* cert);
 int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
@@ -125,6 +129,9 @@ int gshim_x509_key_usage(const gshim_x509* cert, size_t index,
 /* ca returns PRESENT with a boolean, or ERROR when the inputs or an extension
  * cannot be classified. ca must not alias cert or its owned memory. */
 int gshim_x509_ca(const gshim_x509* cert, int* ca);
+/* rsa_bits returns PRESENT for a supported RSA key, ABSENT otherwise, or
+ * ERROR for an invalid handle or output slot. */
+int gshim_x509_rsa_bits(const gshim_x509* cert, uint32_t* bits);
 /* version returns PRESENT with the one-based version, ABSENT for unsupported
  * values, or ERROR for an invalid handle or output slot. */
 int gshim_x509_version(const gshim_x509* cert, int* version);
