@@ -1,6 +1,11 @@
 --- a/src/acceptor.rs
 +++ b/src/acceptor.rs
-@@ -255,6 +255,15 @@
+@@ -250,16 +250,34 @@
+             };
+             match rustls_str::try_from(sni) {
+                 Ok(s) => unsafe { s.into_static() },
+                 Err(_) => Default::default(),
+             }
          }
      }
  
@@ -13,18 +18,45 @@
 +        }
 +    }
 +
++    /// Return whether the accepted ClientHello requests OCSP stapling.
++    #[no_mangle]
++    pub extern "C" fn rustls_accepted_requests_ocsp(accepted: *const rustls_accepted) -> bool {
++        ffi_panic_boundary! {
++            let accepted = try_ref_from_ptr!(accepted);
++            accepted.as_ref().is_some_and(|hello| hello.requests_ocsp())
++        }
++    }
++
      /// Get the i-th entry in the list of signature schemes offered in the ClientHello.
      ///
      /// This is useful in selecting a server certificate when there are multiple
+     /// available for the same server name, for instance when selecting
+     /// between an RSA and an ECDSA certificate.
+     ///
+     /// **Parameters:**
+     ///
 --- a/src/rustls.h
 +++ b/src/rustls.h
-@@ -1005,6 +1005,9 @@
+@@ -1000,16 +1000,22 @@
+  * - The ClientHello did not contain an SNI extension.
+  * - The SNI contains a NUL byte.
+  * - The `accepted` parameter was NULL.
+  * - The `accepted` parameter was already transformed into a connection
+  *   with `rustls_accepted_into_connection`.
   */
  struct rustls_str rustls_accepted_server_name(const struct rustls_accepted *accepted);
  
++/** Return whether the accepted ClientHello requests OCSP stapling. */
++bool rustls_accepted_requests_ocsp(const struct rustls_accepted *accepted);
++
 +/** Return whether the accepted ClientHello offers TLS 1.3. */
 +bool rustls_accepted_offers_tls13(const struct rustls_accepted *accepted);
 +
  /**
   * Get the i-th entry in the list of signature schemes offered in the ClientHello.
   *
+  * This is useful in selecting a server certificate when there are multiple
+  * available for the same server name, for instance when selecting
+  * between an RSA and an ECDSA certificate.
+  *
+  * **Parameters:**

@@ -79,6 +79,8 @@ std::string ServerAcceptor::ServerName() const {
 
 bool ServerAcceptor::OffersTls13() const { return rustls_accepted_offers_tls13(accepted_); }
 
+bool ServerAcceptor::RequestsOcsp() const { return rustls_accepted_requests_ocsp(accepted_); }
+
 std::vector<std::string> ServerAcceptor::OfferedAlpn() const {
   std::vector<std::string> protocols;
   for (size_t i = 0;; i++) {
@@ -99,12 +101,24 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
   if (!identity) return nullptr;
   const rustls_certified_key* key = identity->get();
   rustls_result result;
+  const rustls_certified_key* stapled_key = nullptr;
+  if (!options.ocsp_response.empty()) {
+    rustls_slice_bytes response{reinterpret_cast<const uint8_t*>(options.ocsp_response.data()),
+                                options.ocsp_response.size()};
+    result = rustls_certified_key_clone_with_ocsp(key, &response, &stapled_key);
+    if (result != RUSTLS_RESULT_OK) {
+      if (error) *error = ErrorFromRustls(result);
+      return nullptr;
+    }
+    key = stapled_key;
+  }
   auto* builder = rustls_server_config_builder_new();
   if (options.protocol_versions != ProtocolVersions::kTls12And13 || options.cipher_suites) {
     rustls_server_config_builder_free(builder);
     const rustls_crypto_provider* provider = nullptr;
     uint32_t provider_result = ConfigureCryptoProvider(options.cipher_suites, &provider);
     if (provider_result != RUSTLS_RESULT_OK) {
+      rustls_certified_key_free(stapled_key);
       if (error) *error = ErrorFromRustls(provider_result);
       return nullptr;
     }
@@ -113,11 +127,13 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     result = rustls_server_config_builder_new_custom(provider, versions.data(), versions.size(), &builder);
     rustls_crypto_provider_free(provider);
     if (result != RUSTLS_RESULT_OK) {
+      rustls_certified_key_free(stapled_key);
       if (error) *error = ErrorFromRustls(result);
       return nullptr;
     }
   }
   result = rustls_server_config_builder_set_certified_keys(builder, &key, 1);
+  rustls_certified_key_free(stapled_key);
   if (result == RUSTLS_RESULT_OK)
     result = rustls_server_config_builder_set_ticket_timeout(builder, options.session_timeout_seconds);
   if (result == RUSTLS_RESULT_OK && options.client_authentication) {

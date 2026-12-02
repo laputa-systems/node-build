@@ -1,6 +1,6 @@
 --- a/src/server/server_conn.rs
 +++ b/src/server/server_conn.rs
-@@ -1051,6 +1051,12 @@
+@@ -1051,6 +1051,17 @@
          ch
      }
  
@@ -8,6 +8,11 @@
 +    pub fn offers_tls13(&self) -> bool {
 +        Self::client_hello_payload(&self.message)
 +            .supported_versions.as_ref().is_some_and(|versions| versions.tls13)
++    }
++
++    /// Whether the peer requests OCSP stapling.
++    pub fn requests_ocsp(&self) -> bool {
++        Self::client_hello_payload(&self.message).certificate_status_request.is_some()
 +    }
 +
      /// Convert the [`Accepted`] into a [`ServerConnection`].

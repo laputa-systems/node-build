@@ -29,6 +29,7 @@ struct ServerContextCacheKey {
   std::string certificate;
   std::string client_roots;
   std::string session_id_context;
+  std::string ocsp_response;
   std::vector<std::string> alpn_protocols;
   std::vector<uint16_t> cipher_suites;
   ProtocolVersions protocol_versions;
@@ -48,6 +49,7 @@ struct ServerContextOptions {
   std::optional<ClientAuthentication> client_authentication = std::nullopt;
   KeyLogging key_logging = KeyLogging::kDisabled;
   uint32_t session_timeout_seconds = kDefaultServerSessionTimeoutSeconds;
+  std::string_view ocsp_response = {};
 };
 
 class ServerContext {
@@ -74,6 +76,7 @@ class ServerAcceptor {
   bool ready() const { return accepted_ != nullptr; }
   std::string ServerName() const;
   bool OffersTls13() const;
+  bool RequestsOcsp() const;
   std::vector<std::string> OfferedAlpn() const;
   std::vector<uint8_t> TakeAlert();
 
