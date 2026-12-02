@@ -281,6 +281,15 @@ int gshim_cbc_update(gshim_cbc* cbc, const uint8_t* data, size_t len,
 int gshim_cbc_final(gshim_cbc* cbc, uint8_t* out, size_t out_cap, size_t* out_len);
 void gshim_cbc_free(gshim_cbc* cbc);
 
+/* Argon2 returns 1 on success, 0 for an unsupported/internal failure, or one
+ * of the stable parameter diagnostics below. */
+enum {
+  GSHIM_ARGON2_INVALID_THREAD_POOL_SIZE = 2,
+  GSHIM_ARGON2_INVALID_MEMORY_SIZE = 3,
+  GSHIM_ARGON2_INVALID_ITERATION_COUNT = 4,
+  GSHIM_ARGON2_INVALID_OUTPUT_LENGTH = 5,
+  GSHIM_ARGON2_INVALID_SALT_LENGTH = 6,
+};
 int gshim_argon2(int algorithm,
                   const uint8_t* pass, size_t pass_len,
                   const uint8_t* salt, size_t salt_len,
