@@ -37,6 +37,12 @@ GRAVIOLA_STREAM_FILES = {
     "src/mid/aes_gcm.rs": ("9a1ae21d350f5fe9d172ad44d57ed7f8caa782ee39770c1080c4ab490714cafd", "7d08e4069856eada1c67065e942a6aa37db7e0f0414eb11b69d6b6875e1cd3ea"),
     "src/mid/chacha20poly1305.rs": ("0f511396fe44f0a24263f3207029d5c6328b221953edf5de7d51a0fd0513771e", "bb2fa378cdfe90ff9325a62cda5afc98e3671117b553a6974a76500305caf8b5"),
 }
+WEBPKI_CRATE = "rustls-webpki-0.103.17"
+WEBPKI_PATCH = Path("patches/webpki/0001-direct-trust-usage.patch")
+WEBPKI_FILES = {
+    "src/end_entity.rs": ("e92e3e7e892f75e6684a7a9b941eacfa8b57b33e0d2f5d29480142b4cb5ada45", "63c8978e1a1bde4107e48eacbc75c1d0db0a96f5373e734f08b6eff55efe842b"),
+    "src/verify_cert.rs": ("45e6206915970575822fb8bd14244c40d8c42da92b2ed36d9c4943d4d599c6e3", "5e9068480157f40c7f6fcb824da2a14735a9395347ab6e92473e77e1fb0bf7b5"),
+}
 ARGON2_CRATE = "argon2-0.6.0"
 ARGON2_FILE = "src/lib.rs"
 ARGON2_PATCH = Path("patches/argon2/0001-associated-data.patch")
@@ -193,6 +199,15 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             files = record.get("files")
             if actual != result or not isinstance(files, dict) or files.get(source) != actual:
                 raise CryptoShimError(f"patched {label} source does not match its pinned checksum")
+        if name == WEBPKI_CRATE and patched:
+            files = record.get("files")
+            for source, (_, result) in WEBPKI_FILES.items():
+                try:
+                    actual = hashing.sha256_file(vendor / name / source)
+                except OSError as error:
+                    raise CryptoShimError(f"patched webpki source unavailable: {error}") from error
+                if actual != result or not isinstance(files, dict) or files.get(source) != result:
+                    raise CryptoShimError(f"patched webpki source {source} does not match its pinned checksum")
         if name == GRAVIOLA_CRATE and patched:
             files = record.get("files")
             for source, (_, result) in GRAVIOLA_STREAM_FILES.items():
@@ -252,6 +267,30 @@ def patch_graviola_streaming(repo_root: Path, vendor: Path) -> None:
         record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
     except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
         raise CryptoShimError(f"cannot patch Graviola streaming: {error}") from error
+
+
+def patch_webpki(repo_root: Path, vendor: Path) -> None:
+    crate = vendor / WEBPKI_CRATE
+    record_path = crate / ".cargo-checksum.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or not isinstance(record.get("files"), dict):
+            raise CryptoShimError("original webpki checksum record is invalid")
+        patch_path = repo_root / WEBPKI_PATCH
+        targets = {item.path for item in node_patches.parse_patch(patch_path.read_text(encoding="utf-8"))}
+        if targets != set(WEBPKI_FILES):
+            raise CryptoShimError("webpki patch targets differ from the pinned files")
+        for source, (original, _) in WEBPKI_FILES.items():
+            if hashing.sha256_file(crate / source) != original or record["files"].get(source) != original:
+                raise CryptoShimError(f"original webpki source {source} does not match its pinned checksum")
+        node_patches.apply_patch(crate, patch_path)
+        for source, (_, result) in WEBPKI_FILES.items():
+            if hashing.sha256_file(crate / source) != result:
+                raise CryptoShimError(f"patched webpki source {source} does not match its pinned checksum")
+            record["files"][source] = result
+        record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+    except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
+        raise CryptoShimError(f"cannot patch webpki: {error}") from error
 
 
 def patch_argon2(repo_root: Path, vendor: Path) -> None:
@@ -378,6 +417,7 @@ def fetch(repo_root: Path) -> Path:
         patch_graviola(repo_root, staging)
         patch_graviola_streaming(repo_root, staging)
         patch_argon2(repo_root, staging)
+        patch_webpki(repo_root, staging)
         check_vendor(staging, cargo_lock_text)
     except CryptoShimError:
         shutil.rmtree(staging, ignore_errors=True)
@@ -391,7 +431,7 @@ def fetch(repo_root: Path) -> Path:
 def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
     try:
         return tuple(f"--cfg=node_build_patch_{hashing.sha256_file(repo_root / path)}"
-                     for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, ARGON2_PATCH))
+                     for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, ARGON2_PATCH, WEBPKI_PATCH))
     except OSError as error:
         raise CryptoShimError(f"cannot hash crate patch: {error}") from error
 

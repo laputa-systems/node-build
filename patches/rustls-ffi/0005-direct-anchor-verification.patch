@@ -1,0 +1,128 @@
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -7,6 +7,7 @@
+     EchConfig, EchGreaseConfig, EchMode, ResolvesClientCert, Resumption, TicketRequest,
+ };
+ use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
++use rustls::pki_types::pem::PemObject;
+ use rustls::pki_types::{CertificateDer, EchConfigListBytes, ServerName, UnixTime};
+ use rustls::{
+     ClientConfig, ClientConnection, DigitallySignedStruct, Error, KeyLog, KeyLogFile,
+@@ -66,6 +67,7 @@
+     ech_mode: Option<EchMode>,
+     send_ticket_request: Option<TicketRequest>,
+     record_server_cert_verdict: bool,
++    direct_trust_anchors: Vec<CertificateDer<'static>>,
+ }
+ 
+ impl Default for ClientConfigBuilder {
+@@ -87,6 +89,7 @@
+             ech_mode: None,
+             send_ticket_request: None,
+             record_server_cert_verdict: false,
++            direct_trust_anchors: Vec::new(),
+         }
+     }
+ }
+@@ -376,6 +379,25 @@
+         }
+     }
+ 
++    /// Add PEM certificates whose exact DER may be trusted directly as a server certificate.
++    #[no_mangle]
++    pub extern "C" fn rustls_client_config_builder_add_direct_trust_anchors(
++        builder: *mut rustls_client_config_builder,
++        pem: *const u8,
++        pem_len: size_t,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let pem = try_slice!(pem, pem_len);
++            let builder = try_mut_from_ptr!(builder);
++            let certs = match CertificateDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>() {
++                Ok(certs) if !certs.is_empty() => certs,
++                _ => return rustls_result::CertificateParseError,
++            };
++            builder.direct_trust_anchors.extend(certs);
++            rustls_result::Ok
++        }
++    }
++
+     /// Record the server certificate verdict on each connection instead of failing
+     /// the handshake when the server certificate does not verify.
+     ///
+@@ -640,8 +662,8 @@
+                 Some(v) => v,
+                 None => return rustls_result::NoServerCertVerifier,
+             };
+-            let verifier: Arc<dyn ServerCertVerifier> = if record_server_cert_verdict {
+-                Arc::new(RecordingServerCertVerifier::new(verifier))
++            let verifier: Arc<dyn ServerCertVerifier> = if record_server_cert_verdict || !builder.direct_trust_anchors.is_empty() {
++                Arc::new(RecordingServerCertVerifier::new(verifier, builder.direct_trust_anchors, record_server_cert_verdict, provider.signature_verification_algorithms.all))
+             } else {
+                 verifier
+             };
+--- a/src/verdict.rs
++++ b/src/verdict.rs
+@@ -65,11 +65,14 @@
+ #[derive(Debug)]
+ pub(crate) struct RecordingServerCertVerifier {
+     inner: Arc<dyn ServerCertVerifier>,
++    direct_trust_anchors: Vec<CertificateDer<'static>>,
++    recording: bool,
++    signature_algorithms: &'static [&'static dyn rustls::pki_types::SignatureVerificationAlgorithm],
+ }
+ 
+ impl RecordingServerCertVerifier {
+-    pub(crate) fn new(inner: Arc<dyn ServerCertVerifier>) -> Self {
+-        Self { inner }
++    pub(crate) fn new(inner: Arc<dyn ServerCertVerifier>, direct_trust_anchors: Vec<CertificateDer<'static>>, recording: bool, signature_algorithms: &'static [&'static dyn rustls::pki_types::SignatureVerificationAlgorithm]) -> Self {
++        Self { inner, direct_trust_anchors, recording, signature_algorithms }
+     }
+ }
+ 
+@@ -95,13 +98,27 @@
+             Err(Error::InvalidCertificate(
+                 CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+             )) => Ok(()),
++            Err(Error::InvalidCertificate(CertificateError::Other(ref other)))
++                if matches!(other.0.downcast_ref::<webpki::Error>(), Some(webpki::Error::CaUsedAsEndEntity))
++                    && self.direct_trust_anchors.iter().any(|anchor| anchor == end_entity) => {
++                match webpki::EndEntityCert::try_from(end_entity)
++                    .and_then(|cert| cert.verify_direct_trust_server_usage(self.signature_algorithms)) {
++                    Ok(()) => Ok(()),
++                    Err(webpki::Error::UnknownIssuer) => Err(Error::InvalidCertificate(CertificateError::UnknownIssuer)),
++                    Err(webpki::Error::InvalidSignatureForPublicKey) => Err(Error::InvalidCertificate(CertificateError::BadSignature)),
++                    Err(webpki::Error::RequiredEkuNotFoundContext(_)) => Err(Error::InvalidCertificate(CertificateError::InvalidPurpose)),
++                    #[allow(deprecated)]
++                    Err(webpki::Error::RequiredEkuNotFound) => Err(Error::InvalidCertificate(CertificateError::InvalidPurpose)),
++                    Err(_) => Err(Error::InvalidCertificate(CertificateError::BadEncoding)),
++                }
++            },
+             Err(error) => Err(error),
+         };
+         let verdict = ServerCertVerdict {
+             chain: result_code(&chain),
+             name: result_code(&name),
+         };
+-        if record(verdict) {
++        if self.recording && record(verdict) {
+             Ok(ServerCertVerified::assertion())
+         } else {
+             chain.and(name).map(|()| ServerCertVerified::assertion())
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -1605,6 +1605,14 @@
+                                                  bool enable);
+ 
+ /**
++ * Add PEM certificates as additional exact direct trust anchors. The caller
++ * must supply only certificates that are intended to be trusted.
++ */
++rustls_result rustls_client_config_builder_add_direct_trust_anchors(struct rustls_client_config_builder *builder,
++                                                                    const uint8_t *pem,
++                                                                    size_t pem_len);
++
++/**
+  * Record the server certificate verdict on each connection instead of failing
+  * the handshake when the server certificate does not verify.
+  *

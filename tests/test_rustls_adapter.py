@@ -85,6 +85,43 @@ class LoopbackTest(unittest.TestCase):
         self.assertEqual(report["client.alpn"], "http/1.1", report)
         self.assert_verdict(report, chain=VERIFIED, name=VERIFIED)
 
+    def test_directly_trusted_server_certificate_still_checks_identity_and_purpose(self):
+        for verify in ("enforce", "record"):
+            for certificate, hostname, expected in (
+                ("direct-serverAuth.pem", "localhost", "ok"),
+                ("direct-serverAuth.pem", "wrong.test", CERT_NOT_VALID_FOR_NAME),
+                ("direct-clientAuth.pem", "localhost", "7129"),
+                ("direct-keyCertSign.pem", "localhost", "7129"),
+                ("direct-expired.pem", "localhost", "7122"),
+                ("direct-nonself.pem", "localhost", CERT_UNKNOWN_ISSUER),
+                ("direct-badsig.pem", "localhost", CERT_BAD_SIGNATURE),
+            ):
+                with self.subTest(verify=verify, certificate=certificate, hostname=hostname):
+                    report = self.run_case(roots=certificate, chain=certificate,
+                                           key="direct-key.pem", server_name=hostname, verify=verify)
+                    if expected == "ok":
+                        self.assert_echoed(report)
+                        self.assert_verdict(report, chain="ok", name="ok")
+                    elif verify == "enforce":
+                        self.assert_rejected(report, expected)
+                    else:
+                        self.assert_echoed(report)
+                        chain = "ok" if expected == CERT_NOT_VALID_FOR_NAME else expected
+                        name = expected if expected == CERT_NOT_VALID_FOR_NAME else "ok"
+                        self.assert_verdict(report, chain=chain, name=name)
+
+    def test_direct_anchor_requires_exact_trusted_certificate(self):
+        for verify in ("enforce", "record"):
+            with self.subTest(verify=verify):
+                report = self.run_case(roots="direct-clientAuth.pem", chain="direct-serverAuth.pem",
+                                       key="direct-key.pem", server_name="localhost", verify=verify)
+                if verify == "enforce":
+                    self.assertEqual(report["client.handshake"], "failed", report)
+                    self.assertNotEqual(report["client.error_code"], "0", report)
+                else:
+                    self.assert_echoed(report)
+                    self.assertNotEqual(report["client.verdict_chain"], "ok", report)
+
     def test_marker_records_only_completed_client_handshakes(self):
         scratch_root = REPO_ROOT / ".work" / "tmp"
         scratch_root.mkdir(parents=True, exist_ok=True)
