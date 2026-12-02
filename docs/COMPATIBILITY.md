@@ -27,6 +27,8 @@ OpenSSL secure heap are unavailable. Their `node:crypto` entry points throw
 `ERR_CRYPTO_UNSUPPORTED_OPERATION`. Prime checking remains available.
 KMAC, TurboSHAKE, and KangarooTwelve are unavailable in both `node:crypto`
 and WebCrypto.
+RSA PKCS#1 v1.5 public encryption and private decryption are unavailable.
+RSA-OAEP and PKCS#1 v1.5 signatures remain supported.
 OpenSSL configuration, legacy provider, FIPS, and secure heap startup options
 are rejected. `OPENSSL_CONF` is ignored. `--use-openssl-ca` remains available.
 

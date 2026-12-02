@@ -134,6 +134,9 @@ def expectations() -> dict[str, Expectation]:
             "KMAC128", "KMAC256", "TurboSHAKE128", "TurboSHAKE256", "KT128", "KT256",
         )},
         "retired-macs-hidden": Legacy("6f6b"),
+        "retired-rsa-v15-encrypt": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-rsa-v15-decrypt": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "rsa-oaep-roundtrip": Legacy("6f6b"),
         **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
             "prime-sync", "prime-async", "pkcs12", "engine", "secure-heap", "fips-get", "fips-set",
             "fips-property-get", "fips-property-set",

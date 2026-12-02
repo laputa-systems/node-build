@@ -281,6 +281,17 @@ async function main() {
     }
     return Buffer.from('ok');
   });
+  const rsaPublicKey = fs.readFileSync(path.join(fixtures, 'test-cert.pem'));
+  const rsaPrivateKey = fs.readFileSync(path.join(fixtures, 'test-key.pem'));
+  const rsaV15Ciphertext = hex(fs.readFileSync(path.join(fixtures, 'crypto', 'rsa-v15-ciphertext.hex'), 'utf8'));
+  await run('retired-rsa-v15-encrypt', () =>
+    crypto.publicEncrypt({ key: rsaPublicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, Buffer.from('retire-v15')));
+  await run('retired-rsa-v15-decrypt', () =>
+    crypto.privateDecrypt({ key: rsaPrivateKey, padding: crypto.constants.RSA_PKCS1_PADDING }, rsaV15Ciphertext));
+  await run('rsa-oaep-roundtrip', () => {
+    const ciphertext = crypto.publicEncrypt(rsaPublicKey, Buffer.from('ok'));
+    return crypto.privateDecrypt(rsaPrivateKey, ciphertext);
+  });
 
   await run('sha224-refused', () => crypto.createHash('sha224').update('abc').digest());
   await run('sha3-384-refused', () => crypto.createHash('sha3-384').update('abc').digest());
