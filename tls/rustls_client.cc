@@ -1,0 +1,337 @@
+#include "rustls_client.h"
+
+#include <algorithm>
+#include <cstring>
+
+#include "rustls_ffi.h"
+
+namespace node_rustls {
+
+namespace {
+
+std::string ErrorText(uint32_t code) {
+  char buffer[512];
+  size_t length = 0;
+  rustls_error(code, buffer, sizeof(buffer), &length);
+  return std::string(buffer, length);
+}
+
+void SetError(Error* error, uint32_t code) {
+  if (error == nullptr) return;
+  error->code = code;
+  error->message = ErrorText(code);
+  error->certificate_error = rustls_result_is_cert_error(code);
+}
+
+struct Cursor {
+  const uint8_t* data;
+  size_t length;
+  size_t consumed;
+};
+
+rustls_io_result ReadFromCursor(void* userdata,
+                                uint8_t* buffer,
+                                size_t length,
+                                size_t* out) noexcept {
+  auto* cursor = static_cast<Cursor*>(userdata);
+  size_t count = std::min(length, cursor->length - cursor->consumed);
+  std::memcpy(buffer, cursor->data + cursor->consumed, count);
+  cursor->consumed += count;
+  *out = count;
+  return 0;
+}
+
+rustls_io_result ReadEof(void*, uint8_t*, size_t, size_t* out) noexcept {
+  *out = 0;
+  return 0;
+}
+
+rustls_io_result AppendChunk(void* userdata,
+                             const uint8_t* buffer,
+                             size_t length,
+                             size_t* out) noexcept {
+  auto* chunks = static_cast<std::deque<std::vector<uint8_t>>*>(userdata);
+  chunks->emplace_back(buffer, buffer + length);
+  *out = length;
+  return 0;
+}
+
+}  // namespace
+
+ClientContext::ClientContext(const rustls_client_config* config)
+    : config_(config) {}
+
+ClientContext::~ClientContext() { rustls_client_config_free(config_); }
+
+std::unique_ptr<ClientContext> ClientContext::Create(
+    const ClientContextOptions& options, Error* error) {
+  rustls_root_cert_store_builder* roots_builder =
+      rustls_root_cert_store_builder_new();
+  rustls_result result = rustls_root_cert_store_builder_add_pem(
+      roots_builder,
+      reinterpret_cast<const uint8_t*>(options.trusted_roots_pem.data()),
+      options.trusted_roots_pem.size(),
+      true);
+  const rustls_root_cert_store* roots = nullptr;
+  if (result == RUSTLS_RESULT_OK)
+    result = rustls_root_cert_store_builder_build(roots_builder, &roots);
+  rustls_root_cert_store_builder_free(roots_builder);
+  if (result != RUSTLS_RESULT_OK) {
+    SetError(error, result);
+    return nullptr;
+  }
+
+  rustls_web_pki_server_cert_verifier_builder* verifier_builder =
+      rustls_web_pki_server_cert_verifier_builder_new(roots);
+  rustls_root_cert_store_free(roots);
+  rustls_server_cert_verifier* verifier = nullptr;
+  result = rustls_web_pki_server_cert_verifier_builder_build(verifier_builder,
+                                                             &verifier);
+  rustls_web_pki_server_cert_verifier_builder_free(verifier_builder);
+  if (result != RUSTLS_RESULT_OK) {
+    SetError(error, result);
+    return nullptr;
+  }
+
+  rustls_client_config_builder* builder = rustls_client_config_builder_new();
+  rustls_client_config_builder_set_server_verifier(builder, verifier);
+  rustls_server_cert_verifier_free(verifier);
+  const rustls_client_config* config = nullptr;
+  result = rustls_client_config_builder_build(builder, &config);
+  if (result != RUSTLS_RESULT_OK) {
+    SetError(error, result);
+    return nullptr;
+  }
+  return std::unique_ptr<ClientContext>(new ClientContext(config));
+}
+
+ClientSession::ClientSession(rustls_connection* connection)
+    : connection_(connection) {}
+
+ClientSession::~ClientSession() { rustls_connection_free(connection_); }
+
+std::unique_ptr<ClientSession> ClientSession::Create(
+    const ClientContext& context,
+    const ClientSessionOptions& options,
+    Error* error) {
+  if (options.server_name.find('\0') != std::string::npos) {
+    SetError(error, RUSTLS_RESULT_INVALID_DNS_NAME_ERROR);
+    return nullptr;
+  }
+  rustls_connection* connection = nullptr;
+  rustls_result result;
+  if (options.alpn_protocols.empty()) {
+    result = rustls_client_connection_new(
+        context.config(), options.server_name.c_str(), &connection);
+  } else {
+    std::vector<rustls_slice_bytes> protocols;
+    protocols.reserve(options.alpn_protocols.size());
+    for (const std::string& protocol : options.alpn_protocols) {
+      protocols.push_back(
+          {reinterpret_cast<const uint8_t*>(protocol.data()), protocol.size()});
+    }
+    result = rustls_client_connection_new_alpn(context.config(),
+                                               options.server_name.c_str(),
+                                               protocols.data(),
+                                               protocols.size(),
+                                               &connection);
+  }
+  if (result != RUSTLS_RESULT_OK) {
+    SetError(error, result);
+    return nullptr;
+  }
+  std::unique_ptr<ClientSession> session(new ClientSession(connection));
+  session->DrainEncrypted();
+  return session;
+}
+
+bool ClientSession::ReceiveEncrypted(const uint8_t* data, size_t length) {
+  if (failed_) return false;
+  if (eof_received_ || length == 0) return true;
+  incoming_.insert(incoming_.end(), data, data + length);
+  Pump();
+  return !failed_;
+}
+
+void ClientSession::ReceiveEof() {
+  if (eof_received_) return;
+  eof_received_ = true;
+  Pump();
+}
+
+bool ClientSession::Pump() {
+  bool progress = false;
+  size_t consumed = 0;
+  while (!failed_ && consumed < incoming_.size()) {
+    Cursor cursor{incoming_.data() + consumed, incoming_.size() - consumed, 0};
+    size_t count = 0;
+    if (rustls_connection_read_tls(
+            connection_, ReadFromCursor, &cursor, &count) != 0) {
+      break;
+    }
+    if (count == 0) {
+      consumed = incoming_.size();
+      break;
+    }
+    consumed += count;
+    progress = true;
+    if (!Process()) break;
+  }
+  incoming_.erase(incoming_.begin(), incoming_.begin() + consumed);
+  if (!failed_ && eof_received_ && !eof_delivered_ && incoming_.empty()) {
+    size_t count = 0;
+    if (rustls_connection_read_tls(connection_, ReadEof, nullptr, &count) == 0) {
+      eof_delivered_ = true;
+      progress = true;
+      Process();
+    }
+  }
+  return progress;
+}
+
+bool ClientSession::Process() {
+  rustls_result result = rustls_connection_process_new_packets(connection_);
+  DrainEncrypted();
+  if (result != RUSTLS_RESULT_OK) {
+    Fail(result);
+    return false;
+  }
+  if (!handshake_done_ && !rustls_connection_is_handshaking(connection_))
+    handshake_done_ = true;
+  return true;
+}
+
+void ClientSession::DrainEncrypted() {
+  while (rustls_connection_wants_write(connection_)) {
+    size_t before = outgoing_.size();
+    size_t count = 0;
+    if (rustls_connection_write_tls(
+            connection_, AppendChunk, &outgoing_, &count) != 0 ||
+        count == 0) {
+      outgoing_.resize(before);
+      break;
+    }
+    outgoing_size_ += count;
+  }
+}
+
+size_t ClientSession::PeekEncrypted(std::span<const uint8_t>* views,
+                                    size_t count) const {
+  size_t filled = 0;
+  size_t offset = outgoing_offset_;
+  for (const std::vector<uint8_t>& chunk : outgoing_) {
+    if (filled == count) break;
+    views[filled++] = std::span<const uint8_t>(chunk).subspan(offset);
+    offset = 0;
+  }
+  return filled;
+}
+
+void ClientSession::ConsumeEncrypted(size_t length) {
+  length = std::min(length, outgoing_size_);
+  outgoing_size_ -= length;
+  while (length > 0) {
+    size_t available = outgoing_.front().size() - outgoing_offset_;
+    if (length < available) {
+      outgoing_offset_ += length;
+      return;
+    }
+    length -= available;
+    outgoing_.pop_front();
+    outgoing_offset_ = 0;
+  }
+}
+
+bool ClientSession::WritePlaintext(const uint8_t* data,
+                                   size_t length,
+                                   size_t* accepted) {
+  *accepted = 0;
+  if (failed_) return false;
+  while (*accepted < length) {
+    size_t count = 0;
+    rustls_result result = rustls_connection_write(
+        connection_, data + *accepted, length - *accepted, &count);
+    if (result != RUSTLS_RESULT_OK) {
+      Fail(result);
+      return false;
+    }
+    DrainEncrypted();
+    if (count == 0) break;
+    *accepted += count;
+  }
+  return true;
+}
+
+ReadResult ClientSession::ReadPlaintext(uint8_t* buffer,
+                                        size_t capacity,
+                                        size_t* length) {
+  *length = 0;
+  if (capacity == 0) return failed_ ? ReadResult::kError : ReadResult::kWantRead;
+  for (;;) {
+    if (failed_) return ReadResult::kError;
+    size_t count = 0;
+    rustls_result result =
+        rustls_connection_read(connection_, buffer, capacity, &count);
+    if (result == RUSTLS_RESULT_OK) {
+      if (count == 0) return ReadResult::kClosed;
+      *length = count;
+      return ReadResult::kData;
+    }
+    if (result == RUSTLS_RESULT_UNEXPECTED_EOF) return ReadResult::kTruncated;
+    if (result != RUSTLS_RESULT_PLAINTEXT_EMPTY) {
+      Fail(result);
+      return ReadResult::kError;
+    }
+    if (!Pump()) {
+      if (failed_) return ReadResult::kError;
+      if (!incoming_.empty() || (eof_received_ && !eof_delivered_)) {
+        Fail(RUSTLS_RESULT_IO);
+        return ReadResult::kError;
+      }
+      return ReadResult::kWantRead;
+    }
+  }
+}
+
+void ClientSession::SendCloseNotify() {
+  rustls_connection_send_close_notify(connection_);
+  DrainEncrypted();
+}
+
+bool ClientSession::IsHandshaking() const {
+  return rustls_connection_is_handshaking(connection_);
+}
+
+bool ClientSession::TakeHandshakeDone() {
+  if (!handshake_done_ || handshake_done_reported_) return false;
+  handshake_done_reported_ = true;
+  return true;
+}
+
+uint16_t ClientSession::ProtocolVersion() const {
+  return rustls_connection_get_protocol_version(connection_);
+}
+
+std::string ClientSession::CipherSuiteName() const {
+  rustls_str name =
+      rustls_connection_get_negotiated_ciphersuite_name(connection_);
+  return std::string(name.data, name.len);
+}
+
+std::string ClientSession::AlpnProtocol() const {
+  const uint8_t* protocol = nullptr;
+  size_t length = 0;
+  rustls_connection_get_alpn_protocol(connection_, &protocol, &length);
+  if (protocol == nullptr) return std::string();
+  return std::string(reinterpret_cast<const char*>(protocol), length);
+}
+
+void ClientSession::Fail(uint32_t code) {
+  if (failed_) return;
+  failed_ = true;
+  error_.code = code;
+  error_.message = ErrorText(code);
+  error_.certificate_error = rustls_result_is_cert_error(code);
+}
+
+}  // namespace node_rustls

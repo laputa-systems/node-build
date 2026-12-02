@@ -1,0 +1,121 @@
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Literal
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
+from buildsys import rustls_adapter
+
+PAYLOAD_SIZE = 100000
+TLS13 = "0x0304"
+CERT_UNKNOWN_ISSUER = "7126"
+CERT_NOT_VALID_FOR_NAME = "7128"
+ALERT_CODES = range(7200, 7235)
+RUSTLS_PLAINTEXT_LIMIT = 16 * 1024
+
+
+class LoopbackTest(unittest.TestCase):
+    binary: Path
+
+    @classmethod
+    def setUpClass(cls):
+        reason = rustls_adapter.unavailable_reason(REPO_ROOT)
+        if reason is not None:
+            raise unittest.SkipTest(reason)
+        cls.binary = rustls_adapter.build_loopback(REPO_ROOT)
+
+    def run_case(self, *, roots: str, chain: str, key: str, server_name: str,
+                 alpn: str | None = None,
+                 server_close: Literal["notify", "abrupt"] = "notify") -> dict[str, str]:
+        fixtures = rustls_adapter.fixtures_dir(REPO_ROOT)
+        return rustls_adapter.run_loopback(
+            self.binary, ca=fixtures / roots, cert=fixtures / chain, key=fixtures / key,
+            server_name=server_name, alpn=alpn, server_close=server_close,
+        )
+
+    def assert_echoed(self, report: dict[str, str]) -> None:
+        self.assertNotIn("client.error", report, report)
+        self.assertEqual(report["client.handshake"], "complete", report)
+        self.assertEqual(report["client.protocol"], TLS13, report)
+        self.assertEqual(report["client.early_accepted"], str(PAYLOAD_SIZE // 2), report)
+        self.assertGreater(int(report["client.largest_feed"]), 2 * RUSTLS_PLAINTEXT_LIMIT, report)
+        self.assertEqual(report["client.received"], str(PAYLOAD_SIZE), report)
+        self.assertEqual(report["client.echo"], "match", report)
+        self.assertEqual(report["client.close"], "clean", report)
+        self.assertEqual(report["server.received"], str(PAYLOAD_SIZE), report)
+        self.assertEqual(report["server.close_notify"], "1", report)
+
+    def assert_rejected(self, report: dict[str, str], code: str) -> None:
+        self.assertEqual(report["client.handshake"], "failed", report)
+        self.assertEqual(report["client.error_code"], code, report)
+        self.assertEqual(report["client.error_cert"], "1", report)
+        self.assertIn("invalid peer certificate", report["client.error"], report)
+        self.assertEqual(report["client.received"], "0", report)
+        self.assertEqual(report["server.received"], "0", report)
+        self.assertIn(int(report["server.error_code"]), ALERT_CODES, report)
+
+    def test_trusted_server_handshake_and_echo(self):
+        report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                               server_name="localhost", alpn="http/1.1")
+        self.assert_echoed(report)
+        self.assertEqual(report["client.alpn"], "http/1.1", report)
+
+    def test_untrusted_issuer_is_rejected(self):
+        report = self.run_case(roots="ca.pem", chain="rogue-server.pem",
+                               key="rogue-server-key.pem", server_name="localhost")
+        self.assert_rejected(report, CERT_UNKNOWN_ISSUER)
+
+    def test_untrusted_chain_verifies_against_its_own_root(self):
+        report = self.run_case(roots="rogue-ca.pem", chain="rogue-server.pem",
+                               key="rogue-server-key.pem", server_name="localhost")
+        self.assert_echoed(report)
+        self.assertEqual(report["client.alpn"], "", report)
+
+    def test_abrupt_close_reports_truncation_after_all_data(self):
+        report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                               server_name="localhost", server_close="abrupt")
+        self.assertNotIn("client.error", report, report)
+        self.assertGreater(int(report["client.largest_feed"]), 2 * RUSTLS_PLAINTEXT_LIMIT, report)
+        self.assertEqual(report["client.received"], str(PAYLOAD_SIZE), report)
+        self.assertEqual(report["client.echo"], "match", report)
+        self.assertEqual(report["client.close"], "truncated", report)
+        self.assertEqual(report["server.close_notify"], "0", report)
+
+    def test_hostname_mismatch_is_rejected(self):
+        report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                               server_name="wrong.test")
+        self.assert_rejected(report, CERT_NOT_VALID_FOR_NAME)
+
+
+class HarnessTest(unittest.TestCase):
+    def test_missing_archive_skips_with_build_instruction(self):
+        if rustls_adapter.host_libraries() is None or shutil.which("clang++") is None:
+            self.skipTest("host cannot link the loopback driver")
+        scratch_root = REPO_ROOT / ".work" / "tmp"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch_root) as scratch:
+            reason = rustls_adapter.unavailable_reason(Path(scratch))
+            with self.assertRaises(rustls_adapter.AdapterError):
+                rustls_adapter.build_loopback(Path(scratch))
+        self.assertIsNotNone(reason)
+        assert reason is not None
+        self.assertIn("build.py rustls-ffi", reason)
+
+    def test_parses_key_value_lines(self):
+        self.assertEqual(
+            rustls_adapter.parse_report("client.handshake=complete\nclient.error=a=b\n"),
+            {"client.handshake": "complete", "client.error": "a=b"},
+        )
+
+    def test_rejects_malformed_and_duplicate_lines(self):
+        for text in ("client.handshake\n", "a=1\na=2\n"):
+            with self.subTest(text=text), self.assertRaises(rustls_adapter.AdapterError):
+                rustls_adapter.parse_report(text)
+
+
+if __name__ == "__main__":
+    unittest.main()

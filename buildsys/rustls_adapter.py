@@ -1,0 +1,119 @@
+"""Loopback check for the rustls client adapter in tls/.
+
+Compiles tls/rustls_client.cc with the tests/tls/loopback.cc driver against
+the vendored librustls_ffi.a, then runs the driver: an in-process rustls-ffi
+server on 127.0.0.1 and the adapter as client, reporting key=value lines.
+"""
+
+from __future__ import annotations
+
+import platform
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Literal
+
+from buildsys import rustls
+
+
+class AdapterError(Exception):
+    pass
+
+
+ADAPTER_SOURCES = ("tls/rustls_client.cc",)
+DRIVER_SOURCE = "tests/tls/loopback.cc"
+FIXTURES = Path("tests") / "fixtures" / "tls"
+RUN_TIMEOUT = 60
+
+# `rustc --print native-static-libs` for the pinned archive. Only the qualified
+# host is listed; other hosts report themselves unavailable.
+SYSTEM_LIBRARIES = {
+    ("Darwin", "arm64"): ("-framework", "Security", "-framework", "CoreFoundation", "-liconv"),
+}
+
+
+def output_path(repo_root: Path) -> Path:
+    return repo_root / "build" / "rustls-adapter" / "loopback"
+
+
+def fixtures_dir(repo_root: Path) -> Path:
+    return repo_root / FIXTURES
+
+
+def header_dir(repo_root: Path) -> Path | None:
+    headers = sorted((rustls.work_dir(repo_root) / "source").glob("*/src/rustls.h"))
+    return headers[0].parent if len(headers) == 1 else None
+
+
+def host_libraries() -> tuple[str, ...] | None:
+    return SYSTEM_LIBRARIES.get((platform.system(), platform.machine()))
+
+
+def unavailable_reason(repo_root: Path) -> str | None:
+    if host_libraries() is None:
+        return (f"rustls adapter link line is qualified on aarch64-apple-darwin only, "
+                f"not {platform.system()} {platform.machine()}")
+    if shutil.which("clang++") is None:
+        return "clang++ is not on PATH"
+    if not rustls.archive_path(repo_root).is_file():
+        return "librustls_ffi.a is not built; run `python3 build.py rustls-ffi`"
+    if header_dir(repo_root) is None:
+        return "rustls.h is missing from build/rustls/source; rerun `python3 build.py rustls-ffi`"
+    return None
+
+
+def build_loopback(repo_root: Path) -> Path:
+    repo_root = Path(repo_root)
+    reason = unavailable_reason(repo_root)
+    if reason is not None:
+        raise AdapterError(reason)
+    headers = header_dir(repo_root)
+    libraries = host_libraries()
+    assert headers is not None and libraries is not None
+    output = output_path(repo_root)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        "clang++", "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror",
+        "-fno-exceptions", "-fno-rtti", "-pthread",
+        "-I", str(repo_root / "tls"), "-I", str(headers),
+        *(str(repo_root / source) for source in (*ADAPTER_SOURCES, DRIVER_SOURCE)),
+        str(rustls.archive_path(repo_root)), *libraries,
+        "-o", str(output),
+    ]
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True,
+                                   timeout=300, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise AdapterError(f"loopback compile failed to run: {error}") from error
+    if completed.returncode != 0:
+        raise AdapterError(f"loopback compile failed:\n{completed.stdout}\n{completed.stderr}")
+    return output
+
+
+def parse_report(text: str) -> dict[str, str]:
+    report: dict[str, str] = {}
+    for line in text.splitlines():
+        key, separator, value = line.partition("=")
+        if not separator or key in report:
+            raise AdapterError(f"malformed loopback report line: {line!r}")
+        report[key] = value
+    return report
+
+
+def run_loopback(binary: Path, *, ca: Path, cert: Path, key: Path, server_name: str,
+                 alpn: str | None = None,
+                 server_close: Literal["notify", "abrupt"] = "notify") -> dict[str, str]:
+    command = [str(binary), "--ca", str(ca), "--cert", str(cert), "--key", str(key),
+               "--server-name", server_name, "--server-close", server_close]
+    if alpn is not None:
+        command += ["--alpn", alpn]
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True,
+                                   timeout=RUN_TIMEOUT, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise AdapterError(f"loopback failed to run: {error}") from error
+    if completed.returncode != 0:
+        raise AdapterError(
+            f"loopback exited {completed.returncode}:\n{completed.stdout}\n{completed.stderr}"
+        )
+    return parse_report(completed.stdout)
