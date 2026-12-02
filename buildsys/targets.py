@@ -28,11 +28,11 @@ DARWIN_ARM64 = _extend(
 )
 
 LINUX_X64_MUSL = _extend(
-    "x86_64-unknown-linux-musl", cpu_baseline_cflag="-march=x86-64-v2", deployment_target="1.2.6"
+    "x86_64-unknown-linux-musl", cpu_baseline_cflag="-march=broadwell", deployment_target="1.2.6"
 )
 
 LINUX_ARM64_MUSL = _extend(
-    "aarch64-unknown-linux-musl", cpu_baseline_cflag="-march=armv8-a", deployment_target="1.2.6"
+    "aarch64-unknown-linux-musl", cpu_baseline_cflag="-march=armv8-a+crypto", deployment_target="1.2.6"
 )
 
 TARGETS: dict[str, Target] = {

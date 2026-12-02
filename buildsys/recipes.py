@@ -43,17 +43,18 @@ def _linux_recipe(dest_cpu: str, cflag: str) -> dict:
         ],
         "cflags": [cflag],
         "ldflags": ["-static-libstdc++", "-static-libgcc"],
+        "crypto_shim": True,
         "optimization": "-O3",
         "deployment_target": "1.2.6",
     }
 
 
 def linux_recipe() -> dict:
-    return _linux_recipe("x64", "-march=x86-64-v2")
+    return _linux_recipe("x64", "-march=broadwell")
 
 
 def linux_arm64_recipe() -> dict:
-    return _linux_recipe("arm64", "-march=armv8-a")
+    return _linux_recipe("arm64", "-march=armv8-a+crypto")
 
 
 def recipe_for_triple(triple: str) -> dict:

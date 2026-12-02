@@ -13,7 +13,7 @@ class RustlsError(Exception):
     pass
 
 
-TOOLCHAIN = "nightly-2026-11-09"
+TOOLCHAIN = (Path(__file__).resolve().parent.parent / "bootstrap" / "rust-toolchain").read_text(encoding="utf-8").strip()
 def work_dir(repo_root: Path) -> Path:
     return repo_root / "build" / "rustls"
 
