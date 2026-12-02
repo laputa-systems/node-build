@@ -1,0 +1,22 @@
+'use strict';
+const c = require('node:crypto');
+const assert = require('node:assert/strict');
+const {privateKey, publicKey} = c.generateKeyPairSync('ed25519');
+function tlv(tag, bytes) {
+  const len = bytes.length;
+  const size = len < 128 ? Buffer.from([len]) : len < 256 ? Buffer.from([0x81, len]) : Buffer.from([0x82, len >> 8, len & 255]);
+  return Buffer.concat([Buffer.from([tag]), size, bytes]);
+}
+const seq = (...items) => tlv(0x30, Buffer.concat(items));
+const oid = Buffer.from('300506032b6570', 'hex');
+const name = seq(tlv(0x31, seq(Buffer.from('0603550403', 'hex'), tlv(0x0c, Buffer.from('example.test')))));
+const validity = seq(tlv(0x17, Buffer.from('260101000000Z')), tlv(0x17, Buffer.from('300101000000Z')));
+const subjectPublicKeyInfo = publicKey.export({format: 'der', type: 'spki'});
+const tbs = seq(Buffer.from('a003020102020101', 'hex'), oid, name, validity, name, subjectPublicKeyInfo);
+const signature = c.sign(null, tbs, privateKey);
+const certificate = new c.X509Certificate(seq(tbs, oid, tlv(0x03, Buffer.concat([Buffer.from([0]), signature]))));
+assert.equal(certificate.checkPrivateKey(privateKey), true);
+assert.equal(certificate.verify(publicKey), true);
+const other = c.generateKeyPairSync('ed25519');
+assert.equal(certificate.checkPrivateKey(other.privateKey), false);
+assert.equal(certificate.verify(other.publicKey), false);

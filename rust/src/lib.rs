@@ -1,3 +1,4 @@
+mod keys;
 mod cbc;
 mod rsa_oaep;
 #[cfg(test)]
@@ -976,4 +977,126 @@ pub unsafe extern "C" fn gshim_argon2(
     }
     result.zeroize();
     status(ok)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gshim_ed25519_generate() -> *mut keys::Ed25519Key {
+    let Some(key) = keys::Ed25519Key::generate() else { return core::ptr::null_mut() };
+    record_service("ed25519-generate");
+    Box::into_raw(Box::new(key))
+}
+
+/// # Safety
+/// `der` points to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_ed25519_private_der(der: *const u8, len: usize) -> *mut keys::Ed25519Key {
+    // SAFETY: the caller supplies the readable input range.
+    let Some(der) = (unsafe { input(der, len) }) else { return core::ptr::null_mut() };
+    keys::Ed25519Key::private_pkcs8(der).map_or(core::ptr::null_mut(), |key| {
+        record_service("ed25519-import-private-der");
+        Box::into_raw(Box::new(key))
+    })
+}
+
+/// # Safety
+/// `der` points to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_ed25519_public_der(der: *const u8, len: usize) -> *mut keys::Ed25519Key {
+    // SAFETY: the caller supplies the readable input range.
+    let Some(der) = (unsafe { input(der, len) }) else { return core::ptr::null_mut() };
+    keys::Ed25519Key::public_spki(der).map_or(core::ptr::null_mut(), |key| {
+        record_service("ed25519-import-public-der");
+        Box::into_raw(Box::new(key))
+    })
+}
+
+/// # Safety
+/// `seed` addresses 32 readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_ed25519_private_seed(seed: *const u8) -> *mut keys::Ed25519Key {
+    // SAFETY: the caller supplies the fixed-size readable range.
+    let Some(seed) = (unsafe { input(seed, 32) }) else { return core::ptr::null_mut() };
+    keys::Ed25519Key::private_seed(seed).map_or(core::ptr::null_mut(), |key| Box::into_raw(Box::new(key)))
+}
+
+/// # Safety
+/// Both pointers address 32 readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_ed25519_private_raw(seed: *const u8, public: *const u8) -> *mut keys::Ed25519Key {
+    // SAFETY: the caller supplies both fixed-size readable ranges.
+    let (Some(seed), Some(public)) = (unsafe { input(seed, 32) }, unsafe { input(public, 32) }) else {
+        return core::ptr::null_mut();
+    };
+    keys::Ed25519Key::private_jwk(seed, public).map_or(core::ptr::null_mut(), |key| Box::into_raw(Box::new(key)))
+}
+
+/// # Safety
+/// `public` addresses 32 readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_ed25519_public_raw(public: *const u8) -> *mut keys::Ed25519Key {
+    // SAFETY: the caller supplies the fixed-size readable range.
+    let Some(public) = (unsafe { input(public, 32) }) else { return core::ptr::null_mut() };
+    keys::Ed25519Key::public_jwk(public).map_or(core::ptr::null_mut(), |key| Box::into_raw(Box::new(key)))
+}
+
+/// # Safety
+/// `key` is a live Ed25519 handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_ed25519_public_only(key: *const keys::Ed25519Key) -> *mut keys::Ed25519Key {
+    // SAFETY: the caller supplies a live handle.
+    let Some(key) = (unsafe { shared(key) }) else { return core::ptr::null_mut() };
+    key.public_only().map_or(core::ptr::null_mut(), |key| Box::into_raw(Box::new(key)))
+}
+
+/// # Safety
+/// `key` is a live handle and `out` addresses `out_len` exclusively writable
+/// bytes that do not overlap the key.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_ed25519_export(key: *const keys::Ed25519Key, format: i32, out: *mut u8, out_len: usize) -> i32 {
+    // SAFETY: the caller supplies a live handle and writable output.
+    let (Some(key), Some(out)) = (unsafe { shared(key) }, unsafe { output(out, out_len) }) else { return 0 };
+    let bytes = match format {
+        1 => Some(zeroize::Zeroizing::new(key.public_bytes().to_vec())),
+        2 => key.private_bytes().map(|v| zeroize::Zeroizing::new(v.to_vec())),
+        3 => key.export_public_spki().map(zeroize::Zeroizing::new),
+        4 => key.export_private_pkcs8(),
+        _ => None,
+    };
+    let Some(bytes) = bytes else { return 0 };
+    if out.len() != bytes.len() { return 0; }
+    out.copy_from_slice(&bytes);
+    1
+}
+
+/// # Safety
+/// `key` is a live handle and `message` is readable for `len` bytes.
+/// `signature` addresses 64 exclusively writable bytes that overlap neither
+/// the message nor the key.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_ed25519_sign(key: *const keys::Ed25519Key, message: *const u8, len: usize, signature: *mut u8) -> i32 {
+    // SAFETY: the caller supplies a live handle and the specified buffers.
+    let (Some(key), Some(message), Some(signature)) = (unsafe { shared(key) }, unsafe { input(message, len) }, unsafe { output(signature, 64) }) else { return 0 };
+    let Some(signed) = key.sign(message) else { return 0 };
+    record_service("ed25519-sign");
+    signature.copy_from_slice(&signed);
+    1
+}
+
+/// # Safety
+/// `key` is a live handle; `message` and `signature` address their stated ranges.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_ed25519_verify(key: *const keys::Ed25519Key, message: *const u8, len: usize, signature: *const u8, signature_len: usize) -> i32 {
+    // SAFETY: the caller supplies a live handle and the specified buffers.
+    let (Some(key), Some(message), Some(signature)) = (unsafe { shared(key) }, unsafe { input(message, len) }, unsafe { input(signature, signature_len) }) else { return 0 };
+    let valid = key.verify(message, signature);
+    record_service("ed25519-verify");
+    status(valid)
+}
+
+/// # Safety
+/// `key` is null or a live Ed25519 handle and is consumed by this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_ed25519_free(key: *mut keys::Ed25519Key) {
+    // SAFETY: the caller transfers the handle exactly once.
+    unsafe { release(key) };
 }
