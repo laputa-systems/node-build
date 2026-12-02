@@ -54,7 +54,9 @@ enum {
  * Export buffers must be exactly 32, 44, or 48 bytes for raw, SPKI, or PKCS#8.
  * The public-only handle contains no private key and cannot sign or export it.
  * Output buffers must not overlap the key or any input buffer. A handle must
- * remain live while in use and be freed exactly once after all uses complete. */
+ * remain live while in use and be freed exactly once after all uses complete.
+ * Public imports require canonical nonidentity prime-order points; this is
+ * stricter than implementations that accept other encoded group elements. */
 gshim_ed25519_key* gshim_ed25519_private_der(const uint8_t* der, size_t len);
 gshim_ed25519_key* gshim_ed25519_public_der(const uint8_t* der, size_t len);
 gshim_ed25519_key* gshim_ed25519_private_seed(const uint8_t* seed);
