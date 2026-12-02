@@ -303,6 +303,11 @@ int gshim_rsa_sign_prehashed(const gshim_rsa_key* key, int digest, int padding, 
 int gshim_rsa_verify_prehashed(const gshim_rsa_key* key, int digest, int padding, int salt_len,
                               const uint8_t* hash, size_t hash_len,
                               const uint8_t* signature, size_t signature_len);
+enum { GSHIM_RSA_SIGN_MESSAGE = 1, GSHIM_RSA_RECOVER_MESSAGE = 2 };
+/* PKCS#1 v1.5 type-1 signature data; output remains untouched on failure. */
+int gshim_rsa_pkcs1_message(const gshim_rsa_key* key, int operation,
+                           const uint8_t* data, size_t data_len,
+                           uint8_t* out, size_t out_cap, size_t* out_len);
 /* A borrowed handle remains live for the call; buffers must not overlap. */
 int gshim_rsa_oaep_key(const gshim_rsa_key* key, int encrypt, int hash, int mgf1_hash,
                        const uint8_t* label, size_t label_len,

@@ -137,6 +137,21 @@ fn emsa_pss_verify(digest: SignatureDigest, hash: &[u8], salt: PssVerifySalt,
 }
 
 impl SigningKey {
+    /// Apply the PKCS#1 v1.5 signature encoding to arbitrary caller data and sign it.
+    ///
+    /// The message must be at most the modulus length minus 11 bytes.
+    pub fn sign_pkcs1_message<'a>(&self, message: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+        let _entry = Entry::new_secret();
+        let k = self.0.public_key().modulus_len_bytes();
+        if message.len() > k.saturating_sub(11) || out.len() < k { return Err(Error::WrongLength); }
+        let mut encoded = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+        encoded.0[1] = 1;
+        let delimiter = k - message.len() - 1;
+        encoded.0[2..delimiter].fill(0xff);
+        encoded.0[delimiter + 1..k].copy_from_slice(message);
+        self.sign_encoded(&encoded.0[..k], k, out)
+    }
+
     /// Sign an already-computed digest using RSASSA-PKCS1-v1_5.
     pub fn sign_pkcs1_prehashed<'a>(&self, digest: SignatureDigest, hash: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
         let _entry = Entry::new_secret();
@@ -176,6 +191,25 @@ impl SigningKey {
 }
 
 impl VerifyingKey {
+    /// Recover the data from a PKCS#1 v1.5 type-1 encoded signature.
+    ///
+    /// The output is written only after the encoding has been validated.
+    pub fn recover_pkcs1_message<'a>(&self, signature: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+        let _entry = Entry::new_public();
+        let k = self.0.modulus_len_bytes();
+        let mut encoded = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+        self.decode_signature(signature, k, &mut encoded.0)?;
+        if encoded.0[0] != 0 || encoded.0[1] != 1 { return Err(Error::BadSignature); }
+        let Some(end) = encoded.0[2..k].iter().position(|&byte| byte != 0xff).map(|n| n + 2) else {
+            return Err(Error::BadSignature);
+        };
+        if end < 10 || encoded.0[end] != 0 { return Err(Error::BadSignature); }
+        let message = &encoded.0[end + 1..k];
+        if out.len() < message.len() { return Err(Error::WrongLength); }
+        out[..message.len()].copy_from_slice(message);
+        Ok(&out[..message.len()])
+    }
+
     /// Verify an RSASSA-PKCS1-v1_5 signature against an already-computed digest.
     pub fn verify_pkcs1_prehashed(&self, digest: SignatureDigest, hash: &[u8], signature: &[u8]) -> Result<(), Error> {
         let _entry = Entry::new_public();

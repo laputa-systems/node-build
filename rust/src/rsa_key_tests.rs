@@ -134,3 +134,34 @@ fn signature_modes_reject_invalid_signatures_and_public_signing() {
     // SAFETY: both handles are released exactly once.
     unsafe { gshim_rsa_free(public); gshim_rsa_free(private); }
 }
+
+#[test]
+fn pkcs1_message_recovers_signature_data_and_preserves_failed_output() {
+    use crate::rsa_key::gshim_rsa_pkcs1_message;
+    let fixture = include_bytes!("../../tests/fixtures/oaep-rsa-private.der");
+    // SAFETY: fixture is readable for the call.
+    let private = unsafe { gshim_rsa_import_pkcs1(1, fixture.as_ptr(), fixture.len()) };
+    assert!(!private.is_null());
+    // SAFETY: private remains live for the call.
+    let public = unsafe { gshim_rsa_public_only(private) };
+    let mut signature = [0u8; 256];
+    let mut length = 0;
+    // SAFETY: handles and disjoint buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_pkcs1_message(private, 1, b"message".as_ptr(), 7,
+        signature.as_mut_ptr(), signature.len(), &mut length) }, 1);
+    let mut output = [0xa5; 256];
+    let mut out_len = 0;
+    // SAFETY: handles and disjoint buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_pkcs1_message(public, 2, signature.as_ptr(), length,
+        output.as_mut_ptr(), output.len(), &mut out_len) }, 1);
+    assert_eq!(&output[..out_len], b"message");
+    signature[0] ^= 1;
+    output.fill(0xa5);
+    // SAFETY: handles and disjoint buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_pkcs1_message(public, 2, signature.as_ptr(), length,
+        output.as_mut_ptr(), output.len(), &mut out_len) }, 0);
+    assert_eq!(out_len, 0);
+    assert_eq!(output, [0xa5; 256]);
+    // SAFETY: both handles are separately owned and released once.
+    unsafe { gshim_rsa_free(public); gshim_rsa_free(private); }
+}

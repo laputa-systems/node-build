@@ -405,3 +405,36 @@ mod component_tests {
         values.zeroize();
     }
 }
+
+/// # Safety
+/// `key` must be live; input is readable, and output buffers must be writable,
+/// aligned where required, and disjoint from each other and the input.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_pkcs1_message(
+    key: *const RsaKey, operation: i32, data: *const u8, data_len: usize,
+    out: *mut u8, out_cap: usize, out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() || out_cap > 1024 { return 0; }
+    // SAFETY: out_len is writable and aligned.
+    unsafe { *out_len = 0; }
+    // SAFETY: the key is live and input buffer readable.
+    let (Some(key), Some(data)) = (unsafe { super::shared(key) }, unsafe { super::input(data, data_len) }) else { return 0 };
+    let mut result = vec![0u8; out_cap];
+    let signed = match (&key.material, operation) {
+        (RsaMaterial::Private(key), 1) => key.signing_key().sign_pkcs1_message(data, &mut result),
+        (RsaMaterial::Public(key), 2) => key.verifying_key().recover_pkcs1_message(data, &mut result),
+        (RsaMaterial::Private(key), 2) => key.public_key().verifying_key().recover_pkcs1_message(data, &mut result),
+        _ => Err(graviola::Error::BadSignature),
+    };
+    let length = signed.ok().map(|v| v.len());
+    if let Some(length) = length {
+        // SAFETY: the output is writable and disjoint.
+        unsafe { core::ptr::copy_nonoverlapping(result.as_ptr(), out, length); }
+        // SAFETY: out_len is writable, aligned, and disjoint.
+        unsafe { *out_len = length; }
+    }
+    use zeroize::Zeroize;
+    result.zeroize();
+    if length.is_some() { super::record_service("rsa-signature"); }
+    i32::from(length.is_some())
+}
