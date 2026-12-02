@@ -1,0 +1,269 @@
+--- a/src/verifier.rs
++++ b/src/verifier.rs
+@@ -48,20 +48,21 @@
+     }
+ }
+ 
+ pub(crate) struct ClientCertVerifierBuilder {
+     provider: Option<Arc<CryptoProvider>>,
+     roots: Arc<RootCertStore>,
+     root_hint_subjects: Vec<DistinguishedName>,
+     crls: Vec<CertificateRevocationListDer<'static>>,
+     revocation_depth: RevocationCheckDepth,
+     revocation_policy: UnknownStatusPolicy,
++    enforce_revocation_expiry: bool,
+     allow_unauthenticated: bool,
+ }
+ 
+ /// A client certificate verifier being constructed.
+ ///
+ /// A builder can be modified by, e.g. `rustls_web_pki_client_cert_verifier_builder_add_crl`.
+ ///
+ /// Once you're done configuring settings, call `rustls_web_pki_client_cert_verifier_builder_build`
+ /// to turn it into a `rustls_client_cert_verifier`.
+ ///
+@@ -111,20 +112,21 @@
+     ) -> *mut rustls_web_pki_client_cert_verifier_builder {
+         ffi_panic_boundary! {
+             let store = try_clone_arc!(store);
+             to_boxed_mut_ptr(Some(ClientCertVerifierBuilder {
+                 provider: crypto_provider::get_default_or_install_from_crate_features(),
+                 root_hint_subjects: store.subjects(),
+                 roots: store,
+                 crls: Vec::default(),
+                 revocation_depth: RevocationCheckDepth::Chain,
+                 revocation_policy: UnknownStatusPolicy::Deny,
++                enforce_revocation_expiry: false,
+                 allow_unauthenticated: false,
+             }))
+         }
+     }
+ 
+     /// Create a `rustls_web_pki_client_cert_verifier_builder` using the specified
+     /// cryptography provider.
+     ///
+     /// Caller owns the memory and may eventually call
+     /// `rustls_web_pki_client_cert_verifier_builder_free` to free it, whether or
+@@ -157,20 +159,21 @@
+         ffi_panic_boundary! {
+             let provider = try_clone_arc!(provider);
+             let store = try_clone_arc!(store);
+             to_boxed_mut_ptr(Some(ClientCertVerifierBuilder {
+                 provider: Some(provider),
+                 root_hint_subjects: store.subjects(),
+                 roots: store,
+                 crls: Vec::default(),
+                 revocation_depth: RevocationCheckDepth::Chain,
+                 revocation_policy: UnknownStatusPolicy::Deny,
++                enforce_revocation_expiry: false,
+                 allow_unauthenticated: false,
+             }))
+         }
+     }
+ 
+     /// Add one or more certificate revocation lists (CRLs) to the client certificate verifier
+     /// builder by reading the CRL content from the provided buffer of PEM encoded content.
+     ///
+     /// By default revocation checking will be performed on the entire certificate chain. To only
+     /// check the revocation status of the end entity certificate, use
+@@ -204,20 +207,32 @@
+ 
+             if crls_der.is_empty() {
+                 return rustls_result::CertificateRevocationListParseError;
+             }
+ 
+             client_verifier_builder.crls.extend(crls_der);
+             rustls_result::Ok
+         }
+     }
+ 
++    /// Enforce both thisUpdate and nextUpdate on client certificate CRLs.
++    #[no_mangle]
++    pub extern "C" fn rustls_web_pki_client_cert_verifier_enforce_revocation_expiry(
++        builder: *mut rustls_web_pki_client_cert_verifier_builder,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let Some(builder) = try_mut_from_ptr!(builder) else { return rustls_result::AlreadyUsed; };
++            builder.enforce_revocation_expiry = true;
++            rustls_result::Ok
++        }
++    }
++
+     /// When CRLs are provided with `rustls_web_pki_client_cert_verifier_builder_add_crl`, only
+     /// check the revocation status of end entity certificates, ignoring any intermediate certificates
+     /// in the chain.
+     #[no_mangle]
+     pub extern "C" fn rustls_web_pki_client_cert_verifier_only_check_end_entity_revocation(
+         builder: *mut rustls_web_pki_client_cert_verifier_builder,
+     ) -> rustls_result {
+         ffi_panic_boundary! {
+             let client_verifier_builder = try_mut_from_ptr!(builder);
+             let client_verifier_builder = match client_verifier_builder {
+@@ -343,20 +358,23 @@
+             let mut builder = builder.with_crls(client_verifier_builder.crls);
+             match client_verifier_builder.revocation_depth {
+                 RevocationCheckDepth::EndEntity => {
+                     builder = builder.only_check_end_entity_revocation()
+                 }
+                 RevocationCheckDepth::Chain => {}
+             }
+             match client_verifier_builder.revocation_policy {
+                 UnknownStatusPolicy::Allow => builder = builder.allow_unknown_revocation_status(),
+                 UnknownStatusPolicy::Deny => {}
++            }
++            if client_verifier_builder.enforce_revocation_expiry {
++                builder = builder.enforce_revocation_expiration();
+             }
+             if client_verifier_builder.allow_unauthenticated {
+                 builder = builder.allow_unauthenticated();
+             }
+             if client_verifier_builder.root_hint_subjects.is_empty() {
+                 builder = builder.clear_root_hint_subjects();
+             } else {
+                 builder =
+                     builder.add_root_hint_subjects(client_verifier_builder.root_hint_subjects);
+             }
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -74,20 +74,21 @@
+   RUSTLS_RESULT_CERT_UNHANDLED_CRITICAL_EXTENSION = 7125,
+   RUSTLS_RESULT_CERT_UNKNOWN_ISSUER = 7126,
+   RUSTLS_RESULT_CERT_BAD_SIGNATURE = 7127,
+   RUSTLS_RESULT_CERT_NOT_VALID_FOR_NAME = 7128,
+   RUSTLS_RESULT_CERT_INVALID_PURPOSE = 7129,
+   RUSTLS_RESULT_CERT_APPLICATION_VERIFICATION_FAILURE = 7130,
+   RUSTLS_RESULT_CERT_OTHER_ERROR = 7131,
+   RUSTLS_RESULT_CERT_UNKNOWN_REVOCATION_STATUS = 7154,
+   RUSTLS_RESULT_CERT_EXPIRED_REVOCATION_LIST = 7156,
+   RUSTLS_RESULT_CERT_UNSUPPORTED_SIGNATURE_ALGORITHM = 7157,
++  RUSTLS_RESULT_CERT_CRL_NOT_YET_VALID = 7158,
+   RUSTLS_RESULT_MESSAGE_HANDSHAKE_PAYLOAD_TOO_LARGE = 7133,
+   RUSTLS_RESULT_MESSAGE_INVALID_CCS = 7134,
+   RUSTLS_RESULT_MESSAGE_INVALID_CONTENT_TYPE = 7135,
+   RUSTLS_RESULT_MESSAGE_INVALID_CERT_STATUS_TYPE = 7136,
+   RUSTLS_RESULT_MESSAGE_INVALID_CERT_REQUEST = 7137,
+   RUSTLS_RESULT_MESSAGE_INVALID_DH_PARAMS = 7138,
+   RUSTLS_RESULT_MESSAGE_INVALID_EMPTY_PAYLOAD = 7139,
+   RUSTLS_RESULT_MESSAGE_INVALID_KEY_UPDATE = 7140,
+   RUSTLS_RESULT_MESSAGE_INVALID_SERVER_NAME = 7141,
+   RUSTLS_RESULT_MESSAGE_TOO_LARGE = 7142,
+@@ -3041,20 +3042,24 @@
+  * builder by reading the CRL content from the provided buffer of PEM encoded content.
+  *
+  * By default revocation checking will be performed on the entire certificate chain. To only
+  * check the revocation status of the end entity certificate, use
+  * `rustls_web_pki_client_cert_verifier_only_check_end_entity_revocation`.
+  *
+  * This function returns an error if the provided buffer is not valid PEM encoded content.
+  *
+  * It copies the parsed CRLs and does not retain `crl_pem`.
+  */
++/** Enforce thisUpdate and nextUpdate for client certificate CRLs. */
++rustls_result rustls_web_pki_client_cert_verifier_enforce_revocation_expiry(
++    struct rustls_web_pki_client_cert_verifier_builder *builder);
++
+ rustls_result rustls_web_pki_client_cert_verifier_builder_add_crl(struct rustls_web_pki_client_cert_verifier_builder *builder,
+                                                                   const uint8_t *crl_pem,
+                                                                   size_t crl_pem_len);
+ 
+ /**
+  * When CRLs are provided with `rustls_web_pki_client_cert_verifier_builder_add_crl`, only
+  * check the revocation status of end entity certificates, ignoring any intermediate certificates
+  * in the chain.
+  */
+ rustls_result rustls_web_pki_client_cert_verifier_only_check_end_entity_revocation(struct rustls_web_pki_client_cert_verifier_builder *builder);
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -95,21 +95,22 @@
+     CertRevoked = 7124,
+     CertUnhandledCriticalExtension = 7125,
+     CertUnknownIssuer = 7126,
+     CertBadSignature = 7127,
+     CertNotValidForName = 7128,
+     CertInvalidPurpose = 7129,
+     CertApplicationVerificationFailure = 7130,
+     CertOtherError = 7131,
+     CertUnknownRevocationStatus = 7154,
+     CertExpiredRevocationList = 7156,
+-    CertUnsupportedSignatureAlgorithm = 7157, // Last added.
++    CertUnsupportedSignatureAlgorithm = 7157,
++    CertCrlNotYetValid = 7158, // Last added.
+ 
+     // From InvalidMessage, with fields that get flattened.
+     // https://docs.rs/rustls/0.21.0/rustls/enum.Error.html#variant.InvalidMessage
+     MessageHandshakePayloadTooLarge = 7133,
+     MessageInvalidCcs = 7134,
+     MessageInvalidContentType = 7135,
+     MessageInvalidCertStatusType = 7136,
+     MessageInvalidCertRequest = 7137,
+     MessageInvalidDhParams = 7138,
+     MessageInvalidEmptyPayload = 7139,
+@@ -249,20 +250,22 @@
+         use rustls_result::*;
+         matches!(
+             rustls_result::from(result),
+             CertEncodingBad
+                 | CertExpired
+                 | CertNotYetValid
+                 | CertRevoked
+                 | CertUnhandledCriticalExtension
+                 | CertUnknownIssuer
+                 | CertUnknownRevocationStatus
++                | CertExpiredRevocationList
++                | CertCrlNotYetValid
+                 | CertBadSignature
+                 | CertNotValidForName
+                 | CertInvalidPurpose
+                 | CertApplicationVerificationFailure
+                 | CertOtherError
+         )
+     }
+ }
+ 
+ impl Display for rustls_result {
+@@ -352,20 +355,21 @@
+             }
+             CertApplicationVerificationFailure => {
+                 Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure).fmt(f)
+             }
+             CertUnknownRevocationStatus => {
+                 Error::InvalidCertificate(CertificateError::UnknownRevocationStatus).fmt(f)
+             }
+             CertExpiredRevocationList => {
+                 Error::InvalidCertificate(CertificateError::ExpiredRevocationList).fmt(f)
+             }
++            CertCrlNotYetValid => write!(f, "CRL is not yet valid"),
+             CertOtherError => write!(f, "unknown certificate error"),
+ 
+             // These variants correspond to a rustls::Error variant with a field,
+             // where generating an arbitrary field would produce a confusing error
+             // message. So we reproduce a simplified error string.
+             InappropriateMessage => write!(f, "received unexpected message"),
+             InappropriateHandshakeMessage => write!(f, "received unexpected handshake message"),
+ 
+             MessageHandshakePayloadTooLarge => {
+                 Error::InvalidMessage(InvalidMessage::HandshakePayloadTooLarge).fmt(f)
+@@ -739,20 +743,23 @@
+     match err {
+         CertificateError::BadEncoding => CertEncodingBad,
+         CertificateError::Expired | CertificateError::ExpiredContext { .. } => CertExpired,
+         CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. } => {
+             CertNotYetValid
+         }
+         CertificateError::Revoked => CertRevoked,
+         CertificateError::UnhandledCriticalExtension => CertUnhandledCriticalExtension,
+         CertificateError::UnknownIssuer => CertUnknownIssuer,
+         CertificateError::UnknownRevocationStatus => CertUnknownRevocationStatus,
++        CertificateError::Other(ref other)
++            if matches!(other.0.downcast_ref::<webpki::Error>(),
++                        Some(webpki::Error::CrlNotYetValid { .. })) => CertCrlNotYetValid,
+         CertificateError::ExpiredRevocationList
+         | CertificateError::ExpiredRevocationListContext { .. } => CertExpiredRevocationList,
+         CertificateError::BadSignature => CertBadSignature,
+         CertificateError::UnsupportedSignatureAlgorithmContext { .. } => {
+             CertUnsupportedSignatureAlgorithm
+         }
+         CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. } => {
+             CertNotValidForName
+         }
+         CertificateError::InvalidPurpose | CertificateError::InvalidPurposeContext { .. } => {
