@@ -23,6 +23,7 @@ enum class ClientCertificateRequirement { kRequired, kOptional, kRecord };
 struct ClientAuthentication {
   const TrustStore& roots;
   ClientCertificateRequirement requirement;
+  std::vector<std::string_view> crls = {};
 };
 
 struct ServerContextCacheKey {
@@ -38,6 +39,7 @@ struct ServerContextCacheKey {
   bool reject_unauthorized;
   uint32_t session_timeout_seconds;
   bool prefer_server_cipher_order;
+  std::vector<std::string> crls = {};
   bool operator==(const ServerContextCacheKey&) const = default;
 };
 

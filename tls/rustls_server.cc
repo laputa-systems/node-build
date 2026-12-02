@@ -141,12 +141,24 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     result = rustls_server_config_builder_set_ticket_timeout(builder, options.session_timeout_seconds);
   if (result == RUSTLS_RESULT_OK && options.client_authentication) {
     const auto& authentication = *options.client_authentication;
+    if (authentication.roots.empty() && !authentication.crls.empty()) {
+      rustls_server_config_builder_free(builder);
+      if (error) *error = ErrorFromRustls(RUSTLS_RESULT_CERT_UNKNOWN_ISSUER);
+      return nullptr;
+    }
     if (authentication.requirement == ClientCertificateRequirement::kRecord)
       rustls_server_config_builder_record_client_verdict(builder, authentication.roots.empty());
     if (!authentication.roots.empty()) {
       auto* verifier_builder = rustls_web_pki_client_cert_verifier_builder_new(
           authentication.roots.get());
-      if (authentication.requirement != ClientCertificateRequirement::kRequired)
+      for (auto crl : authentication.crls) {
+        result = rustls_web_pki_client_cert_verifier_builder_add_crl(
+            verifier_builder, reinterpret_cast<const uint8_t*>(crl.data()), crl.size());
+        if (result != RUSTLS_RESULT_OK) break;
+      }
+      if (result == RUSTLS_RESULT_OK && !authentication.crls.empty())
+        result = rustls_web_pki_client_cert_verifier_enforce_revocation_expiry(verifier_builder);
+      if (result == RUSTLS_RESULT_OK && authentication.requirement != ClientCertificateRequirement::kRequired)
         result = rustls_web_pki_client_cert_verifier_builder_allow_unauthenticated(verifier_builder);
       rustls_client_cert_verifier* verifier = nullptr;
       if (result == RUSTLS_RESULT_OK)

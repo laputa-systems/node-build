@@ -352,11 +352,43 @@ class VendorTest(unittest.TestCase):
                 with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched rustls verifier"):
                     crypto_shim.check_vendor(vendor, cargo)
 
+    def test_webpki_crl_patch_rejects_tampering(self):
+        original, changed = b"before\n", b"after\n"
+        old_hash = hashlib.sha256(original).hexdigest()
+        new_hash = hashlib.sha256(changed).hexdigest()
+        cargo = f'[[package]]\nname = "rustls-webpki"\nversion = "0.103.17"\nsource = "{CRATES_IO}"\nchecksum = "{"22" * 32}"\n'
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            vendor = self.vendor(root, {"rustls-webpki-0.103.17": "22" * 32})
+            crate = vendor / "rustls-webpki-0.103.17"
+            files = {name: (old_hash, new_hash) for name in ("src/crl/mod.rs", "src/crl/types.rs", "src/error.rs")}
+            hunks = []
+            for name in files:
+                source = crate / name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(original)
+                hunks.append(f"--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-before\n+after\n")
+            record = crate / ".cargo-checksum.json"
+            record.write_text(json.dumps({"package": "22" * 32, "files": {name: old_hash for name in files}}))
+            patch_path = root / crypto_shim.WEBPKI_CRL_PATCH
+            patch_path.parent.mkdir(parents=True)
+            patch_path.write_text("".join(hunks))
+            with patch.object(crypto_shim, "WEBPKI_FILES", {}), \
+                 patch.object(crypto_shim, "WEBPKI_CRL_FILES", files):
+                crypto_shim.patch_webpki(root, vendor, crypto_shim.WEBPKI_CRL_PATCH, files)
+                crypto_shim.check_vendor(vendor, cargo)
+                for name in files:
+                    source = crate / name
+                    source.write_bytes(b"tampered\n")
+                    with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched webpki"):
+                        crypto_shim.check_vendor(vendor, cargo)
+                    source.write_bytes(changed)
+
     def test_patch_rustflags_change_when_patch_changes(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
             for path in (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH, crypto_shim.GRAVIOLA_RSA_PATCH,
-                         crypto_shim.GRAVIOLA_RSA_OVERLAY, crypto_shim.ARGON2_PATCH, crypto_shim.WEBPKI_PATCH,
+                         crypto_shim.GRAVIOLA_RSA_OVERLAY, crypto_shim.ARGON2_PATCH, crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH,
                          crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH, crypto_shim.RUSTLS_VERIFY_PATCH):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -364,15 +396,18 @@ class VendorTest(unittest.TestCase):
             before = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
             after = crypto_shim.patch_rustflags(root)
-            self.assertEqual(len(before), 9)
+            self.assertEqual(len(before), 10)
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
             self.assertEqual(before[2], after[2])
             (root / crypto_shim.WEBPKI_PATCH).write_text("changed", encoding="utf-8")
             after_webpki = crypto_shim.patch_rustflags(root)
             self.assertNotEqual(after, after_webpki)
+            (root / crypto_shim.WEBPKI_CRL_PATCH).write_text("changed", encoding="utf-8")
+            after_crl = crypto_shim.patch_rustflags(root)
+            self.assertNotEqual(after_webpki, after_crl)
             (root / crypto_shim.RUSTLS_PATCH).write_text("changed", encoding="utf-8")
-            self.assertNotEqual(after_webpki, crypto_shim.patch_rustflags(root))
+            self.assertNotEqual(after_crl, crypto_shim.patch_rustflags(root))
             after_rustls = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.RUSTLS_CLIENT_PATCH).write_text("changed", encoding="utf-8")
             self.assertNotEqual(after_rustls, crypto_shim.patch_rustflags(root))

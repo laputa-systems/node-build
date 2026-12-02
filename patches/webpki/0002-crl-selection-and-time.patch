@@ -1,0 +1,262 @@
+--- a/src/crl/mod.rs
++++ b/src/crl/mod.rs
+@@ -125,41 +125,58 @@
+         assert!(public_values_eq(path.cert.issuer, issuer_subject));
+ 
+         // If the policy only specifies checking EndEntity revocation state and we're looking at an
+         // issuer certificate, return early without considering the certificate's revocation state.
+         if let (RevocationCheckDepth::EndEntity, Role::Issuer) = (self.depth, path.role()) {
+             return Ok(None);
+         }
+ 
+-        let crl = self
+-            .crls
+-            .iter()
+-            .find(|candidate_crl| candidate_crl.authoritative(path));
+-
+-        use UnknownStatusPolicy::*;
+-        let crl = match (crl, self.status_policy) {
+-            (Some(crl), _) => crl,
+-            // If the policy allows unknown, return Ok(None) to indicate that the certificate
+-            // was not confirmed as CertNotRevoked, but that this isn't an error condition.
+-            (None, Allow) => return Ok(None),
+-            // Otherwise, this is an error condition based on the provided policy.
+-            (None, _) => return Err(Error::UnknownRevocationStatus),
++        // OpenSSL prefers a valid, newer CRL for equal scope. Only compare
++        // CRLs with the same issuing distribution point; distinct applicable
++        // scopes or equally recent CRLs are ambiguous and fail closed.
++        let mut selected: Option<&&CertRevocationList<'_>> = None;
++        let mut invalid_time = None;
++        let mut scope = None;
++        for candidate in self.crls.iter().filter(|crl| crl.authoritative(path)) {
++            let candidate_scope = candidate.issuing_distribution_point();
++            if let Some(previous_scope) = scope {
++                if previous_scope != candidate_scope {
++                    return Err(Error::UnknownRevocationStatus);
++                }
++            } else {
++                scope = Some(candidate_scope);
++            }
++
++            candidate.verify_signature(supported_sig_algs, issuer_spki, budget)
++                .map_err(crl_signature_err)?;
++            if self.expiration_policy == ExpirationPolicy::Enforce {
++                if let Err(error) = candidate.check_expiration(time) {
++                    if invalid_time.is_none() { invalid_time = Some(error); }
++                    continue;
++                }
++            }
++            if let Some(previous) = selected {
++                match candidate.this_update().cmp(&previous.this_update()) {
++                    core::cmp::Ordering::Greater => selected = Some(candidate),
++                    core::cmp::Ordering::Equal => return Err(Error::UnknownRevocationStatus),
++                    core::cmp::Ordering::Less => {}
++                }
++            } else {
++                selected = Some(candidate);
++            }
++        }
++        let crl = match selected {
++            Some(crl) => crl,
++            None => match invalid_time {
++                Some(error) => return Err(error),
++                None if self.status_policy == UnknownStatusPolicy::Allow => return Ok(None),
++                None => return Err(Error::UnknownRevocationStatus),
++            },
+         };
+-
+-        // Verify the CRL signature with the issuer SPKI.
+-        // TODO(XXX): consider whether we can refactor so this happens once up-front, instead
+-        //            of per-lookup.
+-        //            https://github.com/rustls/webpki/issues/81
+-        crl.verify_signature(supported_sig_algs, issuer_spki, budget)
+-            .map_err(crl_signature_err)?;
+-
+-        if self.expiration_policy == ExpirationPolicy::Enforce {
+-            crl.check_expiration(time)?;
+-        }
+ 
+         // Verify that if the issuer has a KeyUsage bitstring it asserts cRLSign.
+         KeyUsageMode::CrlSign.check(issuer_ku)?;
+ 
+         // Try to find the cert serial in the verified CRL contents.
+         let cert_serial = path.cert.serial.as_slice_less_safe();
+         match crl.find_serial(cert_serial)? {
+             None => Ok(Some(CertNotRevoked::assertion())),
+--- a/src/crl/types.rs
++++ b/src/crl/types.rs
+@@ -139,24 +139,35 @@
+                     signature: crl.signed_data.signature,
+                 },
+             },
+             budget,
+         )
+         .map_err(crl_signature_err)
+     }
+ 
+-    /// Checks the verification time is before the time in the CRL nextUpdate field.
++    pub(crate) fn this_update(&self) -> UnixTime {
++        match self {
++            #[cfg(feature = "alloc")]
++            CertRevocationList::Owned(crl) => crl.this_update,
++            CertRevocationList::Borrowed(crl) => crl.this_update,
++        }
++    }
++
+     pub(crate) fn check_expiration(&self, time: UnixTime) -> Result<(), Error> {
+         let next_update = match self {
+             #[cfg(feature = "alloc")]
+             CertRevocationList::Owned(crl) => crl.next_update,
+             CertRevocationList::Borrowed(crl) => crl.next_update,
+         };
+ 
++        let this_update = self.this_update();
++        if time < this_update {
++            return Err(Error::CrlNotYetValid { time, this_update });
++        }
+         if time >= next_update {
+             return Err(Error::CrlExpired { time, next_update });
+         }
+ 
+         Ok(())
+     }
+ }
+ 
+@@ -171,16 +182,17 @@
+     revoked_certs: BTreeMap<Vec<u8>, OwnedRevokedCert>,
+ 
+     issuer: Vec<u8>,
+ 
+     issuing_distribution_point: Option<Vec<u8>>,
+ 
+     signed_data: signed_data::OwnedSignedData,
+ 
++    this_update: UnixTime,
+     next_update: UnixTime,
+ }
+ 
+ #[cfg(feature = "alloc")]
+ impl OwnedCertRevocationList {
+     /// Try to parse the given bytes as a RFC 5280[^1] profile Certificate Revocation List (CRL).
+     ///
+     /// Webpki does not support:
+@@ -221,16 +233,17 @@
+     issuer: untrusted::Input<'a>,
+ 
+     /// An optional CRL extension that identifies the CRL distribution point and scope for the CRL.
+     issuing_distribution_point: Option<untrusted::Input<'a>>,
+ 
+     /// List of certificates revoked by the issuer in this CRL.
+     revoked_certs: untrusted::Input<'a>,
+ 
++    this_update: UnixTime,
+     next_update: UnixTime,
+ }
+ 
+ impl<'a> BorrowedCertRevocationList<'a> {
+     /// Try to parse the given bytes as a RFC 5280[^1] profile Certificate Revocation List (CRL).
+     ///
+     /// Webpki does not support:
+     ///   * CRL versions other than version 2.
+@@ -259,16 +272,17 @@
+ 
+         Ok(OwnedCertRevocationList {
+             signed_data: self.signed_data.to_owned(),
+             issuer: self.issuer.as_slice_less_safe().to_vec(),
+             issuing_distribution_point: self
+                 .issuing_distribution_point
+                 .map(|idp| idp.as_slice_less_safe().to_vec()),
+             revoked_certs,
++            this_update: self.this_update,
+             next_update: self.next_update,
+         })
+     }
+ 
+     fn remember_extension(&mut self, extension: &Extension<'a>) -> Result<(), Error> {
+         remember_extension(extension, UnknownExtensionPolicy::default(), |id| {
+             match id {
+                 // id-ce-cRLNumber 2.5.29.20 - RFC 5280 §5.2.3
+@@ -371,17 +385,17 @@
+             //   The issuer field MUST contain a non-empty X.500 distinguished name (DN).
+             let issuer = der::expect_tag(tbs_cert_list, Tag::Sequence)?;
+ 
+             // RFC 5280 §5.1.2.4:
+             //    This field indicates the issue date of this CRL.  thisUpdate may be
+             //    encoded as UTCTime or GeneralizedTime.
+             // We do not presently enforce the correct choice of UTCTime or GeneralizedTime based on
+             // whether the date is post 2050.
+-            UnixTime::from_der(tbs_cert_list)?;
++            let this_update = UnixTime::from_der(tbs_cert_list)?;
+ 
+             // While OPTIONAL in the ASN.1 module, RFC 5280 §5.1.2.5 says:
+             //   Conforming CRL issuers MUST include the nextUpdate field in all CRLs.
+             // We do not presently enforce the correct choice of UTCTime or GeneralizedTime based on
+             // whether the date is post 2050.
+             let next_update = UnixTime::from_der(tbs_cert_list)?;
+ 
+             // RFC 5280 §5.1.2.6:
+@@ -398,16 +412,17 @@
+                 untrusted::Input::from(&[])
+             };
+ 
+             let mut crl = BorrowedCertRevocationList {
+                 signed_data,
+                 issuer,
+                 revoked_certs,
+                 issuing_distribution_point: None,
++                this_update,
+                 next_update,
+             };
+ 
+             // RFC 5280 §5.1.2.7:
+             //   This field may only appear if the version is 2 (Section 5.1.2.1).  If
+             //   present, this field is a sequence of one or more CRL extensions.
+             // RFC 5280 §5.2:
+             //   Conforming CRL issuers are REQUIRED to include the authority key
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -60,16 +60,24 @@
+         time: UnixTime,
+         /// The notBefore time of the certificate.
+         not_before: UnixTime,
+     },
+ 
+     /// The certificate, or one of its issuers, has been revoked.
+     CertRevoked,
+ 
++    /// The CRL was issued after the verification time.
++    CrlNotYetValid {
++        /// The validation time.
++        time: UnixTime,
++        /// The CRL thisUpdate time.
++        this_update: UnixTime,
++    },
++
+     /// The CRL is expired; i.e. the verification time is not before the time
+     /// in the CRL nextUpdate field.
+     CrlExpired {
+         /// The validation time.
+         time: UnixTime,
+         /// The nextUpdate time of the CRL.
+         next_update: UnixTime,
+     },
+@@ -293,17 +301,18 @@
+     pub(crate) fn rank(&self) -> u32 {
+         match &self {
+             // Errors related to certificate validity
+             Self::CertNotValidYet { .. } | Self::CertExpired { .. } => 290,
+             Self::CertNotValidForName(_) => 280,
+             Self::CertDistrusted
+             | Self::CertRevoked
+             | Self::UnknownRevocationStatus
+-            | Self::CrlExpired { .. } => 270,
++            | Self::CrlExpired { .. }
++            | Self::CrlNotYetValid { .. } => 270,
+             Self::InvalidCrlSignatureForPublicKey | Self::InvalidSignatureForPublicKey => 260,
+             Self::SignatureAlgorithmMismatch => 250,
+             Self::EmptyEkuExtension => 245,
+             #[allow(deprecated)]
+             Self::RequiredEkuNotFound | Self::RequiredEkuNotFoundContext(_) => 240,
+             Self::NameConstraintViolation => 230,
+             Self::PathLenConstraintViolated => 220,
+             Self::CaUsedAsEndEntity | Self::EndEntityUsedAsCa => 210,

@@ -246,6 +246,14 @@ Retired client session import/export also reports errors. Certificate chains ret
 JavaScript currently contain the certificates sent by the peer; completing
 issuer chains from the trust store remains part of T5b.
 
+The standalone CRL verifier checks signatures, issue and expiry times, and
+revocation along the certificate chain. For signed CRLs with the same scope
+it selects the newest valid issue time. Ambiguous scopes, equal issue times
+and invalid signatures fail closed. The verifier requires version 2 CRLs with
+a next-update time. Delta and indirect CRLs, some scoped CRLs, empty root
+stores with CRLs and exact end-entity direct trust with CRLs remain unsupported.
+Node's SecureContext still rejects CRLs pending the native handoff.
+
 An exact trusted CA certificate may also serve as the server certificate when
 it is self-issued, its self-signature verifies, and its time, server usage and
 hostname checks pass. This is stricter than Node's OpenSSL verifier, which
