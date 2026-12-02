@@ -53,6 +53,42 @@ class NodeX509NativeTest(unittest.TestCase):
             self.assertTrue({f"x509:{field}" for field in (1, 2, 3, 4, 6, 7, 8)}
                             <= set(marker.read_text().splitlines()))
 
+    def test_tls_peer_fields_match_locked_reference(self):
+        candidate = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not candidate.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        version = subprocess.run(
+            [reference, "-p", "process.versions.node + '/' + process.versions.openssl"],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        self.assertEqual(version.stdout, "26.14.0/3.5.9\n")
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            marker = Path(directory) / "marker"
+            outputs = []
+            for binary in (reference, candidate):
+                env = os.environ.copy()
+                env.pop("NODE_OPTIONS", None)
+                env.pop("NODE_EXTRA_CA_CERTS", None)
+                if binary == candidate:
+                    env["GRAVIOLA_SHIM_MARKER"] = str(marker)
+                else:
+                    env.pop("GRAVIOLA_SHIM_MARKER", None)
+                result = subprocess.run(
+                    [str(binary), str(REPO_ROOT / "tests/fixtures/x509/peer.js"),
+                     str(REPO_ROOT / "tests/fixtures/tls")],
+                    capture_output=True, text=True, check=True, timeout=30, env=env,
+                )
+                outputs.append(result.stdout)
+            self.assertEqual(outputs[0], outputs[1])
+            self.assertTrue({f"x509:{field}" for field in (3, 6, 7, 8)}
+                            <= set(marker.read_text().splitlines()))
+
 
 if __name__ == "__main__":
     unittest.main()
