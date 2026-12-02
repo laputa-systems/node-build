@@ -4,16 +4,14 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-Resumed 2026-12-02. Complete the kache rollout and the OpenSSL-free campaign. S0a and S0b are in progress on their product branches.
+Resumed 2026-12-02. Complete the kache rollout and the OpenSSL-free campaign. Two active lanes retain their worktrees until native verification and integration. Agent `s0a` owns the unified Rust archive on `product/s0a` in `.work/wt/s0a`. Agent `s0b` owns the Node patch series, symbol census and test ratchets on `product/s0b` in `.work/wt/s0b`. Both have work in progress.
 
-Kache PR #202 merged. Node's opt-in controller is on `feat/kache-node-builds` at `aa20aed`. With KACH-92's CPU flag fix, a cold dependency build stored 1,269 objects. A second worktree restored 1,266 objects across libuv, OpenSSL, c-ares, Brotli and zlib. Each pass also recorded 37 refusals for `--std=gnu11` and two assembler hidden-input refusals. Kache branch `fix/cc-mcpu-captured-by-probe` at `e82dca1d3e8` also keys the long language-standard spelling. A four-way Apple M1/M2 × GNU C11/C17 check produced four cache entries and four replay hits, with each object byte-identical to direct Clang output. This was a task-local candidate. Full cold/warm Node builds, kache's pre-PR checks, distribution and controller integration are pending. Preserve the assembler dependency guards when investigating remaining passthroughs.
+Kache PR #202 merged. Node's opt-in controller is on `feat/kache-node-builds` at `92938a26b`. With KACH-92's CPU flag fix, a cold dependency build stored 1,269 objects. A second worktree restored 1,266 objects across libuv, OpenSSL, c-ares, Brotli and zlib. Each pass also recorded 37 refusals for `--std=gnu11` and two assembler hidden-input refusals. Kache branch `fix/cc-mcpu-captured-by-probe` at `e82dca1d3e8` also keys the long language-standard spelling. A four-way Apple M1/M2 × GNU C11/C17 check produced four cache entries and four replay hits, with each object byte-identical to direct Clang output. This was a task-local candidate. Full cold/warm Node builds, kache's pre-PR checks, distribution and controller integration are pending. Preserve the assembler dependency guards when investigating remaining passthroughs.
 
 Last accepted revision: `product/openssl-free` at `2e6f602` (pushed): policy decisions 1–12, rustls-ffi vendoring, T2a adapter, recording verifier, C1 diverts (qualify 19/19 on aarch64-apple-darwin), `doctor` Rust check. Controller suite green except `test_lock_matches_host` (host Xcode/SDK 27.2 vs lock 27.1/27.0).
 
 Parked branches:
 - `product/shim-relink` (`e97b03a`): stable shim archive name; relink only executables containing shim symbols. Unit-tested; native proof (full build, no-op rebuild, forced digest change relinks only node) was stopped for cost. Retry: run that proof, then merge. S0a absorbs it.
-- `feat/kache-node-builds` (`aa20aed`): see kache state above.
-- `product/s0a` (`1dbdbd7`): S0a start point (integration head merged with shim-relink); no work yet.
 - `spike/openssl-graviola` (`.work/wt/openssl-spike`): reference only, never merged.
 
 S0a notes: `buildsys/rustls.py` runs `cargo vendor` during build (breaks the sealed build); `sources.lock.json` pins only top-level crates; make rustls-ffi a non-member path dependency with `default-features = false, features = ["graviola"]` so ring/aws-lc stay out of the lock (check with `cargo tree` first); the unified `lib.rs` needs `use rustls_ffi as _;`; `rustls-platform-verifier` brings `security-framework`, `core-foundation`, `jni` and `openssl-probe`, which need license checks.
