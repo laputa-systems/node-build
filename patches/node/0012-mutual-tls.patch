@@ -1,0 +1,312 @@
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -200,6 +200,7 @@
+ 
+   static void SSLInfoCallback(const SSL* ssl_, int where, int ret);
+   void InitSSL();
++  std::unique_ptr<node_rustls::TrustStore> BuildRustlsRoots();
+   bool StartRustls();
+   bool StartRustlsServer();
+   void DrainRustls();
+@@ -330,6 +331,8 @@
+   std::vector<std::string> rustls_alpn_;
+   size_t rustls_pending_offset_ = 0;
+   bool rustls_handshake_callback_running_ = false;
++  bool rustls_request_cert_ = false;
++  bool rustls_reject_unauthorized_ = false;
+   v8::Global<v8::ArrayBufferView> ocsp_response_;
+   BaseObjectPtr<SecureContext> sni_context_;
+   BaseObjectPtr<SecureContext> sc_;
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -413,6 +413,52 @@
+   return ret;
+ }
+ 
++class EncodedTlsIdentity {
++ public:
++  static std::unique_ptr<EncodedTlsIdentity> Create(SecureContext* sc) {
++    SSL_CTX* context = sc->ctx().get();
++    X509* cert = SSL_CTX_get0_certificate(context);
++    EVP_PKEY* key = SSL_CTX_get0_privatekey(context);
++    if (!cert || !key) return nullptr;
++    auto identity = std::unique_ptr<EncodedTlsIdentity>(new EncodedTlsIdentity());
++    if (!identity->certificate_ || !identity->key_ ||
++        PEM_write_bio_X509(identity->certificate_.get(), cert) != 1 ||
++        PEM_write_bio_PrivateKey(identity->key_.get(), key, nullptr, nullptr, 0, nullptr, nullptr) != 1)
++      return nullptr;
++    STACK_OF(X509)* chain = nullptr;
++    SSL_CTX_get0_chain_certs(context, &chain);
++    for (int i = 0; i < sk_X509_num(chain); i++) {
++      if (PEM_write_bio_X509(identity->certificate_.get(), sk_X509_value(chain, i)) != 1)
++        return nullptr;
++    }
++    if (sk_X509_num(chain) <= 0 && sc->issuer() &&
++        PEM_write_bio_X509(identity->certificate_.get(), sc->issuer().get()) != 1)
++      return nullptr;
++    return identity;
++  }
++
++  ~EncodedTlsIdentity() {
++    if (key_) {
++      char* data = nullptr;
++      long length = BIO_get_mem_data(key_.get(), &data);
++      if (data && length > 0) OPENSSL_cleanse(data, length);
++    }
++  }
++
++  node_rustls::IdentityPem pem() const {
++    char* cert_data = nullptr;
++    char* key_data = nullptr;
++    long cert_len = BIO_get_mem_data(certificate_.get(), &cert_data);
++    long key_len = BIO_get_mem_data(key_.get(), &key_data);
++    return {std::string_view(cert_data, cert_len), std::string_view(key_data, key_len)};
++  }
++
++ private:
++  EncodedTlsIdentity() : certificate_(BIO_new(BIO_s_mem())), key_(BIO_new(BIO_s_mem())) {}
++  ncrypto::BIOPointer certificate_;
++  ncrypto::BIOPointer key_;
++};
++
+ struct RustlsRestrictions {
+   node_rustls::ProtocolVersions versions;
+   std::vector<uint16_t> ciphers;
+@@ -700,17 +746,12 @@
+   }
+ }
+ 
+-bool TLSWrap::StartRustls() {
+-  if (SSL_CTX_get0_certificate(sc_->ctx().get()) != nullptr) {
+-    RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+-                 "TLS client certificates are not supported", false});
+-    return false;
+-  }
++std::unique_ptr<node_rustls::TrustStore> TLSWrap::BuildRustlsRoots() {
+   X509_STORE* source = SSL_CTX_get_cert_store(sc_->ctx().get());
+   ncrypto::BIOPointer pem(BIO_new(BIO_s_mem()));
+   if (!pem || X509_STORE_lock(source) != 1) {
+     RustlsError({RUSTLS_RESULT_IO, "Cannot read client CA store", false});
+-    return false;
++    return nullptr;
+   }
+   STACK_OF(X509_OBJECT)* objects = X509_STORE_get0_objects(source);
+   bool ok = true;
+@@ -738,16 +779,16 @@
+   if (has_crl) {
+     RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+                  "TLS client certificate revocation lists are not supported", false});
+-    return false;
++    return nullptr;
+   }
+   if (has_auxiliary_trust) {
+     RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+                  "CA auxiliary trust restrictions are not supported", false});
+-    return false;
++    return nullptr;
+   }
+   if (!ok) {
+     RustlsError({RUSTLS_RESULT_IO, "Cannot encode client CA store", false});
+-    return false;
++    return nullptr;
+   }
+   if (sc_->uses_openssl_paths()) {
+     std::vector<X509Pointer> certs;
+@@ -757,11 +798,11 @@
+           sk_ASN1_OBJECT_num(X509_get0_reject_objects(cert.get())) > 0) {
+         RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+                      "CA auxiliary trust restrictions are not supported", false});
+-        return false;
++        return nullptr;
+       }
+       if (PEM_write_bio_X509(pem.get(), cert.get()) != 1) {
+         RustlsError({RUSTLS_RESULT_IO, "Cannot encode system CA store", false});
+-        return false;
++        return nullptr;
+       }
+     }
+   }
+@@ -769,16 +810,28 @@
+   long length = BIO_get_mem_data(pem.get(), &data);
+   if (length < 0) {
+     RustlsError({RUSTLS_RESULT_IO, "Cannot read encoded CA store", false});
+-    return false;
++    return nullptr;
+   }
+   std::string roots(data == nullptr ? "" : data, static_cast<size_t>(length));
+   node_rustls::TrustSources sources;
+   sources.bundled = {roots};
+   node_rustls::Error error;
+   auto store = node_rustls::TrustStore::Build(sources, &error);
+-  if (!store) {
+-    RustlsError(error);
+-    return false;
++  if (!store) RustlsError(error);
++  return store;
++}
++
++bool TLSWrap::StartRustls() {
++  auto store = BuildRustlsRoots();
++  if (!store) return false;
++  node_rustls::Error error;
++  std::unique_ptr<EncodedTlsIdentity> identity;
++  if (SSL_CTX_get0_certificate(sc_->ctx().get()) || SSL_CTX_get0_privatekey(sc_->ctx().get())) {
++    identity = EncodedTlsIdentity::Create(sc_.get());
++    if (!identity) {
++      RustlsError({RUSTLS_RESULT_INVALID_PARAMETER, "Cannot encode TLS client identity", false});
++      return false;
++    }
+   }
+   auto sni = servername_.empty() ? node_rustls::ServerNameIndication::kOmit
+                                  : node_rustls::ServerNameIndication::kSend;
+@@ -788,9 +841,11 @@
+                  "No supported TLS versions", false});
+     return false;
+   }
++  std::optional<node_rustls::IdentityPem> client_identity;
++  if (identity) client_identity = identity->pem();
+   rustls_context_ = node_rustls::ClientContext::Create(
+       {*store, node_rustls::ServerVerification::kRecord, sni,
+-       restrictions->versions, restrictions->ciphers}, &error);
++       restrictions->versions, restrictions->ciphers, client_identity}, &error);
+   if (!rustls_context_) {
+     RustlsError(error);
+     return false;
+@@ -809,57 +864,31 @@
+ 
+ bool TLSWrap::StartRustlsServer() {
+   SSL_CTX* context = sc_->ctx().get();
+-  X509* cert = SSL_CTX_get0_certificate(context);
+-  EVP_PKEY* key = SSL_CTX_get0_privatekey(context);
+-  if (!cert || !key) {
+-    RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+-                 "TLS server certificate and private key are required", false});
+-    return false;
+-  }
+-  ncrypto::BIOPointer cert_pem(BIO_new(BIO_s_mem()));
+-  ncrypto::BIOPointer key_pem(BIO_new(BIO_s_mem()));
+-  if (!cert_pem || !key_pem || PEM_write_bio_X509(cert_pem.get(), cert) != 1 ||
+-      PEM_write_bio_PrivateKey(key_pem.get(), key, nullptr, nullptr, 0, nullptr, nullptr) != 1) {
++  auto identity = EncodedTlsIdentity::Create(sc_.get());
++  if (!identity) {
+     RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+                  "Cannot encode TLS server identity", false});
+     return false;
+   }
+-  STACK_OF(X509)* chain = nullptr;
+-  SSL_CTX_get0_chain_certs(context, &chain);
+-  for (int i = 0; i < sk_X509_num(chain); i++) {
+-    if (PEM_write_bio_X509(cert_pem.get(), sk_X509_value(chain, i)) != 1) {
+-      RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+-                   "Cannot encode TLS server certificate chain", false});
+-      return false;
+-    }
+-  }
+-  if (sk_X509_num(chain) <= 0 && sc_->issuer() &&
+-      PEM_write_bio_X509(cert_pem.get(), sc_->issuer().get()) != 1) {
+-    RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+-                 "Cannot encode TLS server issuer", false});
+-    return false;
+-  }
+-  char* cert_data = nullptr;
+-  char* key_data = nullptr;
+-  long cert_len = BIO_get_mem_data(cert_pem.get(), &cert_data);
+-  long key_len = BIO_get_mem_data(key_pem.get(), &key_data);
+-  if (cert_len <= 0 || key_len <= 0) {
+-    RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+-                 "Cannot read TLS server identity", false});
+-    return false;
+-  }
+   node_rustls::Error error;
+   auto restrictions = GetRustlsRestrictions(context);
+   if (!restrictions) {
+-    OPENSSL_cleanse(key_data, key_len);
+     RustlsError({RUSTLS_RESULT_BUILDER_INCOMPATIBLE_TLS_VERSIONS,
+                  "No supported TLS versions", false});
+     return false;
+   }
++  std::unique_ptr<node_rustls::TrustStore> roots;
++  std::optional<node_rustls::ClientAuthentication> client_auth;
++  if (rustls_request_cert_) {
++    roots = BuildRustlsRoots();
++    if (!roots) return false;
++    client_auth.emplace(node_rustls::ClientAuthentication{
++        *roots, node_rustls::ClientCertificateRequirement::kRequired});
++  }
++  auto pem = identity->pem();
+   rustls_server_context_ = node_rustls::ServerContext::Create(
+-      {std::string_view(cert_data, cert_len), std::string_view(key_data, key_len), rustls_alpn_,
+-       restrictions->versions, restrictions->ciphers}, &error);
+-  OPENSSL_cleanse(key_data, key_len);
++      {pem.certificate, pem.private_key, rustls_alpn_, restrictions->versions,
++       restrictions->ciphers, client_auth}, &error);
+   if (!rustls_server_context_) {
+     RustlsError(error);
+     return false;
+@@ -1759,8 +1788,10 @@
+   CHECK(args[1]->IsBoolean());
+   CHECK_NOT_NULL(wrap->ssl_);
+   if (wrap->is_client()) return;
+-  if (args[0]->IsTrue())
+-    return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS server client authentication is not supported");
++  wrap->rustls_request_cert_ = args[0]->IsTrue();
++  wrap->rustls_reject_unauthorized_ = args[1]->IsTrue();
++  if (wrap->rustls_request_cert_ && !wrap->rustls_reject_unauthorized_)
++    return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS server relaxed client authentication is not supported");
+   return;
+ 
+   int verify_mode;
+@@ -2303,7 +2334,7 @@
+   Environment* env = w->env();
+ 
+   bool abbreviated = args.Length() < 1 || !args[0]->IsTrue();
+-  if (w->is_client()) {
++  if (w->rustls_session_) {
+     if (!w->rustls_session_) return;
+     Local<Value> value;
+     if (RustlsPeerCertificate(env, w->rustls_session_->PeerCertificates(),
+@@ -2326,8 +2357,7 @@
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+   Environment* env = w->env();
+ 
+-  if (w->is_client()) {
+-    if (!w->rustls_session_) return;
++  if (w->rustls_session_) {
+     Local<Object> value;
+     if (RustlsPeerX509Certificate(env, w->rustls_session_->PeerCertificates())
+             .ToLocal(&value))
+@@ -2347,9 +2377,9 @@
+ void TLSWrap::HasPeerCertificate(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  bool has_peer_cert = w->is_client()
+-      ? w->rustls_session_ && !w->rustls_session_->PeerCertificates().empty()
+-      : static_cast<bool>(X509Pointer::PeerFrom(w->ssl_));
++  bool has_peer_cert = w->rustls_session_
++      ? !w->rustls_session_->PeerCertificates().empty()
++      : false;
+   args.GetReturnValue().Set(has_peer_cert);
+ }
+ 
+@@ -2493,7 +2523,10 @@
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+ 
+   long x509_verify_error;
+-  if (w->is_client()) {
++  if (w->is_server() && w->rustls_session_ && w->rustls_request_cert_) {
++    x509_verify_error = w->rustls_session_->PeerCertificates().empty()
++                            ? X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT : X509_V_OK;
++  } else if (w->is_client()) {
+     x509_verify_error = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT;
+     auto verdict = w->rustls_session_ ? w->rustls_session_->ServerCertVerdict()
+                                       : std::nullopt;
+--- a/node.gyp
++++ b/node.gyp
+@@ -416,6 +416,7 @@
+       'src/crypto/crypto_tls.cc',
+       'src/crypto/rustls/node_peer_certificate.cc',
+       'src/crypto/rustls/rustls_client.cc',
++      'src/crypto/rustls/rustls_identity.cc',
+       'src/crypto/rustls/rustls_server.cc',
+       'src/crypto/rustls/trust_store.cc',
+       'src/crypto/crypto_x509.cc',

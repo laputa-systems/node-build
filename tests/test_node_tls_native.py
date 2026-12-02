@@ -27,6 +27,23 @@ class NodeTlsNativeTest(unittest.TestCase):
             subprocess.run([str(binary), str(fixture_dir / "node-direct-trust.js"),
                             str(fixture_dir), str(marker)], check=True, timeout=30, env=env)
 
+    def test_relaxed_mutual_tls_records_client_authorization(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        if not binary.is_file():
+            self.skipTest("native Node artifact not built")
+        scratch_root = REPO_ROOT / ".work/tmp"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch_root) as scratch:
+            marker = Path(scratch) / "marker"
+            fixtures = REPO_ROOT / "tests/fixtures/tls"
+            env = {**os.environ, "GRAVIOLA_SHIM_MARKER": str(marker), "NODE_RUSTLS_CONTRACT": "1"}
+            env.pop("NODE_OPTIONS", None)
+            subprocess.run([str(binary), str(fixtures / "node-relaxed-mtls.js"),
+                            str(fixtures), str(marker)], check=True, timeout=30, env=env)
+
     def test_https_client_contract(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
@@ -40,7 +57,7 @@ class NodeTlsNativeTest(unittest.TestCase):
             marker = Path(scratch) / "marker"
             fixture_dir = REPO_ROOT / "tests/fixtures/tls"
             base_env = {**os.environ, "GRAVIOLA_SHIM_MARKER": str(marker),
-                        "NODE_RUSTLS_CONTRACT": "1"}
+                        "NODE_RUSTLS_CONTRACT": "1", "NODE_RUSTLS_SERVER_CONTRACT": "1"}
             base_env.pop("NODE_OPTIONS", None)
             base_env.pop("NODE_USE_SYSTEM_CA", None)
             wrong_dir = Path(scratch) / "unhashed"
@@ -86,6 +103,25 @@ class NodeTlsNativeTest(unittest.TestCase):
                         str(binary), *options, str(fixture_dir / "node-client-contract.js"),
                         str(fixture_dir), str(marker),
                     ], check=True, timeout=60, env=env)
+
+    def test_mutual_tls_authenticates_client_certificate(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        if not binary.is_file():
+            self.skipTest("native Node artifact not built")
+        scratch_root = REPO_ROOT / ".work" / "tmp"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch_root) as scratch:
+            marker = Path(scratch) / "marker"
+            env = {**os.environ, "GRAVIOLA_SHIM_MARKER": str(marker)}
+            env.pop("NODE_OPTIONS", None)
+            fixture_dir = REPO_ROOT / "tests/fixtures/tls"
+            subprocess.run([
+                str(binary), str(fixture_dir / "node-mtls-contract.js"),
+                str(fixture_dir), str(marker),
+            ], check=True, timeout=60, env=env)
 
 
 if __name__ == "__main__":

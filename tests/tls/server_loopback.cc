@@ -1,0 +1,155 @@
+#include <algorithm>
+#include <cassert>
+#include <fstream>
+#include <iterator>
+#include <span>
+#include <string>
+#include <vector>
+#include <utility>
+
+#include "rustls_client.h"
+#include "rustls_server.h"
+#include "trust_store.h"
+
+std::string Read(const char* path) {
+  std::ifstream input(path, std::ios::binary);
+  assert(input);
+  return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+bool Transfer(node_rustls::SessionCore& from, node_rustls::SessionCore& to) {
+  std::span<const uint8_t> chunks[16];
+  size_t count = from.PeekEncrypted(chunks, 16);
+  size_t size = 0;
+  for (size_t i = 0; i < count; i++) {
+    assert(to.ReceiveEncrypted(chunks[i].data(), chunks[i].size()));
+    size += chunks[i].size();
+  }
+  from.ConsumeEncrypted(size);
+  return size != 0;
+}
+
+bool TryHandshake(node_rustls::SessionCore& client, node_rustls::SessionCore& server) {
+  for (int round = 0; round < 20 && (client.IsHandshaking() || server.IsHandshaking()); round++) {
+    bool progress = false;
+    for (auto pair : {std::pair{&client, &server}, std::pair{&server, &client}}) {
+      std::span<const uint8_t> chunks[16];
+      size_t count = pair.first->PeekEncrypted(chunks, 16);
+      size_t size = 0;
+      for (size_t i = 0; i < count; i++) {
+        if (!pair.second->ReceiveEncrypted(chunks[i].data(), chunks[i].size())) return false;
+        size += chunks[i].size();
+      }
+      pair.first->ConsumeEncrypted(size);
+      progress = progress || size != 0;
+    }
+    if (!progress) return false;
+  }
+  return !client.IsHandshaking() && !server.IsHandshaking();
+}
+
+int main(int argc, char** argv) {
+  assert(argc == 8);
+  auto ca = Read(argv[1]);
+  auto cert = Read(argv[2]);
+  auto key = Read(argv[3]);
+  auto wrong_key = Read(argv[4]);
+  auto client_ca = Read(argv[5]);
+  auto client_cert = Read(argv[6]);
+  auto client_key = Read(argv[7]);
+  node_rustls::TrustSources sources;
+  sources.bundled = {ca};
+  node_rustls::Error error;
+  auto roots = node_rustls::TrustStore::Build(sources, &error);
+  assert(roots);
+  node_rustls::ClientContextOptions client_options{
+      *roots, node_rustls::ServerVerification::kEnforce,
+      node_rustls::ServerNameIndication::kSend,
+      node_rustls::ProtocolVersions::kTls12And13, std::nullopt};
+  client_options.key_logging = node_rustls::KeyLogging::kEnabled;
+  auto client_config = node_rustls::ClientContext::Create(client_options, &error);
+  assert(!node_rustls::ServerContext::Create({cert, wrong_key, {}, node_rustls::ProtocolVersions::kTls12And13, std::nullopt}, &error));
+  node_rustls::ServerContextOptions server_options{
+      cert, key, {"http/1.1"}, node_rustls::ProtocolVersions::kTls13, std::vector<uint16_t>{0x1302}};
+  server_options.key_logging = node_rustls::KeyLogging::kEnabled;
+  auto server_config = node_rustls::ServerContext::Create(server_options, &error);
+  assert(client_config && server_config);
+  auto client = node_rustls::ClientSession::Create(*client_config, {"localhost", {"http/1.1"}}, &error);
+  auto server = node_rustls::ServerSession::Create(*server_config, &error);
+  assert(client && server);
+  for (int i = 0; i < 20 && (client->IsHandshaking() || server->IsHandshaking()); i++) {
+    bool progress = Transfer(*client, *server);
+    progress = Transfer(*server, *client) || progress;
+    assert(progress);
+  }
+  assert(!client->IsHandshaking() && !server->IsHandshaking());
+  assert(server->ServerName() == "localhost");
+  assert(server->AlpnProtocol() == "http/1.1");
+  assert(server->ProtocolVersion() == 0x0304);
+  assert(server->CipherSuiteName() == "TLS13_AES_256_GCM_SHA384");
+  assert(client->AlpnProtocol() == "http/1.1");
+  auto client_log = client->TakeKeyLog();
+  auto server_log = server->TakeKeyLog();
+  assert(!client_log.empty() && !server_log.empty());
+  std::sort(client_log.begin(), client_log.end());
+  std::sort(server_log.begin(), server_log.end());
+  assert(client_log == server_log);
+  assert(client->TakeKeyLog().empty() && server->TakeKeyLog().empty());
+  Transfer(*server, *client);
+  auto resumed_client = node_rustls::ClientSession::Create(*client_config, {"localhost", {"http/1.1"}}, &error);
+  auto resumed_server = node_rustls::ServerSession::Create(*server_config, &error);
+  assert(resumed_client && resumed_server && TryHandshake(*resumed_client, *resumed_server));
+  assert(resumed_client->IsResumed() && resumed_server->IsResumed());
+  std::string data(100000, 'x');
+  size_t written = 0;
+  assert(server->WritePlaintext(reinterpret_cast<const uint8_t*>(data.data()), data.size(), &written));
+  assert(written == data.size());
+  assert(Transfer(*server, *client));
+  std::vector<uint8_t> received(data.size());
+  size_t total = 0;
+  while (total < data.size()) {
+    size_t length = 0;
+    assert(client->ReadPlaintext(received.data() + total, received.size() - total, &length) ==
+           node_rustls::ReadResult::kData);
+    total += length;
+  }
+  assert(std::string(received.begin(), received.end()) == data);
+  server->SendCloseNotify();
+  assert(Transfer(*server, *client));
+  size_t length = 0;
+  assert(client->ReadPlaintext(received.data(), received.size(), &length) ==
+         node_rustls::ReadResult::kClosed);
+
+  node_rustls::TrustSources client_sources;
+  client_sources.bundled = {client_ca};
+  auto client_roots = node_rustls::TrustStore::Build(client_sources, &error);
+  assert(client_roots);
+  node_rustls::ServerContextOptions strict_options{
+      cert, key, {}, node_rustls::ProtocolVersions::kTls12And13, std::nullopt,
+      node_rustls::ClientAuthentication{*client_roots,
+                                        node_rustls::ClientCertificateRequirement::kRequired}};
+  auto strict_server = node_rustls::ServerContext::Create(strict_options, &error);
+  assert(strict_server);
+  node_rustls::ClientContextOptions with_identity{
+      *roots, node_rustls::ServerVerification::kEnforce,
+      node_rustls::ServerNameIndication::kSend, node_rustls::ProtocolVersions::kTls12And13,
+      std::nullopt, node_rustls::IdentityPem{client_cert, client_key}};
+  auto authenticated_client = node_rustls::ClientContext::Create(with_identity, &error);
+  assert(authenticated_client);
+  auto authenticated = node_rustls::ClientSession::Create(*authenticated_client, {"localhost", {}}, &error);
+  auto strict = node_rustls::ServerSession::Create(*strict_server, &error);
+  assert(authenticated && strict && TryHandshake(*authenticated, *strict));
+  assert(strict->PeerCertificates().size() == 1);
+  auto anonymous = node_rustls::ClientSession::Create(*client_config, {"localhost", {}}, &error);
+  strict = node_rustls::ServerSession::Create(*strict_server, &error);
+  assert(anonymous && strict && !TryHandshake(*anonymous, *strict));
+
+  strict_options.client_authentication.emplace(node_rustls::ClientAuthentication{
+      *client_roots, node_rustls::ClientCertificateRequirement::kOptional});
+  auto optional_server = node_rustls::ServerContext::Create(strict_options, &error);
+  assert(optional_server);
+  anonymous = node_rustls::ClientSession::Create(*client_config, {"localhost", {}}, &error);
+  auto optional = node_rustls::ServerSession::Create(*optional_server, &error);
+  assert(anonymous && optional && TryHandshake(*anonymous, *optional));
+  assert(optional->PeerCertificates().empty());
+}

@@ -201,10 +201,10 @@ to any of those default combinations. The OpenSSL and system options are
 mutually exclusive.
 
 The standalone rustls builder accepts the selected source data as PEM and
-the client adapter consumes its resulting store. The Node integration must acquire and cache each source with Node's existing
-semantics, including warnings for an unreadable extra file, before calling it.
-A rustls parse error is returned to the caller. The builder does not yet wire
-these sources into `SecureContext`. The client adapter can omit SNI independently
+the client adapter consumes its resulting store. Node acquires CA sources with
+its existing precedence and warnings, then copies the `SecureContext` store
+into rustls. A rustls parse error is returned to the caller. The client adapter
+can omit SNI independently
 of the name used to verify the certificate and can restrict protocol versions to
 TLS 1.2 or TLS 1.3. The adapter intersects configured cipher suite IDs with
 the rustls provider and fails if none are supported.
@@ -212,8 +212,8 @@ the rustls provider and fails if none are supported.
 The client TLSWrap uses rustls for handshakes and records. During the transition,
 SecureContext's OpenSSL CA objects are copied into rustls, and peer DER is
 converted with Node's existing X.509 implementation; T5b removes that conversion.
-The client refuses CRLs, auxiliary CA trust restrictions, client certificates,
-key logging, OCSP requests and keying-material export until their rustls paths
+The client refuses CRLs, auxiliary CA trust restrictions, OCSP requests and
+keying-material export until their rustls paths
 are implemented. Retired client session import/export, PSK, trace, finished
 messages and renegotiation also report errors. Certificate chains returned to
 JavaScript currently contain the certificates sent by the peer; completing
@@ -225,3 +225,28 @@ hostname checks pass. This is stricter than Node's OpenSSL verifier, which
 accepts a directly trusted self-signed certificate with a bad self-signature.
 A CA certificate issued by another trusted CA is still rejected when presented
 as a server leaf; webpki does not support that Node/OpenSSL behavior.
+
+The server TLSWrap also uses rustls for the handshake and records. It copies
+the configured certificate chain and private key from SecureContext, clears the
+transient key encoding, and enforces the configured TLS versions and cipher
+suites. Strict and relaxed client certificate authentication are wired. In
+relaxed mode rustls records the client certificate verification result and
+continues only after verifying the handshake signature. Node exposes the result
+through `authorized` and `authorizationError`. A certificate that both has
+the wrong purpose and an unknown issuer reports `INVALID_PURPOSE`, whereas
+OpenSSL reports the unknown issuer first. Certificate selection, ALPN callbacks,
+and session callbacks are not wired yet and fail explicitly. The remaining
+T3a and T3b gates must pass before the server path is qualified.
+
+Client and server keylog listeners receive NSS-format lines from rustls. They
+must be attached before the handshake begins; enabling key logging later
+reports an error.
+
+The rustls-ffi Graviola server configuration uses its rotating stateless
+ticketer. Node retains a server configuration across connections with matching
+certificate, client trust, session context, ALPN, protocol, cipher and keylog
+settings. A ticket issued by one SecureContext cannot resume in another.
+The default server session context is derived with SHA-256; an explicit
+`sessionIdContext` is preserved. Relaxed client authentication disables
+resumption, because a resumed connection does not rerun certificate verification
+and the original verdict is not retained in the ticket.

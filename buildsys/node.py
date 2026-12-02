@@ -99,7 +99,7 @@ def configure_env(recipe: dict) -> dict[str, str]:
     return env
 
 
-PATCH_LEVEL = 4
+PATCH_LEVEL = 6
 
 PRODUCT_PATCHES = (
     (

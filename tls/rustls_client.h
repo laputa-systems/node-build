@@ -13,6 +13,8 @@
 
 struct rustls_client_config;
 struct rustls_connection;
+struct rustls_crypto_provider;
+struct rustls_str;
 
 namespace node_rustls {
 
@@ -21,6 +23,8 @@ struct Error {
   std::string message;
   bool certificate_error = false;
 };
+
+Error ErrorFromRustls(uint32_t code);
 
 enum class ServerVerification {
   // A server certificate that fails chain or name verification aborts the
@@ -36,6 +40,19 @@ class TrustStore;
 
 enum class ServerNameIndication { kSend, kOmit };
 enum class ProtocolVersions { kTls12And13, kTls12, kTls13 };
+enum class KeyLogging { kDisabled, kEnabled };
+
+void RecordRustlsKeyLog(rustls_str label, const uint8_t* client_random,
+                        size_t client_random_len, const uint8_t* secret, size_t secret_len);
+
+uint32_t ConfigureCryptoProvider(const std::optional<std::vector<uint16_t>>& ciphers,
+                                 const rustls_crypto_provider** provider);
+std::vector<uint16_t> ProtocolVersionList(ProtocolVersions versions);
+
+struct IdentityPem {
+  std::string_view certificate;
+  std::string_view private_key;
+};
 
 struct ClientContextOptions {
   const TrustStore& trusted_roots;
@@ -43,6 +60,8 @@ struct ClientContextOptions {
   ServerNameIndication server_name_indication = ServerNameIndication::kSend;
   ProtocolVersions protocol_versions = ProtocolVersions::kTls12And13;
   std::optional<std::vector<uint16_t>> cipher_suites;
+  std::optional<IdentityPem> identity = std::nullopt;
+  KeyLogging key_logging = KeyLogging::kDisabled;
 };
 
 class ClientContext {
@@ -79,15 +98,13 @@ struct CertificateVerdict {
   std::optional<Error> name_error;
 };
 
-class ClientSession {
+enum class SessionRole { kClient, kServer };
+
+class SessionCore {
  public:
-  static std::unique_ptr<ClientSession> Create(
-      const ClientContext& context,
-      const ClientSessionOptions& options,
-      Error* error);
-  ~ClientSession();
-  ClientSession(const ClientSession&) = delete;
-  ClientSession& operator=(const ClientSession&) = delete;
+  virtual ~SessionCore();
+  SessionCore(const SessionCore&) = delete;
+  SessionCore& operator=(const SessionCore&) = delete;
 
   bool ReceiveEncrypted(const uint8_t* data, size_t length);
   void ReceiveEof();
@@ -106,6 +123,7 @@ class ClientSession {
   void SendCloseNotify();
 
   bool IsHandshaking() const;
+  bool IsResumed() const;
   bool TakeHandshakeDone();
   uint16_t ProtocolVersion() const;
   std::string CipherSuiteName() const;
@@ -117,18 +135,23 @@ class ClientSession {
   std::vector<std::span<const uint8_t>> PeerCertificates() const;
 
   const Error* error() const { return failed_ ? &error_ : nullptr; }
+  void RecordKeyLog(std::string line) { key_log_.push_back(std::move(line)); }
+  std::vector<std::string> TakeKeyLog();
+
+ protected:
+  SessionCore(rustls_connection* connection,
+              ServerVerification server_verification,
+              SessionRole role);
+  void DrainEncrypted();
+  rustls_connection* connection_;
 
  private:
-  ClientSession(rustls_connection* connection,
-                ServerVerification server_verification);
-
   bool Pump();
   bool Process();
-  void DrainEncrypted();
   void Fail(uint32_t code);
 
-  rustls_connection* connection_;
   ServerVerification server_verification_;
+  SessionRole role_;
   std::vector<uint8_t> incoming_;
   std::deque<std::vector<uint8_t>> outgoing_;
   size_t outgoing_offset_ = 0;
@@ -139,6 +162,19 @@ class ClientSession {
   bool handshake_done_reported_ = false;
   bool failed_ = false;
   Error error_;
+  std::vector<std::string> key_log_;
+};
+
+class ClientSession final : public SessionCore {
+ public:
+  static std::unique_ptr<ClientSession> Create(
+      const ClientContext& context,
+      const ClientSessionOptions& options,
+      Error* error);
+
+ private:
+  ClientSession(rustls_connection* connection,
+                ServerVerification server_verification);
 };
 
 }  // namespace node_rustls
