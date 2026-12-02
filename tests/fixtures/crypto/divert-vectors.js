@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { promisify } = require('node:util');
+const { spawnSync } = require('node:child_process');
 
 const marker = process.env.GRAVIOLA_SHIM_MARKER;
 const fixtures = process.argv[2];
@@ -235,6 +236,90 @@ async function main() {
   await run('pbkdf2-sha1-rfc6070-2', () => crypto.pbkdf2Sync('password', 'salt', 2, 20, 'sha1'));
   await run('hkdf-sha1-rfc5869-4',
             () => crypto.hkdfSync('sha1', Buffer.alloc(11, 0x0b), hkdfSalt, hkdfInfo, 42));
+
+  await run('retired-prime-sync', () => crypto.generatePrimeSync(16));
+  await run('retired-prime-async', () => crypto.generatePrime(16, () => {}));
+  await run('retired-pkcs12', () => crypto.parsePKCS12(Buffer.alloc(0)));
+  await run('retired-engine', () => crypto.setEngine('dynamic'));
+  await run('retired-secure-heap', () => crypto.secureHeapUsed());
+  await run('retired-fips-get', () => crypto.getFips());
+  await run('retired-fips-set', () => crypto.setFips(0));
+  await run('retired-fips-property-get', () => crypto.fips);
+  await run('retired-fips-property-set', () => { crypto.fips = 0; });
+  for (const name of ['verifySpkac', 'exportPublicKey', 'exportChallenge']) {
+    await run(`retired-spkac-static-${name}`, () => crypto.Certificate[name](Buffer.from('invalid')));
+    await run(`retired-spkac-instance-${name}`, () => new crypto.Certificate()[name](Buffer.from('invalid')));
+  }
+  for (const [name, option] of [
+    ['openssl-config', '--openssl-config='],
+    ['openssl-shared-config', '--openssl-shared-config'],
+    ['openssl-legacy-provider', '--openssl-legacy-provider'],
+    ['enable-fips', '--enable-fips'],
+    ['enable-fips-indicator-events', '--enable-fips-indicator-events'],
+    ['force-fips', '--force-fips=provider'],
+    ['secure-heap', '--secure-heap=0'],
+    ['secure-heap-min', '--secure-heap-min=2'],
+    ['normalized', '--openssl_legacy_provider'],
+    ['negated', '--no-enable-fips'],
+  ]) {
+    for (const source of ['argv', 'env']) {
+      await run(`retired-option-${name}-${source}`, () => {
+        const child = spawnSync(process.execPath, source === 'argv' ? [option, '-e', ''] : ['-e', ''], {
+          encoding: 'utf8', env: { ...process.env, OPENSSL_CONF: '', NODE_OPTIONS: source === 'env' ? option : '' },
+        });
+        if (child.status !== 0 && child.stderr.includes('is not supported by this Node.js build')) {
+          throw Object.assign(new Error(child.stderr), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
+        }
+        return Buffer.alloc(0);
+      });
+    }
+  }
+  await run('openssl-config-env-ignored', () => {
+    const config = path.resolve('retired-openssl.cnf');
+    fs.writeFileSync(config, '[\n');
+    const child = spawnSync(process.execPath, ['-e', ''], {
+      encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', OPENSSL_CONF: config },
+    });
+    fs.unlinkSync(config);
+    if (child.status !== 0) throw Object.assign(new Error(child.stderr), { code: 'OPENSSL_CONFIG_LOADED' });
+    return Buffer.from('ok');
+  });
+  await run('openssl-ca-option-accepted', () => {
+    const child = spawnSync(process.execPath, ['--use-openssl-ca', '-e', ''], {
+      encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', OPENSSL_CONF: '' },
+    });
+    if (child.status !== 0) throw Object.assign(new Error(child.stderr), { code: 'OPENSSL_CA_REJECTED' });
+    return Buffer.from('ok');
+  });
+  await run('retired-options-hidden', () => {
+    const options = ['--openssl-config', '--openssl-shared-config', '--openssl-legacy-provider', '--enable-fips',
+      '--enable-fips-indicator-events', '--force-fips', '--secure-heap', '--secure-heap-min'];
+    const help = spawnSync(process.execPath, ['--help'], { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+    if (help.status !== 0 || options.some((option) => process.allowedNodeEnvironmentFlags.has(option) ||
+                                                     help.stdout.includes(option))) {
+      throw Object.assign(new Error('retired option is listed'), { code: 'RETIRED_OPTION_LISTED' });
+    }
+    return Buffer.from('ok');
+  });
+  for (const name of ['KMAC128', 'kmac-128', 'KMAC256', 'kmac-256',
+                      '2.16.840.1.101.3.4.2.19', '2.16.840.1.101.3.4.2.20']) {
+    await run(`retired-mac-${name}`, () => crypto.createMac(name, Buffer.alloc(16)));
+  }
+  for (const name of ['KMAC128', 'KMAC256']) {
+    await run(`retired-webcrypto-${name}`, () =>
+      crypto.subtle.generateKey({ name, length: 128 }, false, ['sign']));
+  }
+  for (const name of ['TurboSHAKE128', 'TurboSHAKE256', 'KT128', 'KT256']) {
+    await run(`retired-webcrypto-${name}`, () => crypto.subtle.digest({ name, outputLength: 256 }, Buffer.from('abc')));
+  }
+  await run('retired-macs-hidden', () => {
+    if (crypto.getMacs().some((name) => name.startsWith('kmac')) ||
+        crypto.subtle.supports('digest', { name: 'TurboSHAKE128', outputLength: 256 }) ||
+        crypto.subtle.supports('generateKey', { name: 'KMAC128', length: 128 })) {
+      throw Object.assign(new Error('KMAC is listed'), { code: 'RETIRED_MAC_LISTED' });
+    }
+    return Buffer.from('ok');
+  });
 
   await run('sha224-refused', () => crypto.createHash('sha224').update('abc').digest());
   await run('sha3-384-refused', () => crypto.createHash('sha3-384').update('abc').digest());

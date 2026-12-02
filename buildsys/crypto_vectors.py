@@ -126,6 +126,28 @@ def expectations() -> dict[str, Expectation]:
         "aes-128-cbc-bad-padding": refused("ERR_OSSL_BAD_DECRYPT", "aes-128-cbc"),
         "aes-192-cbc-bad-padding": refused("ERR_OSSL_BAD_DECRYPT", "aes-192-cbc"),
         "aes-256-cbc-bad-padding": refused("ERR_OSSL_BAD_DECRYPT", "aes-256-cbc"),
+        **{f"retired-option-{name}-{source}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
+           for name in ("openssl-config", "openssl-shared-config", "openssl-legacy-provider", "enable-fips",
+                        "enable-fips-indicator-events", "force-fips", "secure-heap", "secure-heap-min",
+                        "normalized", "negated") for source in ("argv", "env")},
+        "openssl-config-env-ignored": Served(frozenset(), "6f6b"),
+        "openssl-ca-option-accepted": Served(frozenset(), "6f6b"),
+        "retired-options-hidden": Served(frozenset(), "6f6b"),
+        **{f"retired-mac-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
+            "KMAC128", "kmac-128", "KMAC256", "kmac-256", "2.16.840.1.101.3.4.2.19",
+            "2.16.840.1.101.3.4.2.20",
+        )},
+        **{f"retired-webcrypto-{name}": refused("NotSupportedError") for name in (
+            "KMAC128", "KMAC256", "TurboSHAKE128", "TurboSHAKE256", "KT128", "KT256",
+        )},
+        "retired-macs-hidden": Served(frozenset(), "6f6b"),
+        **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
+            "prime-sync", "prime-async", "pkcs12", "engine", "secure-heap", "fips-get", "fips-set",
+            "fips-property-get", "fips-property-set",
+            "spkac-static-verifySpkac", "spkac-instance-verifySpkac",
+            "spkac-static-exportPublicKey", "spkac-instance-exportPublicKey",
+            "spkac-static-exportChallenge", "spkac-instance-exportChallenge",
+        )},
         "sha256-abc": served("sha256", SHA256_ABC),
         "sha384-abc": served("sha384", SHA384_ABC),
         "sha512-abc": served("sha512", (
@@ -302,4 +324,4 @@ def check(node: Path, work: Path, fixtures: Path) -> str:
         raise VectorError("; ".join(failures))
     served_count = sum(1 for item in expected.values() if isinstance(item, Served | ServedRandom))
     refused_count = sum(1 for item in expected.values() if isinstance(item, Refused))
-    return f"{served_count} shim-served, {refused_count} refused"
+    return f"{served_count} successful, {refused_count} refused"
