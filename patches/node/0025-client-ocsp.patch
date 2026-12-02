@@ -1,0 +1,111 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -828,21 +828,22 @@
+     RustlsError({RUSTLS_RESULT_BUILDER_INCOMPATIBLE_TLS_VERSIONS,
+                  "No supported TLS versions", false});
+     return false;
+   }
+   std::optional<node_rustls::IdentityPem> client_identity;
+   if (identity) client_identity = identity->pem();
+   rustls_context_ = node_rustls::ClientContext::Create(
+       {*store, node_rustls::ServerVerification::kRecord, sni,
+        restrictions->versions, restrictions->ciphers, client_identity,
+        rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
+-                              : node_rustls::KeyLogging::kDisabled}, &error);
++                              : node_rustls::KeyLogging::kDisabled,
++       rustls_ocsp_request_enabled_}, &error);
+   if (!rustls_context_) {
+     RustlsError(error);
+     return false;
+   }
+   node_rustls::ClientSessionOptions options;
+   options.server_name = servername_.empty() ? "localhost" : servername_;
+   options.alpn_protocols = rustls_alpn_;
+   rustls_session_ = node_rustls::ClientSession::Create(*rustls_context_, options, &error);
+   if (!rustls_session_) {
+     RustlsError(error);
+@@ -1035,20 +1036,34 @@
+         !Set(env(), object, env()->code_string(), "EPROTO")) return;
+   }
+   MakeCallback(env()->onerror_string(), 1, &err);
+ }
+ 
+ void TLSWrap::RustlsHandshakeDone() {
+   if (!rustls_session_->TakeHandshakeDone()) return;
+   flags_.established = true;
+   HandleScope handle_scope(env()->isolate());
+   Context::Scope context_scope(env()->context());
++  if (is_client() && rustls_ocsp_request_enabled_) {
++    auto response = rustls_session_->OcspResponse();
++    if (response) {
++      Local<Value> value = Null(env()->isolate());
++      if (!response->empty() &&
++          !Buffer::Copy(env(), reinterpret_cast<const char*>(response->data()), response->size())
++               .ToLocal(&value)) return;
++      BaseObjectPtr<TLSWrap> strong_ref{this};
++      rustls_handshake_callback_running_ = true;
++      MakeCallback(env()->onocspresponse_string(), 1, &value);
++      rustls_handshake_callback_running_ = false;
++      if (!ssl_ || !rustls_session_) return;
++    }
++  }
+   Local<Value> callback;
+   if (object()->Get(env()->context(), env()->onhandshakedone_string())
+           .ToLocal(&callback) && callback->IsFunction()) {
+     BaseObjectPtr<TLSWrap> strong_ref{this};
+     rustls_handshake_callback_running_ = true;
+     MakeCallback(callback.As<Function>(), 0, nullptr);
+     rustls_handshake_callback_running_ = false;
+   }
+ }
+ 
+@@ -3013,21 +3028,24 @@
+     return THROW_ERR_MISSING_ARGS(env, "OCSP response argument is mandatory");
+ 
+   THROW_AND_RETURN_IF_NOT_BUFFER(env, args[0], "OCSP response");
+ 
+   w->ocsp_response_.Reset(args.GetIsolate(), args[0].As<ArrayBufferView>());
+ }
+ 
+ void TLSWrap::RequestOCSP(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS client OCSP response requests are not supported");
++  if (w->is_client()) {
++    w->rustls_ocsp_request_enabled_ = true;
++    return;
++  }
+ 
+   SSL_set_tlsext_status_type(w->ssl_.get(), TLSEXT_STATUSTYPE_ocsp);
+ }
+ 
+ void TLSWrap::GetEphemeralKeyInfo(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+   Environment* env = Environment::GetCurrent(args);
+ 
+   CHECK(w->ssl_);
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -336,20 +336,21 @@
+   std::optional<node_rustls::Error> rustls_pending_error_;
+   bool rustls_sni_callback_enabled_ = false;
+   bool rustls_alpn_callback_done_ = false;
+   bool rustls_server_handshake_started_ = false;
+   std::unique_ptr<node_rustls::SessionCore> rustls_session_;
+   std::vector<std::string> rustls_alpn_;
+   size_t rustls_pending_offset_ = 0;
+   bool rustls_handshake_callback_running_ = false;
+   bool rustls_keylog_enabled_ = false;
+   bool rustls_request_cert_ = false;
++  bool rustls_ocsp_request_enabled_ = false;
+   bool rustls_reject_unauthorized_ = false;
+   v8::Global<v8::ArrayBufferView> ocsp_response_;
+   BaseObjectPtr<SecureContext> sni_context_;
+   BaseObjectPtr<SecureContext> sc_;
+   std::string servername_;
+ 
+   // BIO buffers hold encrypted data.
+   BIO* enc_in_ = nullptr;   // StreamListener fills this for SSL_read().
+   BIO* enc_out_ = nullptr;  // SSL_write()/handshake fills this for EncOut().
+   // Waiting for ClearIn() to pass to SSL_write().

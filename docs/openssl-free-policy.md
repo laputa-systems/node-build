@@ -219,8 +219,9 @@ handles. Operations that still require OpenSSL restore its object on demand.
 Ambiguous PEM, unsupported inputs and worker deserialization use eager conversion.
 Self-issued error classification compares exact subject and issuer encodings
 first and uses OpenSSL for other comparisons.
-The client refuses CRLs, auxiliary CA trust restrictions and OCSP requests
-until their rustls paths are implemented. Both rustls roles export TLS keying
+The client refuses CRLs and auxiliary CA trust restrictions. With `requestOCSP`
+enabled, it emits the raw staple or null before `secureConnect`. The caller
+validates the staple. Both rustls roles export TLS keying
 material. Both roles throw `ERR_CRYPTO_OPERATION_FAILED` from `getFinished()`
 and `getPeerFinished()`. TLS trace requests throw `ERR_CRYPTO_UNSUPPORTED_OPERATION`
 from socket and server constructors or from a live socket’s `enableTrace()`.
@@ -253,9 +254,9 @@ the wrong purpose and an unknown issuer reports `INVALID_PURPOSE`, whereas
 OpenSSL reports the unknown issuer first. Server ALPN callbacks select from the
 parsed ClientHello before rustls completes the handshake. Asynchronous SNI
 callbacks and `server.addContext()` select the certificate and client trust
-before handshake processing continues. OCSP and session callbacks are not wired
-yet and fail explicitly. The remaining
-T3a and T3b gates must pass before the server path is qualified.
+before handshake processing continues. Server OCSP stapling invokes the Node
+callback only for a peer request; server session callbacks are not wired yet
+and fail explicitly. The remaining T3a and T3b gates must pass before the server path is qualified.
 
 Client and server keylog listeners receive NSS-format lines from rustls. They
 must be attached before the handshake begins; enabling key logging later
