@@ -175,6 +175,8 @@ int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
  * start at zero; oid, label, and optional value are independently owned and
  * must be released. A null value means the attribute is not a string. Output
  * slots must be writable, mutually disjoint, and not alias cert or its memory. */
+/* Returns the unsigned 32-bit directory hash of a DER name, or -1 on error. */
+int64_t gshim_x509_directory_name_hash(const uint8_t* data, size_t len);
 int gshim_x509_name_count(const gshim_x509* cert, int field, size_t* count);
 int gshim_x509_name_entry(const gshim_x509* cert, int field, size_t index,
                           size_t* rdn, gshim_x509_value** oid,

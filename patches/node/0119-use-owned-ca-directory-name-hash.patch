@@ -1,0 +1,14 @@
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -905,7 +905,10 @@
+     std::vector<X509Pointer> parsed;
+     LoadOpenSSLCertFile(&parsed, (directory + "/" + name).c_str());
+     for (auto& cert : parsed) {
+-      if (X509_subject_name_hash(cert.get()) == hash)
++      const unsigned char* name_der = nullptr;
++      size_t length = 0;
++      if (X509_NAME_get0_der(X509_get_subject_name(cert.get()), &name_der, &length) == 1 &&
++          gshim_x509_directory_name_hash(name_der, length) == hash)
+         certs->emplace_back(std::move(cert));
+     }
+   }

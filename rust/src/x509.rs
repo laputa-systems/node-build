@@ -136,6 +136,84 @@ fn parse_name(input: &[u8]) -> Option<Vec<Vec<(Oid<'_>, Any<'_>)>>> {
     Some(rdns)
 }
 
+fn directory_string_parts(mut parts: &[u8], depth: usize, bytes: &mut Vec<u8>) -> Option<()> {
+    if depth > 5 { return None; }
+    while !parts.is_empty() {
+        let (tag, data, rest) = tlv(parts)?;
+        if tag & 0x20 == 0 {
+            bytes.extend_from_slice(data);
+        } else {
+            directory_string_parts(data, depth + 1, bytes)?;
+        }
+        parts = rest;
+    }
+    Some(())
+}
+
+fn directory_attribute_value(encoded: &[u8]) -> Option<Vec<u8>> {
+    let (tag, data, rest) = tlv(encoded)?;
+    if !rest.is_empty() || tag & 0xc0 != 0 { return None; }
+    if tag == 0x30 { return Some(encoded.to_vec()); }
+    let primitive = tag & 0x1f;
+    let mut parts = Vec::new();
+    let bytes = if tag & 0x20 != 0 {
+        directory_string_parts(data, 0, &mut parts)?;
+        &parts
+    } else { data };
+    let utf8 = match primitive {
+        12 => std::str::from_utf8(bytes).ok()?.as_bytes().to_vec(),
+        19 | 20 | 22 => bytes.iter().copied().map(char::from).collect::<String>().into_bytes(),
+        28 | 30 => wide_name_value(u32::from(primitive), bytes)?,
+        3 => return bit_string_der(&der_value(3, bytes)),
+        7..=9 | 11 | 13..=15 | 18 | 29 => return Some(der_value(primitive, bytes)),
+        _ => return None,
+    };
+    let mut normalized = Vec::with_capacity(utf8.len());
+    let mut pending_space = false;
+    for byte in utf8 {
+        if byte.is_ascii_whitespace() || byte == 0x0b {
+            pending_space = !normalized.is_empty();
+        } else {
+            if pending_space { normalized.push(b' '); }
+            normalized.push(byte.to_ascii_lowercase());
+            pending_space = false;
+        }
+    }
+    Some(der_value(0x0c, &normalized))
+}
+
+fn hashed_directory_name(encoded: &[u8]) -> Option<u32> {
+    use sha1::{Digest, Sha1};
+
+    let mut rdns = content(encoded, 0x30)?;
+    let mut digest = Sha1::new();
+    while !rdns.is_empty() {
+        let mut rdn = content(take(&mut rdns, 0x31)?, 0x31)?;
+        let mut attributes = Vec::new();
+        while !rdn.is_empty() {
+            let entry = content(take(&mut rdn, 0x30)?, 0x30)?;
+            let (value, oid) = Oid::from_ber(entry).ok()?;
+            let mut attribute = oid.to_der_vec().ok()?;
+            attribute.extend(directory_attribute_value(value)?);
+            attributes.push(der_sequence(&attribute));
+        }
+        if !attributes.is_empty() {
+            attributes.sort_unstable();
+            digest.update(der_value(0x31, &attributes.concat()));
+        }
+    }
+    Some(u32::from_le_bytes(digest.finalize()[..4].try_into().ok()?))
+}
+
+/// # Safety
+/// The input is `len` readable bytes for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_directory_name_hash(data: *const u8, len: usize) -> i64 {
+    // SAFETY: input memory is readable by the caller's contract.
+    let data = unsafe { super::input(data, len) };
+    data.and_then(hashed_directory_name).map_or(-1, i64::from)
+}
+
 fn wide_name_value(tag: u32, data: &[u8]) -> Option<Vec<u8>> {
     match tag {
         28 if data.len().is_multiple_of(4) => {
@@ -712,6 +790,38 @@ mod tests {
             certificate.extend_from_slice(tail);
             (super::der_sequence(&certificate), *valid)
         }).collect()
+    }
+
+    #[test]
+    fn directory_hash_matches_openssl_name_canonicalization() {
+        fn attribute(oid: u8, tag: u8, data: &[u8]) -> Vec<u8> {
+            let mut entry = super::der_value(6, &[0x55, 0x04, oid]);
+            entry.extend(super::der_value(tag, data));
+            super::der_sequence(&entry)
+        }
+        fn hash(rdns: &[Vec<u8>]) -> Option<u32> {
+            super::hashed_directory_name(&super::der_sequence(&rdns.concat()))
+        }
+        for (tag, data, expected) in [
+            (12, &b"  A\x0bB\tC\r\nD\x0cE  "[..], 0x189f75d6),
+            (19, b"A B C D E", 0x189f75d6),
+            (22, b"a b c d e", 0x189f75d6),
+            (20, b"M\xfcnchen", 0x355d96b0),
+            (12, "München".as_bytes(), 0x355d96b0),
+            (30, b"\0M\0\xfc\0n\0c\0h\0e\0n", 0x355d96b0),
+            (18, b"123 ", 0xba54c498),
+            (3, b"\x04\xaf", 0xf240cb7e),
+        ] {
+            assert_eq!(hash(&[super::der_value(0x31, &attribute(3, tag, data))]), Some(expected));
+        }
+        let org = attribute(10, 12, b"B");
+        let cn = attribute(3, 30, b"\0 \0A\0 ");
+        assert_eq!(hash(&[super::der_value(0x31, &[org.clone(), cn.clone()].concat())]), Some(0xd84763ce));
+        assert_eq!(hash(&[super::der_value(0x31, &cn), super::der_value(0x31, &org)]), Some(0x0066b574));
+        let chunks = [super::der_value(12, b"alpha"), super::der_value(12, b"beta")].concat();
+        assert_eq!(hash(&[super::der_value(0x31, &attribute(3, 0x2c, &chunks))]), Some(0x7eed3b2f));
+        assert_eq!(hash(&[super::der_value(0x31, &[])]), Some(0xeea339da));
+        assert_eq!(hash(&[]), Some(0xeea339da));
     }
 
     #[test]
