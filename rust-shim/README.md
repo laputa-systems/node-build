@@ -14,16 +14,25 @@ otherwise untouched (still OpenSSL-linked).
   256-byte context (compile-time size/align asserts). `GRAVIOLA_SHIM_MARKER`
   env names a file that records every served init (proof of service).
 - `include/graviola_shim.h` — C header consumed via recipe cflags.
-- `ncrypto-sha256-divert.patch` — the `deps/ncrypto` divert (flag + context
-  members with move/reset semantics, `digestInit` routing on `NID_sha256`,
-  `digestUpdate`/`digestFinalInto`/size/`hasXofFlag`/`getDigest`/`copyTo`
-  branches). Applied by hand to the extracted source; `build/src` is ignored.
+- `ncrypto-graviola-divert.patch` — all C++ diverts, applied by hand to the
+  extracted source (`build/src` is ignored):
+  - `EVPMDCtxPointer` SHA-256 init/update/final/clone + size/XOF/digest
+    branches (OpenSSL context left uninitialized; `getDigest` reports
+    `EVP_sha256()` for the copy path).
+  - `HMACCtxPointer` (EVP_MAC backend) HMAC-SHA256 with validity extended to
+    diverted contexts.
+  - `CipherCtxPointer` AES-256-GCM: two-step init stashes the cipher NID
+    (`CipherBase` passes cipher first, key/iv second with a null `Cipher`);
+    data/tags divert while the EVP context stays initialized for mode
+    queries; `finalOutputSize()` covers the buffered flush.
+  - `CipherBase::Final` sizes its output with `finalOutputSize()` instead of
+    the block size.
 
 ## Reproduce
 
 ```sh
 cd rust-shim && cargo build --release
-# apply ncrypto-sha256-divert.patch to build/src/node-v26.14.0/deps/ncrypto
+# apply ncrypto-graviola-divert.patch to the extracted source tree
 # build with the spike recipe (default configure + shim -I/-L), then:
 GRAVIOLA_SHIM_MARKER=$PWD/.work/tmp/shim-marker \
   sh bootstrap/buildlib-run -- build.py package --target aarch64-apple-darwin
@@ -41,6 +50,11 @@ GRAVIOLA_SHIM_MARKER=$PWD/.work/tmp/shim-marker \
   empty key/data all match Python/OpenSSL. Node's `Hmac` has no JS `.copy()`,
   so the shim clone path is compile-covered; the digest clone is
   runtime-verified via `hash.copy()`.
+- AES-256-GCM: roundtrip, split updates, AAD, tamper rejection, and a
+  byte-identical 4164-byte ciphertext+tag vs the pre-divert OpenSSL binary;
+  marker confirms shim service in qualification. Buffering is unbounded
+  (spike limitation); only 12-byte IV / 16-byte tag shapes divert, all other
+  ciphers and tag lengths fall through to OpenSSL.
 - `nm`: zero `SSL_`/`EVP_`/`BIO_` text symbols attributable to OpenSSL in
   the no-SSL baseline (separate build); mbedtls/X.509 hits are LIEF's
   bundled copy for SEA tooling.

@@ -89,6 +89,200 @@ pub struct GHmacCtx {
     opaque: [u8; 512],
 }
 
+// --- AES-256-GCM -----------------------------------------------------------
+// Node's cipher interface is streaming (AAD, then data updates, then final)
+// while Graviola's `AesGcm` is one-shot. The shim buffers AAD and data and
+// runs one encrypt/decrypt at final. Unbounded buffering is an explicit
+// spike limitation, not a production design.
+
+use graviola::aead::AesGcm;
+
+struct AesGcmState {
+    enc: AesGcm,
+    nonce: [u8; 12],
+    encrypt: bool,
+    aad: Vec<u8>,
+    data: Vec<u8>,
+    tag: [u8; 16],
+    has_tag: bool,
+}
+
+/// Handle; null means uninitialized. Freed by reset; final keeps it alive
+/// for tag retrieval.
+#[repr(C)]
+pub struct GAesGcmCtx {
+    state: *mut AesGcmState,
+}
+
+fn aes_slot(raw: *mut GAesGcmCtx) -> Option<*mut AesGcmState> {
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: non-null per check; handle owned by the caller context.
+    let handle = unsafe { (*raw).state };
+    if handle.is_null() {
+        return None;
+    }
+    Some(handle)
+}
+
+#[no_mangle]
+pub extern "C" fn g_aesgcm_init(
+    ctx: *mut GAesGcmCtx,
+    key32: *const u8,
+    nonce12: *const u8,
+    encrypt: i32,
+) -> i32 {
+    if ctx.is_null() || key32.is_null() || nonce12.is_null() {
+        return 0;
+    }
+    // SAFETY: 32 key + 12 nonce bytes readable per caller contract.
+    let (key, nonce) = unsafe {
+        (
+            core::slice::from_raw_parts(key32, 32),
+            core::slice::from_raw_parts(nonce12, 12),
+        )
+    };
+    let Ok(key): Result<[u8; 32], _> = key.try_into() else {
+        return 0;
+    };
+    let Ok(nonce): Result<[u8; 12], _> = nonce.try_into() else {
+        return 0;
+    };
+    let state = Box::new(AesGcmState {
+        enc: AesGcm::new(&key),
+        nonce,
+        encrypt: encrypt != 0,
+        aad: Vec::new(),
+        data: Vec::new(),
+        tag: [0u8; 16],
+        has_tag: false,
+    });
+    unsafe { (*ctx).state = Box::into_raw(state) };
+    mark("aes-256-gcm");
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_aesgcm_aad(ctx: *mut GAesGcmCtx, aad: *const u8, len: usize) -> i32 {
+    let Some(handle) = aes_slot(ctx) else { return 0 };
+    if len == 0 {
+        return 1;
+    }
+    if aad.is_null() {
+        return 0;
+    }
+    // SAFETY: aad readable for len bytes per caller contract.
+    let bytes = unsafe { core::slice::from_raw_parts(aad, len) };
+    unsafe { (*handle).aad.extend_from_slice(bytes) };
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_aesgcm_update(ctx: *mut GAesGcmCtx, data: *const u8, len: usize) -> i32 {
+    let Some(handle) = aes_slot(ctx) else { return 0 };
+    if len == 0 {
+        return 1;
+    }
+    if data.is_null() {
+        return 0;
+    }
+    // SAFETY: data readable for len bytes per caller contract.
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    unsafe { (*handle).data.extend_from_slice(bytes) };
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_aesgcm_set_tag(ctx: *mut GAesGcmCtx, tag16: *const u8) -> i32 {
+    let Some(handle) = aes_slot(ctx) else { return 0 };
+    if tag16.is_null() {
+        return 0;
+    }
+    // SAFETY: 16 tag bytes readable per caller contract.
+    let tag = unsafe { core::slice::from_raw_parts(tag16, 16) };
+    unsafe {
+        (*handle).tag.copy_from_slice(tag);
+        (*handle).has_tag = true;
+    }
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_aesgcm_final(
+    ctx: *mut GAesGcmCtx,
+    out: *mut u8,
+    out_cap: usize,
+    out_len: *mut usize,
+) -> i32 {
+    let Some(handle) = aes_slot(ctx) else { return 0 };
+    if out.is_null() || out_len.is_null() {
+        return 0;
+    }
+    // SAFETY: handle valid per aes_slot; fields owned by this state.
+    let st = unsafe { &mut *handle };
+    if out_cap < st.data.len() {
+        return 0;
+    }
+    // SAFETY: out writable for data.len() bytes (capacity checked above).
+    let out_buf = unsafe { core::slice::from_raw_parts_mut(out, st.data.len()) };
+    out_buf.copy_from_slice(&st.data);
+    let ok = if st.encrypt {
+        let mut tag = [0u8; 16];
+        st.enc.encrypt(&st.nonce, &st.aad, out_buf, &mut tag);
+        st.tag = tag;
+        st.has_tag = true;
+        true
+    } else {
+        if !st.has_tag {
+            return 0;
+        }
+        st.enc.decrypt(&st.nonce, &st.aad, out_buf, &st.tag).is_ok()
+    };
+    if !ok {
+        return 0;
+    }
+    unsafe { *out_len = st.data.len() };
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_aesgcm_get_tag(ctx: *mut GAesGcmCtx, out16: *mut u8) -> i32 {
+    let Some(handle) = aes_slot(ctx) else { return 0 };
+    if out16.is_null() {
+        return 0;
+    }
+    // SAFETY: handle valid; tag only meaningful after a final.
+    let st = unsafe { &*handle };
+    if !st.has_tag {
+        return 0;
+    }
+    unsafe { core::ptr::copy_nonoverlapping(st.tag.as_ptr(), out16, 16) };
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_aesgcm_reset(ctx: *mut GAesGcmCtx) {
+    if ctx.is_null() {
+        return;
+    }
+    // SAFETY: null checked; dropping a null handle is skipped.
+    let handle = unsafe { (*ctx).state };
+    if !handle.is_null() {
+        unsafe { drop(Box::from_raw(handle)) };
+        unsafe { (*ctx).state = core::ptr::null_mut() };
+    }
+}
+
+/// Buffered plaintext/ciphertext length, for sizing the final output.
+/// Returns 0 for a null or uninitialized context.
+#[no_mangle]
+pub extern "C" fn g_aesgcm_pending(ctx: *mut GAesGcmCtx) -> usize {
+    let Some(handle) = aes_slot(ctx) else { return 0 };
+    // SAFETY: handle valid per aes_slot.
+    unsafe { (*handle).data.len() }
+}
+
 const _: () = assert!(core::mem::size_of::<Option<HmacCtx>>() <= 512);
 const _: () = assert!(core::mem::align_of::<Option<HmacCtx>>() <= 8);
 

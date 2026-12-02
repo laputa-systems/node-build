@@ -27,6 +27,19 @@ int g_hmac_sha256_update(GHmacCtx* ctx, const uint8_t* data, size_t len);
 int g_hmac_sha256_clone(GHmacCtx* dst, const GHmacCtx* src);
 int g_hmac_sha256_final(GHmacCtx* ctx, uint8_t out[32]);
 
+typedef struct {
+  void* state;
+} GAesGcmCtx;
+
+int g_aesgcm_init(GAesGcmCtx* ctx, const uint8_t key[32], const uint8_t nonce[12], int encrypt);
+int g_aesgcm_aad(GAesGcmCtx* ctx, const uint8_t* aad, size_t len);
+int g_aesgcm_update(GAesGcmCtx* ctx, const uint8_t* data, size_t len);
+int g_aesgcm_set_tag(GAesGcmCtx* ctx, const uint8_t tag[16]);
+int g_aesgcm_final(GAesGcmCtx* ctx, uint8_t* out, size_t out_cap, size_t* out_len);
+int g_aesgcm_get_tag(GAesGcmCtx* ctx, uint8_t out[16]);
+void g_aesgcm_reset(GAesGcmCtx* ctx);
+size_t g_aesgcm_pending(GAesGcmCtx* ctx);
+
 #ifdef __cplusplus
 }
 #endif
