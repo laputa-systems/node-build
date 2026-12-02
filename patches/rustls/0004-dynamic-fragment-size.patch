@@ -1,0 +1,18 @@
+--- a/src/common_state.rs
++++ b/src/common_state.rs
+@@ -719,13 +719,14 @@
+             written += len;
+         }
+ 
+         written
+     }
+ 
+-    pub(crate) fn set_max_fragment_size(&mut self, new: Option<usize>) -> Result<(), Error> {
++    /// Set the maximum TLS record size, including the five-byte record header.
++    pub fn set_max_fragment_size(&mut self, new: Option<usize>) -> Result<(), Error> {
+         self.message_fragmenter
+             .set_max_fragment_size(new)
+     }
+ 
+     pub(crate) fn get_alpn_protocol(&self) -> Option<&[u8]> {
+         self.alpn_protocol

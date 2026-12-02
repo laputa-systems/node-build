@@ -11,6 +11,66 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class NodeTlsNativeTest(unittest.TestCase):
+    def test_dynamic_fragment_sizes_on_wire(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixtures = REPO_ROOT / "tests/fixtures/tls"
+        script = fixtures / "node-fragment-records.js"
+        env = os.environ.copy()
+        env.pop("NODE_OPTIONS", None)
+        for executable in (reference, str(binary)):
+            with self.subTest(node=executable):
+                subprocess.run([executable, str(script), str(fixtures)],
+                               check=True, timeout=30, env=env)
+        upstream = REPO_ROOT / "build/src/node-v26.14.0/test/parallel/test-tls-max-send-fragment.js"
+        if upstream.is_file():
+            subprocess.run([str(binary), str(upstream)], check=True, timeout=30, env=env)
+
+    def test_fragment_change_keeps_server_session_resumption(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        openssl = binary.parent / "openssl-cli"
+        if not binary.is_file() or not reference or not openssl.is_file():
+            self.skipTest("native Node, NODE_REFERENCE and matching openssl-cli are required")
+        fixtures = REPO_ROOT / "tests/fixtures/tls"
+        scratch_root = REPO_ROOT / ".work/tmp"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env.pop("NODE_OPTIONS", None)
+        with tempfile.TemporaryDirectory(dir=scratch_root) as scratch:
+            for node in (reference, str(binary)):
+                session = Path(scratch) / "session.pem"
+                with self.subTest(node=node), subprocess.Popen(
+                    [node, str(fixtures / "node-fragment-ticket-server.js"), str(fixtures)],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                ) as server:
+                    try:
+                        assert server.stdout is not None
+                        ready, _, _ = select.select([server.stdout], [], [], 10)
+                        self.assertTrue(ready, "server did not report its port")
+                        port = server.stdout.readline().strip()
+                        self.assertTrue(port.isdecimal(), port)
+                        for option, expected in (("-sess_out", "New"), ("-sess_in", "Reused")):
+                            result = subprocess.run(
+                                [str(openssl), "s_client", "-connect", f"127.0.0.1:{port}",
+                                 "-tls1_2", "-servername", "localhost", "-CAfile", str(fixtures / "ca.pem"),
+                                 "-verify_hostname", "localhost", option, str(session)],
+                                input="", capture_output=True, text=True, timeout=15, check=True,
+                            )
+                            self.assertRegex(result.stdout, rf"\b{expected},")
+                    finally:
+                        if server.poll() is None:
+                            server.terminate()
+                        server.wait(timeout=10)
+
     def test_cipher_order_versions_and_selected_sni_context(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",

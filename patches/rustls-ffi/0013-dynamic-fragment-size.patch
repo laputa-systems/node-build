@@ -1,0 +1,163 @@
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -65,12 +65,13 @@
+     cert_resolver: Option<Arc<dyn ResolvesClientCert>>,
+     key_log: Option<Arc<dyn KeyLog>>,
+     ech_mode: Option<EchMode>,
+     send_ticket_request: Option<TicketRequest>,
+     record_server_cert_verdict: bool,
+     request_ocsp: bool,
++    max_send_fragment: Option<usize>,
+     direct_trust_anchors: Vec<CertificateDer<'static>>,
+ }
+ 
+ impl Default for ClientConfigBuilder {
+     fn default() -> Self {
+         Self {
+@@ -88,12 +89,13 @@
+             cert_resolver: None,
+             key_log: None,
+             ech_mode: None,
+             send_ticket_request: None,
+             record_server_cert_verdict: false,
+             request_ocsp: false,
++            max_send_fragment: None,
+             direct_trust_anchors: Vec::new(),
+         }
+     }
+ }
+ 
+ /// A client config that is done being constructed and is now read-only.
+@@ -110,12 +112,24 @@
+ impl Castable for rustls_client_config {
+     type Ownership = OwnershipArc;
+     type RustType = ClientConfig;
+ }
+ 
+ impl rustls_client_config_builder {
++    /// Set the initial maximum plaintext bytes per outgoing TLS record.
++    #[no_mangle]
++    pub extern "C" fn rustls_client_config_builder_set_max_send_fragment(
++        builder: *mut rustls_client_config_builder, length: usize,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            if !(512..=16384).contains(&length) { return rustls_result::InvalidParameter; }
++            try_mut_from_ptr!(builder).max_send_fragment = Some(length);
++            rustls_result::Ok
++        }
++    }
++
+     /// Create a `rustls_client_config_builder` using the process default crypto provider.
+     ///
+     /// Caller owns the memory and must eventually call `rustls_client_config_builder_build`,
+     /// then free the resulting `rustls_client_config`.
+     ///
+     /// Alternatively, if an error occurs or, you don't wish to build a config,
+@@ -707,12 +721,13 @@
+                 .dangerous()
+                 .with_custom_certificate_verifier(verifier);
+             let mut config = match builder.cert_resolver {
+                 Some(r) => config.with_client_cert_resolver(r),
+                 None => config.with_no_client_auth(),
+             };
++            config.max_fragment_size = builder.max_send_fragment.map(|size| size + 5);
+             config.alpn_protocols = builder.alpn_protocols;
+             config.check_selected_alpn = builder.check_selected_alpn;
+             config.enable_sni = builder.enable_sni;
+             config.send_ticket_request = builder.send_ticket_request;
+             if record_server_cert_verdict {
+                 config.resumption = Resumption::disabled();
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -574,12 +574,29 @@
+             rustls_result::Ok
+         }
+     }
+ }
+ 
+ impl rustls_server_config {
++    /// Clone a server configuration with an initial outgoing record limit.
++    #[no_mangle]
++    pub extern "C" fn rustls_server_config_clone_with_max_send_fragment(
++        config: *const rustls_server_config,
++        length: usize,
++        config_out: *mut *const rustls_server_config,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            if !(512..=16384).contains(&length) { return rustls_result::InvalidParameter; }
++            let mut cloned = try_ref_from_ptr!(config).clone();
++            let config_out = try_ref_from_ptr_ptr!(config_out);
++            cloned.max_fragment_size = Some(length + 5);
++            set_arc_mut_ptr(config_out, cloned);
++            rustls_result::Ok
++        }
++    }
++
+     /// Returns true if a `rustls_connection` created from the `rustls_server_config` will
+     /// operate in FIPS mode.
+     ///
+     /// This is different from `rustls_crypto_provider_fips` which is concerned
+     /// only with cryptography, whereas this also covers TLS-level configuration that NIST
+     /// recommends, as well as ECH HPKE suites if applicable.
+--- a/src/connection.rs
++++ b/src/connection.rs
+@@ -373,12 +373,29 @@
+     pub extern "C" fn rustls_connection_set_buffer_limit(conn: *mut rustls_connection, n: usize) {
+         ffi_panic_boundary! {
+             try_mut_from_ptr!(conn).set_buffer_limit(Some(n));
+         }
+     }
+ 
++    /// Set the maximum plaintext bytes in each subsequently generated TLS record.
++    #[no_mangle]
++    pub extern "C" fn rustls_connection_set_max_send_fragment(
++        conn: *mut rustls_connection,
++        length: usize,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            if !(512..=16384).contains(&length) {
++                return rustls_result::InvalidParameter;
++            }
++            match try_mut_from_ptr!(conn).set_max_fragment_size(Some(length + 5)) {
++                Ok(()) => rustls_result::Ok,
++                Err(error) => map_error(error),
++            }
++        }
++    }
++
+     /// Queues a close_notify alert to be sent by the next call to
+     /// `rustls_connection_write_tls()`.
+     ///
+     /// See also the rustls documentation for [`Connection::send_close_notify`].
+     ///
+     /// [`Connection::send_close_notify`]: https://docs.rs/rustls/latest/rustls/enum.Connection.html#method.send_close_notify
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -2009,12 +2009,27 @@
+  * [`Connection::set_buffer_limit`]: https://docs.rs/rustls/latest/rustls/enum.Connection.html#method.set_buffer_limit
+  */
+ void rustls_connection_set_buffer_limit(struct rustls_connection *conn,
+                                         size_t n);
+ 
+ /**
++ * Set the maximum plaintext bytes in each subsequently generated TLS record.
++ * Valid values are 512 through 16384, inclusive.
++ */
++rustls_result rustls_connection_set_max_send_fragment(struct rustls_connection *conn,
++                                                       size_t length);
++
++/** Set the initial client plaintext record limit, from 512 through 16384 bytes. */
++rustls_result rustls_client_config_builder_set_max_send_fragment(
++    struct rustls_client_config_builder *builder, size_t length);
++/** Clone a server config with a plaintext record limit, retaining shared ticket state. */
++rustls_result rustls_server_config_clone_with_max_send_fragment(
++    const struct rustls_server_config *config, size_t length,
++    const struct rustls_server_config **config_out);
++
++/**
+  * Queues a close_notify alert to be sent by the next call to
+  * `rustls_connection_write_tls()`.
+  *
+  * See also the rustls documentation for [`Connection::send_close_notify`].
+  *
+  * [`Connection::send_close_notify`]: https://docs.rs/rustls/latest/rustls/enum.Connection.html#method.send_close_notify
