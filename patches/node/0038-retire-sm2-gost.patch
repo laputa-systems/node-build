@@ -9,7 +9,7 @@
  namespace node {
  
  using ncrypto::BignumPointer;
-@@ -1029,20 +1031,32 @@
+@@ -1029,20 +1031,29 @@
    if (!data || data.GetKeyType() == kKeyTypeSecret) return false;
    const auto& key = data.GetAsymmetricKey();
    if (key.isA(KeyAlgorithm::DH) || key.isA("DHX") ||
@@ -39,11 +39,8 @@
 -  auto forbidden = ncrypto::ECGroupPointer::NewByCurveName(NID_secp256k1);
 -  if (!forbidden) return true;
 -  return EC_GROUP_cmp(ec.getGroup(), forbidden, nullptr) != 1;
-+  auto secp256k1 = ncrypto::ECGroupPointer::NewByCurveName(NID_secp256k1);
-+  auto sm2 = ncrypto::ECGroupPointer::NewByCurveName(NID_sm2);
-+  if (!secp256k1 || !sm2) return true;
-+  return EC_GROUP_cmp(ec.getGroup(), secp256k1, nullptr) != 1 ||
-+         EC_GROUP_cmp(ec.getGroup(), sm2, nullptr) != 1;
++  const int group = EC_GROUP_get_curve_name(ec.getGroup());
++  return group == NID_undef || group == NID_secp256k1 || group == NID_sm2;
  }
  
  KeyObjectData RejectRetiredKey(Environment* env, KeyObjectData data) {
