@@ -1,0 +1,99 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -220,7 +220,7 @@
+     EVP_PKEY* key = owned ? nullptr : SSL_CTX_get0_privatekey(context);
+     if (!cert || (!owned && !key)) return nullptr;
+     auto identity = std::unique_ptr<EncodedTlsIdentity>(new EncodedTlsIdentity());
+-    if (!identity->certificate_ || !identity->key_ ||
++    if (!identity->certificate_ ||
+         PEM_write_bio_X509(identity->certificate_.get(), cert) != 1) return nullptr;
+     if (owned) {
+       const auto* ed25519 = owned->GetEd25519();
+@@ -229,8 +229,12 @@
+       if (!identity->key_der_ ||
+           !gshim_ed25519_export(ed25519, GSHIM_ED25519_PRIVATE_PKCS8,
+                                 identity->key_der_.get<uint8_t>(), 48)) return nullptr;
+-    } else if (PEM_write_bio_PrivateKey(identity->key_.get(), key, nullptr, nullptr, 0, nullptr, nullptr) != 1) {
+-      return nullptr;
++    } else {
++      identity->legacy_key_der_ = ncrypto::BIOPointer::NewMem();
++      if (!identity->legacy_key_der_ ||
++          i2d_PKCS8PrivateKey_bio(identity->legacy_key_der_.get(), key, nullptr,
++                                  nullptr, 0, nullptr, nullptr) != 1)
++        return nullptr;
+     }
+     STACK_OF(X509)* chain = nullptr;
+     SSL_CTX_get0_chain_certs(context, &chain);
+@@ -244,31 +248,24 @@
+     return identity;
+   }
+ 
+-  ~EncodedTlsIdentity() {
+-    if (key_) {
+-      char* data = nullptr;
+-      long length = BIO_get_mem_data(key_.get(), &data);
+-      if (data && length > 0) OPENSSL_cleanse(data, length);
+-    }
+-  }
+-
+-  node_rustls::EncodedIdentity pem() const {
++  node_rustls::EncodedIdentity view() const {
+     char* cert_data = nullptr;
+-    char* key_data = nullptr;
+     long cert_len = BIO_get_mem_data(certificate_.get(), &cert_data);
+-    long key_len = BIO_get_mem_data(key_.get(), &key_data);
+-    if (key_der_) {
+-      return {std::string_view(cert_data, cert_len),
+-              std::string_view(key_der_.get<const char>(), key_der_.size()),
+-              node_rustls::PrivateKeyEncoding::kPkcs8Der};
+-    }
+-    return {std::string_view(cert_data, cert_len), std::string_view(key_data, key_len)};
++    const char* key_data = key_der_.get<const char>();
++    size_t key_len = key_der_.size();
++    if (legacy_key_der_) {
++      const BUF_MEM* buffer = legacy_key_der_;
++      key_data = buffer->data;
++      key_len = buffer->length;
++    }
++    return {std::string_view(cert_data, cert_len), std::string_view(key_data, key_len),
++            node_rustls::PrivateKeyEncoding::kPkcs8Der};
+   }
+ 
+  private:
+-  EncodedTlsIdentity() : certificate_(BIO_new(BIO_s_mem())), key_(BIO_new(BIO_s_mem())) {}
++  EncodedTlsIdentity() : certificate_(ncrypto::BIOPointer::NewMem()) {}
+   ncrypto::BIOPointer certificate_;
+-  ncrypto::BIOPointer key_;
++  ncrypto::BIOPointer legacy_key_der_;
+   ncrypto::DataPointer key_der_;
+ };
+ 
+@@ -578,7 +575,7 @@
+     return false;
+   }
+   std::optional<node_rustls::EncodedIdentity> client_identity;
+-  if (identity) client_identity = identity->pem();
++  if (identity) client_identity = identity->view();
+   node_rustls::ClientContextOptions context_options{
+       *store, node_rustls::ServerVerification::kRecord, sni,
+       restrictions->versions, restrictions->ciphers, client_identity,
+@@ -639,8 +636,8 @@
+                     ? node_rustls::ClientCertificateRequirement::kRequired
+                     : node_rustls::ClientCertificateRequirement::kRecord});
+   }
+-  auto pem = identity->pem();
+-  auto verified_identity = node_rustls::CertifiedIdentity::Create(pem, &error);
++  auto encoded = identity->view();
++  auto verified_identity = node_rustls::CertifiedIdentity::Create(encoded, &error);
+   if (!verified_identity) {
+     RustlsError(error);
+     return false;
+@@ -653,7 +650,7 @@
+     ocsp_response.assign(reinterpret_cast<const char*>(response.data()), response.length());
+   }
+   node_rustls::ServerContextCacheKey cache_key{
+-      std::string(pem.certificate), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
++      std::string(encoded.certificate), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+       rustls_request_cert_, rustls_reject_unauthorized_, identity_owner->session_timeout_seconds(),
+       identity_owner->prefer_server_cipher_order()};
