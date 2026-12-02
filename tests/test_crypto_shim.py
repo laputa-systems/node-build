@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 import shutil
@@ -14,7 +15,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from buildlib import locks
 
-from buildsys import crypto_shim, crypto_vectors, node, recipes
+from buildsys import crypto_shim, crypto_vectors, node, node_patches, recipes
 
 SCRATCH = REPO_ROOT / ".work" / "tmp"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
@@ -205,22 +206,54 @@ class PatchApplicationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
             patch = self.tree(root, *pristine)
-            self.assertTrue(crypto_shim.apply_patch(root, patch).endswith(": applied"))
+            self.assertTrue(node_patches.apply_patch(root, patch).endswith(": applied"))
             self.assertEqual((root / "one.c").read_text(encoding="utf-8"), "int a;\nint b;\nint c;\nint d;\n")
             self.assertEqual((root / "two.c").read_text(encoding="utf-8"), "w\nx\nz\n")
-            self.assertTrue(crypto_shim.apply_patch(root, patch).endswith(": already applied"))
+            self.assertTrue(node_patches.apply_patch(root, patch).endswith(": already applied"))
 
             (root / "two.c").write_text(pristine[1], encoding="utf-8")
-            with self.assertRaisesRegex(crypto_shim.CryptoShimError, "partially applied"):
-                crypto_shim.apply_patch(root, patch)
+            with self.assertRaisesRegex(node_patches.PatchError, "partially applied"):
+                node_patches.apply_patch(root, patch)
             (root / "one.c").write_text(pristine[0], encoding="utf-8")
             (root / "two.c").write_text("w\nx\nq\n", encoding="utf-8")
-            with self.assertRaisesRegex(crypto_shim.CryptoShimError, "does not apply exactly"):
-                crypto_shim.apply_patch(root, patch)
+            with self.assertRaisesRegex(node_patches.PatchError, "does not apply exactly"):
+                node_patches.apply_patch(root, patch)
             self.assertEqual((root / "one.c").read_text(encoding="utf-8"), pristine[0])
             (root / "two.c").unlink()
-            with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patch target missing"):
-                crypto_shim.apply_patch(root, patch)
+            with self.assertRaisesRegex(node_patches.PatchError, "patch target missing"):
+                node_patches.apply_patch(root, patch)
+
+    def test_context_must_be_unique_after_the_previous_hunk(self):
+        hunk = node_patches.Hunk(1, 1, ("old\n",), ("new\n",))
+        self.assertEqual(node_patches.apply_hunks(["extra\n", "old\n"], (hunk,), reverse=False),
+                         ["extra\n", "new\n"])
+        self.assertIsNone(node_patches.apply_hunks(["old\n", "old\n"], (hunk,), reverse=False))
+
+    def test_overlay_requires_pinned_upstream_and_cannot_overlap_patch(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            repo = Path(scratch) / "repo"
+            source = Path(scratch) / "source"
+            source.mkdir()
+            self.tree(source, "int a;\nint c;\nint d;\n", "w\nx\ny\n")
+            patches = repo / "patches/node"
+            patches.mkdir(parents=True)
+            (patches / "0001-change.patch").write_text(PATCH, encoding="utf-8")
+            overlays = repo / "overlays"
+            (overlays / "node").mkdir(parents=True)
+            (source / "three.c").write_text("upstream\n", encoding="utf-8")
+            (overlays / "node/three.c").write_text("owned\n", encoding="utf-8")
+            manifest = overlays / "node.json"
+            digest = hashlib.sha256(b"upstream\n").hexdigest()
+            manifest.write_text(json.dumps({"one.c": digest}), encoding="utf-8")
+            with self.assertRaisesRegex(node_patches.PatchError, "both overlaid and patched"):
+                node_patches._apply_series(repo, source)
+            manifest.write_text(json.dumps({"three.c": "0" * 64}), encoding="utf-8")
+            with self.assertRaisesRegex(node_patches.PatchError, "hash mismatch"):
+                node_patches._apply_series(repo, source)
+            manifest.write_text(json.dumps({"three.c": digest}), encoding="utf-8")
+            node_patches._apply_series(repo, source)
+            self.assertEqual((source / "three.c").read_text(encoding="utf-8"), "owned\n")
+            node_patches._apply_series(repo, source)
 
     def test_malformed_patches_are_rejected(self):
         for label, text in (
@@ -228,8 +261,8 @@ class PatchApplicationTest(unittest.TestCase):
             ("count mismatch", PATCH.replace("@@ -2,2 +2,2 @@", "@@ -2,3 +2,2 @@")),
             ("no hunks", "--- a/one.c\n+++ b/one.c\n"),
         ):
-            with self.subTest(label=label), self.assertRaises(crypto_shim.CryptoShimError):
-                crypto_shim.parse_patch(text)
+            with self.subTest(label=label), self.assertRaises(node_patches.PatchError):
+                node_patches.parse_patch(text)
 
     def test_patch_node_stages_the_header_contract(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
@@ -248,7 +281,7 @@ class PatchApplicationTest(unittest.TestCase):
 
 class NodePatchTest(unittest.TestCase):
     def test_node_patch_targets_the_crypto_divert_files(self):
-        files = crypto_shim.parse_patch((REPO_ROOT / crypto_shim.NODE_PATCH).read_text(encoding="utf-8"))
+        files = node_patches.parse_patch((REPO_ROOT / crypto_shim.NODE_PATCH).read_text(encoding="utf-8"))
         self.assertEqual(sorted(item.path for item in files), [
             "deps/ncrypto/ncrypto.cc",
             "deps/ncrypto/ncrypto.h",
@@ -266,7 +299,7 @@ class NodePatchTest(unittest.TestCase):
         if not archive.is_file():
             self.skipTest(f"pinned Node source not cached; run build.py fetch: {archive}")
         locks.verify_file(archive, entry)
-        files = crypto_shim.parse_patch((REPO_ROOT / crypto_shim.NODE_PATCH).read_text(encoding="utf-8"))
+        files = node_patches.parse_patch((REPO_ROOT / crypto_shim.NODE_PATCH).read_text(encoding="utf-8"))
         wanted = {f"node-v{entry.version}/{item.path}" for item in files}
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
@@ -280,8 +313,8 @@ class NodePatchTest(unittest.TestCase):
             self.assertEqual(wanted, set())
             source = root / f"node-v{entry.version}"
             patch = REPO_ROOT / crypto_shim.NODE_PATCH
-            self.assertTrue(crypto_shim.apply_patch(source, patch).endswith(": applied"))
-            self.assertTrue(crypto_shim.apply_patch(source, patch).endswith(": already applied"))
+            self.assertTrue(node_patches.apply_patch(source, patch).endswith(": applied"))
+            self.assertTrue(node_patches.apply_patch(source, patch).endswith(": already applied"))
             self.assertIn("gshim_aead_final", (source / "deps/ncrypto/ncrypto.cc").read_text(encoding="utf-8"))
 
 

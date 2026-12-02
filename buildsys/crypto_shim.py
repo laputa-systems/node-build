@@ -6,12 +6,11 @@ import re
 import shutil
 import subprocess
 import tomllib
-from dataclasses import dataclass
 from pathlib import Path
 
 from buildlib import hashing, locks
 
-from buildsys import recipes
+from buildsys import node_patches, recipes
 from buildsys.bootstrap import DoctorFinding
 from buildsys.rustls import TOOLCHAIN, tree_packages
 
@@ -292,120 +291,9 @@ def build_archive(repo_root: Path, triple: str) -> Path:
     return staged
 
 
-@dataclass(frozen=True)
-class Hunk:
-    old_start: int
-    new_start: int
-    old_lines: tuple[str, ...]
-    new_lines: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class FilePatch:
-    path: str
-    hunks: tuple[Hunk, ...]
-
-
-HUNK_HEADER = re.compile(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-
-
-def split_lines(text: str) -> list[str]:
-    parts = text.split("\n")
-    lines = [part + "\n" for part in parts[:-1]]
-    if parts[-1]:
-        lines.append(parts[-1])
-    return lines
-
-
-def parse_patch(text: str) -> list[FilePatch]:
-    lines = split_lines(text)
-    files: list[FilePatch] = []
-    index = 0
-    while index < len(lines):
-        if not (lines[index].startswith("--- a/") and index + 1 < len(lines)
-                and lines[index + 1].startswith("+++ b/")):
-            raise CryptoShimError(f"unexpected patch line {index + 1}: {lines[index].rstrip()}")
-        path = lines[index + 1][len("+++ b/"):].rstrip("\n")
-        index += 2
-        hunks: list[Hunk] = []
-        while index < len(lines) and lines[index].startswith("@@"):
-            match = HUNK_HEADER.match(lines[index])
-            if match is None:
-                raise CryptoShimError(f"malformed hunk header at line {index + 1}")
-            old_count = int(match.group(2) or 1)
-            new_count = int(match.group(4) or 1)
-            if old_count == 0 or new_count == 0:
-                raise CryptoShimError(f"empty-side hunk at line {index + 1} is unsupported")
-            index += 1
-            old: list[str] = []
-            new: list[str] = []
-            while len(old) < old_count or len(new) < new_count:
-                if index >= len(lines):
-                    raise CryptoShimError(f"truncated hunk in {path}")
-                body = lines[index]
-                index += 1
-                tag, content = body[:1], body[1:]
-                if tag == " ":
-                    old.append(content)
-                    new.append(content)
-                elif tag == "-":
-                    old.append(content)
-                elif tag == "+":
-                    new.append(content)
-                else:
-                    raise CryptoShimError(f"unsupported hunk line {index} in {path}: {body.rstrip()}")
-            if len(old) != old_count or len(new) != new_count:
-                raise CryptoShimError(f"hunk line counts disagree with header in {path}")
-            hunks.append(Hunk(int(match.group(1)), int(match.group(3)), tuple(old), tuple(new)))
-        if not hunks:
-            raise CryptoShimError(f"patch for {path} has no hunks")
-        files.append(FilePatch(path, tuple(hunks)))
-    return files
-
-
-def apply_hunks(lines: list[str], hunks: tuple[Hunk, ...], *, reverse: bool) -> list[str] | None:
-    result = list(lines)
-    offset = 0
-    for hunk in hunks:
-        start, before, after = (
-            (hunk.new_start, hunk.new_lines, hunk.old_lines) if reverse
-            else (hunk.old_start, hunk.old_lines, hunk.new_lines)
-        )
-        position = start - 1 + offset
-        if position < 0 or tuple(result[position:position + len(before)]) != before:
-            return None
-        result[position:position + len(before)] = after
-        offset += len(after) - len(before)
-    return result
-
-
-def apply_patch(source: Path, patch_path: Path) -> str:
-    files = parse_patch(patch_path.read_text(encoding="utf-8"))
-    pending: dict[Path, str] = {}
-    already: list[str] = []
-    for file_patch in files:
-        target = source / file_patch.path
-        if not target.is_file():
-            raise CryptoShimError(f"patch target missing: {target}")
-        lines = split_lines(target.read_bytes().decode("utf-8"))
-        forward = apply_hunks(lines, file_patch.hunks, reverse=False)
-        if forward is not None:
-            pending[target] = "".join(forward)
-        elif apply_hunks(lines, file_patch.hunks, reverse=True) is not None:
-            already.append(file_patch.path)
-        else:
-            raise CryptoShimError(
-                f"{patch_path.name} does not apply exactly to {file_patch.path}; use a clean build"
-            )
-    if pending and already:
-        raise CryptoShimError(f"{patch_path.name} is partially applied ({sorted(already)}); use a clean build")
-    for target, text in pending.items():
-        target.write_bytes(text.encode("utf-8"))
-    return f"{NODE_PATCH}: {'applied' if pending else 'already applied'}"
-
 
 def patch_node(repo_root: Path, source: Path) -> str:
-    status = apply_patch(source, repo_root / NODE_PATCH)
+    status = node_patches.apply_series(repo_root, source, CryptoShimError)
     header = (repo_root / HEADER).read_bytes()
     destination = source / NODE_HEADER
     if not destination.is_file() or destination.read_bytes() != header:

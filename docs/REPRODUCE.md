@@ -72,3 +72,5 @@ archive must re-pass package + qualify. The verdict distinguishes bit-for-bit
 reproducibility, content identity outside signing metadata, and genuine
 divergence. Writes `build/<triple>/reproduce-record.json`. A mismatch is
 reported, never hidden.
+
+Node's Darwin-only patch series lives in `patches/node/` and is applied in numbered order. Each hunk must match exactly one location after the preceding hunk. Optional replacement files live under `overlays/node/`; `overlays/node.json` maps each source-relative path to the SHA-256 of its upstream bytes. Overlays apply before the series, and a file cannot be both overlaid and patched. A changed upstream hash or ambiguous hunk stops the build.
