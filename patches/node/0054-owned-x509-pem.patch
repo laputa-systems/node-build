@@ -1,0 +1,16 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -1057,6 +1057,13 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  bool handled;
++  auto owned = OwnedCertificateString(env, cert, GSHIM_X509_PEM, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (ToV8Value(env->context(), cert->view().toPEM()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);

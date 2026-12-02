@@ -9,6 +9,7 @@ for (const file of process.argv.slice(2)) {
   for (const block of blocks) {
     try {
       const cert = new X509Certificate(block);
+      if (file.endsWith('invalid-integer-name.cer')) assert.fail('accepted an INTEGER name attribute');
       if (file.endsWith('malformed-san.cer')) {
         assert.throws(() => cert.subjectAltName, { code: 'ERR_CRYPTO_OPERATION_FAILED' });
         assert.equal(cert.toLegacyObject().subjectaltname, 'DNS:');
@@ -18,9 +19,14 @@ for (const file of process.argv.slice(2)) {
         try { return { value: cert[field] }; }
         catch (error) { return { error: error.code }; }
       });
-      try { const legacy = cert.toLegacyObject(); values.push({ value: legacy.subject }, { value: legacy.issuer }); }
+      values.push({ value: cert.toString() });
+      try { const legacy = cert.toLegacyObject(); values.push({ value: legacy.subject }, { value: legacy.issuer }, { value: legacy }); }
       catch (error) { values.push({ error: error.code }); }
       console.log(JSON.stringify(values));
-    } catch (error) { console.log(JSON.stringify({ error: error.code })); }
+    } catch (error) {
+      if (file.endsWith('varied-name.cer')) throw error;
+      if (file.endsWith('invalid-integer-name.cer')) assert.equal(error.code, 'ERR_OSSL_PEM_NO_START_LINE');
+      console.log(JSON.stringify({ error: error.code }));
+    }
   }
 }

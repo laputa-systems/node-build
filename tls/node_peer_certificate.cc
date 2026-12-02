@@ -14,6 +14,12 @@ namespace node::crypto {
 v8::MaybeLocal<v8::Object> RustlsPeerX509Certificate(
     Environment* env, const std::vector<std::span<const uint8_t>>& chain) {
   if (chain.empty()) return {};
+  std::vector<X509CertificateSnapshot::DER> certificates;
+  certificates.reserve(chain.size());
+  for (const auto& der : chain) certificates.emplace_back(der.begin(), der.end());
+  bool handled = false;
+  auto owned = X509Certificate::NewOwnedPeer(env, std::move(certificates), &handled);
+  if (handled) return owned;
   ncrypto::StackOfX509 issuers(sk_X509_new_null());
   if (!issuers) return {};
   ncrypto::X509Pointer leaf;

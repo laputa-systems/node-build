@@ -121,7 +121,8 @@ fn parse_name(input: &[u8]) -> Option<Vec<Vec<(Oid<'_>, Any<'_>)>>> {
             let (rest, oid) = Oid::from_der(attribute).ok()?;
             attribute = rest;
             let (rest, value) = Any::from_der(attribute).ok()?;
-            if !rest.is_empty() { return None; }
+            if !rest.is_empty() || value.class() != x509_parser::der_parser::asn1_rs::Class::Universal ||
+                !matches!(value.tag().0, 3 | 7..=9 | 11..=16 | 18..=20 | 22 | 28..=30) { return None; }
             match value.tag().0 {
                 3 if value.data.first().is_none_or(|&unused| unused > 7) => return None,
                 12 => { std::str::from_utf8(value.data).ok()?; }
@@ -667,6 +668,7 @@ mod tests {
             vec![group(vec![attribute(cn, 0x1e, b"\x00")])],
             vec![group(vec![attribute(cn, 0x1c, b"\x00\x11\x00\x00")])],
             vec![group(vec![attribute(cn, 0x03, b"\x08a")])],
+            vec![group(vec![attribute(cn, 0x02, b"\x01")])],
         ];
         let (_, outer, _) = tlv(der).unwrap();
         let tbs = super::take(&mut &outer[..], 0x30).unwrap();
@@ -732,7 +734,7 @@ mod tests {
     #[test]
     #[ignore = "requires the locked Node source and a stock Node 26.14.0 reference"]
     fn golden_node_certificate_fields() {
-        use super::{gshim_x509_ca, gshim_x509_version, gshim_x509_rsa_bits, gshim_x509_extension, gshim_x509_extension_count, gshim_x509_free, gshim_x509_get, gshim_x509_key_usage, gshim_x509_key_usage_count, gshim_x509_name_count, gshim_x509_name_entry, gshim_x509_new, gshim_x509_time, gshim_x509_value_data, gshim_x509_value_free};
+        use super::{gshim_x509_ca, gshim_x509_version, gshim_x509_rsa_bits, gshim_x509_peer_eligible, gshim_x509_extension, gshim_x509_extension_count, gshim_x509_free, gshim_x509_get, gshim_x509_key_usage, gshim_x509_key_usage_count, gshim_x509_name_count, gshim_x509_name_entry, gshim_x509_new, gshim_x509_time, gshim_x509_value_data, gshim_x509_value_free};
         use std::{fs, path::{Path, PathBuf}, process::{Child, Command, Output, Stdio}, sync::atomic::{AtomicUsize, Ordering}, thread, time::{Duration, Instant}};
         struct Scratch(PathBuf);
         impl Drop for Scratch {
@@ -859,7 +861,14 @@ mod tests {
                 if pem.label == "CERTIFICATE" { certificates.push((path, pem.contents)); }
             }
         }
-        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); let key;try{key=c.publicKey.export({format:'der',type:'spki'})}catch{} const flatten=n=>n.rdns.flatMap((set,i)=>set.map(a=>[i,a.oid,a.value===undefined?'-':Buffer.from(a.value).toString('hex')].join(':'))).join(';'); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,c.serialNumber,c.fingerprint,c.fingerprint256,c.fingerprint512,c.subjectName.raw,c.issuerName.raw,key,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000),flatten(c.subjectName),flatten(c.issuerName),...['subject','issuer'].map(k=>Object.entries(c.toLegacyObject()[k]).map(([key,value])=>Buffer.from(key).toString('hex')+':'+(Array.isArray(value)?value:[value]).map(v=>Buffer.from(v).toString('hex')).join(',')).join(';')),c.extensions.map(e=>[e.oid,e.critical?1:0,e.value.toString('hex')].join(':')).join(';'),c.keyUsage===undefined?undefined:c.keyUsage.join(','),String(Number(c.ca))]; const span=(b,i)=>{let p=i+1;if((b[i]&31)===31){while(b[p++]&128){}}let n=b[p++];if(n===128){while(b[p]!==0||b[p+1]!==0)p=span(b,p);return p+2;}if(n&128){const k=n&127;n=0;for(let j=0;j<k;j++)n=n*256+b[p++];}return p+n;};let p=1,n=c.raw[p++];if(n&128)p+=n&127;let e=span(c.raw,p);vals.push(c.raw.subarray(p,e),c.signatureAlgorithmOid);p=e;e=span(c.raw,p);let sig;try{sig=c.signature.value}catch{}vals.push(sig,c.raw.subarray(p,e),c.signatureAlgorithm,c.version===undefined?undefined:String(c.version));let t=1,z=vals[vals.length-6][t++];if(z&128)t+=z&127;const b=vals[vals.length-6];if(b[t]===0xa0)t=span(b,t);t=span(b,t);vals.push(b.subarray(t,span(b,t)));const legacy=c.toLegacyObject();vals.push(legacy.asn1Curve==='prime256v1'&&legacy.pubkey?.length===65&&legacy.pubkey[0]===4?legacy.pubkey:undefined);const rsa=key&&c.publicKey.asymmetricKeyType==='rsa'?legacy:{};vals.push(rsa.modulus,rsa.exponent,rsa.modulus===undefined?undefined:String(rsa.bits));vals.push(legacy.asn1Curve==='secp384r1'&&legacy.pubkey?.length===97&&legacy.pubkey[0]===4?legacy.pubkey:undefined); console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
+        if let Some(directory) = std::env::var_os("NODE_X509_NATIVE_CORPUS") {
+            let directory = PathBuf::from(directory);
+            fs::create_dir(&directory).unwrap();
+            for (index, (_, der)) in certificates.iter().enumerate() {
+                fs::write(directory.join(format!("certificate-{index:04}.cer")), der).unwrap();
+            }
+        }
+        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); let key;try{key=c.publicKey.export({format:'der',type:'spki'})}catch{} const flatten=n=>n.rdns.flatMap((set,i)=>set.map(a=>[i,a.oid,a.value===undefined?'-':Buffer.from(a.value).toString('hex')].join(':'))).join(';'); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,c.serialNumber,c.fingerprint,c.fingerprint256,c.fingerprint512,c.subjectName.raw,c.issuerName.raw,key,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000),flatten(c.subjectName),flatten(c.issuerName),...['subject','issuer'].map(k=>Object.entries(c.toLegacyObject()[k]).map(([key,value])=>Buffer.from(key).toString('hex')+':'+(Array.isArray(value)?value:[value]).map(v=>Buffer.from(v).toString('hex')).join(',')).join(';')),c.extensions.map(e=>[e.oid,e.critical?1:0,e.value.toString('hex')].join(':')).join(';'),c.keyUsage===undefined?undefined:c.keyUsage.join(','),String(Number(c.ca))]; const span=(b,i)=>{let p=i+1;if((b[i]&31)===31){while(b[p++]&128){}}let n=b[p++];if(n===128){while(b[p]!==0||b[p+1]!==0)p=span(b,p);return p+2;}if(n&128){const k=n&127;n=0;for(let j=0;j<k;j++)n=n*256+b[p++];}return p+n;};let p=1,n=c.raw[p++];if(n&128)p+=n&127;let e=span(c.raw,p);vals.push(c.raw.subarray(p,e),c.signatureAlgorithmOid);p=e;e=span(c.raw,p);let sig;try{sig=c.signature.value}catch{}vals.push(sig,c.raw.subarray(p,e),c.signatureAlgorithm,c.version===undefined?undefined:String(c.version));let t=1,z=vals[vals.length-6][t++];if(z&128)t+=z&127;const b=vals[vals.length-6];if(b[t]===0xa0)t=span(b,t);t=span(b,t);vals.push(b.subarray(t,span(b,t)));const legacy=c.toLegacyObject();vals.push(legacy.asn1Curve==='prime256v1'&&legacy.pubkey?.length===65&&legacy.pubkey[0]===4?legacy.pubkey:undefined);const rsa=key&&c.publicKey.asymmetricKeyType==='rsa'?legacy:{};vals.push(rsa.modulus,rsa.exponent,rsa.modulus===undefined?undefined:String(rsa.bits));vals.push(legacy.asn1Curve==='secp384r1'&&legacy.pubkey?.length===97&&legacy.pubkey[0]===4?legacy.pubkey:undefined);vals.push(c.toString()); console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
         let result = output(Command::new(reference).args(["-e", js]).args(&paths));
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         let reference_output = String::from_utf8(result.stdout).unwrap();
@@ -867,6 +876,7 @@ mod tests {
         assert_eq!(lines.len(), certificates.len());
         let mut count = 0;
         let mut spki_count = 0;
+        let mut eligible_count = 0;
         for ((path, der), expected) in certificates.iter().zip(lines) {
             // SAFETY: the DER buffer is readable throughout this call.
             let cert = unsafe { gshim_x509_new(der.as_ptr(), der.len()) };
@@ -877,6 +887,10 @@ mod tests {
             }
             assert_ne!(expected, "error", "reference rejected {}", path.display());
             assert!(!cert.is_null(), "{}", path.display());
+            // SAFETY: cert is a live handle.
+            let eligible = unsafe { gshim_x509_peer_eligible(cert) };
+            assert!(matches!(eligible, 0 | 1));
+            if eligible == 1 { eligible_count += 1; }
             let mut actual = Vec::new();
             let reference_fields: Vec<_> = expected.split(' ').collect();
             for field in 1..=14 {
@@ -1084,6 +1098,17 @@ mod tests {
                 // SAFETY: p384 was returned once by gshim_x509_get.
                 unsafe { gshim_x509_value_free(p384) };
             }
+            let mut pem = std::ptr::null_mut();
+            // SAFETY: cert is live and pem is writable.
+            assert_eq!(unsafe { gshim_x509_get(cert, 26, &mut pem) }, 1);
+            let mut len = 0;
+            // SAFETY: pem is live and len is writable.
+            let data = unsafe { gshim_x509_value_data(pem, &mut len) };
+            // SAFETY: data points to len bytes owned by pem.
+            let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+            actual.push(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            // SAFETY: pem was returned once by gshim_x509_get.
+            unsafe { gshim_x509_value_free(pem) };
             // SAFETY: cert was returned once by gshim_x509_new.
             unsafe { gshim_x509_free(cert) };
             assert_eq!(actual.join(" "), expected, "{}", path.display());
@@ -1091,7 +1116,8 @@ mod tests {
         }
         assert!(count >= 339, "only {count} certificates compared");
         assert!(spki_count >= 250, "only {spki_count} public keys compared");
-        eprintln!("compared {count} certificates and {spki_count} public keys");
+        assert!(eligible_count > 0, "no certificates admitted for peer handles");
+        eprintln!("compared {count} certificates and {spki_count} public keys; {eligible_count} passed peer inspection admission");
     }
 
     #[test]
@@ -1212,6 +1238,42 @@ mod tests {
         body.extend(super::der_value(0x03, &unaligned));
         let cert = super::certificate_envelope(&super::der_sequence(&body)).unwrap();
         assert!(super::field_value(&cert, 17).unwrap().is_none());
+    }
+
+    #[test]
+    fn direct_input_admission_preserves_pem_precedence() {
+        let pem = include_bytes!("../../tests/fixtures/test-cert.pem");
+        let decoded = x509_parser::pem::Pem::iter_from_buffer(pem).next().unwrap().unwrap();
+        assert!(super::input_certificate(pem).is_some());
+        assert!(super::input_certificate(&decoded.contents).is_some());
+        let mut trailing = decoded.contents.clone();
+        trailing.extend_from_slice(b"tail");
+        assert!(super::input_certificate(&trailing).is_some());
+        trailing.extend_from_slice(b"-----BEGIN CERTIFICATE-----");
+        assert!(super::input_certificate(&trailing).is_none());
+        assert!(super::input_certificate(&[pem.as_slice(), pem.as_slice()].concat()).is_none());
+        let mismatch = String::from_utf8(pem.to_vec()).unwrap().replace("-----END CERTIFICATE-----", "-----END OTHER-----");
+        assert!(super::input_certificate(mismatch.as_bytes()).is_none());
+        assert!(super::input_certificate(&[b"prefix".as_slice(), pem.as_slice()].concat()).is_none());
+    }
+
+    #[test]
+    fn peer_handle_admission_requires_supported_complete_inspection() {
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let mut cert = super::certificate_envelope(&pem.contents).unwrap();
+        assert!(super::peer_eligible(&cert));
+        cert.valid_from.value = b"not-a-date".to_vec();
+        assert!(!super::peer_eligible(&cert));
+        cert.valid_from.value = b"261026020925Z".to_vec();
+        cert.spki_der[0] = 0x31;
+        cert.rsa_public = std::sync::OnceLock::new();
+        assert!(!super::peer_eligible(&cert));
+        let mut bad_name = name_samples(&pem.contents)[3].clone();
+        let pattern = b"\x06\x03\x55\x04\x03\x03";
+        let offset = bad_name.windows(pattern.len()).position(|window| window == pattern).unwrap();
+        bad_name[offset + pattern.len() - 1] = 0x02;
+        assert!(super::certificate_envelope(&bad_name).is_none());
+        assert!(super::input_certificate(&bad_name).is_none());
     }
 
     #[test]
@@ -1777,6 +1839,27 @@ fn p384_public(spki: &[u8]) -> Option<Vec<u8>> {
     Some(point.to_vec())
 }
 
+fn certificate_pem(der: &[u8]) -> Vec<u8> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = Vec::with_capacity(der.len().saturating_mul(4).saturating_div(3) + 64);
+    encoded.extend_from_slice(b"-----BEGIN CERTIFICATE-----\n");
+    let mut line = 0;
+    for chunk in der.chunks(3) {
+        let a = chunk[0];
+        let b = chunk.get(1).copied().unwrap_or(0);
+        let c = chunk.get(2).copied().unwrap_or(0);
+        let output = [ALPHABET[usize::from(a >> 2)], ALPHABET[usize::from((a & 3) << 4 | b >> 4)],
+                      if chunk.len() > 1 { ALPHABET[usize::from((b & 15) << 2 | c >> 6)] } else { b'=' },
+                      if chunk.len() > 2 { ALPHABET[usize::from(c & 63)] } else { b'=' }];
+        encoded.extend_from_slice(&output);
+        line += 4;
+        if line == 64 { encoded.push(b'\n'); line = 0; }
+    }
+    if line != 0 { encoded.push(b'\n'); }
+    encoded.extend_from_slice(b"-----END CERTIFICATE-----\n");
+    encoded
+}
+
 fn fingerprint(data: &[u8], algorithm: super::DigestAlg) -> String {
     let mut digest = super::DigestState::new(algorithm);
     digest.update(data);
@@ -2003,6 +2086,37 @@ pub unsafe extern "C" fn gshim_x509_new(data: *const u8, len: usize) -> *mut X50
     Box::into_raw(Box::new(cert))
 }
 
+fn input_certificate(input: &[u8]) -> Option<X509Handle> {
+    const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
+    const END: &[u8] = b"-----END CERTIFICATE-----";
+    let cert = if input.starts_with(BEGIN) {
+        if !matches!(input.get(BEGIN.len()), Some(b'\n' | b'\r')) { return None; }
+        let end = input.windows(END.len()).position(|window| window == END)?;
+        if end == 0 || input[end - 1] != b'\n' { return None; }
+        let end = end + END.len();
+        if !input[end..].iter().all(u8::is_ascii_whitespace) { return None; }
+        let (pem, consumed) = x509_parser::pem::Pem::read(std::io::Cursor::new(&input[..end])).ok()?;
+        if pem.label != "CERTIFICATE" || consumed != end { return None; }
+        certificate_envelope(&pem.contents)?
+    } else {
+        if input.windows(b"-----BEGIN ".len()).any(|window| window == b"-----BEGIN ") { return None; }
+        certificate_envelope(input)?
+    };
+    if !peer_eligible(&cert) { return None; }
+    Some(cert)
+}
+
+/// # Safety
+/// The input is `len` readable bytes for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_new_input(data: *const u8, len: usize) -> *mut X509Handle {
+    // SAFETY: input memory is readable by the caller's contract.
+    let Some(data) = (unsafe { super::input(data, len) }) else { return std::ptr::null_mut() };
+    let Some(cert) = input_certificate(data) else { return std::ptr::null_mut() };
+    super::record_service("x509:input");
+    Box::into_raw(Box::new(cert))
+}
+
 /// # Safety
 /// `cert` is null or an unreleased handle from `gshim_x509_new`.
 #[unsafe(no_mangle)]
@@ -2040,6 +2154,7 @@ fn field_value(cert: &X509Handle, field: i32) -> Result<Option<Vec<u8>>, ()> {
         21 => return Ok(Some(cert.tbs_signature_algorithm.clone())),
         22 => return Ok(p256_public(&cert.spki_der)),
         25 => return Ok(p384_public(&cert.spki_der)),
+        26 => return Ok(Some(certificate_pem(&cert.raw_der))),
         23 | 24 => {
             let Some(rsa) = cert.rsa_public.get_or_init(|| rsa_public(&cert.spki_der)) else { return Ok(None) };
             return Ok(Some(if field == 23 { rsa.modulus.as_bytes() } else { rsa.exponent.as_bytes() }.to_vec()));
@@ -2070,7 +2185,7 @@ pub unsafe extern "C" fn gshim_x509_get(cert: *const X509Handle, field: i32, val
     *value = Box::into_raw(Box::new(X509Value { bytes }));
     let service = match field {
         1 => "x509:1", 2 => "x509:2", 3 => "x509:3", 4 => "x509:4",
-        6 => "x509:6", 7 => "x509:7", 8 => "x509:8", 12 => "x509:subject-der", 13 => "x509:issuer-der", 14 => "x509:spki", 15 => "x509:tbs", 16..=21 => "x509:signature", 22 => "x509:p256", 23 | 24 => "x509:rsa", 25 => "x509:p384", _ => "x509:other",
+        6 => "x509:6", 7 => "x509:7", 8 => "x509:8", 12 => "x509:subject-der", 13 => "x509:issuer-der", 14 => "x509:spki", 15 => "x509:tbs", 16..=21 => "x509:signature", 22 => "x509:p256", 23 | 24 => "x509:rsa", 25 => "x509:p384", 26 => "x509:pem", _ => "x509:other",
     };
     super::record_service(service);
     1
@@ -2221,6 +2336,36 @@ pub unsafe extern "C" fn gshim_x509_ca(cert: *const X509Handle, ca: *mut i32) ->
     let Some(value) = ca_status(&cert.extensions) else { return -1 };
     super::record_service("x509:ca");
     *ca = i32::from(value);
+    1
+}
+
+fn peer_eligible(cert: &X509Handle) -> bool {
+    let Ok((rest, parsed)) = x509_parser::parse_x509_certificate(&cert.raw_der) else { return false };
+    if !rest.is_empty() || parsed.extensions().iter().any(|extension| extension.parsed_extension().error().is_some()) { return false; }
+    if cert.version.is_none() || cert.signature_value.is_none() || time_value(cert.valid_from.tag, &cert.valid_from.value).is_none() ||
+        time_value(cert.valid_to.tag, &cert.valid_to.value).is_none() || ca_status(&cert.extensions).is_none() { return false; }
+    for encoded in [&cert.subject, &cert.issuer] {
+        let Some(name) = parse_name(encoded) else { return false };
+        if name.iter().flatten().any(|(_, value)| value.class() != x509_parser::der_parser::asn1_rs::Class::Universal ||
+            value.header.constructed() || !matches!(value.tag().0, 3 | 12 | 18 | 19 | 20 | 22 | 28 | 30)) { return false; }
+    }
+    for field in [1, 2, 3, 4] {
+        if field_value(cert, field).is_err() { return false; }
+    }
+    const ED_PREFIX: &[u8] = b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00";
+    let ed25519 = cert.spki_der.len() == ED_PREFIX.len() + 32 && cert.spki_der.starts_with(ED_PREFIX);
+    ed25519 || p256_public(&cert.spki_der).is_some() || p384_public(&cert.spki_der).is_some() ||
+        cert.rsa_public.get_or_init(|| rsa_public(&cert.spki_der)).is_some()
+}
+
+/// # Safety
+/// `cert` is a live certificate handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_peer_eligible(cert: *const X509Handle) -> i32 {
+    // SAFETY: caller supplies null or a live handle.
+    let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
+    if !peer_eligible(cert) { return 0; }
+    super::record_service("x509:eligible");
     1
 }
 

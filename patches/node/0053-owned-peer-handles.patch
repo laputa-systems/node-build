@@ -1,0 +1,179 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -98,8 +98,43 @@
+ 
+ }  // namespace
+ 
+-ManagedX509::ManagedX509(X509Pointer cert) : cert_(std::move(cert)) {}
++ManagedX509::ManagedX509(X509Pointer cert)
++    : cert_(std::move(cert)), attempted_(true) {}
+ 
++ManagedX509::ManagedX509(std::shared_ptr<const X509CertificateSnapshot> snapshot,
++                         size_t index)
++    : snapshot_(std::move(snapshot)), snapshot_index_(index) {}
++
++void ManagedX509::Ensure() const {
++  if (attempted_) return;
++  attempted_ = true;
++  cert_ = snapshot_->Parse(snapshot_index_);
++}
++
++ManagedX509::operator bool() const {
++  Ensure();
++  return !!cert_;
++}
++
++X509* ManagedX509::get() {
++  Ensure();
++  return cert_.get();
++}
++
++X509View ManagedX509::view() const {
++  Ensure();
++  return cert_;
++}
++
++ManagedX509::operator X509View() const {
++  return view();
++}
++
++std::shared_ptr<ManagedX509> ManagedX509::FromSnapshot(
++    std::shared_ptr<const X509CertificateSnapshot> snapshot, size_t index) {
++  return std::shared_ptr<ManagedX509>(new ManagedX509(std::move(snapshot), index));
++}
++
+ std::shared_ptr<ManagedX509> ManagedX509::Adopt(X509Pointer cert) {
+   if (!cert) return {};
+   return std::shared_ptr<ManagedX509>(new ManagedX509(std::move(cert)));
+@@ -148,6 +183,24 @@
+       new X509CertificateSnapshot(std::move(certificates)));
+ }
+ 
++std::shared_ptr<const X509CertificateSnapshot> X509CertificateSnapshot::CreatePeer(
++    std::vector<DER> certificates) {
++  if (certificates.empty()) return {};
++  for (const auto& der : certificates) {
++    std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> cert(
++        gshim_x509_new(der.data(), der.size()), gshim_x509_free);
++    if (!cert || gshim_x509_peer_eligible(cert.get()) != GSHIM_X509_PRESENT) return {};
++    gshim_x509_value* raw = nullptr;
++    if (gshim_x509_get(cert.get(), GSHIM_X509_RAW_DER, &raw) != GSHIM_X509_PRESENT) return {};
++    std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> value(raw, gshim_x509_value_free);
++    size_t length = 0;
++    const uint8_t* data = gshim_x509_value_data(value.get(), &length);
++    if (length != der.size() || std::memcmp(data, der.data(), length) != 0) return {};
++  }
++  return std::shared_ptr<const X509CertificateSnapshot>(
++      new X509CertificateSnapshot(std::move(certificates)));
++}
++
+ X509Pointer X509CertificateSnapshot::Parse(size_t index) const {
+   if (index >= certificates_.size()) return {};
+   return ParseCertificate(certificates_[index]);
+@@ -991,8 +1044,10 @@
+     return;
+   }
+ 
++  const auto view = certificate->view();
++  if (!view) return;
+   Local<Value> output;
+-  if (!CreateSignature(env, certificate->view()).ToLocal(&output)) {
++  if (!CreateSignature(env, view).ToLocal(&output)) {
+     return;
+   }
+   args.GetReturnValue().Set(output);
+@@ -2101,6 +2156,26 @@
+              snapshot_index);
+ }
+ 
++MaybeLocal<Object> X509Certificate::NewOwnedPeer(
++    Environment* env,
++    std::vector<X509CertificateSnapshot::DER> certificates,
++    bool* handled) {
++  *handled = false;
++  auto snapshot = X509CertificateSnapshot::CreatePeer(std::move(certificates));
++  if (!snapshot) return {};
++  *handled = true;
++  EscapableHandleScope scope(env->isolate());
++  Local<Object> issuer;
++  for (size_t i = snapshot->size(); i > 0; --i) {
++    const size_t index = i - 1;
++    Local<Object> object;
++    if (!GetConstructorTemplate(env)->InstanceTemplate()->NewInstance(env->context()).ToLocal(&object)) return {};
++    new X509Certificate(env, object, ManagedX509::FromSnapshot(snapshot, index), snapshot, index, issuer);
++    issuer = object;
++  }
++  return scope.Escape(issuer);
++}
++
+ MaybeLocal<Object> X509Certificate::GetCert(Environment* env,
+                                             const SSLPointer& ssl) {
+   auto cert = X509View::From(ssl);
+--- a/src/crypto/crypto_x509.h
++++ b/src/crypto/crypto_x509.h
+@@ -19,19 +19,23 @@
+ namespace node {
+ namespace crypto {
+ 
+-// ManagedX509 owns one isolate-local X509. Adopt makes the ownership transfer
+-// explicit at each call site.
++class X509CertificateSnapshot;
++
++// ManagedX509 owns an isolate-local X509, restoring it from a peer snapshot
++// on first use when inspection did not need OpenSSL.
+ class ManagedX509 final : public MemoryRetainer {
+  public:
+   static std::shared_ptr<ManagedX509> Adopt(ncrypto::X509Pointer cert);
++  static std::shared_ptr<ManagedX509> FromSnapshot(
++      std::shared_ptr<const X509CertificateSnapshot> snapshot, size_t index);
+ 
+   ManagedX509(const ManagedX509&) = delete;
+   ManagedX509& operator=(const ManagedX509&) = delete;
+ 
+-  inline operator bool() const { return !!cert_; }
+-  inline X509* get() { return cert_.get(); }
+-  inline ncrypto::X509View view() const { return cert_; }
+-  inline operator ncrypto::X509View() const { return cert_; }
++  operator bool() const;
++  X509* get();
++  ncrypto::X509View view() const;
++  operator ncrypto::X509View() const;
+ 
+   void MemoryInfo(MemoryTracker* tracker) const override;
+   SET_MEMORY_INFO_NAME(ManagedX509)
+@@ -39,8 +43,13 @@
+ 
+  private:
+   explicit ManagedX509(ncrypto::X509Pointer cert);
++  ManagedX509(std::shared_ptr<const X509CertificateSnapshot> snapshot, size_t index);
++  void Ensure() const;
+ 
+-  ncrypto::X509Pointer cert_;
++  mutable ncrypto::X509Pointer cert_;
++  std::shared_ptr<const X509CertificateSnapshot> snapshot_;
++  size_t snapshot_index_ = 0;
++  mutable bool attempted_ = false;
+ };
+ 
+ // An immutable certificate-encoding snapshot. Certificate zero is the leaf and
+@@ -57,6 +66,8 @@
+       OPENSSL_SIZE_T issuers_start = 0);
+   static std::shared_ptr<const X509CertificateSnapshot> Create(
+       std::vector<DER> certificates);
++  static std::shared_ptr<const X509CertificateSnapshot> CreatePeer(
++      std::vector<DER> certificates);
+ 
+   ncrypto::X509Pointer Parse(size_t index) const;
+ 
+@@ -112,6 +123,11 @@
+       std::shared_ptr<const X509CertificateSnapshot> snapshot,
+       size_t snapshot_index = 0);
+ 
++  static v8::MaybeLocal<v8::Object> NewOwnedPeer(
++      Environment* env,
++      std::vector<X509CertificateSnapshot::DER> certificates,
++      bool* handled);
++
+   static v8::MaybeLocal<v8::Object> GetCert(Environment* env,
+                                             const ncrypto::SSLPointer& ssl);
+ 

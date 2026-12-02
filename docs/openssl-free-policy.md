@@ -213,9 +213,12 @@ The client TLSWrap uses rustls for handshakes and records. During the transition
 SecureContext supplies its captured CA state to rustls. Legacy peer details
 for byte-identical DER with an SPKI that normalizes to Ed25519, a validated
 uncompressed P-256 or P-384 point, or a canonical positive RSA key use owned
-inspection. Other peer details and X509Certificate handles still use Node's
-existing X.509 conversion. Self-issued error classification uses owned inspection
-when the subject and issuer encodings match exactly. Other comparisons use OpenSSL.
+inspection. `toLegacyObject()` uses the same path for supported keys. Supported
+peer certificates, direct DER and single-certificate PEM inputs use owned
+handles. Operations that still require OpenSSL restore its object on demand.
+Ambiguous PEM, unsupported inputs and worker deserialization use eager conversion.
+Self-issued error classification compares exact subject and issuer encodings
+first and uses OpenSSL for other comparisons.
 The client refuses CRLs, auxiliary CA trust restrictions and OCSP requests
 until their rustls paths are implemented. Both rustls roles export TLS keying
 material. Both roles throw `ERR_CRYPTO_OPERATION_FAILED` from `getFinished()`

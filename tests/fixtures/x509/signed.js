@@ -15,7 +15,8 @@ const algorithm = Buffer.from(p384 ? '300a06082a8648ce3d040303' : '300506032b657
 const makeName = (value) => seq(tlv(0x31, seq(Buffer.from('0603550403', 'hex'), tlv(0x0c, Buffer.from(value)))));
 const name = makeName('example.test');
 const issuer = process.argv[5] === 'mixed-name' ? makeName('EXAMPLE.TEST') : name;
-const validity = seq(tlv(0x17, Buffer.from('260101000000Z')), tlv(0x17, Buffer.from('300101000000Z')));
+const validFrom = process.argv[5] === 'invalid-time' ? '261326020925Z' : '260101000000Z';
+const validity = seq(tlv(0x17, Buffer.from(validFrom)), tlv(0x17, Buffer.from('300101000000Z')));
 const spki = publicKey.export({ format: 'der', type: 'spki' });
 const extension = (oid, value) => seq(tlv(0x06, oid), tlv(0x04, value));
 const san = extension(Buffer.from('551d11', 'hex'), seq(tlv(0x82, Buffer.from('example.test'))));
