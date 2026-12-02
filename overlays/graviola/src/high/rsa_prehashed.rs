@@ -72,6 +72,17 @@ pub enum PssVerifySalt {
     Auto,
     /// Require exactly this many bytes.
     Exact(usize),
+    /// Accept the encoded salt only when it is at least this long.
+    AtLeast(usize),
+}
+
+/// Hash algorithms for a prehashed PSS signature and its MGF1 mask.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PssParameters {
+    /// Hash algorithm used for the signed message.
+    pub digest: SignatureDigest,
+    /// Hash algorithm used by MGF1.
+    pub mgf1_digest: OaepDigest,
 }
 
 struct Erased<const N: usize>([u8; N]);
@@ -92,7 +103,7 @@ fn modulus_and_em_len(bits: usize) -> Result<(usize, usize, u8), Error> {
     Ok((modulus_len, em_len, 0xff >> unused))
 }
 
-fn emsa_pss_encode(digest: SignatureDigest, hash: &[u8], salt: PssSignSalt,
+fn emsa_pss_encode(params: PssParameters, hash: &[u8], salt: PssSignSalt,
                    mask: u8, em: &mut [u8]) -> Result<(), Error> {
     let h_len = hash.len();
     let max = em.len().checked_sub(h_len + 2).ok_or(Error::OutOfRange)?;
@@ -101,37 +112,40 @@ fn emsa_pss_encode(digest: SignatureDigest, hash: &[u8], salt: PssSignSalt,
     let mut random = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
     SystemRandom.fill(&mut random.0[..salt_len])?;
     let mut h = Erased([0u8; 64]);
-    digest.hash().hash(&[&[0u8; 8], hash, &random.0[..salt_len]], &mut h.0);
+    params.digest.hash().hash(&[&[0u8; 8], hash, &random.0[..salt_len]], &mut h.0);
     let db_len = em.len() - h_len - 1;
     let (db, trailer) = em.split_at_mut(db_len);
     let sep = db_len - salt_len - 1;
     db.fill(0);
     db[sep] = 1;
     db[sep + 1..].copy_from_slice(&random.0[..salt_len]);
-    mgf1_xor(digest.hash(), &h.0[..h_len], db);
+    mgf1_xor(params.mgf1_digest, &h.0[..h_len], db);
     db[0] &= mask;
     trailer[..h_len].copy_from_slice(&h.0[..h_len]);
     trailer[h_len] = 0xbc;
     Ok(())
 }
 
-fn emsa_pss_verify(digest: SignatureDigest, hash: &[u8], salt: PssVerifySalt,
+fn emsa_pss_verify(params: PssParameters, hash: &[u8], salt: PssVerifySalt,
                    mask: u8, em: &mut [u8]) -> Result<(), Error> {
     let h_len = hash.len();
     if em.len() < h_len + 2 { return Err(Error::BadSignature); }
     let db_len = em.len() - h_len - 1;
     let (db, trailer) = em.split_at_mut(db_len);
     if trailer[h_len] != 0xbc || db[0] & !mask != 0 { return Err(Error::BadSignature); }
-    mgf1_xor(digest.hash(), &trailer[..h_len], db);
+    mgf1_xor(params.mgf1_digest, &trailer[..h_len], db);
     db[0] &= mask;
     let sep = match salt {
         PssVerifySalt::Digest => db_len.checked_sub(h_len + 1),
         PssVerifySalt::Exact(n) => n.checked_add(1).and_then(|n| db_len.checked_sub(n)),
-        PssVerifySalt::Auto => db.iter().position(|&byte| byte != 0),
+        PssVerifySalt::Auto | PssVerifySalt::AtLeast(_) => db.iter().position(|&byte| byte != 0),
     }.ok_or(Error::BadSignature)?;
     if db[sep] != 1 || db[..sep].iter().any(|&byte| byte != 0) { return Err(Error::BadSignature); }
+    if let PssVerifySalt::AtLeast(minimum) = salt {
+        if db_len - sep - 1 < minimum { return Err(Error::BadSignature); }
+    }
     let mut expected = Erased([0u8; 64]);
-    digest.hash().hash(&[&[0u8; 8], hash, &db[sep + 1..]], &mut expected.0);
+    params.digest.hash().hash(&[&[0u8; 8], hash, &db[sep + 1..]], &mut expected.0);
     if !low::ct_equal(&expected.0[..h_len], &trailer[..h_len]) { return Err(Error::BadSignature); }
     Ok(())
 }
@@ -167,13 +181,19 @@ impl SigningKey {
     /// Sign an already-computed digest using RSASSA-PSS.
     pub fn sign_pss_prehashed<'a>(&self, digest: SignatureDigest, hash: &[u8], salt: PssSignSalt,
                                   out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+        self.sign_pss_prehashed_with_mgf1(PssParameters { digest, mgf1_digest: digest.hash() }, hash, salt, out)
+    }
+
+    /// Sign a digest using PSS with an independently selected MGF1 hash.
+    pub fn sign_pss_prehashed_with_mgf1<'a>(&self, params: PssParameters, hash: &[u8], salt: PssSignSalt,
+                                            out: &'a mut [u8]) -> Result<&'a [u8], Error> {
         let _entry = Entry::new_secret();
-        validate_hash(digest, hash)?;
+        validate_hash(params.digest, hash)?;
         let public = self.0.public_key();
         let (k, em_len, mask) = modulus_and_em_len(public.n.len_bits())?;
         if out.len() < k { return Err(Error::WrongLength); }
         let mut em = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
-        emsa_pss_encode(digest, hash, salt, mask, &mut em.0[k - em_len..k])?;
+        emsa_pss_encode(params, hash, salt, mask, &mut em.0[k - em_len..k])?;
         self.sign_encoded(&em.0[..k], k, out)
     }
 
@@ -228,13 +248,18 @@ impl VerifyingKey {
 
     /// Verify an RSASSA-PSS signature against an already-computed digest.
     pub fn verify_pss_prehashed(&self, digest: SignatureDigest, hash: &[u8], signature: &[u8], salt: PssVerifySalt) -> Result<(), Error> {
+        self.verify_pss_prehashed_with_mgf1(PssParameters { digest, mgf1_digest: digest.hash() }, hash, signature, salt)
+    }
+
+    /// Verify a prehashed PSS signature using an independently selected MGF1 hash.
+    pub fn verify_pss_prehashed_with_mgf1(&self, params: PssParameters, hash: &[u8], signature: &[u8], salt: PssVerifySalt) -> Result<(), Error> {
         let _entry = Entry::new_public();
-        validate_hash(digest, hash)?;
+        validate_hash(params.digest, hash)?;
         let (k, em_len, mask) = modulus_and_em_len(self.0.n.len_bits())?;
         let mut encoded = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
         self.decode_signature(signature, k, &mut encoded.0)?;
         if encoded.0[..k - em_len].iter().any(|&byte| byte != 0) { return Err(Error::BadSignature); }
-        emsa_pss_verify(digest, hash, salt, mask, &mut encoded.0[k - em_len..k])
+        emsa_pss_verify(params, hash, salt, mask, &mut encoded.0[k - em_len..k])
     }
 
     fn decode_signature(&self, signature: &[u8], k: usize, out: &mut [u8; MAX_PUBLIC_MODULUS_BYTES]) -> Result<(), Error> {
