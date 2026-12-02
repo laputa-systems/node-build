@@ -52,7 +52,7 @@ class NodeX509NativeTest(unittest.TestCase):
             self.assertEqual(outputs[0], outputs[1])
             marks = set(marker.read_text().splitlines())
             self.assertTrue({f"x509:{field}" for field in (1, 2, 3, 4, 6, 7, 8)} <= marks)
-            self.assertTrue({"x509:other", "sha1", "sha256", "sha512"} <= marks)
+            self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:time", "sha1", "sha256", "sha512"} <= marks)
 
     def test_tls_peer_fields_match_locked_reference(self):
         candidate = Path(os.environ.get(
@@ -89,7 +89,7 @@ class NodeX509NativeTest(unittest.TestCase):
             self.assertEqual(outputs[0], outputs[1])
             marks = set(marker.read_text().splitlines())
             self.assertTrue({f"x509:{field}" for field in (3, 6, 7, 8)} <= marks)
-            self.assertTrue({"x509:other", "sha1", "sha256", "sha512"} <= marks)
+            self.assertTrue({"x509:other", "x509:ca", "x509:usages", "sha1", "sha256", "sha512"} <= marks)
 
 
 if __name__ == "__main__":
