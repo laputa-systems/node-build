@@ -157,8 +157,8 @@
 +  char* pem = nullptr;
 +  long length = BIO_get_mem_data(bio.get(), &pem);
 +  if (length >= 0 && pem != nullptr) {
-+    EVPKeyPointer::PrivateKeyEncodingConfig config(
-+        false, EVPKeyPointer::PKFormatType::PEM, EVPKeyPointer::PKEncodingType::PKCS8);
++    ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig config(
++        false, ncrypto::EVPKeyPointer::PKFormatType::PEM, ncrypto::EVPKeyPointer::PKEncodingType::PKCS8);
 +    if (args[1]->IsString()) {
 +      config.passphrase = ncrypto::DataPointer::Copy({passphrase.data(), passphrase.size()});
 +    }
