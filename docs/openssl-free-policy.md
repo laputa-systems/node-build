@@ -220,7 +220,10 @@ material. Both roles throw `ERR_CRYPTO_OPERATION_FAILED` from `getFinished()`
 and `getPeerFinished()`. TLS trace requests throw `ERR_CRYPTO_UNSUPPORTED_OPERATION`
 from socket and server constructors or from a live socket’s `enableTrace()`.
 Client and server constructors reject external PSK callbacks and identity hints
-with the same unsupported-operation code. TLS session tickets still work.
+with the same unsupported-operation code. Server ticket keys are managed by
+rustls. Supplying `ticketKeys` or calling `getTicketKeys()` or `setTicketKeys()`
+throws that code. Cluster workers establish TLS connections with independent
+server contexts and ticket keys.
 On a live socket, `renegotiate()` returns false and delivers
 `ERR_TLS_RENEGOTIATION_UNSUPPORTED` to its callback on the next tick.
 Retired client session import/export also reports errors. Certificate chains returned to

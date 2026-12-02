@@ -12,6 +12,15 @@ from buildsys import rustls_adapter
 
 
 class NodeTicketTest(unittest.TestCase):
+    def test_cluster_serves_tls_without_exporting_ticket_keys(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
+        ))
+        if not binary.is_file():
+            self.skipTest("native Node artifact not built")
+        subprocess.run([str(binary), str(REPO_ROOT / "tests/fixtures/tls/node-cluster-ticket-keys.js")],
+                       check=True, timeout=15)
+
     def test_default_session_context_does_not_use_sha1(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
