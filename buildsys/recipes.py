@@ -26,7 +26,17 @@ def macos_recipe() -> dict:
             "--without-npm",
             "--with-intl=small-icu",
         ],
-        "cflags": ["-mcpu=apple-m1"],
+        "cflags": [
+            "-mcpu=apple-m1",
+            "-I/Users/josh/repos/laputa-systems/node-build/.work/wt/openssl-spike/rust-shim/include",
+        ],
+        "ldflags": [
+            "/Users/josh/repos/laputa-systems/node-build/.work/wt/openssl-spike/rust-shim/target/release/libgraviola_node_shim.a",
+            "-framework",
+            "Security",
+            "-framework",
+            "CoreFoundation",
+        ],
         "optimization": "-O3",
         "deployment_target": "26.0",
     }

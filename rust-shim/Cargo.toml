@@ -1,0 +1,10 @@
+[package]
+name = "graviola-node-shim"
+version = "0.0.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+graviola = { path = "/Users/josh/repos/laputa-systems/graviola/graviola" }
