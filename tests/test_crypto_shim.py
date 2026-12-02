@@ -603,7 +603,7 @@ class VectorEvaluationTest(unittest.TestCase):
         served = {tag for item in self.expected.values() if isinstance(item, crypto_vectors.Served) for tag in item.tags}
         self.assertEqual(served, {
             "sha1", "md5", "hmac-sha1", "hmac-md5", "pbkdf2-sha1", "hkdf-sha1",
-            "sha256", "sha384", "sha512", "sha3-256", "sha3-512",
+            "sha256", "sha384", "sha512", "sha3-256", "sha3-384", "sha3-512",
             "hmac-sha256", "hmac-sha384", "hmac-sha512",
             "aes-128-gcm", "aes-256-gcm", "chacha20-poly1305",
             "aes-128-cbc", "aes-192-cbc", "aes-256-cbc", "argon2d", "argon2i", "argon2id",

@@ -205,12 +205,14 @@ def expectations() -> dict[str, Expectation]:
             "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
             "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f")),
         "sha3-256-abc": served("sha3-256", "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"),
+        "sha3-384-abc": served("sha3-384", "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25"),
         "sha3-512-abc": served("sha3-512", (
             "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e"
             "10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0")),
         "sha256-copy": served("sha256", SHA256_ABC),
         "sha256-oneshot": served("sha256", SHA256_ABC),
         "sha384-subtle": served("sha384", SHA384_ABC),
+        "sha3-384-subtle": served("sha3-384", "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b298d88cea927ac7f539f1edf228376d25"),
         "hmac-sha256-rfc4231-2": served("hmac-sha256", HMAC_SHA256_RFC4231_2),
         "hmac-sha384-rfc4231-2": served("hmac-sha384", (
             "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e"
@@ -269,12 +271,16 @@ def expectations() -> dict[str, Expectation]:
         "hkdf-sha1-rfc5869-4": served("hkdf-sha1",
             "085a01ea1b10f36933068b56efa5ad81a4f14b822f5b091568a9cdd4f155fda2c22e422478d305f3f896"),
         "sha224-refused": refused(UNSUPPORTED),
-        "sha3-384-refused": refused(UNSUPPORTED),
         "shake256-refused": refused(UNSUPPORTED),
         "sha512-256-oneshot-refused": refused(UNSUPPORTED),
         "sha3-256-copy": served("sha3-256", (
             "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532"
             "3444589bf07f8151b9e2071d967834b6f237466fd220f923b7eb079ca316284c")),
+        "sha3-384-copy": served("sha3-384", (
+            "ec01498288516fc926459f58e2c6ad8df9b473cb0fc08c2596da7cf0e49be4b2"
+            "98d88cea927ac7f539f1edf228376d25"
+            "5743fd6a6f36adf61715be2db7581083cc63191bad504b7276fec0547c7db264"
+            "8df76efa45279839366ec7be5dbe4bca")),
         "sha3-512-copy": served("sha3-512", (
             "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e"
             "10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0"
@@ -294,7 +300,7 @@ def expectations() -> dict[str, Expectation]:
         "scrypt-n3-refused": refused(INVALID_SCRYPT),
         "scrypt-maxmem-short-refused": refused(INVALID_SCRYPT),
     }
-    for algorithm in ("sha256", "sha384", "sha512", "sha3-256", "sha3-512"):
+    for algorithm in ("sha256", "sha384", "sha512", "sha3-256", "sha3-384", "sha3-512"):
         expected[f"{algorithm}-stream"] = served(algorithm, hashlib.new(algorithm.replace("-", "_"), data).hexdigest())
     return expected
 

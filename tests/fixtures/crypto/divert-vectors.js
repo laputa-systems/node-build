@@ -119,7 +119,7 @@ const hkdfSalt = hex('000102030405060708090a0b0c');
 const hkdfInfo = hex('f0f1f2f3f4f5f6f7f8f9');
 
 async function main() {
-  for (const algorithm of ['sha256', 'sha384', 'sha512', 'sha3-256', 'sha3-512']) {
+  for (const algorithm of ['sha256', 'sha384', 'sha512', 'sha3-256', 'sha3-384', 'sha3-512']) {
     await run(`${algorithm}-abc`, () => crypto.createHash(algorithm).update('abc').digest());
     await run(`${algorithm}-stream`, () => {
       const hash = crypto.createHash(algorithm);
@@ -133,6 +133,7 @@ async function main() {
   });
   await run('sha256-oneshot', () => crypto.hash('sha256', 'abc', 'buffer'));
   await run('sha384-subtle', () => crypto.subtle.digest('SHA-384', Buffer.from('abc')));
+  await run('sha3-384-subtle', () => crypto.subtle.digest('SHA3-384', Buffer.from('abc')));
 
   for (const algorithm of ['sha256', 'sha384', 'sha512']) {
     await run(`hmac-${algorithm}-rfc4231-2`,
@@ -470,10 +471,9 @@ async function main() {
     new crypto.X509Certificate(fs.readFileSync(path.join(retiredKeys, 'ec-certificate.pem'))).publicKey);
 
   await run('sha224-refused', () => crypto.createHash('sha224').update('abc').digest());
-  await run('sha3-384-refused', () => crypto.createHash('sha3-384').update('abc').digest());
   await run('shake256-refused', () => crypto.createHash('shake256').update('abc').digest());
   await run('sha512-256-oneshot-refused', () => crypto.hash('sha512-256', 'abc', 'buffer'));
-  for (const name of ['sha3-256', 'sha3-512']) {
+  for (const name of ['sha3-256', 'sha3-384', 'sha3-512']) {
     await run(`${name}-copy`, () => {
       const original = crypto.createHash(name).update('a');
       const copied = original.copy();

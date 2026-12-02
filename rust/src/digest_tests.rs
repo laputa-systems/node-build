@@ -2,8 +2,12 @@ use super::{gshim_digest_copy, gshim_digest_final, gshim_digest_free, gshim_dige
 
 #[test]
 fn sha3_copy_branches_without_consuming_the_source() {
-    for (algorithm, size) in [(4, 32), (5, 64)] {
-        for length in [0, 1, 71, 72, 73, 135, 136, 137, 272] {
+    for (algorithm, size, rate) in [(4, 32, 136), (8, 48, 104), (5, 64, 72)] {
+        let mut lengths = vec![0, 1, rate - 1, rate, rate + 1, 2 * rate, 2 * rate + 1];
+        lengths.extend([135, 136, 137]);
+        lengths.sort_unstable();
+        lengths.dedup();
+        for length in lengths {
             let prefix = vec![0x5a; length];
             let mut original_output = vec![0; size];
             let mut copied_output = vec![0; size];

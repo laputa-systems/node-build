@@ -1,6 +1,6 @@
 --- a/deps/ncrypto/ncrypto.cc
 +++ b/deps/ncrypto/ncrypto.cc
-@@ -92,6 +92,65 @@
+@@ -92,6 +92,67 @@
  #endif
  }
  
@@ -24,6 +24,8 @@
 +      return GSHIM_SHA512;
 +    case NID_sha3_256:
 +      return GSHIM_SHA3_256;
++    case NID_sha3_384:
++      return GSHIM_SHA3_384;
 +    case NID_sha3_512:
 +      return GSHIM_SHA3_512;
 +    default:
