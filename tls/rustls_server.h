@@ -14,7 +14,7 @@ namespace node_rustls {
 
 class TrustStore;
 
-enum class ClientCertificateRequirement { kRequired, kOptional };
+enum class ClientCertificateRequirement { kRequired, kOptional, kRecord };
 
 struct ClientAuthentication {
   const TrustStore& roots;
@@ -30,6 +30,7 @@ struct ServerContextCacheKey {
   ProtocolVersions protocol_versions;
   KeyLogging key_logging;
   bool client_authentication;
+  bool reject_unauthorized;
   bool operator==(const ServerContextCacheKey&) const = default;
 };
 
@@ -61,6 +62,7 @@ class ServerSession final : public SessionCore {
  public:
   static std::unique_ptr<ServerSession> Create(const ServerContext& context, Error* error);
   std::string ServerName() const;
+  std::optional<Error> ClientCertificateError() const;
 
  private:
   explicit ServerSession(rustls_connection* connection)

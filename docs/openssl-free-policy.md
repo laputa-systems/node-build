@@ -222,17 +222,14 @@ issuer chains from the trust store remains part of T5b.
 The server TLSWrap also uses rustls for the handshake and records. It copies
 the configured certificate chain and private key from SecureContext, clears the
 transient key encoding, and enforces the configured TLS versions and cipher
-suites. Strict client certificate authentication is wired; relaxed client
-certificate verification is not yet supported and fails explicitly. Certificate
-selection, ALPN callbacks, and session callbacks are not wired yet and fail
-explicitly;
-resumption across server connections remains unfinished. The remaining T3a and
-T3b gates must pass before the server path is qualified.
-
-The server adapter can require a client certificate or allow the client to
-omit it, while verifying every certificate that is supplied. Allowing an
-untrusted client certificate while reporting its verdict requires a separate
-recording verifier.
+suites. Strict and relaxed client certificate authentication are wired. In
+relaxed mode rustls records the client certificate verification result and
+continues only after verifying the handshake signature. Node exposes the result
+through `authorized` and `authorizationError`. A certificate that both has
+the wrong purpose and an unknown issuer reports `INVALID_PURPOSE`, whereas
+OpenSSL reports the unknown issuer first. Certificate selection, ALPN callbacks,
+and session callbacks are not wired yet and fail explicitly. The remaining
+T3a and T3b gates must pass before the server path is qualified.
 
 Client and server keylog listeners receive NSS-format lines from rustls. They
 must be attached before the handshake begins; enabling key logging later
@@ -243,4 +240,6 @@ ticketer. Node retains a server configuration across connections with matching
 certificate, client trust, session context, ALPN, protocol, cipher and keylog
 settings. A ticket issued by one SecureContext cannot resume in another.
 The default server session context is derived with SHA-256; an explicit
-`sessionIdContext` is preserved.
+`sessionIdContext` is preserved. Relaxed client authentication disables
+resumption, because a resumed connection does not rerun certificate verification
+and the original verdict is not retained in the ticket.

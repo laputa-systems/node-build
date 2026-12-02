@@ -78,7 +78,7 @@ std::string Request(const node_rustls::ClientContext& context, int port, bool re
   return response;
 }
 int main(int argc, char** argv) {
-  assert(argc == 4);
+  assert(argc == 5);
   auto ca = Read(argv[1]);
   node_rustls::TrustSources sources;
   sources.bundled = {ca};
@@ -95,4 +95,7 @@ int main(int argc, char** argv) {
   assert(Request(*context, port, true).ends_with("resumed"));
   int other_port = std::stoi(argv[3]);
   assert(Request(*context, other_port, false).ends_with("full"));
+  int relaxed_port = std::stoi(argv[4]);
+  assert(Request(*context, relaxed_port, false).ends_with("full"));
+  assert(Request(*context, relaxed_port, false).ends_with("full"));
 }

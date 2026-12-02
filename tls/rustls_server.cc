@@ -34,17 +34,24 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
   }
   result = rustls_server_config_builder_set_certified_keys(builder, &key, 1);
   if (result == RUSTLS_RESULT_OK && options.client_authentication) {
-    auto* verifier_builder = rustls_web_pki_client_cert_verifier_builder_new(
-        options.client_authentication->roots.get());
-    if (options.client_authentication->requirement == ClientCertificateRequirement::kOptional)
-      result = rustls_web_pki_client_cert_verifier_builder_allow_unauthenticated(verifier_builder);
-    rustls_client_cert_verifier* verifier = nullptr;
-    if (result == RUSTLS_RESULT_OK)
-      result = rustls_web_pki_client_cert_verifier_builder_build(verifier_builder, &verifier);
-    rustls_web_pki_client_cert_verifier_builder_free(verifier_builder);
-    if (result == RUSTLS_RESULT_OK) {
-      rustls_server_config_builder_set_client_verifier(builder, verifier);
-      rustls_client_cert_verifier_free(verifier);
+    const auto& authentication = *options.client_authentication;
+    if (authentication.requirement == ClientCertificateRequirement::kRecord)
+      rustls_server_config_builder_record_client_verdict(builder, authentication.roots.empty());
+    if (!authentication.roots.empty()) {
+      auto* verifier_builder = rustls_web_pki_client_cert_verifier_builder_new(
+          authentication.roots.get());
+      if (authentication.requirement != ClientCertificateRequirement::kRequired)
+        result = rustls_web_pki_client_cert_verifier_builder_allow_unauthenticated(verifier_builder);
+      rustls_client_cert_verifier* verifier = nullptr;
+      if (result == RUSTLS_RESULT_OK)
+        result = rustls_web_pki_client_cert_verifier_builder_build(verifier_builder, &verifier);
+      rustls_web_pki_client_cert_verifier_builder_free(verifier_builder);
+      if (result == RUSTLS_RESULT_OK) {
+        rustls_server_config_builder_set_client_verifier(builder, verifier);
+        rustls_client_cert_verifier_free(verifier);
+      }
+    } else if (authentication.requirement != ClientCertificateRequirement::kRecord) {
+      result = RUSTLS_RESULT_CERT_UNKNOWN_ISSUER;
     }
   }
   if (result == RUSTLS_RESULT_OK && options.key_logging == KeyLogging::kEnabled)
@@ -81,6 +88,12 @@ std::unique_ptr<ServerSession> ServerSession::Create(const ServerContext& contex
   auto session = std::unique_ptr<ServerSession>(new ServerSession(connection));
   session->DrainEncrypted();
   return session;
+}
+
+std::optional<Error> ServerSession::ClientCertificateError() const {
+  const auto result = rustls_connection_get_client_cert_verdict(connection_);
+  if (result == RUSTLS_RESULT_OK) return std::nullopt;
+  return ErrorFromRustls(result);
 }
 
 std::string ServerSession::ServerName() const {

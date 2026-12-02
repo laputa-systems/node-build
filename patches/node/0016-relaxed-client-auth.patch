@@ -1,0 +1,69 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -871,7 +871,9 @@
+     roots = BuildRustlsRoots(&client_roots_pem);
+     if (!roots) return false;
+     client_auth.emplace(node_rustls::ClientAuthentication{
+-        *roots, node_rustls::ClientCertificateRequirement::kRequired});
++        *roots, rustls_reject_unauthorized_
++                    ? node_rustls::ClientCertificateRequirement::kRequired
++                    : node_rustls::ClientCertificateRequirement::kRecord});
+   }
+   auto pem = identity->pem();
+   auto verified_identity = node_rustls::CertifiedIdentity::Create(pem, &error);
+@@ -884,7 +886,7 @@
+   node_rustls::ServerContextCacheKey cache_key{
+       std::string(pem.certificate), std::move(client_roots_pem), sc_->session_id_context(),
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+-      rustls_request_cert_};
++      rustls_request_cert_, rustls_reject_unauthorized_};
+   rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+@@ -1812,8 +1814,6 @@
+   if (wrap->is_client()) return;
+   wrap->rustls_request_cert_ = args[0]->IsTrue();
+   wrap->rustls_reject_unauthorized_ = args[1]->IsTrue();
+-  if (wrap->rustls_request_cert_ && !wrap->rustls_reject_unauthorized_)
+-    return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS server relaxed client authentication is not supported");
+   return;
+ 
+   int verify_mode;
+@@ -2545,18 +2545,28 @@
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+ 
+   long x509_verify_error;
+-  if (w->is_server() && w->rustls_session_ && w->rustls_request_cert_) {
+-    x509_verify_error = w->rustls_session_->PeerCertificates().empty()
+-                            ? X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT : X509_V_OK;
+-  } else if (w->is_client()) {
++  if (w->rustls_session_ && (w->is_client() || w->rustls_request_cert_)) {
+     x509_verify_error = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT;
+-    auto verdict = w->rustls_session_ ? w->rustls_session_->ServerCertVerdict()
+-                                      : std::nullopt;
+-    if (verdict) {
+-      if (!verdict->chain_error) {
++    std::optional<node_rustls::Error> chain_error;
++    bool has_verdict = false;
++    if (w->is_client()) {
++      auto verdict = w->rustls_session_->ServerCertVerdict();
++      if (verdict) {
++        has_verdict = true;
++        chain_error = verdict->chain_error;
++      }
++    } else if (!w->rustls_session_->PeerCertificates().empty()) {
++      has_verdict = true;
++      if (!w->rustls_reject_unauthorized_) {
++        chain_error = static_cast<node_rustls::ServerSession*>(w->rustls_session_.get())
++                          ->ClientCertificateError();
++      }
++    }
++    if (has_verdict) {
++      if (!chain_error) {
+         x509_verify_error = X509_V_OK;
+       } else {
+-        switch (verdict->chain_error->code) {
++        switch (chain_error->code) {
+           case RUSTLS_RESULT_CERT_EXPIRED: x509_verify_error = X509_V_ERR_CERT_HAS_EXPIRED; break;
+           case RUSTLS_RESULT_CERT_NOT_YET_VALID: x509_verify_error = X509_V_ERR_CERT_NOT_YET_VALID; break;
+           case RUSTLS_RESULT_CERT_REVOKED: x509_verify_error = X509_V_ERR_CERT_REVOKED; break;
