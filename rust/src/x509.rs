@@ -453,6 +453,48 @@ mod tests {
         }).collect()
     }
 
+    fn spki_samples(der: &[u8]) -> Vec<Vec<u8>> {
+        let (_, outer, _) = tlv(der).unwrap();
+        let tbs = super::take(&mut &outer[..], 0x30).unwrap();
+        let tail = &outer[tbs.len()..];
+        let body = super::content(tbs, 0x30).unwrap();
+        let mut fields = body;
+        if fields.first() == Some(&0xa0) { super::take(&mut fields, 0xa0).unwrap(); }
+        for tag in [0x02, 0x30, 0x30, 0x30, 0x30] { super::take(&mut fields, tag).unwrap(); }
+        let prefix = &body[..body.len() - fields.len()];
+        let spki = super::take(&mut fields, 0x30).unwrap();
+        let spki_body = super::content(spki, 0x30).unwrap();
+        let mut parts = spki_body;
+        let algorithm = super::take(&mut parts, 0x30).unwrap();
+        let key = super::take(&mut parts, 0x03).unwrap();
+        assert!(parts.is_empty());
+        let mut nonminimal = vec![0x30, 0x83, 0, (spki_body.len() >> 8) as u8, spki_body.len() as u8];
+        nonminimal.extend_from_slice(spki_body);
+        let mut indefinite = vec![0x30, 0x80];
+        indefinite.extend_from_slice(spki_body);
+        indefinite.extend_from_slice(&[0, 0]);
+        let algorithm_body = super::content(algorithm, 0x30).unwrap();
+        assert!(algorithm_body.len() < 128);
+        let mut nonminimal_algorithm = vec![0x30, 0x81, algorithm_body.len() as u8];
+        nonminimal_algorithm.extend_from_slice(algorithm_body);
+        nonminimal_algorithm.extend_from_slice(key);
+        let nonminimal_algorithm = super::der_sequence(&nonminimal_algorithm);
+        let mut constructed_key = vec![0x23, 0x80];
+        constructed_key.extend_from_slice(key);
+        constructed_key.extend_from_slice(&[0, 0]);
+        let mut constructed = algorithm.to_vec();
+        constructed.extend(constructed_key);
+        let constructed = super::der_sequence(&constructed);
+        [nonminimal, indefinite, nonminimal_algorithm, constructed].into_iter().map(|key| {
+            let mut tbs = prefix.to_vec();
+            tbs.extend(key);
+            tbs.extend_from_slice(fields);
+            let mut cert = super::der_sequence(&tbs);
+            cert.extend_from_slice(tail);
+            super::der_sequence(&cert)
+        }).collect()
+    }
+
     fn name_samples(der: &[u8]) -> Vec<Vec<u8>> {
         fn attribute(oid: &[u8], tag: u8, value: &[u8]) -> Vec<u8> {
             let mut content = super::der_value(0x06, oid);
@@ -606,6 +648,11 @@ mod tests {
             fs::write(&path, input).unwrap();
             paths.push(path);
         }
+        for (i, input) in spki_samples(&pem.contents).into_iter().enumerate() {
+            let path = ber_scratch.0.join(format!("spki-{i}.cer"));
+            fs::write(&path, input).unwrap();
+            paths.push(path);
+        }
         for (i, input) in name_samples(&pem.contents).into_iter().enumerate() {
             let label = if i < 7 { "name" } else { "invalid-name" };
             let path = ber_scratch.0.join(format!("{label}-{i}.cer"));
@@ -631,13 +678,14 @@ mod tests {
                 if pem.label == "CERTIFICATE" { certificates.push((path, pem.contents)); }
             }
         }
-        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); const flatten=n=>n.rdns.flatMap((set,i)=>set.map(a=>[i,a.oid,a.value===undefined?'-':Buffer.from(a.value).toString('hex')].join(':'))).join(';'); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,c.serialNumber,c.fingerprint,c.fingerprint256,c.fingerprint512,c.subjectName.raw,c.issuerName.raw,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000),flatten(c.subjectName),flatten(c.issuerName),...['subject','issuer'].map(k=>Object.entries(c.toLegacyObject()[k]).map(([key,value])=>Buffer.from(key).toString('hex')+':'+(Array.isArray(value)?value:[value]).map(v=>Buffer.from(v).toString('hex')).join(',')).join(';'))]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
+        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); let key;try{key=c.publicKey.export({format:'der',type:'spki'})}catch{} const flatten=n=>n.rdns.flatMap((set,i)=>set.map(a=>[i,a.oid,a.value===undefined?'-':Buffer.from(a.value).toString('hex')].join(':'))).join(';'); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,c.serialNumber,c.fingerprint,c.fingerprint256,c.fingerprint512,c.subjectName.raw,c.issuerName.raw,key,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000),flatten(c.subjectName),flatten(c.issuerName),...['subject','issuer'].map(k=>Object.entries(c.toLegacyObject()[k]).map(([key,value])=>Buffer.from(key).toString('hex')+':'+(Array.isArray(value)?value:[value]).map(v=>Buffer.from(v).toString('hex')).join(',')).join(';'))]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
         let result = output(Command::new(reference).args(["-e", js]).args(&paths));
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         let reference_output = String::from_utf8(result.stdout).unwrap();
         let lines: Vec<_> = reference_output.lines().collect();
         assert_eq!(lines.len(), certificates.len());
         let mut count = 0;
+        let mut spki_count = 0;
         for ((path, der), expected) in certificates.iter().zip(lines) {
             // SAFETY: the DER buffer is readable throughout this call.
             let cert = unsafe { gshim_x509_new(der.as_ptr(), der.len()) };
@@ -649,7 +697,10 @@ mod tests {
             assert_ne!(expected, "error", "reference rejected {}", path.display());
             assert!(!cert.is_null(), "{}", path.display());
             let mut actual = Vec::new();
-            for field in 1..=13 {
+            let reference_fields: Vec<_> = expected.split(' ').collect();
+            for field in 1..=14 {
+                if field == 14 && reference_fields[13] == "-" { actual.push("-".to_owned()); continue; }
+                if field == 14 { spki_count += 1; }
                 let mut value = std::ptr::null_mut();
                 // SAFETY: cert is live and value is writable.
                 let status = unsafe { gshim_x509_get(cert, field, &mut value) };
@@ -718,7 +769,9 @@ mod tests {
             assert_eq!(actual.join(" "), expected, "{}", path.display());
             count += 1;
         }
-        assert!(count >= 302, "only {count} certificates compared");
+        assert!(count >= 306, "only {count} certificates compared");
+        assert!(spki_count >= 250, "only {spki_count} public keys compared");
+        eprintln!("compared {count} certificates and {spki_count} public keys");
     }
 
     #[test]
@@ -798,6 +851,18 @@ mod tests {
             // SAFETY: cert is an unreleased handle.
             unsafe { gshim_x509_free(cert) };
         }
+    }
+
+    #[test]
+    fn spki_der_reencodes_the_sequence_and_bit_string() {
+        use super::spki_der;
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let (_, parsed) = x509_parser::parse_x509_certificate(&pem.contents).unwrap();
+        let original = parsed.public_key().raw;
+        let (_, body, _) = tlv(original).unwrap();
+        let mut nonminimal = vec![0x30, 0x83, 0, (body.len() >> 8) as u8, body.len() as u8];
+        nonminimal.extend_from_slice(body);
+        assert_eq!(spki_der(&nonminimal).unwrap(), original);
     }
 
     #[test]
@@ -1028,6 +1093,7 @@ pub struct X509Handle {
     valid_from: CertificateTime,
     valid_to: CertificateTime,
     serial_number: String,
+    spki_der: Vec<u8>,
     subject: Vec<u8>,
     issuer: Vec<u8>,
     subject_alt_name: Option<Vec<u8>>,
@@ -1175,6 +1241,31 @@ fn append_ber_string(input: &[u8], primitive_tag: u8, depth: usize, out: &mut Ve
     Some(())
 }
 
+fn bit_string_der(encoded: &[u8]) -> Option<Vec<u8>> {
+    let mut value = Vec::new();
+    append_ber_string(encoded, 0x03, 0, &mut value)?;
+    if value.is_empty() || value[0] > 7 { return None; }
+    if value.len() == 1 {
+        value[0] = 0;
+    } else {
+        let unused = value[0];
+        *value.last_mut()? &= u8::MAX << unused;
+    }
+    Some(der_value(0x03, &value))
+}
+
+fn spki_der(encoded: &[u8]) -> Option<Vec<u8>> {
+    let mut body = content(encoded, 0x30)?;
+    let algorithm = algorithm_der(take(&mut body, 0x30)?)?;
+    let tag = *body.first()?;
+    if !matches!(tag, 0x03 | 0x23) { return None; }
+    let key = bit_string_der(take(&mut body, tag)?)?;
+    if !body.is_empty() { return None; }
+    let mut result = algorithm;
+    result.extend(key);
+    Some(der_sequence(&result))
+}
+
 fn certificate_time(input: &mut &[u8]) -> Option<CertificateTime> {
     let encoded_tag = *input.first()?;
     let tag = encoded_tag & !0x20;
@@ -1193,18 +1284,11 @@ fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
     let signature_tag = *outer.first()?;
     if !matches!(signature_tag, 0x03 | 0x23) { return None; }
     let signature = take(&mut outer, signature_tag)?;
-    let mut canonical_signature = Vec::new();
-    append_ber_string(signature, 0x03, 0, &mut canonical_signature)?;
-    if canonical_signature.is_empty() || canonical_signature[0] > 7 || !outer.is_empty() { return None; }
-    if canonical_signature.len() == 1 {
-        canonical_signature[0] = 0;
-    } else {
-        let unused = canonical_signature[0];
-        *canonical_signature.last_mut()? &= u8::MAX << unused;
-    }
+    let canonical_signature = bit_string_der(signature)?;
+    if !outer.is_empty() { return None; }
     let mut raw = tbs.to_vec();
     raw.extend(algorithm);
-    raw.extend(der_value(0x03, &canonical_signature));
+    raw.extend(canonical_signature);
     let raw_der = der_sequence(&raw);
     let mut tbs = content(tbs, 0x30)?;
     if tbs.first() == Some(&0xa0) {
@@ -1221,9 +1305,7 @@ fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
     if !validity.is_empty() { return None; }
     let subject = take(&mut tbs, 0x30)?;
     name_der(subject)?;
-    let spki = take(&mut tbs, 0x30)?;
-    let (rest, _) = x509_parser::x509::SubjectPublicKeyInfo::from_der(spki).ok()?;
-    if !rest.is_empty() { return None; }
+    let spki_der = spki_der(take(&mut tbs, 0x30)?)?;
     for tag in [0x81, 0x82] {
         if tbs.first() == Some(&tag) { take(&mut tbs, tag)?; }
     }
@@ -1245,7 +1327,7 @@ fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
         }
     }
     if !tbs.is_empty() { return None; }
-    Some(X509Handle { raw_der, subject_entries: std::sync::OnceLock::new(), issuer_entries: std::sync::OnceLock::new(), valid_from, valid_to, serial_number, subject: subject.to_vec(), issuer: issuer.to_vec(), subject_alt_name, info_access })
+    Some(X509Handle { raw_der, subject_entries: std::sync::OnceLock::new(), issuer_entries: std::sync::OnceLock::new(), valid_from, valid_to, serial_number, spki_der, subject: subject.to_vec(), issuer: issuer.to_vec(), subject_alt_name, info_access })
 }
 
 /// # Safety
@@ -1285,6 +1367,7 @@ fn field_value(cert: &X509Handle, field: i32) -> Result<Option<Vec<u8>>, ()> {
         8 => return Ok(Some(cert.serial_number.as_bytes().to_vec())),
         12 => return Ok(Some(cert.subject.clone())),
         13 => return Ok(Some(cert.issuer.clone())),
+        14 => return Ok(Some(cert.spki_der.clone())),
         9..=11 => {
             let algorithm = match field { 9 => super::DigestAlg::Sha1, 10 => super::DigestAlg::Sha256, 11 => super::DigestAlg::Sha512, _ => return Err(()) };
             return Ok(Some(fingerprint(&cert.raw_der, algorithm).into_bytes()));

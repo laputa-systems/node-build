@@ -55,6 +55,7 @@ enum {
   GSHIM_X509_FINGERPRINT_SHA512 = 11,
   GSHIM_X509_SUBJECT_NAME_RAW = 12,
   GSHIM_X509_ISSUER_NAME_RAW = 13,
+  GSHIM_X509_SPKI_DER = 14,
 };
 
 enum {
@@ -65,11 +66,13 @@ enum {
 
 /* Input accepts DER and supported BER encodings; trailing bytes are ignored.
  * Raw output re-encodes the outer certificate and preserves the TBS bytes.
- * get clears its writable value
- * slot and returns PRESENT, ABSENT for a missing extension, or ERROR. The slot
+ * get clears its writable value slot and returns PRESENT, ABSENT for a
+ * missing extension, or ERROR. The slot
  * must not alias cert or its owned memory. A value is owned independently of
  * cert; its byte span remains valid until value is freed. The writable length
- * slot passed to data must not alias value or its byte span. Empty values have length zero. */
+ * slot passed to data must not alias value or its byte span. Empty values have
+ * length zero. SPKI_DER contains normalized SubjectPublicKeyInfo; it does not
+ * validate the key or assert support for its algorithm. */
 gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);
 void gshim_x509_free(gshim_x509* cert);
 int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
