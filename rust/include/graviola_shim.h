@@ -53,7 +53,9 @@ enum {
   GSHIM_X509_PRESENT = 1,
 };
 
-/* The input is DER; trailing bytes are ignored. get clears its writable value
+/* Input accepts DER and supported BER encodings; trailing bytes are ignored.
+ * Raw output re-encodes the outer certificate and preserves the TBS bytes.
+ * get clears its writable value
  * slot and returns PRESENT, ABSENT for a missing extension, or ERROR. The slot
  * must not alias cert or its owned memory. A value is owned independently of
  * cert; its byte span remains valid until value is freed. The writable length

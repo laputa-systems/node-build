@@ -1,6 +1,6 @@
 use x509_parser::prelude::{FromDer, GeneralName};
 use x509_parser::nom::Parser;
-use x509_parser::der_parser::asn1_rs::{Any, Oid};
+use x509_parser::der_parser::asn1_rs::{Any, FromBer, Oid};
 use x509_parser::der_parser::asn1_rs::ToDer;
 
 fn escaped(bytes: &[u8], unicode: bool, prefix: Option<&str>) -> Vec<u8> {
@@ -32,22 +32,64 @@ fn escaped(bytes: &[u8], unicode: bool, prefix: Option<&str>) -> Vec<u8> {
 }
 
 fn tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
-    let (&tag, input) = input.split_first()?;
+    tlv_at_depth(input, 0)
+}
+
+fn tlv_at_depth(input: &[u8], depth: usize) -> Option<(u8, &[u8], &[u8])> {
+    if depth >= 30 { return None; }
+    let (&tag, mut input) = input.split_first()?;
+    if tag & 0x1f == 0x1f {
+        let mut first_tag_byte = true;
+        loop {
+            let (&byte, rest) = input.split_first()?;
+            if first_tag_byte && byte == 0x80 { return None; }
+            first_tag_byte = false;
+            input = rest;
+            if byte & 0x80 == 0 { break; }
+        }
+    }
     let (&first, input) = input.split_first()?;
+    if first == 0x80 {
+        if tag & 0x20 == 0 { return None; }
+        let mut rest = input;
+        loop {
+            if rest.starts_with(&[0, 0]) {
+                let consumed = input.len() - rest.len();
+                return Some((tag, &input[..consumed], &rest[2..]));
+            }
+            let (_, _, remaining) = tlv_at_depth(rest, depth + 1)?;
+            rest = remaining;
+        }
+    }
     let (len, input) = if first & 0x80 == 0 {
         (usize::from(first), input)
     } else {
         let count = usize::from(first & 0x7f);
-        if count == 0 || count > std::mem::size_of::<usize>() || input.len() < count || input[0] == 0 {
-            return None;
-        }
+        if count > std::mem::size_of::<usize>() || input.len() < count { return None; }
         let mut len = 0usize;
         for &byte in &input[..count] { len = len.checked_mul(256)?.checked_add(usize::from(byte))?; }
-        if len < 128 { return None; }
         (len, &input[count..])
     };
     if input.len() < len { return None; }
     Some((tag, &input[..len], &input[len..]))
+}
+
+fn der_value(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    if content.len() < 128 {
+        out.push(content.len() as u8);
+    } else {
+        let length = content.len().to_be_bytes();
+        let start = length.iter().position(|&byte| byte != 0).unwrap_or(length.len());
+        out.push(0x80 | (length.len() - start) as u8);
+        out.extend_from_slice(&length[start..]);
+    }
+    out.extend_from_slice(content);
+    out
+}
+
+fn der_sequence(content: &[u8]) -> Vec<u8> {
+    der_value(0x30, content)
 }
 
 fn simple_san(tag: u8, bytes: &[u8]) -> Option<Vec<u8>> {
@@ -225,12 +267,110 @@ pub(crate) fn info_access(der: &[u8]) -> Option<Vec<u8>> {
 mod tests {
     use super::{escaped, simple_san, tlv};
 
+    fn ber_samples(der: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let (_, outer, _) = tlv(der).unwrap();
+        let (_, tbs, tail) = tlv(outer).unwrap();
+        assert!(outer.len() < 65536 && tbs.len() < 65536);
+        let mut expanded_tbs = vec![0x30, 0x83, 0, (tbs.len() >> 8) as u8, tbs.len() as u8];
+        expanded_tbs.extend_from_slice(tbs);
+        let mut expanded_outer = expanded_tbs.clone();
+        expanded_outer.extend_from_slice(tail);
+        let n = expanded_outer.len();
+        let mut nonminimal = vec![0x30, 0x83, 0, (n >> 8) as u8, n as u8];
+        nonminimal.extend_from_slice(&expanded_outer);
+        let mut expected_nonminimal = vec![0x30, 0x82, (n >> 8) as u8, n as u8];
+        expected_nonminimal.extend_from_slice(&expanded_outer);
+        let mut indefinite_tbs = vec![0x30, 0x80];
+        indefinite_tbs.extend_from_slice(tbs);
+        indefinite_tbs.extend_from_slice(&[0, 0]);
+        let mut indefinite_outer = indefinite_tbs;
+        indefinite_outer.extend_from_slice(tail);
+        let n = indefinite_outer.len();
+        let mut indefinite = vec![0x30, 0x80];
+        indefinite.extend_from_slice(&indefinite_outer);
+        indefinite.extend_from_slice(&[0, 0]);
+        let mut expected_indefinite = vec![0x30, 0x82, (n >> 8) as u8, n as u8];
+        expected_indefinite.extend_from_slice(&indefinite_outer);
+        let (_, algorithm, signature) = tlv(tail).unwrap();
+        assert!(algorithm.len() < 128);
+        let mut nonminimal_algorithm = outer[..outer.len() - tail.len()].to_vec();
+        nonminimal_algorithm.extend_from_slice(&[0x30, 0x81, algorithm.len() as u8]);
+        nonminimal_algorithm.extend_from_slice(algorithm);
+        nonminimal_algorithm.extend_from_slice(signature);
+        let nonminimal_algorithm = super::der_sequence(&nonminimal_algorithm);
+        let mut fields = tbs;
+        if fields.first() == Some(&0xa0) { super::take(&mut fields, 0xa0).unwrap(); }
+        super::take(&mut fields, 0x02).unwrap();
+        super::take(&mut fields, 0x30).unwrap();
+        let issuer_offset = tbs.len() - fields.len();
+        let issuer = super::take(&mut fields, 0x30).unwrap();
+        let issuer_body = super::content(issuer, 0x30).unwrap();
+        let mut indefinite_issuer = tbs[..issuer_offset].to_vec();
+        indefinite_issuer.extend_from_slice(&[0x30, 0x80]);
+        indefinite_issuer.extend_from_slice(issuer_body);
+        indefinite_issuer.extend_from_slice(&[0, 0]);
+        indefinite_issuer.extend_from_slice(fields);
+        let mut indefinite_issuer = super::der_sequence(&indefinite_issuer);
+        indefinite_issuer.extend_from_slice(tail);
+        let indefinite_issuer = super::der_sequence(&indefinite_issuer);
+        let signature_data = super::content(signature, 0x03).unwrap();
+        let mut modified_signature = signature_data.to_vec();
+        modified_signature[0] = 3;
+        *modified_signature.last_mut().unwrap() = 0xff;
+        let mut signature_body = outer[..outer.len() - signature.len()].to_vec();
+        signature_body.extend(super::der_value(0x03, &modified_signature));
+        let bit_padding = super::der_sequence(&signature_body);
+        *signature_body.last_mut().unwrap() = 0xf8;
+        let expected_padding = super::der_sequence(&signature_body);
+        let mut empty_signature_body = outer[..outer.len() - signature.len()].to_vec();
+        empty_signature_body.extend_from_slice(&[0x03, 0x01, 0x03]);
+        let empty_signature = super::der_sequence(&empty_signature_body);
+        *empty_signature_body.last_mut().unwrap() = 0;
+        let expected_empty_signature = super::der_sequence(&empty_signature_body);
+        let data = &signature_data[1..];
+        let split = data.len() / 2;
+        let mut first = vec![0];
+        first.extend_from_slice(&data[..split]);
+        let mut second = vec![0];
+        second.extend_from_slice(&data[split..]);
+        let mut constructed_signature = vec![0x23, 0x80];
+        constructed_signature.extend(super::der_value(0x03, &first));
+        constructed_signature.extend(super::der_value(0x03, &second));
+        constructed_signature.extend_from_slice(&[0, 0]);
+        let mut constructed_body = outer[..outer.len() - signature.len()].to_vec();
+        constructed_body.extend(constructed_signature);
+        let constructed = super::der_sequence(&constructed_body);
+        first.extend(second);
+        let mut expected_constructed = outer[..outer.len() - signature.len()].to_vec();
+        expected_constructed.extend(super::der_value(0x03, &first));
+        let expected_constructed = super::der_sequence(&expected_constructed);
+        let mut nested = super::der_value(0x03, signature_data);
+        for _ in 0..6 {
+            let mut wrapped = vec![0x23, 0x80];
+            wrapped.extend(nested);
+            wrapped.extend_from_slice(&[0, 0]);
+            nested = wrapped;
+        }
+        let mut nested_body = outer[..outer.len() - signature.len()].to_vec();
+        nested_body.extend(nested);
+        let nested = super::der_sequence(&nested_body);
+        vec![(nonminimal, expected_nonminimal), (indefinite, expected_indefinite), (nonminimal_algorithm, der.to_vec()), (indefinite_issuer.clone(), indefinite_issuer), (bit_padding, expected_padding), (empty_signature, expected_empty_signature), (constructed, expected_constructed), (nested, der.to_vec())]
+    }
+
     #[test]
-    fn der_lengths_reject_truncation_and_nonminimal_encoding() {
+    fn ber_lengths_reject_truncation_and_unbounded_indefinite_values() {
         assert_eq!(tlv(&[0x82, 1, b'a', 9]), Some((0x82, &b"a"[..], &b"\x09"[..])));
         assert!(tlv(&[0x82, 2, b'a']).is_none());
-        assert!(tlv(&[0x82, 0x81, 1, b'a']).is_none());
+        assert_eq!(tlv(&[0x82, 0x81, 1, b'a']), Some((0x82, &b"a"[..], &b""[..])));
         assert!(tlv(&[0x82, 0x80, 0, 0]).is_none());
+        let mut nested = vec![0x05, 0x00];
+        for _ in 0..30 {
+            let mut wrapped = vec![0x30, 0x80];
+            wrapped.extend(nested);
+            wrapped.extend_from_slice(&[0, 0]);
+            nested = wrapped;
+        }
+        assert!(tlv(&nested).is_none());
         assert!(super::subject_alt_name(&[0x30, 0x0a, 0xa0, 0x08, 0x06, 0x02, 0x2a, 0x03, 0xa0, 0x02, 0x0c, 0x01]).is_none());
     }
 
@@ -283,6 +423,16 @@ mod tests {
         visit(&source.join("test/fixtures/keys"), &mut paths);
         for i in 0..31 { paths.push(source.join(format!("test/fixtures/x509-escaping/alt-{i}-cert.pem"))); }
         for i in 0..5 { paths.push(source.join(format!("test/fixtures/x509-escaping/info-{i}-cert.pem"))); }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().join(".work/tmp");
+        fs::create_dir_all(&root).unwrap();
+        let ber_scratch = Scratch(root.join(format!("x509-ber-corpus-{}", std::process::id())));
+        fs::create_dir(&ber_scratch.0).unwrap();
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        for (i, (input, _)) in ber_samples(&pem.contents).into_iter().enumerate() {
+            let path = ber_scratch.0.join(format!("{i}.cer"));
+            fs::write(&path, input).unwrap();
+            paths.push(path);
+        }
         paths.sort();
         let mut certificates = Vec::new();
         for path in &paths {
@@ -329,7 +479,7 @@ mod tests {
             assert_eq!(actual.join(" "), expected, "{}", path.display());
             count += 1;
         }
-        assert!(count >= 89, "only {count} certificates compared");
+        assert!(count >= 97, "only {count} certificates compared");
     }
 
     #[test]
@@ -386,6 +536,53 @@ mod tests {
             assert_eq!(name(cert.subject().as_raw(), false).unwrap(), expected.as_bytes());
             assert_eq!(name(cert.issuer().as_raw(), false).unwrap(), expected.as_bytes());
         }
+    }
+
+    #[test]
+    fn ber_envelopes_preserve_tbs_encoding_and_canonicalize_the_outer_length() {
+        use super::{gshim_x509_free, gshim_x509_get, gshim_x509_new, gshim_x509_value_data, gshim_x509_value_free};
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        for (input, expected) in ber_samples(&pem.contents) {
+            // SAFETY: input is readable throughout the call.
+            let cert = unsafe { gshim_x509_new(input.as_ptr(), input.len()) };
+            assert!(!cert.is_null());
+            let mut value = std::ptr::null_mut();
+            // SAFETY: cert is live and value is writable.
+            assert_eq!(unsafe { gshim_x509_get(cert, 5, &mut value) }, 1);
+            let mut len = 0;
+            // SAFETY: value is live and len is writable.
+            let data = unsafe { gshim_x509_value_data(value, &mut len) };
+            // SAFETY: data points to len readable bytes owned by value.
+            assert_eq!(unsafe { std::slice::from_raw_parts(data, len) }, expected);
+            // SAFETY: both handles are live and released once.
+            unsafe { gshim_x509_value_free(value) };
+            // SAFETY: cert is an unreleased handle.
+            unsafe { gshim_x509_free(cert) };
+        }
+    }
+
+    #[test]
+    fn constructed_signature_nesting_matches_reference_limit() {
+        use super::{gshim_x509_free, gshim_x509_new};
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let (accepted, _) = ber_samples(&pem.contents).pop().unwrap();
+        // SAFETY: accepted is readable for this call.
+        let cert = unsafe { gshim_x509_new(accepted.as_ptr(), accepted.len()) };
+        assert!(!cert.is_null());
+        // SAFETY: cert is live and released once.
+        unsafe { gshim_x509_free(cert) };
+        let mut outer = super::content(&accepted, 0x30).unwrap();
+        let tbs = super::take(&mut outer, 0x30).unwrap();
+        let algorithm = super::take(&mut outer, 0x30).unwrap();
+        let mut nested = vec![0x23, 0x80];
+        nested.extend_from_slice(outer);
+        nested.extend_from_slice(&[0, 0]);
+        let mut body = tbs.to_vec();
+        body.extend_from_slice(algorithm);
+        body.extend(nested);
+        let rejected = super::der_sequence(&body);
+        // SAFETY: rejected is readable for this call.
+        assert!(unsafe { gshim_x509_new(rejected.as_ptr(), rejected.len()) }.is_null());
     }
 
     #[test]
@@ -504,19 +701,55 @@ fn name_der(input: &[u8]) -> Option<()> {
     parse_name(input).map(|_| ())
 }
 
-fn algorithm_der(input: &[u8]) -> Option<()> {
-    let (rest, _) = x509_parser::x509::AlgorithmIdentifier::from_der(input).ok()?;
-    rest.is_empty().then_some(())
+fn algorithm_der(input: &[u8]) -> Option<Vec<u8>> {
+    let content = content(input, 0x30)?;
+    let (rest, oid) = Oid::from_ber(content).ok()?;
+    let mut encoded = oid.to_der_vec().ok()?;
+    if !rest.is_empty() {
+        let (rest, parameters) = Any::from_ber(rest).ok()?;
+        if !rest.is_empty() { return None; }
+        encoded.extend(parameters.to_der_vec().ok()?);
+    }
+    Some(der_sequence(&encoded))
+}
+
+fn append_ber_bit_string(input: &[u8], depth: usize, out: &mut Vec<u8>) -> Option<()> {
+    let (tag, mut value, rest) = tlv(input)?;
+    if !rest.is_empty() { return None; }
+    match tag {
+        0x03 if depth <= 6 => out.extend_from_slice(value),
+        0x23 if depth <= 5 => while !value.is_empty() {
+            let child_tag = *value.first()?;
+            if !matches!(child_tag, 0x03 | 0x23) { return None; }
+            let child = take(&mut value, child_tag)?;
+            append_ber_bit_string(child, depth + 1, out)?;
+        },
+        _ => return None,
+    }
+    Some(())
 }
 
 fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
-    let (tag, mut outer, trailing) = tlv(data)?;
+    let (tag, mut outer, _) = tlv(data)?;
     if tag != 0x30 { return None; }
-    let raw_der = data[..data.len() - trailing.len()].to_vec();
     let tbs = take(&mut outer, 0x30)?;
-    algorithm_der(take(&mut outer, 0x30)?)?;
-    let signature = content(take(&mut outer, 0x03)?, 0x03)?;
-    if signature.is_empty() || signature[0] > 7 || !outer.is_empty() { return None; }
+    let algorithm = algorithm_der(take(&mut outer, 0x30)?)?;
+    let signature_tag = *outer.first()?;
+    if !matches!(signature_tag, 0x03 | 0x23) { return None; }
+    let signature = take(&mut outer, signature_tag)?;
+    let mut canonical_signature = Vec::new();
+    append_ber_bit_string(signature, 0, &mut canonical_signature)?;
+    if canonical_signature.is_empty() || canonical_signature[0] > 7 || !outer.is_empty() { return None; }
+    if canonical_signature.len() == 1 {
+        canonical_signature[0] = 0;
+    } else {
+        let unused = canonical_signature[0];
+        *canonical_signature.last_mut()? &= u8::MAX << unused;
+    }
+    let mut raw = tbs.to_vec();
+    raw.extend(algorithm);
+    raw.extend(der_value(0x03, &canonical_signature));
+    let raw_der = der_sequence(&raw);
     let mut tbs = content(tbs, 0x30)?;
     if tbs.first() == Some(&0xa0) {
         let mut version = content(take(&mut tbs, 0xa0)?, 0xa0)?;
