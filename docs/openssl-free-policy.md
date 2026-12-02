@@ -242,3 +242,5 @@ The rustls-ffi Graviola server configuration uses its rotating stateless
 ticketer. Node retains a server configuration across connections with matching
 certificate, client trust, session context, ALPN, protocol, cipher and keylog
 settings. A ticket issued by one SecureContext cannot resume in another.
+The default server session context is derived with SHA-256; an explicit
+`sessionIdContext` is preserved.
