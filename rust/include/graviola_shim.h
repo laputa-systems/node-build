@@ -229,6 +229,14 @@ int gshim_argon2(int algorithm,
                   const uint8_t* data, size_t data_len,
                   uint8_t* out, size_t out_len);
 
+typedef struct gshim_rsa_key gshim_rsa_key;
+
+/* The DER input is PKCS#1; is_private is exactly 0 or 1. */
+gshim_rsa_key* gshim_rsa_import_pkcs1(int is_private, const uint8_t* der, size_t len);
+/* Returns a separately owned public-only handle. */
+gshim_rsa_key* gshim_rsa_public_only(const gshim_rsa_key* key);
+void gshim_rsa_free(gshim_rsa_key* key);
+
 /* OAEP: encrypt 1 uses PKCS#1 public DER; encrypt 0 uses PKCS#1 private DER.
  * Hash identifiers: 1 SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512,
  * 5 SHA3-256, 6 SHA3-512, 7 SHA3-384. Inputs, output and out_len must not overlap.
