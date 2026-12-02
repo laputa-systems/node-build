@@ -1,0 +1,19 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -718,6 +718,16 @@
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* certificate;
+   ASSIGN_OR_RETURN_UNWRAP(&certificate, args.This());
++  auto owned = OwnedCertificate(certificate);
++  if (owned) {
++    int version = 0;
++    const int status = gshim_x509_version(owned.get(), &version);
++    if (status == GSHIM_X509_PRESENT) {
++      args.GetReturnValue().Set(Integer::New(env->isolate(), version));
++      return;
++    }
++    if (status == GSHIM_X509_ABSENT) return;
++  }
+   const auto version = certificate->view().getVersion();
+   if (!version.has_value()) return;
+   args.GetReturnValue().Set(
