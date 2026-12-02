@@ -1,0 +1,23 @@
+const tls = require('node:tls');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const privateKey = crypto.createPrivateKey(fs.readFileSync(process.argv[3]));
+const publicKey = crypto.createPublicKey(privateKey);
+const other = crypto.generateKeyPairSync('ed25519');
+const socket = tls.connect({host:'127.0.0.1', port:Number(process.argv[2]), servername:'example.test', rejectUnauthorized:false});
+socket.on('secureConnect', () => {
+  const cert = socket.getPeerX509Certificate();
+  assert.equal(cert.checkPrivateKey(privateKey), true);
+  assert.equal(cert.verify(publicKey), true);
+  const extracted = cert.publicKey;
+  assert.deepEqual(extracted.export({format:'der', type:'spki'}), publicKey.export({format:'der', type:'spki'}));
+  assert.equal(cert.verify(extracted), true);
+  assert.equal(cert.checkPrivateKey(other.privateKey), false);
+  assert.equal(cert.verify(other.publicKey), false);
+  const clone = structuredClone(cert);
+  assert.equal(clone.checkPrivateKey(privateKey), true);
+  assert.equal(clone.verify(publicKey), true);
+  socket.end();
+});
+socket.on('error', (e) => { console.error(e); process.exitCode = 1; });

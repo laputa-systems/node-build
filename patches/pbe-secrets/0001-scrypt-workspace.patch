@@ -1,0 +1,41 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -54,6 +54,7 @@
+ 
+ use pbkdf2::pbkdf2_hmac;
+ use sha2::Sha256;
++use salsa20::cipher::zeroize::Zeroizing;
+ 
+ mod block_mix;
+ /// Errors for `scrypt` operations.
+@@ -116,7 +117,7 @@
+     let pr128 = (params.p as usize) * r128;
+     let nr128 = n * r128;
+ 
+-    let mut b = vec![0u8; pr128];
++    let mut b = Zeroizing::new(vec![0u8; pr128]);
+     pbkdf2_hmac::<Sha256>(password, salt, 1, &mut b);
+ 
+     #[cfg(not(feature = "parallel"))]
+@@ -130,8 +131,8 @@
+ 
+ #[cfg(not(feature = "parallel"))]
+ fn romix_sequential(nr128: usize, r128: usize, n: usize, b: &mut [u8]) {
+-    let mut v = vec![0u8; nr128];
+-    let mut t = vec![0u8; r128];
++    let mut v = Zeroizing::new(vec![0u8; nr128]);
++    let mut t = Zeroizing::new(vec![0u8; r128]);
+ 
+     b.chunks_mut(r128).for_each(|chunk| {
+         romix::scrypt_ro_mix(chunk, &mut v, &mut t, n);
+@@ -143,8 +144,8 @@
+     use rayon::{iter::ParallelIterator as _, slice::ParallelSliceMut as _};
+ 
+     b.par_chunks_mut(r128).for_each(|chunk| {
+-        let mut v = vec![0u8; nr128];
+-        let mut t = vec![0u8; r128];
++        let mut v = Zeroizing::new(vec![0u8; nr128]);
++        let mut t = Zeroizing::new(vec![0u8; r128]);
+         romix::scrypt_ro_mix(chunk, &mut v, &mut t, n);
+     });
+ }
