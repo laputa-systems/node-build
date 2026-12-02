@@ -190,10 +190,12 @@ int main(int argc, char** argv) {
                                         node_rustls::ClientCertificateRequirement::kRequired}};
   auto strict_server = node_rustls::ServerContext::Create(strict_options, &error);
   assert(strict_server);
+  auto client_identity = node_rustls::CertifiedIdentity::Create({client_cert, client_key}, &error);
+  assert(client_identity);
   node_rustls::ClientContextOptions with_identity{
       *roots, node_rustls::ServerVerification::kEnforce,
       node_rustls::ServerNameIndication::kSend, node_rustls::ProtocolVersions::kTls12And13,
-      std::nullopt, node_rustls::EncodedIdentity{client_cert, client_key}};
+      std::nullopt, client_identity.get()};
   auto authenticated_client = node_rustls::ClientContext::Create(with_identity, &error);
   assert(authenticated_client);
   auto authenticated = node_rustls::ClientSession::Create(*authenticated_client, {"localhost", {}}, &error);

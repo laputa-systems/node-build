@@ -1,0 +1,156 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -7,6 +7,7 @@
+ #include "crypto/crypto_keys.h"
+ #include "crypto/crypto_util.h"
+ #include "crypto/rustls/rustls_server.h"
++#include "crypto/rustls/rustls_identity.h"
+ #include "crypto/rustls/trust_state.h"
+ #include "crypto/rustls/cipher_config.h"
+ #include "env.h"
+@@ -54,6 +55,7 @@
+ 
+   const ncrypto::SSLCtxPointer& ctx() const { return ctx_; }
+   const KeyObjectData* rustls_owned_key() const;
++  const node_rustls::CertifiedIdentity* GetRustlsIdentity(node_rustls::Error* error);
+   // True if CA certificates were added with addCACert(), as opposed to the
+   // context relying on the default root store.
+   bool has_own_ca() const { return has_own_ca_; }
+@@ -170,6 +172,7 @@
+  private:
+   std::optional<KeyObjectData> owned_key_;
+   std::optional<KeyObjectData> rsa_key_;
++  std::unique_ptr<node_rustls::CertifiedIdentity> rustls_identity_;
+   ncrypto::SSLCtxPointer ctx_;
+   ncrypto::X509Pointer cert_;
+   ncrypto::X509Pointer issuer_;
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1786,6 +1786,7 @@
+ }
+ 
+ inline void SecureContext::Reset() {
++  rustls_identity_.reset();
+   rsa_key_.reset();
+   owned_key_.reset();
+   if (ctx_ != nullptr) {
+@@ -2023,6 +2024,7 @@
+ }
+ 
+ Maybe<void> SecureContext::UseKey(Environment* env, const KeyObjectData& key) {
++  rustls_identity_.reset();
+   if (key.GetKeyType() != KeyType::kKeyTypePrivate) {
+     THROW_ERR_CRYPTO_INVALID_KEYTYPE(env);
+     return Nothing<void>();
+@@ -2108,6 +2110,7 @@
+       // the matching slot and reports mismatches without discarding them.
+     }
+   }
++  sc->rustls_identity_.reset();
+   switch (UsePrivateKey(sc->ctx_.get(), bio, &passphrase)) {
+     case PrivateKeyResult::kSuccess:
+       if (ncrypto::EVPKeyPointer::isA(SSL_CTX_get0_privatekey(sc->ctx_.get()),
+@@ -2148,6 +2151,7 @@
+   ClearErrorOnReturn clear_error_on_return;
+   // TODO(tniessen): this should be checked by the caller and not treated as ok
+   if (!bio) return JustVoid();
++  rustls_identity_.reset();
+   cert_.reset();
+   issuer_.reset();
+ 
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -302,6 +302,15 @@
+ 
+ }  // namespace
+ 
++const node_rustls::CertifiedIdentity* SecureContext::GetRustlsIdentity(node_rustls::Error* error) {
++  if (!rustls_identity_) {
++    auto encoded = EncodedTlsIdentity::Create(this);
++    if (!encoded) return nullptr;
++    rustls_identity_ = node_rustls::CertifiedIdentity::Create(encoded->view(), error);
++  }
++  return rustls_identity_.get();
++}
++
+ TLSWrap::TLSWrap(Environment* env,
+                  Local<Object> obj,
+                  Kind kind,
+@@ -565,12 +574,13 @@
+   auto store = BuildRustlsRoots();
+   if (!store) return false;
+   node_rustls::Error error;
+-  std::unique_ptr<EncodedTlsIdentity> identity;
++  const node_rustls::CertifiedIdentity* identity = nullptr;
+   if (SSL_CTX_get0_certificate(sc_->ctx().get()) || SSL_CTX_get0_privatekey(sc_->ctx().get()) ||
+       sc_->rustls_owned_key()) {
+-    identity = EncodedTlsIdentity::Create(sc_.get());
++    identity = sc_->GetRustlsIdentity(&error);
+     if (!identity) {
+-      RustlsError({RUSTLS_RESULT_INVALID_PARAMETER, "Cannot encode TLS client identity", false});
++      RustlsError(error.code ? error : node_rustls::Error{
++          RUSTLS_RESULT_INVALID_PARAMETER, "Cannot encode TLS client identity", false});
+       return false;
+     }
+   }
+@@ -582,11 +592,9 @@
+                  "No supported TLS versions", false});
+     return false;
+   }
+-  std::optional<node_rustls::EncodedIdentity> client_identity;
+-  if (identity) client_identity = identity->view();
+   node_rustls::ClientContextOptions context_options{
+       *store, node_rustls::ServerVerification::kRecord, sni,
+-      restrictions->versions, restrictions->ciphers, client_identity,
++      restrictions->versions, restrictions->ciphers, identity,
+       rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
+                              : node_rustls::KeyLogging::kDisabled,
+       rustls_ocsp_request_enabled_};
+@@ -620,13 +628,13 @@
+     if (has_certificate) identity_owner = sni_context_.get();
+     if (has_certificate || sni_context_->has_own_ca()) trust_owner = sni_context_.get();
+   }
+-  auto identity = EncodedTlsIdentity::Create(identity_owner);
++  node_rustls::Error error;
++  auto* identity = identity_owner->GetRustlsIdentity(&error);
+   if (!identity) {
+-    RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+-                 "Cannot encode TLS server identity", false});
++    RustlsError(error.code ? error : node_rustls::Error{
++        RUSTLS_RESULT_INVALID_PARAMETER, "Cannot encode TLS server identity", false});
+     return false;
+   }
+-  node_rustls::Error error;
+   auto restrictions = GetRustlsRestrictions(identity_owner);
+   if (!restrictions) {
+     RustlsError({RUSTLS_RESULT_BUILDER_INCOMPATIBLE_TLS_VERSIONS,
+@@ -644,12 +652,6 @@
+                     ? node_rustls::ClientCertificateRequirement::kRequired
+                     : node_rustls::ClientCertificateRequirement::kRecord});
+   }
+-  auto encoded = identity->view();
+-  auto verified_identity = node_rustls::CertifiedIdentity::Create(encoded, &error);
+-  if (!verified_identity) {
+-    RustlsError(error);
+-    return false;
+-  }
+   auto keylog = rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
+                                        : node_rustls::KeyLogging::kDisabled;
+   std::string ocsp_response;
+@@ -658,14 +660,14 @@
+     ocsp_response.assign(reinterpret_cast<const char*>(response.data()), response.length());
+   }
+   node_rustls::ServerContextCacheKey cache_key{
+-      std::string(encoded.certificate), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
++      identity->certificate_chain(), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+       rustls_request_cert_, rustls_reject_unauthorized_, identity_owner->session_timeout_seconds(),
+       identity_owner->prefer_server_cipher_order()};
+   rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+-        {*verified_identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
++        {*identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
+          client_auth, keylog, identity_owner->session_timeout_seconds(), ocsp_response,
+          identity_owner->prefer_server_cipher_order()}, &error);
+     if (!rustls_server_context_) {

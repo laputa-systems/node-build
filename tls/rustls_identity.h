@@ -2,6 +2,7 @@
 #define NODE_BUILD_TLS_RUSTLS_IDENTITY_H_
 
 #include <memory>
+#include <string>
 #include <string_view>
 
 #include "rustls_client.h"
@@ -16,11 +17,14 @@ class CertifiedIdentity {
   ~CertifiedIdentity();
   CertifiedIdentity(const CertifiedIdentity&) = delete;
   CertifiedIdentity& operator=(const CertifiedIdentity&) = delete;
+  const std::string& certificate_chain() const { return certificate_chain_; }
   const rustls_certified_key* get() const { return key_; }
 
  private:
-  explicit CertifiedIdentity(const rustls_certified_key* key) : key_(key) {}
+  CertifiedIdentity(const rustls_certified_key* key, std::string_view certificate_chain)
+      : key_(key), certificate_chain_(certificate_chain) {}
   const rustls_certified_key* key_;
+  std::string certificate_chain_;
 };
 
 }

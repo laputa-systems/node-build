@@ -57,12 +57,15 @@ int main(int argc, char** argv) {
     client_options.protocol_versions = selected;
     server_options.protocol_versions = selected;
   }
+  std::unique_ptr<node_rustls::CertifiedIdentity> client_identity;
   if (verify_server) {
     client_options.server_verification = record ? node_rustls::ServerVerification::kRecord
                                                 : node_rustls::ServerVerification::kEnforce;
     client_options.crls = crls;
   } else {
-    client_options.identity = node_rustls::EncodedIdentity{selected_cert, selected_key};
+    client_identity = node_rustls::CertifiedIdentity::Create({selected_cert, selected_key}, &error);
+    if (!client_identity) { std::cout << "config " << error.code << '\n'; return 0; }
+    client_options.identity = client_identity.get();
     server_options.client_authentication.emplace(
         *roots, record ? node_rustls::ClientCertificateRequirement::kRecord
                        : node_rustls::ClientCertificateRequirement::kRequired, crls);

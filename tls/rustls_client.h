@@ -40,6 +40,7 @@ enum class ServerVerification {
 };
 
 class TrustStore;
+class CertifiedIdentity;
 
 enum class ServerNameIndication { kSend, kOmit };
 enum class ProtocolVersions { kTls12And13, kTls12, kTls13 };
@@ -66,7 +67,7 @@ struct ClientContextOptions {
   ServerNameIndication server_name_indication = ServerNameIndication::kSend;
   ProtocolVersions protocol_versions = ProtocolVersions::kTls12And13;
   std::optional<std::vector<uint16_t>> cipher_suites;
-  std::optional<EncodedIdentity> identity = std::nullopt;
+  const CertifiedIdentity* identity = nullptr;
   KeyLogging key_logging = KeyLogging::kDisabled;
   bool request_ocsp = false;
   std::vector<std::string_view> crls = {};

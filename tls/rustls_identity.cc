@@ -35,7 +35,7 @@ std::unique_ptr<CertifiedIdentity> CertifiedIdentity::Create(const EncodedIdenti
     if (error) *error = ErrorFromRustls(result);
     return nullptr;
   }
-  return std::unique_ptr<CertifiedIdentity>(new CertifiedIdentity(key));
+  return std::unique_ptr<CertifiedIdentity>(new CertifiedIdentity(key, pem.certificate));
 }
 
 }

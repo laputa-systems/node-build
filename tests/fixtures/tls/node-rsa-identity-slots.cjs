@@ -57,8 +57,10 @@ async function run() {
 
   for (const [first, second] of [[rsa, ec], [ec, rsa]]) {
     const context = tls.createSecureContext(first);
+    await expectPeer(context, first);
     context.context.setCert(second.cert);
     context.context.setKey(second.key);
+    await expectPeer(context, second);
     context.context.setCert(first.cert);
     await expectPeer(context, first);
 
