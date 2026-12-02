@@ -174,6 +174,16 @@ class NodeX509NativeTest(unittest.TestCase):
             complex_email = Path(directory) / "complex-email.cer"
             complex_email.write_bytes(san_certificate(tlv(0x30, tlv(0x81, b"Alice@example.test") + tlv(0xa0, tlv(0x06, b"\x2a\x03") + tlv(0xa0, tlv(0x0c, b"value"))))))
             paths.append(complex_email)
+            dns_san = tlv(0x30, tlv(0x82, b"Example.test") + tlv(0x82, b"second.example.test"))
+            dns = Path(directory) / "dns-san.cer"
+            dns.write_bytes(san_certificate(dns_san))
+            paths.append(dns)
+            wildcard_dns = Path(directory) / "wildcard-dns.cer"
+            wildcard_dns.write_bytes(san_certificate(tlv(0x30, tlv(0x82, b"*.example.test"))))
+            paths.append(wildcard_dns)
+            duplicate_dns = Path(directory) / "duplicate-dns.cer"
+            duplicate_dns.write_bytes(san_certificate(dns_san, duplicate=True))
+            paths.append(duplicate_dns)
             for index, value in enumerate((None, b"\x00", b"\x01", b"\x02", b"\x03", b"\xff")):
                 version = Path(directory) / f"version-{index}.cer"
                 version.write_bytes(version_certificate(value))
@@ -221,6 +231,23 @@ class NodeX509NativeTest(unittest.TestCase):
                 capture_output=True, text=True, check=True, timeout=30, env=email_env,
             )
             self.assertEqual(email_marker.read_text().splitlines().count("x509:check-email"), 2)
+            host_marker = Path(directory) / "host-marker"
+            host_env = env.copy()
+            host_env["GRAVIOLA_SHIM_MARKER"] = str(host_marker)
+            subprocess.run(
+                [str(candidate), "-e", "const c=new(require('crypto').X509Certificate)(require('fs').readFileSync(process.argv[1]));if(c.checkHost('EXAMPLE.TEST')!=='Example.test'||c.checkHost('missing.test')!==undefined)process.exitCode=1", str(dns)],
+                capture_output=True, text=True, check=True, timeout=30, env=host_env,
+            )
+            self.assertEqual(host_marker.read_text().splitlines().count("x509:check-host"), 2)
+            for unsupported in (wildcard_dns, duplicate_dns, complex_email):
+                unsupported_marker = Path(directory) / (unsupported.stem + "-host-marker")
+                unsupported_env = env.copy()
+                unsupported_env["GRAVIOLA_SHIM_MARKER"] = str(unsupported_marker)
+                subprocess.run(
+                    [str(candidate), "-e", "const c=new(require('crypto').X509Certificate)(require('fs').readFileSync(process.argv[1]));void c.checkHost('www.example.test')", str(unsupported)],
+                    capture_output=True, text=True, check=True, timeout=30, env=unsupported_env,
+                )
+                self.assertNotIn("x509:check-host", unsupported_marker.read_text().splitlines())
             for unsupported in (duplicate_email, complex_email):
                 unsupported_marker = Path(directory) / (unsupported.stem + "-marker")
                 unsupported_env = env.copy()
