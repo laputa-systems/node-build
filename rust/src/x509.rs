@@ -1853,6 +1853,7 @@ pub unsafe extern "C" fn gshim_x509_name_count(cert: *const X509Handle, field: i
     let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
     let Some(entries) = selected_entries(cert, field) else { return -1 };
     *count = entries.len();
+    super::record_service(if field == 1 { "x509:subject-name" } else { "x509:issuer-name" });
     1
 }
 
