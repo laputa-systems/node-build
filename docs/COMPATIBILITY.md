@@ -36,27 +36,26 @@ cannot be determined are rejected.
 OpenSSL configuration, legacy provider, FIPS, and secure heap startup options
 are rejected. `OPENSSL_CONF` is ignored. `--use-openssl-ca` remains available.
 
-On macOS the `node:crypto` and WebCrypto entry points below call
+In the development build the `node:crypto` and WebCrypto entry points below call
 `rust` (Graviola 0.4.4 and RustCrypto) through the numbered Node patches.
 A diverted call that the shim cannot serve throws; it never falls back to
 OpenSSL.
 
 | Surface | Served by the shim | Throws |
 | --- | --- | --- |
-| `createHash`, `crypto.hash`, `subtle.digest` | MD5 (Node), SHA-1, SHA-256/384/512, SHA3-256/512 | every other digest (`ERR_OSSL_EVP_UNSUPPORTED`) |
+| `createHash`, `crypto.hash`, `subtle.digest` | MD5 (Node), SHA-1, SHA-256/384/512, SHA3-256/384/512 | every other digest (`ERR_OSSL_EVP_UNSUPPORTED`) |
 | `createHmac`, WebCrypto HMAC | HMAC-MD5 (Node), HMAC-SHA-1/256/384/512 | every other digest |
 | `createCipheriv`/`createDecipheriv`, WebCrypto AES-GCM and ChaCha20-Poly1305 | AES-128/256-GCM and ChaCha20-Poly1305 with a 12-byte nonce and 16-byte tag | AES-192-GCM, any other GCM IV length, any other tag length |
 | `createCipheriv`/`createDecipheriv`, WebCrypto AES-CBC | AES-128/192/256-CBC with PKCS#7 padding or disabled padding | invalid padding and incomplete blocks |
 | `pbkdf2`, `hkdf`, WebCrypto PBKDF2/HKDF | SHA-1/256/384/512 PRFs | every other PRF |
 | `argon2`, WebCrypto Argon2 | Argon2d/i/id with secret and associated data | invalid parameters |
+| Classic and WebCrypto RSA-OAEP | RSA keys up to 8192 bits, SHA-1, SHA-256/384/512 and SHA3-256/384/512 | unsupported digests and invalid OAEP ciphertext |
 | `scrypt` | parameters OpenSSL's scrypt accepts | parameters OpenSSL rejects (`ERR_CRYPTO_INVALID_SCRYPT_PARAMS`) |
 | `randomBytes`, `getRandomValues`, `randomUUID`, V8 entropy | system CSPRNG | — |
 
 RustCrypto provides the SHA-1 and MD5 digests and HMACs, including SHA-1 for
 the inspector WebSocket handshake. Signing and verifying with either digest
-raises `ERR_CRYPTO_INVALID_DIGEST`. OpenSSL still handles TLS, signatures and other asymmetric operations,
-X.509, other ciphers, `crypto.createMac`, and OpenSSL's
-internal hashing and randomness. The Linux targets do not link the shim.
+raises `ERR_CRYPTO_INVALID_DIGEST`. The Rust OAEP provider performs the encryption and decryption. The ncrypto adapter still uses EVP to export its RSA key. The rustls adapter handles supported TLS client and server connections. Several certificate getters and peer fields use the Rust X.509 parser. OpenSSL still handles asymmetric key storage, signatures, parts of X.509 and TLS, other ciphers, and its own internal hashing and randomness. The Linux recipes link the shim; native Linux qualification is pending.
 
 Behavior that differs from upstream:
 
