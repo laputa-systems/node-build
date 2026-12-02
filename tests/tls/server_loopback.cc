@@ -101,6 +101,7 @@ int main(int argc, char** argv) {
   }
   fragmented->ConsumeEncrypted(hello_size);
   assert(acceptor.ready());
+  assert(acceptor.OffersTls13());
   assert(acceptor.ServerName() == "localhost");
   assert((acceptor.OfferedAlpn() == std::vector<std::string>{"h2", "http/1.1"}));
   auto accepted = node_rustls::ServerSession::CreateAccepted(acceptor, *fragmented_server_config, &error);
@@ -111,6 +112,25 @@ int main(int argc, char** argv) {
   std::sort(fragmented_client_log.begin(), fragmented_client_log.end());
   std::sort(fragmented_server_log.begin(), fragmented_server_log.end());
   assert(!fragmented_client_log.empty() && fragmented_client_log == fragmented_server_log);
+  node_rustls::ClientContextOptions tls12_options{
+      *roots, node_rustls::ServerVerification::kEnforce,
+      node_rustls::ServerNameIndication::kSend,
+      node_rustls::ProtocolVersions::kTls12, std::nullopt};
+  auto tls12_config = node_rustls::ClientContext::Create(tls12_options, &error);
+  assert(tls12_config);
+  auto tls12_hello = node_rustls::ClientSession::Create(*tls12_config, {"localhost", {}}, &error);
+  assert(tls12_hello);
+  std::span<const uint8_t> tls12_chunks[16];
+  size_t tls12_count = tls12_hello->PeekEncrypted(tls12_chunks, 16);
+  assert(tls12_count != 0);
+  node_rustls::ServerAcceptor tls12_acceptor;
+  for (size_t i = 0; i < tls12_count; i++) {
+    size_t consumed = 0;
+    assert(tls12_acceptor.Receive(tls12_chunks[i], &consumed, &error));
+    assert(consumed == tls12_chunks[i].size());
+  }
+  assert(tls12_acceptor.ready());
+  assert(!tls12_acceptor.OffersTls13());
   auto client = node_rustls::ClientSession::Create(*client_config, {"localhost", {"http/1.1"}}, &error);
   auto server = node_rustls::ServerSession::Create(*server_config, &error);
   assert(client && server);

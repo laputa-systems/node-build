@@ -73,6 +73,7 @@ class ServerAcceptor {
   bool Receive(std::span<const uint8_t> input, size_t* consumed, Error* error);
   bool ready() const { return accepted_ != nullptr; }
   std::string ServerName() const;
+  bool OffersTls13() const;
   std::vector<std::string> OfferedAlpn() const;
   std::vector<uint8_t> TakeAlert();
 

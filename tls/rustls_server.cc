@@ -77,6 +77,8 @@ std::string ServerAcceptor::ServerName() const {
   return name.data ? std::string(name.data, name.len) : std::string();
 }
 
+bool ServerAcceptor::OffersTls13() const { return rustls_accepted_offers_tls13(accepted_); }
+
 std::vector<std::string> ServerAcceptor::OfferedAlpn() const {
   std::vector<std::string> protocols;
   for (size_t i = 0;; i++) {

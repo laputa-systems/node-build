@@ -235,8 +235,10 @@ continues only after verifying the handshake signature. Node exposes the result
 through `authorized` and `authorizationError`. A certificate that both has
 the wrong purpose and an unknown issuer reports `INVALID_PURPOSE`, whereas
 OpenSSL reports the unknown issuer first. Server ALPN callbacks select from the
-parsed ClientHello before rustls completes the handshake. Certificate selection
-and session callbacks are not wired yet and fail explicitly. The remaining
+parsed ClientHello before rustls completes the handshake. Asynchronous SNI
+callbacks and `server.addContext()` select the certificate and client trust
+before handshake processing continues. OCSP and session callbacks are not wired
+yet and fail explicitly. The remaining
 T3a and T3b gates must pass before the server path is qualified.
 
 Client and server keylog listeners receive NSS-format lines from rustls. They
