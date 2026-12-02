@@ -259,6 +259,14 @@ class NodeX509NativeTest(unittest.TestCase):
                     )
                     outputs.append(result.stdout)
                 self.assertEqual(outputs[0], outputs[1])
+                x509_results = []
+                for binary in (reference, candidate):
+                    result = subprocess.run(
+                        [str(binary), str(REPO_ROOT / "tests/fixtures/x509/peer-x509-client.js"), str(port)],
+                        capture_output=True, text=True, check=True, timeout=30, env=env,
+                    )
+                    x509_results.append(result.stdout)
+                self.assertEqual(x509_results[0], x509_results[1])
                 strict_results = []
                 strict_marker = root / "strict-marker"
                 for binary in (reference, candidate):
