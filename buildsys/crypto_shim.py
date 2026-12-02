@@ -25,7 +25,7 @@ CRATE_DIR = Path("rust")
 HEADER = CRATE_DIR / "include" / "graviola_shim.h"
 NODE_HEADER = Path("deps/ncrypto/graviola_shim.h")
 NODE_PATCH = Path("patches/node/0001-graviola-crypto-divert.patch")
-TLS_SOURCES = ("node_peer_certificate.cc", "node_peer_certificate.h", "rustls_client.cc",
+TLS_SOURCES = ("node_peer_certificate.cc", "node_peer_certificate.h", "rustls_identity.cc", "rustls_identity.h", "rustls_client.cc",
                "rustls_client.h", "rustls_server.cc", "rustls_server.h", "rustls_ffi.h",
                "trust_store.cc", "trust_store.h")
 LINK_STAMP = ".graviola-shim.sha256"

@@ -212,8 +212,8 @@ the rustls provider and fails if none are supported.
 The client TLSWrap uses rustls for handshakes and records. During the transition,
 SecureContext's OpenSSL CA objects are copied into rustls, and peer DER is
 converted with Node's existing X.509 implementation; T5b removes that conversion.
-The client refuses CRLs, auxiliary CA trust restrictions, client certificates,
-key logging, OCSP requests and keying-material export until their rustls paths
+The client refuses CRLs, auxiliary CA trust restrictions, key logging, OCSP
+requests and keying-material export until their rustls paths
 are implemented. Retired client session import/export, PSK, trace, finished
 messages and renegotiation also report errors. Certificate chains returned to
 JavaScript currently contain the certificates sent by the peer; completing
@@ -222,13 +222,14 @@ issuer chains from the trust store remains part of T5b.
 The server TLSWrap also uses rustls for the handshake and records. It copies
 the configured certificate chain and private key from SecureContext, clears the
 transient key encoding, and enforces the configured TLS versions and cipher
-suites. Client authentication, server key logging, certificate selection and
-ALPN callbacks, and session callbacks are not wired yet and fail explicitly;
+suites. Strict client certificate authentication is wired; relaxed client
+certificate verification is not yet supported and fails explicitly. Server key
+logging, certificate selection and ALPN callbacks, and session callbacks are
+not wired yet and fail explicitly;
 resumption across server connections remains unfinished. The remaining T3a and
 T3b gates must pass before the server path is qualified.
 
-The standalone server adapter can require a client certificate or allow the
-client to omit it, while verifying every certificate that is supplied. The
-Node server binding has not yet connected client authentication to that
-adapter. Allowing an untrusted client certificate while reporting its verdict
-requires a separate recording verifier.
+The server adapter can require a client certificate or allow the client to
+omit it, while verifying every certificate that is supplied. Allowing an
+untrusted client certificate while reporting its verdict requires a separate
+recording verifier.
