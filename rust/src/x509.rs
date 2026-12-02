@@ -1256,6 +1256,20 @@ mod tests {
     }
 
     #[test]
+    fn email_matching_requires_unique_supported_san() {
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let mut cert = super::certificate_envelope(&pem.contents).unwrap();
+        let extension = cert.extensions.iter_mut().find(|entry| entry.oid == "2.5.29.17").unwrap();
+        extension.value = super::der_sequence(&super::der_value(0x81, b"Alice@example.test"));
+        assert_eq!(super::check_email(&cert, b"Alice@EXAMPLE.TEST"), Ok(true));
+        assert_eq!(super::check_email(&cert, b"alice@example.test"), Ok(false));
+        assert_eq!(super::check_email(&cert, b"Alice@example.test\0"), Err(()));
+        let extension = cert.extensions.iter().find(|entry| entry.oid == "2.5.29.17").unwrap();
+        cert.extensions.push(super::CertificateExtension { oid: extension.oid.clone(), critical: extension.critical, value: extension.value.clone() });
+        assert_eq!(super::check_email(&cert, b"Alice@example.test"), Err(()));
+    }
+
+    #[test]
     fn direct_input_admission_preserves_pem_precedence() {
         let pem = include_bytes!("../../tests/fixtures/test-cert.pem");
         let decoded = x509_parser::pem::Pem::iter_from_buffer(pem).next().unwrap().unwrap();
@@ -2398,6 +2412,48 @@ fn check_ip(cert: &X509Handle, ip: &[u8]) -> Result<bool, ()> {
     let (rest, names) = x509_parser::extensions::SubjectAlternativeName::from_der(&extension.value).map_err(|_| ())?;
     if !rest.is_empty() { return Err(()); }
     Ok(names.general_names.iter().any(|name| matches!(name, GeneralName::IPAddress(value) if *value == ip)))
+}
+
+fn check_email(cert: &X509Handle, email: &[u8]) -> Result<bool, ()> {
+    if email.is_empty() || !email.is_ascii() || email.contains(&0) { return Err(()); }
+    let mut extensions = cert.extensions.iter().filter(|extension| extension.oid == "2.5.29.17");
+    let Some(extension) = extensions.next() else { return Err(()) };
+    if extensions.next().is_some() || subject_alt_name(&extension.value).is_none() { return Err(()); }
+    let mut encoded = content(&extension.value, 0x30).ok_or(())?;
+    while !encoded.is_empty() {
+        let tag = *encoded.first().ok_or(())?;
+        if !matches!(tag, 0x81 | 0x82 | 0x86 | 0x87) { return Err(()); }
+        take(&mut encoded, tag).ok_or(())?;
+    }
+    let (rest, names) = x509_parser::extensions::SubjectAlternativeName::from_der(&extension.value).map_err(|_| ())?;
+    if !rest.is_empty() { return Err(()); }
+    let mut present = false;
+    let mut matched = false;
+    for name in names.general_names {
+        if let GeneralName::RFC822Name(value) = name {
+            let value = value.as_bytes();
+            if !value.is_ascii() || value.contains(&0) { return Err(()); }
+            present = true;
+            if value.is_empty() || value.len() != email.len() { continue; }
+            let split = value.iter().zip(email).rposition(|(a, b)| *a == b'@' || *b == b'@').unwrap_or(value.len());
+            matched |= value[..split] == email[..split] && value[split..].eq_ignore_ascii_case(&email[split..]);
+        }
+    }
+    if !present { return Err(()); }
+    Ok(matched)
+}
+
+/// # Safety
+/// `cert` is live and `email` is `len` readable bytes for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_check_email(cert: *const X509Handle, email: *const u8, len: usize) -> i32 {
+    // SAFETY: caller supplies null or a live handle.
+    let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
+    // SAFETY: the input is readable under the caller's contract.
+    let Some(email) = (unsafe { super::input(email, len) }) else { return -1 };
+    let Ok(matched) = check_email(cert, email) else { return -1 };
+    super::record_service("x509:check-email");
+    i32::from(matched)
 }
 
 /// # Safety
