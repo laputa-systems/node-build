@@ -509,6 +509,7 @@ mod tests {
             vec![bc.clone(), ext(15, b"\x03\x01\x00")],
             vec![bc.clone(), bc.clone()],
             vec![ext(19, b"\x30\x06\x01\x01\xff\x02\x01\xff")],
+            vec![bc.clone(), ext(31, b"\x30\x02\x30\x00")],
             vec![bc.clone(), ext(37, b"\x30\x00")],
             vec![bc.clone(), ext(37, b"\x31\x00")],
             vec![bc.clone(), ext(15, b"\x03\x02\x02\x04"), ext(15, b"\x03\x02\x02\x04")],
@@ -952,7 +953,7 @@ mod tests {
             assert_eq!(actual.join(" "), expected, "{}", path.display());
             count += 1;
         }
-        assert!(count >= 331, "only {count} certificates compared");
+        assert!(count >= 332, "only {count} certificates compared");
         assert!(spki_count >= 250, "only {spki_count} public keys compared");
         eprintln!("compared {count} certificates and {spki_count} public keys");
     }
@@ -1491,6 +1492,10 @@ fn ca_status(extensions: &[CertificateExtension]) -> Option<bool> {
                 let encoded = der_sequence(&body);
                 let (_, parsed) = x509_parser::extensions::X509Extension::from_der(&encoded).ok()?;
                 if parsed.parsed_extension().unsupported() || parsed.parsed_extension().error().is_some() { return None; }
+                if let x509_parser::extensions::ParsedExtension::CRLDistributionPoints(points) = parsed.parsed_extension()
+                    && points.iter().any(|point| point.distribution_point.is_none() && point.crl_issuer.as_ref().is_none_or(Vec::is_empty)) {
+                    return Some(false);
+                }
             }
         }
     }
