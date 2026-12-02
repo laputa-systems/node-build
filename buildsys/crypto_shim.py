@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tomllib
 from pathlib import Path
+from typing import TypedDict
 
 from buildlib import hashing, locks
 
@@ -76,6 +77,16 @@ UNDEFINED_SYMBOL_KINDS = frozenset("Uwv")
 MACH_O_ARCHS = {"aarch64-apple-darwin": "arm64"}
 ELF_CPUS = {"x86_64-unknown-linux-musl": "broadwell", "aarch64-unknown-linux-musl": "generic"}
 TOOL_TIMEOUT = 1200
+
+
+class ShimReceipt(TypedDict):
+    archive: str
+    archive_sha256: str
+    toolchain: str
+    node_patch: str
+    node_patch_sha256: str
+    node_patch_status: str
+    dependency_closure: list[str]
 
 
 def links_shim(triple: str) -> bool:
@@ -287,6 +298,19 @@ def check_closure_text(tree_output: str) -> None:
         )
 
 
+def dependency_closure_text(tree: str) -> list[str]:
+    check_closure_text(tree)
+    packages = set()
+    for line in tree.splitlines():
+        match = re.match(r"^(\S+) v(\S+)(?:\s|$)", line)
+        if match is None:
+            raise CryptoShimError(f"unrecognized cargo tree entry: {line}")
+        name, version = match.groups()
+        if name != "graviola-node-shim":
+            packages.add(f"{name}-{version}")
+    return sorted(packages)
+
+
 def header_functions(header_text: str) -> set[str]:
     header_text = re.sub(r"/\*.*?\*/", "", header_text, flags=re.DOTALL)
     return set(re.findall(r"\b((?:gshim|rustls)_[a-z0-9_]+)\s*\(", header_text))
@@ -396,7 +420,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
         raise CryptoShimError(f"cannot hash crate patch: {error}") from error
 
 
-def build_archive(repo_root: Path, triple: str) -> Path:
+def build_archive(repo_root: Path, triple: str) -> tuple[Path, list[str]]:
     crate = repo_root / CRATE_DIR
     try:
         entry = locks.load_sources(repo_root / "sources.lock.json").get("rustls-ffi-source")
@@ -435,11 +459,13 @@ def build_archive(repo_root: Path, triple: str) -> Path:
         env["MACOSX_DEPLOYMENT_TARGET"] = recipe["deployment_target"]
     manifest = ["--manifest-path", str(crate / "Cargo.toml")]
     offline = ["--offline", "--frozen", *_source_replacement(vendor)]
-    tree = _run(["cargo", "tree", *manifest, *offline, "--target", triple, "--edges", "normal,build"],
-                crate, env, "cargo tree")
-    check_closure_text(tree)
+    tree_command = ["cargo", "tree", *manifest, *offline, "--target", triple, "--edges", "normal,build",
+                    "--prefix", "none", "--format", "{p}"]
+    closure = dependency_closure_text(_run(tree_command, crate, env, "cargo tree"))
     _run(["cargo", "build", *manifest, *offline, "--release", "--target", triple],
          crate, env, "cargo build")
+    if dependency_closure_text(_run(tree_command, crate, env, "cargo tree")) != closure:
+        raise CryptoShimError("crypto dependency closure changed during build")
     release = work_dir(repo_root) / "target" / triple / "release"
     built = release / f"lib{LIBRARY}.a"
     if not built.is_file():
@@ -481,7 +507,7 @@ def build_archive(repo_root: Path, triple: str) -> Path:
         partial = staged.with_name(f"{staged.name}.partial")
         shutil.copyfile(archive, partial)
         os.replace(partial, staged)
-    return staged
+    return staged, closure
 
 
 def invalidate_stale_links(release: Path, archive_sha256: str, symbols: set[str]) -> list[str]:
@@ -534,8 +560,8 @@ def install_tls_sources(repo_root: Path, source: Path) -> None:
                 partial.unlink(missing_ok=True)
 
 
-def prepare(repo_root: Path, source: Path, triple: str) -> dict[str, str]:
-    archive = build_archive(repo_root, triple)
+def prepare(repo_root: Path, source: Path, triple: str) -> ShimReceipt:
+    archive, closure = build_archive(repo_root, triple)
     status = patch_node(repo_root, source)
     install_tls_sources(repo_root, source)
     archive_sha256 = hashing.sha256_file(archive)
@@ -552,4 +578,5 @@ def prepare(repo_root: Path, source: Path, triple: str) -> dict[str, str]:
         "node_patch": str(NODE_PATCH),
         "node_patch_sha256": hashing.sha256_file(repo_root / NODE_PATCH),
         "node_patch_status": status,
+        "dependency_closure": closure,
     }

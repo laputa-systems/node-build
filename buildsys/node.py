@@ -314,7 +314,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
     source_revision = clean_build_revision(repo_root)
     source = ensure_extracted(repo_root, triple)
     link_recipe = recipe
-    shim: dict[str, str] | None = None
+    shim: crypto_shim.ShimReceipt | None = None
     if crypto_shim.links_shim(triple):
         try:
             shim = crypto_shim.prepare(repo_root, source, triple)

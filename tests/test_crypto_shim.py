@@ -85,6 +85,32 @@ class LockTest(unittest.TestCase):
                 crypto_shim.registry_checksums(crypto_shim.cargo_lock_packages(text))
 
 
+class ClosureReceiptTest(unittest.TestCase):
+    def test_prepared_shim_records_the_build_closure(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            shutil.copytree(REPO_ROOT / "tls", root / "tls")
+            header = root / crypto_shim.HEADER
+            header.parent.mkdir(parents=True)
+            header.write_text("void gshim_x(void);\n", encoding="utf-8")
+            rustls_header = root / "build/rustls/source/rustls-ffi-0.15.7/src/rustls.h"
+            rustls_header.parent.mkdir(parents=True)
+            rustls_header.write_text("void rustls_x(void);\n", encoding="utf-8")
+            patch_path = root / crypto_shim.NODE_PATCH
+            patch_path.parent.mkdir(parents=True)
+            patch_path.write_text("patch", encoding="utf-8")
+            binary = root / "archive.a"
+            binary.write_bytes(b"archive")
+            closure = ["graviola-0.4.4", "rustls-ffi-0.15.7"]
+            with (patch.object(crypto_shim, "build_archive", return_value=(binary, closure)),
+                  patch.object(crypto_shim, "patch_node", return_value="applied"),
+                  patch.object(crypto_shim, "invalidate_stale_links")):
+                receipt = crypto_shim.prepare(root, root / "node", "aarch64-apple-darwin")
+            self.assertEqual(receipt["dependency_closure"], closure)
+            self.assertEqual(receipt["archive_sha256"], hashlib.sha256(b"archive").hexdigest())
+
+
 class VendorTest(unittest.TestCase):
     LOCK = (
         f'[[package]]\nname = "local"\nversion = "0.1.0"\n\n'
@@ -277,6 +303,16 @@ class ClosureTest(unittest.TestCase):
         ):
             with self.subTest(label=label), self.assertRaises(crypto_shim.CryptoShimError):
                 crypto_shim.check_closure_text(tree)
+
+    def test_dependency_closure_records_sorted_exact_package_versions(self):
+        flat = "\n".join(re.sub(r"^[│├└─ ]+", "", line) for line in self.TREE.splitlines())
+        closure = crypto_shim.dependency_closure_text(flat)
+        self.assertEqual(closure, sorted(set(closure)))
+        self.assertIn("graviola-0.4.4", closure)
+        self.assertIn("rustls-ffi-0.15.7", closure)
+        self.assertNotIn("graviola-node-shim-0.1.0", closure)
+        with self.assertRaisesRegex(crypto_shim.CryptoShimError, "unrecognized cargo tree entry"):
+            crypto_shim.dependency_closure_text(flat + "\ninvalid entry")
 
 
 class X509ObjectNamesTest(unittest.TestCase):
