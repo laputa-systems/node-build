@@ -1,0 +1,30 @@
+--- a/src/acceptor.rs
++++ b/src/acceptor.rs
+@@ -255,6 +255,15 @@
+         }
+     }
+ 
++    /// Return whether the accepted ClientHello offers TLS 1.3.
++    #[no_mangle]
++    pub extern "C" fn rustls_accepted_offers_tls13(accepted: *const rustls_accepted) -> bool {
++        ffi_panic_boundary! {
++            let accepted = try_ref_from_ptr!(accepted);
++            accepted.as_ref().is_some_and(|hello| hello.offers_tls13())
++        }
++    }
++
+     /// Get the i-th entry in the list of signature schemes offered in the ClientHello.
+     ///
+     /// This is useful in selecting a server certificate when there are multiple
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -1005,6 +1005,9 @@
+  */
+ struct rustls_str rustls_accepted_server_name(const struct rustls_accepted *accepted);
+ 
++/** Return whether the accepted ClientHello offers TLS 1.3. */
++bool rustls_accepted_offers_tls13(const struct rustls_accepted *accepted);
++
+ /**
+  * Get the i-th entry in the list of signature schemes offered in the ClientHello.
+  *

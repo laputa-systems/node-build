@@ -170,14 +170,12 @@
    registry->Register(SetOCSPResponse);
 --- a/src/crypto/crypto_tls.h
 +++ b/src/crypto/crypto_tls.h
-@@ -198,7 +198,6 @@
+@@ -198,5 +198,4 @@
            SecureContext* sc,
            UnderlyingStreamWriteStatus under_stream_ws);
  
 -  static void SSLInfoCallback(const SSL* ssl_, int where, int ret);
    void InitSSL();
-   std::unique_ptr<node_rustls::TrustStore> BuildRustlsRoots(std::string* pem = nullptr);
-   bool StartRustls();
 @@ -285,7 +284,6 @@
    static void NewSessionDone(const v8::FunctionCallbackInfo<v8::Value>& args);
    static void ResumeAfterCertCb(void* arg);
