@@ -278,8 +278,8 @@ async function main() {
   }
   await run('retired-macs-hidden', () => {
     if (crypto.getMacs().some((name) => name.startsWith('kmac')) ||
-        crypto.subtle.supports('digest', { name: 'TurboSHAKE128', outputLength: 256 }) ||
-        crypto.subtle.supports('generateKey', { name: 'KMAC128', length: 128 })) {
+        SubtleCrypto.supports('digest', { name: 'TurboSHAKE128', outputLength: 256 }) ||
+        SubtleCrypto.supports('generateKey', { name: 'KMAC128', length: 128 })) {
       throw Object.assign(new Error('KMAC is listed'), { code: 'RETIRED_MAC_LISTED' });
     }
     return Buffer.from('ok');
