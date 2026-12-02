@@ -24,6 +24,9 @@ for (const format of ['der', 'pem']) {
   const data = privateKey.export({ format, type: 'pkcs8', cipher: 'aes-256-cbc', passphrase: password });
   assert(crypto.createPrivateKey({ key: data, format, type: 'pkcs8', passphrase: password }).equals(privateKey));
 }
+const publicDer = publicKey.export({ format: 'der', type: 'pkcs1' });
+assert.throws(() => crypto.createPublicKey({ key: publicDer.subarray(0, -1), format: 'der', type: 'pkcs1' }), { name: 'Error' });
+assert.throws(() => crypto.createPublicKey({ key: publicKey.export({ format: 'der', type: 'spki' }), format: 'der', type: 'pkcs1' }), { name: 'Error' });
 for (const key of [privateKey, publicKey]) {
   const jwk = key.export({ format: 'jwk' });
   const imported = key.type === 'private' ? crypto.createPrivateKey({ key: jwk, format: 'jwk' }) :

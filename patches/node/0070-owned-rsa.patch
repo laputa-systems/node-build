@@ -411,7 +411,7 @@
 +  }
 +  OwnedRsaKey key(gshim_rsa_import_der(format, der.data, der.len));
 +  if (!key) {
-+    THROW_ERR_INVALID_ARG_VALUE(env, "Invalid RSA key data");
++    THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Invalid RSA key data");
 +    return KeyObjectData();
 +  }
 +  const KeyType type = (format == GSHIM_RSA_PRIVATE_PKCS1 || format == GSHIM_RSA_PRIVATE_PKCS8)
