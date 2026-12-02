@@ -1,6 +1,9 @@
 mod x509;
 mod x509_oids;
+use hmac::{KeyInit, Mac};
+use md5::Md5;
 use rustls_ffi as _;
+use sha1::{Digest, Sha1};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -86,6 +89,8 @@ fn status(ok: bool) -> i32 {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DigestAlg {
+    Sha1,
+    Md5,
     Sha256,
     Sha384,
     Sha512,
@@ -96,6 +101,8 @@ enum DigestAlg {
 impl DigestAlg {
     fn from_id(id: i32) -> Option<Self> {
         match id {
+            6 => Some(Self::Sha1),
+            7 => Some(Self::Md5),
             1 => Some(Self::Sha256),
             2 => Some(Self::Sha384),
             3 => Some(Self::Sha512),
@@ -107,6 +114,8 @@ impl DigestAlg {
 
     fn size(self) -> usize {
         match self {
+            Self::Sha1 => 20,
+            Self::Md5 => 16,
             Self::Sha256 | Self::Sha3_256 => 32,
             Self::Sha384 => 48,
             Self::Sha512 | Self::Sha3_512 => 64,
@@ -115,6 +124,8 @@ impl DigestAlg {
 
     fn name(self) -> &'static str {
         match self {
+            Self::Sha1 => "sha1",
+            Self::Md5 => "md5",
             Self::Sha256 => "sha256",
             Self::Sha384 => "sha384",
             Self::Sha512 => "sha512",
@@ -125,15 +136,19 @@ impl DigestAlg {
 }
 
 #[derive(Clone, Copy)]
-enum Sha2Alg {
+enum HmacAlg {
+    Sha1,
+    Md5,
     Sha256,
     Sha384,
     Sha512,
 }
 
-impl Sha2Alg {
+impl HmacAlg {
     fn from_id(id: i32) -> Option<Self> {
         match DigestAlg::from_id(id)? {
+            DigestAlg::Sha1 => Some(Self::Sha1),
+            DigestAlg::Md5 => Some(Self::Md5),
             DigestAlg::Sha256 => Some(Self::Sha256),
             DigestAlg::Sha384 => Some(Self::Sha384),
             DigestAlg::Sha512 => Some(Self::Sha512),
@@ -143,6 +158,8 @@ impl Sha2Alg {
 
     fn size(self) -> usize {
         match self {
+            Self::Sha1 => 20,
+            Self::Md5 => 16,
             Self::Sha256 => 32,
             Self::Sha384 => 48,
             Self::Sha512 => 64,
@@ -151,6 +168,8 @@ impl Sha2Alg {
 
     fn name(self) -> &'static str {
         match self {
+            Self::Sha1 => "sha1",
+            Self::Md5 => "md5",
             Self::Sha256 => "sha256",
             Self::Sha384 => "sha384",
             Self::Sha512 => "sha512",
@@ -159,6 +178,8 @@ impl Sha2Alg {
 }
 
 enum DigestState {
+    Sha1(Sha1),
+    Md5(Md5),
     Sha256(<Sha256 as Hash>::Context),
     Sha384(<Sha384 as Hash>::Context),
     Sha512(<Sha512 as Hash>::Context),
@@ -169,6 +190,8 @@ enum DigestState {
 impl DigestState {
     fn new(alg: DigestAlg) -> Self {
         match alg {
+            DigestAlg::Sha1 => Self::Sha1(Sha1::new()),
+            DigestAlg::Md5 => Self::Md5(Md5::new()),
             DigestAlg::Sha256 => Self::Sha256(Sha256::new()),
             DigestAlg::Sha384 => Self::Sha384(Sha384::new()),
             DigestAlg::Sha512 => Self::Sha512(Sha512::new()),
@@ -179,6 +202,8 @@ impl DigestState {
 
     fn update(&mut self, data: &[u8]) {
         match self {
+            Self::Sha1(ctx) => Digest::update(ctx, data),
+            Self::Md5(ctx) => Digest::update(ctx, data),
             Self::Sha256(ctx) => ctx.update(data),
             Self::Sha384(ctx) => ctx.update(data),
             Self::Sha512(ctx) => ctx.update(data),
@@ -189,6 +214,8 @@ impl DigestState {
 
     fn finish_into(self, out: &mut [u8]) {
         match self {
+            Self::Sha1(ctx) => out.copy_from_slice(&ctx.finalize()),
+            Self::Md5(ctx) => out.copy_from_slice(&ctx.finalize()),
             Self::Sha256(ctx) => out.copy_from_slice(ctx.finish().as_ref()),
             Self::Sha384(ctx) => out.copy_from_slice(ctx.finish().as_ref()),
             Self::Sha512(ctx) => out.copy_from_slice(ctx.finish().as_ref()),
@@ -199,6 +226,8 @@ impl DigestState {
 
     fn duplicate(&self) -> Option<Self> {
         match self {
+            Self::Sha1(ctx) => Some(Self::Sha1(ctx.clone())),
+            Self::Md5(ctx) => Some(Self::Md5(ctx.clone())),
             Self::Sha256(ctx) => Some(Self::Sha256(ctx.clone())),
             Self::Sha384(ctx) => Some(Self::Sha384(ctx.clone())),
             Self::Sha512(ctx) => Some(Self::Sha512(ctx.clone())),
@@ -305,13 +334,15 @@ pub unsafe extern "C" fn gshim_digest_oneshot(
 }
 
 enum HmacState {
+    Sha1(hmac::Hmac<Sha1>),
+    Md5(hmac::Hmac<Md5>),
     Sha256(Hmac<Sha256>),
     Sha384(Hmac<Sha384>),
     Sha512(Hmac<Sha512>),
 }
 
 pub struct HmacHandle {
-    alg: Sha2Alg,
+    alg: HmacAlg,
     state: Option<HmacState>,
 }
 
@@ -319,7 +350,7 @@ pub struct HmacHandle {
 /// `graviola_shim.h` contract: `key_len` readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_hmac_new(alg: i32, key: *const u8, key_len: usize) -> *mut HmacHandle {
-    let Some(alg) = Sha2Alg::from_id(alg) else {
+    let Some(alg) = HmacAlg::from_id(alg) else {
         return core::ptr::null_mut();
     };
     // SAFETY: the caller passes `key_len` readable bytes.
@@ -327,9 +358,17 @@ pub unsafe extern "C" fn gshim_hmac_new(alg: i32, key: *const u8, key_len: usize
         return core::ptr::null_mut();
     };
     let state = match alg {
-        Sha2Alg::Sha256 => HmacState::Sha256(Hmac::new(key)),
-        Sha2Alg::Sha384 => HmacState::Sha384(Hmac::new(key)),
-        Sha2Alg::Sha512 => HmacState::Sha512(Hmac::new(key)),
+        HmacAlg::Sha1 => match hmac::Hmac::<Sha1>::new_from_slice(key) {
+            Ok(ctx) => HmacState::Sha1(ctx),
+            Err(_) => return core::ptr::null_mut(),
+        },
+        HmacAlg::Md5 => match hmac::Hmac::<Md5>::new_from_slice(key) {
+            Ok(ctx) => HmacState::Md5(ctx),
+            Err(_) => return core::ptr::null_mut(),
+        },
+        HmacAlg::Sha256 => HmacState::Sha256(Hmac::new(key)),
+        HmacAlg::Sha384 => HmacState::Sha384(Hmac::new(key)),
+        HmacAlg::Sha512 => HmacState::Sha512(Hmac::new(key)),
     };
     record_service(&format!("hmac-{}", alg.name()));
     Box::into_raw(Box::new(HmacHandle { alg, state: Some(state) }))
@@ -344,6 +383,8 @@ pub unsafe extern "C" fn gshim_hmac_update(hmac: *mut HmacHandle, data: *const u
     // SAFETY: the caller passes `len` readable bytes.
     let Some(data) = (unsafe { input(data, len) }) else { return 0 };
     match hmac.state.as_mut() {
+        Some(HmacState::Sha1(ctx)) => Mac::update(ctx, data),
+        Some(HmacState::Md5(ctx)) => Mac::update(ctx, data),
         Some(HmacState::Sha256(ctx)) => ctx.update(data),
         Some(HmacState::Sha384(ctx)) => ctx.update(data),
         Some(HmacState::Sha512(ctx)) => ctx.update(data),
@@ -363,13 +404,14 @@ pub unsafe extern "C" fn gshim_hmac_final(hmac: *mut HmacHandle, out: *mut u8, o
     if out.len() != hmac.alg.size() {
         return 0;
     }
-    let tag = match hmac.state.take() {
-        Some(HmacState::Sha256(ctx)) => ctx.finish(),
-        Some(HmacState::Sha384(ctx)) => ctx.finish(),
-        Some(HmacState::Sha512(ctx)) => ctx.finish(),
+    match hmac.state.take() {
+        Some(HmacState::Sha1(ctx)) => out.copy_from_slice(&ctx.finalize().into_bytes()),
+        Some(HmacState::Md5(ctx)) => out.copy_from_slice(&ctx.finalize().into_bytes()),
+        Some(HmacState::Sha256(ctx)) => out.copy_from_slice(ctx.finish().as_ref()),
+        Some(HmacState::Sha384(ctx)) => out.copy_from_slice(ctx.finish().as_ref()),
+        Some(HmacState::Sha512(ctx)) => out.copy_from_slice(ctx.finish().as_ref()),
         None => return 0,
     };
-    out.copy_from_slice(tag.as_ref());
     1
 }
 
@@ -628,7 +670,7 @@ pub unsafe extern "C" fn gshim_pbkdf2(
     out: *mut u8,
     out_len: usize,
 ) -> i32 {
-    let Some(alg) = Sha2Alg::from_id(alg) else { return 0 };
+    let Some(alg) = HmacAlg::from_id(alg) else { return 0 };
     // SAFETY: the caller passes `pass_len` readable bytes.
     let Some(pass) = (unsafe { input(pass, pass_len) }) else { return 0 };
     // SAFETY: the caller passes `salt_len` readable bytes.
@@ -639,9 +681,11 @@ pub unsafe extern "C" fn gshim_pbkdf2(
         return 0;
     }
     match alg {
-        Sha2Alg::Sha256 => pbkdf2::pbkdf2_hmac::<sha2::Sha256>(pass, salt, iterations, out),
-        Sha2Alg::Sha384 => pbkdf2::pbkdf2_hmac::<sha2::Sha384>(pass, salt, iterations, out),
-        Sha2Alg::Sha512 => pbkdf2::pbkdf2_hmac::<sha2::Sha512>(pass, salt, iterations, out),
+        HmacAlg::Sha1 => pbkdf2::pbkdf2_hmac::<Sha1>(pass, salt, iterations, out),
+        HmacAlg::Md5 => return 0,
+        HmacAlg::Sha256 => pbkdf2::pbkdf2_hmac::<sha2::Sha256>(pass, salt, iterations, out),
+        HmacAlg::Sha384 => pbkdf2::pbkdf2_hmac::<sha2::Sha384>(pass, salt, iterations, out),
+        HmacAlg::Sha512 => pbkdf2::pbkdf2_hmac::<sha2::Sha512>(pass, salt, iterations, out),
     }
     record_service(&format!("pbkdf2-{}", alg.name()));
     1
@@ -662,7 +706,7 @@ pub unsafe extern "C" fn gshim_hkdf(
     out: *mut u8,
     out_len: usize,
 ) -> i32 {
-    let Some(alg) = Sha2Alg::from_id(alg) else { return 0 };
+    let Some(alg) = HmacAlg::from_id(alg) else { return 0 };
     // SAFETY: the caller passes `ikm_len` readable bytes.
     let Some(ikm) = (unsafe { input(ikm, ikm_len) }) else { return 0 };
     // SAFETY: the caller passes `salt_len` readable bytes.
@@ -676,9 +720,11 @@ pub unsafe extern "C" fn gshim_hkdf(
     }
     let salt = (!salt.is_empty()).then_some(salt);
     let ok = match alg {
-        Sha2Alg::Sha256 => hkdf::Hkdf::<sha2::Sha256>::new(salt, ikm).expand(info, out).is_ok(),
-        Sha2Alg::Sha384 => hkdf::Hkdf::<sha2::Sha384>::new(salt, ikm).expand(info, out).is_ok(),
-        Sha2Alg::Sha512 => hkdf::Hkdf::<sha2::Sha512>::new(salt, ikm).expand(info, out).is_ok(),
+        HmacAlg::Sha1 => hkdf::Hkdf::<Sha1>::new(salt, ikm).expand(info, out).is_ok(),
+        HmacAlg::Md5 => return 0,
+        HmacAlg::Sha256 => hkdf::Hkdf::<sha2::Sha256>::new(salt, ikm).expand(info, out).is_ok(),
+        HmacAlg::Sha384 => hkdf::Hkdf::<sha2::Sha384>::new(salt, ikm).expand(info, out).is_ok(),
+        HmacAlg::Sha512 => hkdf::Hkdf::<sha2::Sha512>::new(salt, ikm).expand(info, out).is_ok(),
     };
     if ok {
         record_service(&format!("hkdf-{}", alg.name()));

@@ -143,6 +143,8 @@ class ClosureTest(unittest.TestCase):
 │   ├── pbkdf2 v0.13.0 (*)
 │   ├── salsa20 v0.11.0
 │   └── sha2 v0.11.1
+├── sha1 v0.11.0
+├── md-5 v0.11.0
 ├── sha2 v0.11.1 (*)
 ├── x509-parser v0.16.0
 └── rustls-ffi v0.15.7
@@ -398,8 +400,6 @@ def passing_outcomes(expected):
                 outcomes[name] = crypto_vectors.Outcome(output, None, False, tags | {"random"})
             case crypto_vectors.ServedRandom(length=length):
                 outcomes[name] = crypto_vectors.Outcome("5a" * length, None, False, frozenset({"random"}))
-            case crypto_vectors.Legacy(output=output):
-                outcomes[name] = crypto_vectors.Outcome(output, None, False, frozenset())
             case crypto_vectors.Refused(code=code, tags=tags):
                 outcomes[name] = crypto_vectors.Outcome(None, code, True, tags)
     return outcomes
@@ -413,6 +413,7 @@ class VectorEvaluationTest(unittest.TestCase):
     def test_expectations_cover_every_diverted_family_and_unserved_shape(self):
         served = {tag for item in self.expected.values() if isinstance(item, crypto_vectors.Served) for tag in item.tags}
         self.assertEqual(served, {
+            "sha1", "md5", "hmac-sha1", "hmac-md5", "pbkdf2-sha1", "hkdf-sha1",
             "sha256", "sha384", "sha512", "sha3-256", "sha3-512",
             "hmac-sha256", "hmac-sha384", "hmac-sha512",
             "aes-128-gcm", "aes-256-gcm", "chacha20-poly1305",
@@ -421,8 +422,8 @@ class VectorEvaluationTest(unittest.TestCase):
         self.assertIsInstance(self.expected["random-bytes"], crypto_vectors.ServedRandom)
         self.assertIsInstance(self.expected["aes-256-gcm-iv16-refused"], crypto_vectors.Refused)
         self.assertIsInstance(self.expected["hmac-sha224-refused"], crypto_vectors.Refused)
-        self.assertIsInstance(self.expected["sha1-abc"], crypto_vectors.Legacy)
-        self.assertIsInstance(self.expected["pbkdf2-sha1-rfc6070-1"], crypto_vectors.Legacy)
+        self.assertIsInstance(self.expected["sha1-abc"], crypto_vectors.Served)
+        self.assertIsInstance(self.expected["pbkdf2-sha1-rfc6070-1"], crypto_vectors.Served)
 
     def test_a_conforming_report_passes(self):
         self.assertEqual(crypto_vectors.evaluate(passing_outcomes(self.expected), self.expected), [])
@@ -440,7 +441,7 @@ class VectorEvaluationTest(unittest.TestCase):
             "served primitive failed": mutated("scrypt-rfc7914-2", output=None, errored=True),
             "random without the shim": mutated("random-bytes", tags=frozenset()),
             "constant random": mutated("random-bytes", output="00" * 64),
-            "legacy reached the shim": mutated("sha1-abc", tags=frozenset({"sha256"})),
+            "incorrect SHA-1 provider": mutated("sha1-abc", tags=frozenset({"sha256"})),
             "unserved shape succeeded": mutated("aes-256-gcm-iv16-refused", output="00", errored=False),
             "unserved shape fell back": mutated("hmac-sha224-refused", output="00", errored=False),
             "wrong refusal code": mutated("hmac-sha224-refused", error_code="ERR_INVALID_ARG_VALUE"),

@@ -432,6 +432,16 @@
       "purpose": "Locked Rust dependency macro_rules_attribute-proc_macro"
     },
     {
+      "name": "crate-md-5-0.11.0",
+      "version": "0.11.0",
+      "url": "https://static.crates.io/crates/md-5/md-5-0.11.0.crate",
+      "sha256": "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98",
+      "size": 17404,
+      "role": "crate",
+      "license": "MIT OR Apache-2.0",
+      "purpose": "Locked Rust dependency md-5"
+    },
+    {
       "name": "crate-memchr-2.8.3",
       "version": "2.8.3",
       "url": "https://static.crates.io/crates/memchr/memchr-2.8.3.crate",
@@ -780,6 +790,16 @@
       "role": "crate",
       "license": "MIT OR Apache-2.0",
       "purpose": "Locked Rust dependency serde_derive"
+    },
+    {
+      "name": "crate-sha1-0.11.0",
+      "version": "0.11.0",
+      "url": "https://static.crates.io/crates/sha1/sha1-0.11.0.crate",
+      "sha256": "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214",
+      "size": 15458,
+      "role": "crate",
+      "license": "MIT OR Apache-2.0",
+      "purpose": "Locked Rust dependency sha1"
     },
     {
       "name": "crate-sha2-0.11.1",
