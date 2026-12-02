@@ -1,5 +1,5 @@
 --- .work/tmp/pristine/node-v26.14.0/deps/ncrypto/ncrypto.h	2026-11-30 14:29:19
-+++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.h	2026-12-01 17:42:34
++++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.h	2026-12-01 17:46:30
 @@ -12,6 +12,8 @@
  #include <openssl/rsa.h>
  #include <openssl/ssl.h>
@@ -9,7 +9,7 @@
  #include <array>
  #include <cstddef>
  #include <cstdint>
-@@ -1101,9 +1103,21 @@
+@@ -1101,9 +1103,22 @@
                int* out_len,
                bool finalize = false);
    bool getAeadTag(size_t len, unsigned char* out);
@@ -23,6 +23,7 @@
 +  // mode queries keep working; only data and tags go through the shim.
 +  mutable bool graviola_aesgcm_ = false;
 +  mutable GAesGcmCtx ggcm_{nullptr};
++  size_t gcm_key_len_ = 0;
 +  size_t gcm_iv_len_ = 12;
 +  size_t gcm_tag_len_ = 16;
 +  // Spike: CipherBase initializes in two steps (cipher first, key/iv in a
@@ -31,7 +32,7 @@
  };
  
  // Known key algorithms are identified by provider names, never synthetic NIDs.
-@@ -1995,6 +2009,12 @@
+@@ -1995,6 +2010,12 @@
  
   private:
    DeleteFnPtr<EVP_MD_CTX, EVP_MD_CTX_free> ctx_;
@@ -44,7 +45,7 @@
  };
  
  #if !OPENSSL_WITH_EVP_MAC
-@@ -2140,8 +2160,11 @@
+@@ -2140,8 +2161,11 @@
    NCRYPTO_DISALLOW_COPY(HMACCtxPointer)
    ~HMACCtxPointer();
  
@@ -58,7 +59,7 @@
    void reset();
  
    bool init(const Buffer<const void>& buf, const Digest& md);
-@@ -2162,6 +2185,9 @@
+@@ -2162,6 +2186,9 @@
    EVPMacCtxPointer ctx_;
    const EVP_MD* md_ = nullptr;
    size_t md_size_ = 0;
@@ -69,7 +70,7 @@
  #endif  // OPENSSL_WITH_EVP_MAC
  
 --- .work/tmp/pristine/node-v26.14.0/deps/ncrypto/ncrypto.cc	2026-11-30 14:29:19
-+++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.cc	2026-12-01 17:42:40
++++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.cc	2026-12-01 17:49:55
 @@ -1,4 +1,6 @@
  #include "ncrypto.h"
 +// Spike: Graviola SHA-256 divert (node-build openssl-spike worktree only).
@@ -77,7 +78,52 @@
  #include <openssl/asn1.h>
  #include <openssl/bn.h>
  #include <openssl/dh.h>
-@@ -5971,8 +5973,18 @@
+@@ -840,40 +842,11 @@
+ // ============================================================================
+ // Utility methods
+ 
++// Spike: randomness comes from the Graviola shim (OS RNG via SystemRandom).
++// There is no OpenSSL fallback: failure returns false and Node throws,
++// exactly as a failed RAND_bytes would.
+ bool CSPRNG(void* buffer, size_t length) {
+-  auto buf = reinterpret_cast<unsigned char*>(buffer);
+-  do {
+-    if (1 == RAND_status()) {
+-#if OPENSSL_VERSION_MAJOR >= 3
+-      if (1 == RAND_bytes_ex(nullptr, buf, length, 0)) {
+-        return true;
+-      }
+-#else
+-      while (length > INT_MAX && 1 == RAND_bytes(buf, INT_MAX)) {
+-        buf += INT_MAX;
+-        length -= INT_MAX;
+-      }
+-      if (length <= INT_MAX && 1 == RAND_bytes(buf, static_cast<int>(length)))
+-        return true;
+-#endif
+-    }
+-#if OPENSSL_VERSION_MAJOR >= 3
+-    const auto code = ERR_peek_last_error();
+-    // A misconfigured OpenSSL 3 installation may report 1 from RAND_poll()
+-    // and RAND_status() but fail in RAND_bytes() if it cannot look up
+-    // a matching algorithm for the CSPRNG.
+-    if (ERR_GET_LIB(code) == ERR_LIB_RAND) {
+-      const auto reason = ERR_GET_REASON(code);
+-      if (reason == RAND_R_ERROR_INSTANTIATING_DRBG ||
+-          reason == RAND_R_UNABLE_TO_FETCH_DRBG ||
+-          reason == RAND_R_UNABLE_TO_CREATE_DRBG) {
+-        return false;
+-      }
+-    }
+-#endif
+-  } while (1 == RAND_poll());
+-
+-  return false;
++  return g_random_fill(reinterpret_cast<unsigned char*>(buffer), length) == 1;
+ }
+ 
+ int NoPasswordCallback(char* buf, int size, int rwflag, void* u) {
+@@ -5971,8 +5944,18 @@
  
  CipherCtxPointer::CipherCtxPointer(EVP_CIPHER_CTX* ctx) : ctx_(ctx) {}
  
@@ -97,7 +143,7 @@
  
  CipherCtxPointer& CipherCtxPointer::operator=(
      CipherCtxPointer&& other) noexcept {
-@@ -5986,6 +5998,10 @@
+@@ -5986,6 +5969,10 @@
  }
  
  void CipherCtxPointer::reset(EVP_CIPHER_CTX* ctx) {
@@ -108,47 +154,81 @@
    ctx_.reset(ctx);
  }
  
-@@ -6005,18 +6021,30 @@
+@@ -6000,23 +5987,42 @@
+ 
+ bool CipherCtxPointer::setKeyLength(size_t length) {
+   if (!ctx_) return false;
++  // Spike: for the diverted shape the length is recorded, not applied --
++  // there is no EVP state to configure and no fallback to configure it on.
++  gcm_key_len_ = length;
++  if (gcm_cipher_nid_ == NID_aes_256_gcm) return true;
+   return EVP_CIPHER_CTX_set_key_length(ctx_.get(), length);
+ }
  
  bool CipherCtxPointer::setIvLength(size_t length) {
    if (!ctx_) return false;
-+  // Spike: record for the AES-GCM divert decision; always passes through.
++  // Spike: record, don't apply, for the diverted shape.
 +  gcm_iv_len_ = length;
++  if (gcm_cipher_nid_ == NID_aes_256_gcm) return true;
    return EVP_CIPHER_CTX_ctrl(
        ctx_.get(), EVP_CTRL_AEAD_SET_IVLEN, length, nullptr);
  }
  
  bool CipherCtxPointer::setAeadTag(const Buffer<const char>& tag) {
    if (!ctx_) return false;
-+  // Spike: diverted decrypt verifies against the shim-stored tag; the EVP
-+  // copy is kept consistent but never consulted on the diverted path.
-+  if (graviola_aesgcm_) {
-+    if (tag.len != 16) return false;
++  // Spike: diverted decrypt verifies against the shim-stored tag only; a
++  // tag before init (no divert yet) fails closed.
++  if (gcm_cipher_nid_ == NID_aes_256_gcm) {
++    if (!graviola_aesgcm_ || tag.len != 16) return false;
 +    return g_aesgcm_set_tag(&ggcm_,
 +                            reinterpret_cast<const unsigned char*>(tag.data)) ==
 +           1;
 +  }
++  if (graviola_aesgcm_) return false;
    return EVP_CIPHER_CTX_ctrl(
        ctx_.get(), EVP_CTRL_AEAD_SET_TAG, tag.len, const_cast<char*>(tag.data));
  }
  
  bool CipherCtxPointer::setAeadTagLength(size_t length) {
    if (!ctx_) return false;
-+  // Spike: record for the AES-GCM divert decision; always passes through.
++  // Spike: record, don't apply, for the diverted shape.
 +  gcm_tag_len_ = length;
++  if (gcm_cipher_nid_ == NID_aes_256_gcm) return true;
    return EVP_CIPHER_CTX_ctrl(
        ctx_.get(), EVP_CTRL_AEAD_SET_TAG, length, nullptr);
  }
-@@ -6140,13 +6168,31 @@
+@@ -6073,11 +6079,15 @@
+ }
+ 
+ int CipherCtxPointer::getBlockSize() const {
++  // Spike: the diverted context was never EVP-initialized; AES block size.
++  if (graviola_aesgcm_) return 16;
+   if (!ctx_) return 0;
+   return EVP_CIPHER_CTX_block_size(ctx_.get());
+ }
+ 
+ int CipherCtxPointer::getMode() const {
++  // Spike: report GCM for diverted contexts.
++  if (graviola_aesgcm_) return EVP_CIPH_GCM_MODE;
+   if (!ctx_) return 0;
+   return EVP_CIPHER_CTX_mode(ctx_.get());
+ }
+@@ -6136,17 +6146,42 @@
+ }
+ 
+ int CipherCtxPointer::getNid() const {
++  // Spike: report the stashed algorithm for diverted contexts.
++  if (graviola_aesgcm_) return NID_aes_256_gcm;
+   if (!ctx_) return 0;
    return EVP_CIPHER_CTX_nid(ctx_.get());
  }
  
-+// Spike: AES-256-GCM with a 12-byte IV and 16-byte tag is served by the
-+// Graviola shim. CipherBase initializes in two steps -- the first call names
-+// the cipher with null key/iv, the second supplies key/iv with a null
++// Spike: fail closed. CipherBase initializes in two steps -- the first call
++// names the cipher with null key/iv, the second supplies key/iv with a null
 +// Cipher -- so the algorithm NID is stashed from whichever call carries it.
-+// The EVP context stays initialized so mode queries keep working; only data
-+// and tags divert. All other ciphers fall through.
++// Only AES-256-GCM with a recorded 32-byte key, 12-byte IV and 16-byte tag
++// is served, via the Graviola shim with no EVP calls. Every other shape
++// returns false: an explicit error, never a silent OpenSSL path.
  bool CipherCtxPointer::init(const Cipher& cipher,
                              bool encrypt,
                              const unsigned char* key,
@@ -156,24 +236,29 @@
    if (!ctx_) return false;
 -  return EVP_CipherInit_ex(
 -             ctx_.get(), cipher, nullptr, key, iv, encrypt ? 1 : 0) == 1;
-+  if (EVP_CipherInit_ex(
-+          ctx_.get(), cipher, nullptr, key, iv, encrypt ? 1 : 0) != 1) {
++  if (cipher.getNid() != 0) gcm_cipher_nid_ = cipher.getNid();
++  // The keyless first call only establishes the cipher type (no key material
++  // is processed) so that later mode queries and length setters behave.
++  // Served shapes never run EVP again after this point.
++  if (key == nullptr || iv == nullptr) {
++    return EVP_CipherInit_ex(ctx_.get(), cipher, nullptr, nullptr, nullptr,
++                             encrypt ? 1 : 0) == 1;
++  }
++  if (gcm_cipher_nid_ != NID_aes_256_gcm || gcm_key_len_ != 32 ||
++      gcm_iv_len_ != 12 || gcm_tag_len_ != 16) {
 +    graviola_aesgcm_ = false;
 +    return false;
 +  }
-+  if (cipher.getNid() != 0) gcm_cipher_nid_ = cipher.getNid();
-+  if (gcm_cipher_nid_ == NID_aes_256_gcm && key != nullptr &&
-+      iv != nullptr && gcm_iv_len_ == 12 && gcm_tag_len_ == 16) {
-+    if (g_aesgcm_init(&ggcm_, key, iv, encrypt ? 1 : 0) != 1) return false;
-+    graviola_aesgcm_ = true;
-+    return true;
++  if (g_aesgcm_init(&ggcm_, key, iv, encrypt ? 1 : 0) != 1) {
++    graviola_aesgcm_ = false;
++    return false;
 +  }
-+  graviola_aesgcm_ = false;
++  graviola_aesgcm_ = true;
 +  return true;
  }
  
  bool CipherCtxPointer::update(const Buffer<const unsigned char>& in,
-@@ -6154,6 +6200,27 @@
+@@ -6154,6 +6189,27 @@
                                int* out_len,
                                bool finalize) {
    if (!ctx_) return false;
@@ -201,7 +286,7 @@
    if (!finalize) {
      return EVP_CipherUpdate(ctx_.get(), out, out_len, in.data, in.len) == 1;
    }
-@@ -6162,7 +6229,19 @@
+@@ -6162,9 +6218,21 @@
  
  bool CipherCtxPointer::getAeadTag(size_t len, unsigned char* out) {
    if (!ctx_) return false;
@@ -211,17 +296,19 @@
 +    return g_aesgcm_get_tag(&ggcm_, out) == 1;
 +  }
    return EVP_CIPHER_CTX_ctrl(ctx_.get(), EVP_CTRL_AEAD_GET_TAG, len, out);
-+}
-+
+ }
+ 
 +size_t CipherCtxPointer::finalOutputSize() const {
 +  size_t block = static_cast<size_t>(getBlockSize());
 +  // Spike: the final call flushes the whole shim buffer at once.
 +  if (graviola_aesgcm_) return g_aesgcm_pending(&ggcm_) + block;
 +  return block;
- }
- 
++}
++
  // ============================================================================
-@@ -8073,11 +8152,19 @@
+ 
+ ECDSASigPointer::ECDSASigPointer() : sig_(nullptr) {}
+@@ -8073,11 +8141,19 @@
  
  EVPMDCtxPointer::EVPMDCtxPointer(EVP_MD_CTX* ctx) : ctx_(ctx) {}
  
@@ -242,7 +329,7 @@
    return *this;
  }
  
-@@ -8087,14 +8174,28 @@
+@@ -8087,15 +8163,35 @@
  
  void EVPMDCtxPointer::reset(EVP_MD_CTX* ctx) {
    ctx_.reset(ctx);
@@ -262,16 +349,24 @@
  
  bool EVPMDCtxPointer::digestInit(const EVP_MD* digest) {
    if (!ctx_) return false;
-+  if (IsGraviolaSha256(digest)) {
-+    if (g_sha256_init(&gsha_) != 1) return false;
-+    graviola_sha256_ = true;
-+    return true;
+-  return EVP_DigestInit_ex(ctx_.get(), digest, nullptr) > 0;
++  // Spike: fail closed. Only SHA-256 is served, via the Graviola shim with
++  // no EVP calls. Every other digest is an explicit error, never a silent
++  // OpenSSL path.
++  if (!IsGraviolaSha256(digest)) {
++    graviola_sha256_ = false;
++    return false;
 +  }
-+  graviola_sha256_ = false;
-   return EVP_DigestInit_ex(ctx_.get(), digest, nullptr) > 0;
++  if (g_sha256_init(&gsha_) != 1) {
++    graviola_sha256_ = false;
++    return false;
++  }
++  graviola_sha256_ = true;
++  return true;
  }
  
-@@ -8108,6 +8209,10 @@
+ #if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(4, 0)
+@@ -8108,6 +8204,10 @@
  
  bool EVPMDCtxPointer::digestUpdate(const Buffer<const void>& in) {
    if (!ctx_) return false;
@@ -282,20 +377,20 @@
    return EVP_DigestUpdate(ctx_.get(), in.data, in.len) > 0;
  }
  
-@@ -8130,6 +8235,12 @@
-   if (!ctx_) return false;
+@@ -8131,6 +8231,12 @@
  
    auto ptr = static_cast<unsigned char*>(buf->data);
-+
+ 
 +  // Spike: diverted SHA-256 finalizes through the Graviola shim.
 +  if (graviola_sha256_) {
 +    if (buf->len < 32) return false;
 +    return g_sha256_final(&gsha_, ptr) == 1;
 +  }
- 
++
    int ret = (buf->len == getExpectedSize())
                  ? EVP_DigestFinal_ex(ctx_.get(), ptr, nullptr)
-@@ -8142,25 +8253,41 @@
+                 : EVP_DigestFinalXOF(ctx_.get(), ptr, buf->len);
+@@ -8142,25 +8248,41 @@
  }
  
  size_t EVPMDCtxPointer::getExpectedSize() {
@@ -337,7 +432,7 @@
    if (!ctx_ || !other) return {};
    if (EVP_MD_CTX_copy(other.get(), ctx_.get()) != 1) return false;
    return true;
-@@ -8610,13 +8737,17 @@
+@@ -8610,13 +8732,17 @@
  HMACCtxPointer::HMACCtxPointer(EVPMacPointer&& mac, EVPMacCtxPointer&& ctx)
      : mac_(std::move(mac)), ctx_(std::move(ctx)) {}
  
@@ -356,7 +451,7 @@
  }
  
  HMACCtxPointer& HMACCtxPointer::operator=(HMACCtxPointer&& other) noexcept {
-@@ -8625,8 +8756,11 @@
+@@ -8625,8 +8751,11 @@
    ctx_ = std::move(other.ctx_);
    md_ = other.md_;
    md_size_ = other.md_size_;
@@ -368,7 +463,7 @@
    return *this;
  }
  
-@@ -8639,10 +8773,29 @@
+@@ -8639,29 +8768,43 @@
    mac_.reset();
    md_ = nullptr;
    md_size_ = 0;
@@ -383,22 +478,37 @@
 +
  bool HMACCtxPointer::init(const Buffer<const void>& buf, const Digest& md) {
    if (!ctx_ || !md) return false;
-+  if (IsGraviolaHmac(md)) {
-+    if (g_hmac_sha256_init(&ghm_,
-+                           static_cast<const unsigned char*>(buf.data),
-+                           buf.len) != 1) {
-+      return false;
-+    }
-+    graviola_hmac_ = true;
-+    md_ = md.get();
-+    md_size_ = 32;
-+    return true;
+-  if (md.get() == md_) return ctx_.init(buf);
+-
+-  const char* md_name = EVP_MD_get0_name(md);
+-  if (md_name == nullptr) return false;
+-
+-  OSSL_PARAM params[] = {
+-      OSSL_PARAM_construct_utf8_string(
+-          OSSL_MAC_PARAM_DIGEST, const_cast<char*>(md_name), 0),
+-      OSSL_PARAM_construct_end(),
+-  };
+-
+-  if (!ctx_.init(buf, params)) return false;
++  // Spike: fail closed. Only HMAC-SHA256 is served, via the Graviola shim
++  // with no EVP_MAC calls. Every other MAC is an explicit error, never a
++  // silent OpenSSL path.
++  if (!IsGraviolaHmac(md)) {
++    graviola_hmac_ = false;
++    return false;
 +  }
-+  graviola_hmac_ = false;
-   if (md.get() == md_) return ctx_.init(buf);
- 
-   const char* md_name = EVP_MD_get0_name(md);
-@@ -8662,6 +8815,11 @@
++  if (g_hmac_sha256_init(&ghm_,
++                         static_cast<const unsigned char*>(buf.data),
++                         buf.len) != 1) {
++    graviola_hmac_ = false;
++    return false;
++  }
++  graviola_hmac_ = true;
+   md_ = md.get();
+-  md_size_ = md.size();
++  md_size_ = 32;
+   return true;
+ }
  
  bool HMACCtxPointer::update(const Buffer<const void>& buf) {
    if (!ctx_) return false;
@@ -410,11 +520,10 @@
    return ctx_.update(buf);
  }
  
-@@ -8676,6 +8834,17 @@
- 
+@@ -8677,6 +8820,17 @@
  bool HMACCtxPointer::digestInto(Buffer<void>* buf) {
    if (!ctx_) return false;
-+
+ 
 +  // Spike: diverted HMAC finalizes through the Graviola shim.
 +  if (graviola_hmac_) {
 +    if (buf->len < 32) return false;
@@ -425,10 +534,11 @@
 +    buf->len = 32;
 +    return true;
 +  }
- 
++
    size_t len = buf->len;
    if (EVP_MAC_final(
-@@ -8688,6 +8857,15 @@
+           ctx_.get(), static_cast<unsigned char*>(buf->data), &len, buf->len) !=
+@@ -8688,6 +8842,15 @@
  }
  
  HMACCtxPointer HMACCtxPointer::clone() const {

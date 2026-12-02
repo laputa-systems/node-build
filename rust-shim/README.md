@@ -14,7 +14,7 @@ otherwise untouched (still OpenSSL-linked).
   256-byte context (compile-time size/align asserts). `GRAVIOLA_SHIM_MARKER`
   env names a file that records every served init (proof of service).
 - `include/graviola_shim.h` — C header consumed via recipe cflags.
-- `ncrypto-graviola-divert.patch` — all C++ diverts, applied by hand to the
+- `graviola-divert.patch` — all C++ diverts, applied by hand to the
   extracted source (`build/src` is ignored):
   - `EVPMDCtxPointer` SHA-256 init/update/final/clone + size/XOF/digest
     branches (OpenSSL context left uninitialized; `getDigest` reports
@@ -32,7 +32,7 @@ otherwise untouched (still OpenSSL-linked).
 
 ```sh
 cd rust-shim && cargo build --release
-# apply ncrypto-graviola-divert.patch to the extracted source tree
+# apply graviola-divert.patch to the extracted source tree
 # build with the spike recipe (default configure + shim -I/-L), then:
 GRAVIOLA_SHIM_MARKER=$PWD/.work/tmp/shim-marker \
   sh bootstrap/buildlib-run -- build.py package --target aarch64-apple-darwin
@@ -53,8 +53,16 @@ GRAVIOLA_SHIM_MARKER=$PWD/.work/tmp/shim-marker \
 - AES-256-GCM: roundtrip, split updates, AAD, tamper rejection, and a
   byte-identical 4164-byte ciphertext+tag vs the pre-divert OpenSSL binary;
   marker confirms shim service in qualification. Buffering is unbounded
-  (spike limitation); only 12-byte IV / 16-byte tag shapes divert, all other
-  ciphers and tag lengths fall through to OpenSSL.
+  (spike limitation); only 32-byte key / 12-byte IV / 16-byte tag shapes
+  divert.
+- Random: `randomBytes`/`randomUUID` via Graviola SystemRandom; 111 fills
+  served in one qualify run.
+- Fail closed: unserved digests, MACs, and ciphers return errors instead of
+  touching OpenSSL (`digestInit`/HMAC `init`/cipher `init` reject; EVP setup
+  runs only the keyless cipher-type call needed by later queries, never with
+  key material on a diverted path). Honest red list: 17/18, sole failure
+  `https` at `setSecureContext`'s SHA-1 sessionIdContext -- TLS needs its
+  own port, no shortcut.
 - `nm`: zero `SSL_`/`EVP_`/`BIO_` text symbols attributable to OpenSSL in
   the no-SSL baseline (separate build); mbedtls/X.509 hits are LIEF's
   bundled copy for SEA tooling.

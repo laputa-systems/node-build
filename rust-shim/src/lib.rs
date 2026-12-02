@@ -114,6 +114,32 @@ pub struct GAesGcmCtx {
     state: *mut AesGcmState,
 }
 
+// --- Random ---------------------------------------------------------------
+// Single choke point behind node:crypto::randomBytes (see CSPRNG in
+// ncrypto.cc). Graviola's SystemRandom draws from the OS; no seeding step
+// exists to skip.
+
+use graviola::random;
+
+#[no_mangle]
+pub extern "C" fn g_random_fill(out: *mut u8, len: usize) -> i32 {
+    if len == 0 {
+        return 1;
+    }
+    if out.is_null() {
+        return 0;
+    }
+    // SAFETY: out writable for len bytes per caller contract.
+    let bytes = unsafe { core::slice::from_raw_parts_mut(out, len) };
+    match random::fill(bytes) {
+        Ok(()) => {
+            mark("random");
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
 fn aes_slot(raw: *mut GAesGcmCtx) -> Option<*mut AesGcmState> {
     if raw.is_null() {
         return None;

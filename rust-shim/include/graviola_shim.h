@@ -40,6 +40,8 @@ int g_aesgcm_get_tag(GAesGcmCtx* ctx, uint8_t out[16]);
 void g_aesgcm_reset(GAesGcmCtx* ctx);
 size_t g_aesgcm_pending(GAesGcmCtx* ctx);
 
+int g_random_fill(uint8_t* out, size_t len);
+
 #ifdef __cplusplus
 }
 #endif
