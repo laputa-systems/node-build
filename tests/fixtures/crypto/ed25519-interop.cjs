@@ -21,9 +21,11 @@ for (const key of [privateKey, publicKey]) {
   assert.deepEqual(create({key: key.export({format: 'jwk'}), format: 'jwk'}).export({format: 'der', type: format}), key.export({format: 'der', type: format}));
 }
 assert.deepEqual(crypto.createPublicKey(privateKey).export({format: 'der', type: 'spki'}), publicDer);
-const encryptedPem = privateKey.export({format: 'pem', type: 'pkcs8', cipher: 'aes-256-cbc', passphrase: 'test-passphrase'});
-const encryptedImport = crypto.createPrivateKey({key: encryptedPem, format: 'pem', passphrase: 'test-passphrase'});
-assert.deepEqual(crypto.sign(null, Buffer.alloc(0), encryptedImport), signature);
+for (const format of ['pem', 'der']) {
+  const encrypted = privateKey.export({format, type: 'pkcs8', cipher: 'aes-256-cbc', passphrase: 'test-passphrase'});
+  const encryptedImport = crypto.createPrivateKey({key: encrypted, format, type: 'pkcs8', passphrase: 'test-passphrase'});
+  assert.deepEqual(crypto.sign(null, Buffer.alloc(0), encryptedImport), signature);
+}
 const generated = crypto.generateKeyPairSync('ed25519');
 const msg = Buffer.from('normal interoperability');
 assert.equal(crypto.verify(null, msg, generated.publicKey, crypto.sign(null, msg, generated.privateKey)), true);
