@@ -1,6 +1,7 @@
 import signal
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -41,6 +42,23 @@ except (KeyboardInterrupt, subprocess.TimeoutExpired):
         prefix = "_" if ratchets.sys.platform != "darwin" else ""
         self.assertEqual(ratchets.nm_symbols(output, undefined=True), {prefix + "EVP_EncryptInit"})
         self.assertEqual(ratchets.nm_symbols(output, undefined=False), {prefix + "EVP_DigestInit"})
+
+    def test_census_counts_openssl_references_from_the_linked_engine_archive(self):
+        scratch = Path(__file__).resolve().parents[1] / ".work" / "tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as temp:
+            root = Path(temp)
+            release = root / "out" / "Release"
+            engine = release / "obj.target" / "ncrypto_engine" / "engine.o"
+            engine.parent.mkdir(parents=True)
+            for target, code in (
+                (release / "openssl.o", "int ENGINE_init(void) { return 1; }"),
+                (engine, "extern int ENGINE_init(void); int init(void) { return ENGINE_init(); }"),
+            ):
+                subprocess.run(["cc", "-x", "c", "-c", "-", "-o", str(target)],
+                               input=code, text=True, check=True)
+            subprocess.run(["ar", "rcs", release / "libopenssl.a", release / "openssl.o"], check=True)
+            self.assertEqual(ratchets.census(root), {"ENGINE_init"})
 
     def test_census_rejects_new_symbols_and_permits_retirement(self):
         self.assertEqual(ratchets.compare_census({"a", "c"}, ["a", "b"]), {"c"})

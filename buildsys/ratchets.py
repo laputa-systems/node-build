@@ -31,7 +31,7 @@ def nm_symbols(output: str, *, undefined: bool) -> set[str]:
 def census(source: Path) -> set[str]:
     output = source / "out" / "Release"
     archive = output / "libopenssl.a"
-    objects = [path for name in ("node", "node_base", "libnode", "ncrypto")
+    objects = [path for name in ("node", "node_base", "libnode", "ncrypto", "ncrypto_engine")
                for path in (output / "obj.target" / name).rglob("*.o")]
     if not archive.is_file() or not objects:
         raise RatchetError("OpenSSL archive or Node objects are missing; build Node first")
