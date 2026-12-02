@@ -262,6 +262,25 @@ async function main() {
     }
     return Buffer.from('ok');
   });
+  for (const name of ['KMAC128', 'kmac-128', 'KMAC256', 'kmac-256',
+                      '2.16.840.1.101.3.4.2.19', '2.16.840.1.101.3.4.2.20']) {
+    await run(`retired-mac-${name}`, () => crypto.createMac(name, Buffer.alloc(16)));
+  }
+  for (const name of ['KMAC128', 'KMAC256']) {
+    await run(`retired-webcrypto-${name}`, () =>
+      crypto.subtle.generateKey({ name, length: 128 }, false, ['sign']));
+  }
+  for (const name of ['TurboSHAKE128', 'TurboSHAKE256', 'KT128', 'KT256']) {
+    await run(`retired-webcrypto-${name}`, () => crypto.subtle.digest({ name, outputLength: 256 }, Buffer.from('abc')));
+  }
+  await run('retired-macs-hidden', () => {
+    if (crypto.getMacs().some((name) => name.startsWith('kmac')) ||
+        crypto.subtle.supports('digest', { name: 'TurboSHAKE128', outputLength: 256 }) ||
+        crypto.subtle.supports('generateKey', { name: 'KMAC128', length: 128 })) {
+      throw Object.assign(new Error('KMAC is listed'), { code: 'RETIRED_MAC_LISTED' });
+    }
+    return Buffer.from('ok');
+  });
 
   await run('sha224-refused', () => crypto.createHash('sha224').update('abc').digest());
   await run('sha3-384-refused', () => crypto.createHash('sha3-384').update('abc').digest());

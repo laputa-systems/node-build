@@ -126,6 +126,14 @@ def expectations() -> dict[str, Expectation]:
         "openssl-config-env-ignored": Legacy("6f6b"),
         "openssl-ca-option-accepted": Legacy("6f6b"),
         "retired-options-hidden": Legacy("6f6b"),
+        **{f"retired-mac-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
+            "KMAC128", "kmac-128", "KMAC256", "kmac-256", "2.16.840.1.101.3.4.2.19",
+            "2.16.840.1.101.3.4.2.20",
+        )},
+        **{f"retired-webcrypto-{name}": refused("NotSupportedError") for name in (
+            "KMAC128", "KMAC256", "TurboSHAKE128", "TurboSHAKE256", "KT128", "KT256",
+        )},
+        "retired-macs-hidden": Legacy("6f6b"),
         **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
             "prime-sync", "prime-async", "pkcs12", "engine", "secure-heap", "fips-get", "fips-set",
             "fips-property-get", "fips-property-set",

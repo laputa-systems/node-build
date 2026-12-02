@@ -1,0 +1,115 @@
+--- a/src/crypto/crypto_mac.cc
++++ b/src/crypto/crypto_mac.cc
+@@ -41,6 +41,11 @@
+ 
+ #if OPENSSL_WITH_EVP_MAC
+ namespace {
++
++bool IsRetiredMac(EVP_MAC* mac) {
++  return EVP_MAC_is_a(mac, OSSL_MAC_NAME_KMAC128) ||
++         EVP_MAC_is_a(mac, OSSL_MAC_NAME_KMAC256);
++}
+ 
+ struct InitializedMac final {
+   ncrypto::EVPMacCtxPointer context;
+@@ -266,6 +271,12 @@
+     }
+     Utf8Value name(env->isolate(), args[0]);
+     THROW_ERR_CRYPTO_INVALID_MAC(env, "Invalid MAC: %s", *name);
++    return false;
++  }
++
++  if (IsRetiredMac(mac)) {
++    THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
++        env, "KMAC is not supported by this Node.js build");
+     return false;
+   }
+ 
+@@ -460,6 +471,7 @@
+ 
+ void SaveSupportedProviderMac(EVP_MAC* enumerated, void* arg) {
+   Environment* env = static_cast<Environment*>(arg);
++  if (IsRetiredMac(enumerated)) return;
+   const char* name = EVP_MAC_get0_name(enumerated);
+   if (name == nullptr) return;
+ 
+--- a/lib/internal/crypto/util.js
++++ b/lib/internal/crypto/util.js
+@@ -47,7 +47,6 @@
+   Argon2Job,
+   getFipsCrypto,
+   getFipsCryptoGeneration,
+-  KmacJob,
+   isKeyAlgorithmAvailable,
+ } = internalBinding('crypto');
+ 
+@@ -491,7 +490,6 @@
+   const mlKem1024 = isKeyAlgorithmAvailable('ML-KEM-1024');
+   const ciphers = getCiphers();
+   const hashes = getHashes();
+-  const macs = getMacs();
+ 
+   const fips = isFips();
+ 
+@@ -509,10 +507,10 @@
+     'cSHAKE256': has(hashes, 'shake256'),
+     'Ed25519': isKeyAlgorithmAvailable('Ed25519'),
+     'Ed448': isKeyAlgorithmAvailable('Ed448'),
+-    'KMAC128': !!KmacJob && has(macs, 'kmac128'),
+-    'KMAC256': !!KmacJob && has(macs, 'kmac256'),
+-    'KT128': !fips,
+-    'KT256': !fips,
++    'KMAC128': false,
++    'KMAC256': false,
++    'KT128': false,
++    'KT256': false,
+     'ML-DSA-44': isKeyAlgorithmAvailable('ML-DSA-44'),
+     'ML-DSA-65': isKeyAlgorithmAvailable('ML-DSA-65'),
+     'ML-DSA-87': isKeyAlgorithmAvailable('ML-DSA-87'),
+@@ -538,8 +536,8 @@
+     'SHA3-256': has(hashes, 'sha3-256'),
+     'SHA3-384': has(hashes, 'sha3-384'),
+     'SHA3-512': has(hashes, 'sha3-512'),
+-    'TurboSHAKE128': !fips,
+-    'TurboSHAKE256': !fips,
++    'TurboSHAKE128': false,
++    'TurboSHAKE256': false,
+     'X25519': isKeyAlgorithmAvailable('X25519'),
+     'X448': isKeyAlgorithmAvailable('X448'),
+   };
+--- a/lib/internal/crypto/hash.js
++++ b/lib/internal/crypto/hash.js
+@@ -15,8 +15,6 @@
+   Hmac: _Hmac,
+   kCryptoJobWebCrypto,
+   oneShotDigest,
+-  TurboShakeJob,
+-  KangarooTwelveJob,
+ } = internalBinding('crypto');
+ 
+ const {
+@@ -293,24 +291,6 @@
+         data,
+         outputLength));
+     }
+-    case 'TurboSHAKE128':
+-      // Fall through
+-    case 'TurboSHAKE256':
+-      return jobPromise(() => new TurboShakeJob(
+-        kCryptoJobWebCrypto,
+-        algorithm.name,
+-        algorithm.domainSeparation ?? 0x1f,
+-        algorithm.outputLength / 8,
+-        data));
+-    case 'KT128':
+-      // Fall through
+-    case 'KT256':
+-      return jobPromise(() => new KangarooTwelveJob(
+-        kCryptoJobWebCrypto,
+-        algorithm.name,
+-        algorithm.customization,
+-        algorithm.outputLength / 8,
+-        data));
+     /* c8 ignore start */
+     default: {
+       const assert = require('internal/assert');

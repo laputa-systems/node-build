@@ -25,6 +25,8 @@ built-in SQLite.
 Prime generation, PKCS#12 parsing, SPKAC, custom engines, FIPS mode, and the
 OpenSSL secure heap are unavailable. Their `node:crypto` entry points throw
 `ERR_CRYPTO_UNSUPPORTED_OPERATION`. Prime checking remains available.
+KMAC, TurboSHAKE, and KangarooTwelve are unavailable in both `node:crypto`
+and WebCrypto.
 OpenSSL configuration, legacy provider, FIPS, and secure heap startup options
 are rejected. `OPENSSL_CONF` is ignored. `--use-openssl-ca` remains available.
 
