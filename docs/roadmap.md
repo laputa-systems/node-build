@@ -4,32 +4,44 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-OpenSSL-free campaign, product track on `product/openssl-free` (pushed). Landed there: the adopted policy (`docs/openssl-free-policy.md`), phase 1 (`build.py rustls-ffi` builds the pinned rustls-ffi 0.15.7 with the Graviola provider behind closure and symbol gates), and **T2a** (`tls/rustls_client.{h,cc}`, a client adapter over a memory pump; `tests/test_rustls_adapter.py` proves a loopback TLS 1.3 handshake and echo, untrusted-issuer and hostname-mismatch rejection, and truncation reporting on aarch64-apple-darwin).
+OpenSSL-free campaign, integration branch `product/openssl-free` (pushed), run under run-until-done authority. Landed: the policy with decisions 1–12 (`docs/openssl-free-policy.md`; decision 8 is the architecture, 9–12 amend verdicts from measurement), phase 1 rustls-ffi vendoring, T2a client adapter, the recording verifier (`patches/rustls-ffi/0002-*`), C1 crypto diverts on aarch64-apple-darwin (qualify 19/19), and the `doctor` Rust toolchain check.
 
-**C1** landed (`49462e4`, merged `1cd02db`): `crypto-shim/` (Graviola 0.4.4 plus RustCrypto pbkdf2/scrypt/hkdf, pinned in `sources.lock.json`) is prelinked by `buildsys/crypto_shim.py` and linked into node by `patches/node/0001-graviola-crypto-divert.patch` on aarch64-apple-darwin only. Qualify passes 19/19 including `https` and the new `crypto-divert` known-answer check (43 shim-served, 6 legacy OpenSSL, 18 refused). Prelinking with an exported-symbols list and `-S` is required: node's `libnode_crates.a` already carries a Rust std, so a second one collides (`_rust_eh_personality`), and the debug map leaks the cargo path. T2b links rustls-ffi into node and must prelink it the same way. Known gaps: AEAD `update()` returns nothing and `final()` returns the whole message; any shim change relinks every executable and recompiles much of V8; the macOS CI job installs no Rust toolchain and `doctor` does not check for one.
+In flight: `product/shim-relink` (stable shim archive name, relink only shim consumers; native proof build running), **S0a** and **S0b**.
 
-Next: **T2b**. **T2-verifier** landed (`3f7730b`, policy decision 7): `patches/rustls-ffi/0002-recorded-server-cert-verdict.patch` adds `rustls_client_config_builder_set_record_server_cert_verdict` and `rustls_connection_get_server_cert_verdict`; the adapter exposes `ServerVerification::kRecord`, `ServerCertVerdict()` and `PeerCertificates()`. T2b maps the chain verdict to `authorizationError` (rustls 7126 UnknownIssuer splits into `DEPTH_ZERO_SELF_SIGNED_CERT`, `SELF_SIGNED_CERT_IN_CHAIN`, `UNABLE_TO_VERIFY_LEAF_SIGNATURE` or `UNABLE_TO_GET_ISSUER_CERT_LOCALLY` by chain shape) and the name verdict (7128) to `ERR_TLS_CERT_ALTNAME_INVALID` in the default `checkServerIdentity` only. T2b must also decide whether to hold plaintext written before the handshake until the verdict is checked (record mode sends it on handshake completion), and accept that record-mode configs never resume sessions.
-
-T2b must also handle these rustls-ffi differences found in T2a: `rustls.h` is C-only (`tls/rustls_ffi.h` selects its C23 branch for C++); the server name is fixed at connection creation, so session creation moves into `TLSWrap::Start()`; pre-handshake plaintext writes may be partially accepted; SNI can only be disabled per config and a server name is required even for IP hosts; rustls cipher names differ from OpenSSL's (`TLS13_AES_128_GCM_SHA256` vs `TLS_AES_128_GCM_SHA256`). `exportKeyingMaterial`, `getFinished`/`getPeerFinished`, and client session export/import have no rustls-ffi API.
-
-`spike/openssl-graviola` (worktree `.work/wt/openssl-spike`) is reference material for the divert pattern and is never merged. Its `rust-shim/README.md` and `rust-shim/TLS-SCOPE.md` record what the spike proved and the full TLS surface.
+`spike/openssl-graviola` (worktree `.work/wt/openssl-spike`) is reference material and is never merged.
 
 ## Sequence
 
-1. T2b — `SecureContext` client config builders on rustls; client handshake in Node.
-2. C2 — remaining crypto ports.
-3. T3–T6 — server handshake, trust policy, X.509, unlink OpenSSL.
+1. S0a, S0b — foundations (parallel).
+2. L1, T4a, T5a, C2a, C2c, R2 — parallel after S0a/S0b, disjoint files.
+3. T2b, then T3a, T3b; C2b1–C2b4 in order; C2d.
+4. T4b, T5b, then R1.
+5. U1, then U2 and G1–G4.
 
 ## OpenSSL-free campaign
 
-Goal: a Node product build where every crypto and TLS operation is served by owned code (Graviola, RustCrypto, rustls) or fails loudly, ending with zero OpenSSL symbols linked. Contract and verdicts: `docs/openssl-free-policy.md` on `product/openssl-free`.
+Goal: a node product with zero OpenSSL symbols linked (`nm` audit), every crypto and TLS operation served by owned Rust (Graviola, RustCrypto, rustls-ffi) or refused per policy, all three targets qualified and reproducible, with the policy's end-state gates (license record, FFI security review, performance data).
 
-- **T2b.** Port `SecureContext` and the client config builders in `src/crypto/crypto_context.cc` and `crypto_tls.cc` onto the T2a adapter. Acceptance: the loopback `https` qualify check passes on aarch64-apple-darwin with the client side served by rustls.
-- **C2.** AES-CBC via RustCrypto; ECDSA, RSA, ECDH and X25519 via Graviola; SHA-3 `hash.copy` (Clone workaround or keep failing closed).
-- **T3–T6.** Server handshake with SNI, ALPN, mTLS, keylog and tickets; webpki trust with the pinned roots bundle and contract tests; the `X509Certificate` decision (vet x509-parser first); no-SSL build with an `nm` audit and the full-suite red list reduced to retired items. QUIC, DTLS, Argon2, CRL/OCSP and ECH server posture are decided at T3–T5 with evidence.
+Method (policy decision 8): port in place. `deps/ncrypto` is the seam for non-TLS crypto; TLS and X.509 binding classes become owned overlay files. Two ratchets gate every slice and only go down: the OpenSSL symbol census of node's objects (baseline 634) and the red list over Node's `crypto`, `webcrypto`, `tls` and `https` tests, each entry tagged `retire` or with its fixing slice.
+
+Acceptance shorthand: **MT** is `make test`; **NB** is `make build verify TARGET=aarch64-apple-darwin` plus `build.py openssl-census` and `build.py node-suite` (added by S0b). A native build takes about 24 minutes.
+
+- **S0a.** One Rust staticlib under `rust/`: crypto shim, patched rustls-ffi as a path dependency, RustCrypto; every crate locked in `sources.lock.json`, vendored at `fetch`, one prelink and export list, one closure and license gate. Acceptance: MT; the adapter loopback test links the unified archive; NB 19/19.
+- **S0b.** Numbered Node patch series with an exact-context offset applier, overlay files pinned to upstream file hashes, `build.py openssl-census` and `build.py node-suite` with committed baselines. Acceptance: MT; NB records both baselines.
+- **L1.** ELF prelink for musl (`ld -r`, global-symbol allowlist, debug strip, path remap), Rust pinned in the musl container, both Linux recipes link the archive, CPU baselines per decision 10. Acceptance: MT ELF gates; `make build verify TARGET=aarch64-unknown-linux-musl`.
+- **T2b.** rustls client in TLSWrap/SecureContext; certificate verdicts mapped to `authorizationError` and `checkServerIdentity`. Acceptance: adapter test; NB with a rustls proof-of-service marker on `https`.
+- **T4a.** Standalone trust-store builder and CA-source precedence policy. Acceptance: MT contract driver.
+- **T5a.** x509-parser 0.16 (no `verify`) plus owned printers matching OpenSSL output. Acceptance: MT golden equality over `test/fixtures/keys`.
+- **C2a.** AES-CBC via RustCrypto. **C2b1–4.** Owned key handle with PEM/DER/JWK, sign/verify, ECDH/X25519/keygen, ML-KEM-768. **C2c.** Streaming AEAD encryption, SHA-3 `copy`, Argon2. **C2d.** SHA-1/MD5 via RustCrypto (decision 9). Acceptance: MT vectors and NB per slice.
+- **R2.** Crypto retirements per decision 12, each with an error test. Acceptance: NB.
+- **T3a.** rustls server: certificate and key, mTLS, ALPN, keylog, tickets; the SHA-1 session ID context goes. **T3b.** Acceptor-based SNI/ALPN callbacks, OCSP stapling, CRL, keying-material export (rustls-ffi patch 0003). Acceptance: NB.
+- **T4b.** Trust wired into SecureContext. **T5b.** `crypto_x509.cc` overlay and `getPeerCertificate`. Acceptance: NB.
+- **R1.** TLS retirements; OpenSSL branches deleted; TLS files become overlays. Acceptance: NB, census has no `SSL_*`.
+- **U1.** Stop linking `deps/openssl`, remove OpenSSL init from `node.cc`, `process.versions` drops `openssl`, stop shipping OpenSSL headers, re-measure budgets. Acceptance: NB with census 0 and an `nm` audit of `bin/node`. **U2.** Owned declarations replace OpenSSL headers.
+- **G1–G4.** License record; FFI review plus cargo-fuzz on PEM/DER/X.509/cipher-string parsers; performance (Node's crypto and TLS benchmarks, stock vs product); all three targets qualified and reproducible.
+
+Known risks: OpenSSL-format certificate strings (`checkServerIdentity` parses `subjectaltname`); native addons linking node's exported OpenSSL symbols break at U1; AEAD `update()` returns nothing until C2c.
 
 ## Needs environment
 
-- The T2a adapter test runs only on Apple-silicon macOS; Linux musl link flags are unproven.
-- C1's crypto shim on `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (not built for them yet).
-- Native qualification of each product slice on `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`.
+- Native qualification of `x86_64-unknown-linux-musl` (emulated on this host; slow).
