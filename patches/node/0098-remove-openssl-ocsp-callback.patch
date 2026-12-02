@@ -1,0 +1,135 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -279,67 +279,6 @@
+   return SSL_TLSEXT_ERR_OK;
+ }
+ 
+-MaybeLocal<Value> GetSSLOCSPResponse(Environment* env, SSL* ssl) {
+-  const unsigned char* resp;
+-  int len = SSL_get_tlsext_status_ocsp_resp(ssl, &resp);
+-  if (resp == nullptr) return Null(env->isolate());
+-
+-  Local<Value> ret;
+-  MaybeLocal<Object> maybe_buffer =
+-      Buffer::Copy(env, reinterpret_cast<const char*>(resp), len);
+-
+-  if (!maybe_buffer.ToLocal(&ret)) return MaybeLocal<Value>();
+-
+-  return ret;
+-}
+-
+-int TLSExtStatusCallback(SSL* s, void* arg) {
+-  TLSWrap* w = static_cast<TLSWrap*>(SSL_get_app_data(s));
+-  Environment* env = w->env();
+-  HandleScope handle_scope(env->isolate());
+-
+-  if (w->is_client()) {
+-    // Incoming response
+-    Local<Value> arg;
+-    if (GetSSLOCSPResponse(env, s).ToLocal(&arg))
+-      w->MakeCallback(env->onocspresponse_string(), 1, &arg);
+-
+-    // No async acceptance is possible, so always return 1 to accept the
+-    // response.  The listener for 'OCSPResponse' event has no control over
+-    // return value, but it can .destroy() the connection if the response is not
+-    // acceptable.
+-    return 1;
+-  }
+-
+-  // Outgoing response
+-  Local<ArrayBufferView> obj =
+-      w->ocsp_response().FromMaybe(Local<ArrayBufferView>());
+-  if (obj.IsEmpty()) [[unlikely]]
+-    return SSL_TLSEXT_ERR_NOACK;
+-
+-  size_t len = obj->ByteLength();
+-
+-  // OpenSSL takes control of the pointer after accepting it
+-  unsigned char* data = MallocOpenSSL<unsigned char>(len);
+-  obj->CopyContents(data, len);
+-
+-  if (!SSL_set_tlsext_status_ocsp_resp(s, data, len))
+-    OPENSSL_free(data);
+-
+-  w->ClearOcspResponse();
+-
+-  return SSL_TLSEXT_ERR_OK;
+-}
+-
+-void ConfigureSecureContext(SecureContext* sc) {
+-  // OCSP stapling
+-  sc->ctx().setStatusCallback(TLSExtStatusCallback);
+-  // The cert-verify callback (SPKI blocklist and the OpenSSL 4.1 CN name
+-  // constraint handling) is installed once per SSL_CTX in
+-  // SecureContext::Init, so that it also covers contexts created without a
+-  // TLSWrap.
+-}
+-
+ inline bool Set(
+     Environment* env,
+     Local<Object> target,
+@@ -489,16 +428,6 @@
+   Destroy();
+ }
+ 
+-MaybeLocal<ArrayBufferView> TLSWrap::ocsp_response() const {
+-  if (ocsp_response_.IsEmpty())
+-    return MaybeLocal<ArrayBufferView>();
+-  return PersistentToLocal::Default(env()->isolate(), ocsp_response_);
+-}
+-
+-void TLSWrap::ClearOcspResponse() {
+-  ocsp_response_.Reset();
+-}
+-
+ SSL_SESSION* TLSWrap::ReleaseSession() {
+   return next_sess_.release();
+ }
+@@ -621,8 +550,6 @@
+   SSL_set_app_data(ssl_.get(), this);
+ 
+   if (is_server()) sc_->SetSelectSNIContextCallback(AcknowledgeServerName);
+-
+-  ConfigureSecureContext(sc_.get());
+ 
+   SSL_set_cert_cb(ssl_.get(), SSLCertCallback, this);
+ 
+@@ -2267,12 +2194,7 @@
+ void TLSWrap::RequestOCSP(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  if (w->is_client()) {
+-    w->rustls_ocsp_request_enabled_ = true;
+-    return;
+-  }
+-
+-  SSL_set_tlsext_status_type(w->ssl_.get(), TLSEXT_STATUSTYPE_ocsp);
++  if (w->is_client()) w->rustls_ocsp_request_enabled_ = true;
+ }
+ 
+ void TLSWrap::GetEphemeralKeyInfo(const FunctionCallbackInfo<Value>& args) {
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -114,8 +114,6 @@
+   // Reset error_ string to empty. Not related to "clear text".
+   void ClearError() override;
+ 
+-  v8::MaybeLocal<v8::ArrayBufferView> ocsp_response() const;
+-  void ClearOcspResponse();
+   SSL_SESSION* ReleaseSession();
+ 
+   // Called by the done() callback of the 'newSession' event.
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -1566,11 +1566,6 @@
+   SSL_CTX* release();
+ 
+   bool setGroups(const char* groups);
+-  void setStatusCallback(auto callback) {
+-    if (!ctx_) return;
+-    SSL_CTX_set_tlsext_status_cb(get(), callback);
+-    SSL_CTX_set_tlsext_status_arg(get(), nullptr);
+-  }
+ 
+   bool setCipherSuites(const char* ciphers);
+ 
