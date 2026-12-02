@@ -206,6 +206,11 @@ gshim_rsa_key* gshim_rsa_import_pkcs1(int is_private, const uint8_t* der, size_t
 /* Returns a separately owned public-only handle. */
 gshim_rsa_key* gshim_rsa_public_only(const gshim_rsa_key* key);
 void gshim_rsa_free(gshim_rsa_key* key);
+/* A borrowed handle remains live for the call; buffers must not overlap. */
+int gshim_rsa_oaep_key(const gshim_rsa_key* key, int encrypt, int hash, int mgf1_hash,
+                       const uint8_t* label, size_t label_len,
+                       const uint8_t* data, size_t data_len,
+                       uint8_t* out, size_t out_cap, size_t* out_len);
 
 /* OAEP: encrypt 1 uses PKCS#1 public DER; encrypt 0 uses PKCS#1 private DER.
  * Hash identifiers: 1 SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512,

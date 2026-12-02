@@ -1,4 +1,4 @@
-use crate::rsa_key::{RsaMaterial, gshim_rsa_free, gshim_rsa_import_pkcs1, gshim_rsa_public_only};
+use crate::rsa_key::{RsaMaterial, gshim_rsa_free, gshim_rsa_import_pkcs1, gshim_rsa_oaep_key, gshim_rsa_public_only};
 
 #[test]
 fn import_and_public_projection_own_independent_handles() {
@@ -15,6 +15,21 @@ fn import_and_public_projection_own_independent_handles() {
     // SAFETY: public is live and retained for the call.
     let second_public = unsafe { gshim_rsa_public_only(public) };
     assert!(!second_public.is_null());
+    let mut ciphertext = [0u8; 256];
+    let mut length = 0;
+    // SAFETY: handles are live and all buffers are valid and disjoint.
+    assert_eq!(unsafe { gshim_rsa_oaep_key(public, 1, 2, 2, core::ptr::null(), 0,
+        b"owned key".as_ptr(), 9, ciphertext.as_mut_ptr(), ciphertext.len(), &mut length) }, 1);
+    let mut out = [0xa5u8; 256];
+    let mut out_len = 0;
+    // SAFETY: handles are live and all buffers are valid and disjoint.
+    assert_eq!(unsafe { gshim_rsa_oaep_key(public, 0, 2, 2, core::ptr::null(), 0,
+        ciphertext.as_ptr(), length, out.as_mut_ptr(), out.len(), &mut out_len) }, 0);
+    assert_eq!(out, [0xa5; 256]);
+    // SAFETY: handles are live and all buffers are valid and disjoint.
+    assert_eq!(unsafe { gshim_rsa_oaep_key(private, 0, 2, 2, core::ptr::null(), 0,
+        ciphertext.as_ptr(), length, out.as_mut_ptr(), out.len(), &mut out_len) }, 1);
+    assert_eq!(&out[..out_len], b"owned key");
     // SAFETY: all handles are distinct and released once.
     unsafe { gshim_rsa_free(private); }
     // SAFETY: public remains owned after releasing private.

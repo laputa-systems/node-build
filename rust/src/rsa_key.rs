@@ -50,3 +50,46 @@ pub unsafe extern "C" fn gshim_rsa_free(key: *mut RsaKey) {
     // SAFETY: the caller transfers a live handle or null.
     unsafe { super::release(key); }
 }
+
+/// # Safety
+/// `key` must be a live RSA handle. Inputs must be readable, output must be
+/// writable, and all buffers and `out_len` must be disjoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_oaep_key(
+    key: *const RsaKey, encrypt: i32, hash: i32, mgf1_hash: i32,
+    label: *const u8, label_len: usize, data: *const u8, data_len: usize,
+    out: *mut u8, out_cap: usize, out_len: *mut usize,
+) -> i32 {
+    if out_len.is_null() || out.is_null() || out_cap > 1024 { return 0; }
+    // SAFETY: the caller provides a writable out_len pointer.
+    unsafe { *out_len = 0; }
+    // SAFETY: the caller retains a live key handle.
+    let Some(key) = (unsafe { super::shared(key) }) else { return 0 };
+    let Some(hash) = super::rsa_oaep::digest(hash) else { return 0 };
+    let Some(mgf1_hash) = super::rsa_oaep::digest(mgf1_hash) else { return 0 };
+    // SAFETY: the caller provides a valid, disjoint label buffer.
+    let Some(label) = (unsafe { super::input(label, label_len) }) else { return 0 };
+    // SAFETY: the caller provides a valid, disjoint data buffer.
+    let Some(data) = (unsafe { super::input(data, data_len) }) else { return 0 };
+    let params = graviola::public_key_encryption::rsa::OaepParameters { digest: hash, mgf1_digest: mgf1_hash };
+    let mut result = vec![0u8; out_cap];
+    let length = match (&key.material, encrypt) {
+        (RsaMaterial::Public(key), 1) => key.encrypt(data, label, params, &mut result).map(|v| v.len()),
+        (RsaMaterial::Private(key), 1) => key.public_key().encrypt(data, label, params, &mut result).map(|v| v.len()),
+        (RsaMaterial::Private(key), 0) => key.decrypt(data, label, params, &mut result).map(|v| v.len()),
+        _ => Err(graviola::Error::DecryptFailed),
+    };
+    use zeroize::Zeroize;
+    match length {
+        Ok(length) => {
+            // SAFETY: the caller provides a disjoint, writable output buffer.
+            unsafe { core::ptr::copy_nonoverlapping(result.as_ptr(), out, length); }
+            // SAFETY: the caller provides a writable out_len pointer.
+            unsafe { *out_len = length; }
+            result.zeroize();
+            super::record_service("rsa-oaep");
+            1
+        }
+        Err(_) => { result.zeroize(); 0 }
+    }
+}
