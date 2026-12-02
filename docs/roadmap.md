@@ -43,8 +43,9 @@ Acceptance shorthand: **MT** is `make test`; **NB** is `make build verify TARGET
 
   The RSA owned-key candidate accepts public moduli of 256–1024 bytes, odd
   public exponents from 3 through 2³²−1, and private primes of 128–512 bytes.
-  Its planned import rejects inconsistent private components; stock Node can
-  parse such keys. Stock Node also accepts 1024-bit RSA keys, which are outside
+  Its planned import rejects inconsistent private components, private exponents
+  at least as large as the modulus, and trailing SPKI bytes; stock Node can
+  parse these inputs. Stock Node also accepts 1024-bit RSA keys, which are outside
   this provider range. These are open compatibility gaps; no EVP fallback is
   allowed. The candidate is not yet enabled at the Node key boundary.
 - **R2.** Crypto retirements per decision 12, each with an error test. Acceptance: NB.
