@@ -7,6 +7,7 @@
 
 #include "rustls_ffi.h"
 #include "trust_store.h"
+#include "rustls_identity.h"
 
 namespace node_rustls {
 
@@ -159,6 +160,20 @@ std::unique_ptr<ClientContext> ClientContext::Create(
     }
     rustls_client_config_builder_set_server_verifier(builder, verifier);
     rustls_server_cert_verifier_free(verifier);
+  }
+  if (options.identity) {
+    auto identity = CertifiedIdentity::Create(*options.identity, error);
+    if (!identity) {
+      rustls_client_config_builder_free(builder);
+      return nullptr;
+    }
+    const rustls_certified_key* key = identity->get();
+    result = rustls_client_config_builder_set_certified_key(builder, &key, 1);
+    if (result != RUSTLS_RESULT_OK) {
+      rustls_client_config_builder_free(builder);
+      SetError(error, result);
+      return nullptr;
+    }
   }
   rustls_client_config_builder_set_enable_sni(
       builder, options.server_name_indication == ServerNameIndication::kSend);

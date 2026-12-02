@@ -1,6 +1,8 @@
 #include "rustls_server.h"
 
 #include "rustls_ffi.h"
+#include "rustls_identity.h"
+#include "trust_store.h"
 
 namespace node_rustls {
 
@@ -8,29 +10,16 @@ ServerContext::~ServerContext() { rustls_server_config_free(config_); }
 
 std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions& options,
                                                       Error* error) {
-  const rustls_certified_key* key = nullptr;
-  rustls_result result = rustls_certified_key_build(
-      reinterpret_cast<const uint8_t*>(options.certificate_pem.data()),
-      options.certificate_pem.size(),
-      reinterpret_cast<const uint8_t*>(options.private_key_pem.data()),
-      options.private_key_pem.size(), &key);
-  if (result != RUSTLS_RESULT_OK) {
-    if (error) *error = ErrorFromRustls(result);
-    return nullptr;
-  }
-  result = rustls_certified_key_keys_match(key);
-  if (result != RUSTLS_RESULT_OK) {
-    rustls_certified_key_free(key);
-    if (error) *error = ErrorFromRustls(result);
-    return nullptr;
-  }
+  auto identity = CertifiedIdentity::Create({options.certificate_pem, options.private_key_pem}, error);
+  if (!identity) return nullptr;
+  const rustls_certified_key* key = identity->get();
+  rustls_result result;
   auto* builder = rustls_server_config_builder_new();
   if (options.protocol_versions != ProtocolVersions::kTls12And13 || options.cipher_suites) {
     rustls_server_config_builder_free(builder);
     const rustls_crypto_provider* provider = nullptr;
     uint32_t provider_result = ConfigureCryptoProvider(options.cipher_suites, &provider);
     if (provider_result != RUSTLS_RESULT_OK) {
-      rustls_certified_key_free(key);
       if (error) *error = ErrorFromRustls(provider_result);
       return nullptr;
     }
@@ -39,13 +28,25 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     result = rustls_server_config_builder_new_custom(provider, versions.data(), versions.size(), &builder);
     rustls_crypto_provider_free(provider);
     if (result != RUSTLS_RESULT_OK) {
-      rustls_certified_key_free(key);
       if (error) *error = ErrorFromRustls(result);
       return nullptr;
     }
   }
   result = rustls_server_config_builder_set_certified_keys(builder, &key, 1);
-  rustls_certified_key_free(key);
+  if (result == RUSTLS_RESULT_OK && options.client_authentication) {
+    auto* verifier_builder = rustls_web_pki_client_cert_verifier_builder_new(
+        options.client_authentication->roots.get());
+    if (options.client_authentication->requirement == ClientCertificateRequirement::kOptional)
+      result = rustls_web_pki_client_cert_verifier_builder_allow_unauthenticated(verifier_builder);
+    rustls_client_cert_verifier* verifier = nullptr;
+    if (result == RUSTLS_RESULT_OK)
+      result = rustls_web_pki_client_cert_verifier_builder_build(verifier_builder, &verifier);
+    rustls_web_pki_client_cert_verifier_builder_free(verifier_builder);
+    if (result == RUSTLS_RESULT_OK) {
+      rustls_server_config_builder_set_client_verifier(builder, verifier);
+      rustls_client_cert_verifier_free(verifier);
+    }
+  }
   if (result == RUSTLS_RESULT_OK && !options.alpn_protocols.empty()) {
     std::vector<rustls_slice_bytes> protocols;
     for (const auto& protocol : options.alpn_protocols)

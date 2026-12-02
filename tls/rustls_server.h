@@ -12,12 +12,22 @@ struct rustls_server_config;
 
 namespace node_rustls {
 
+class TrustStore;
+
+enum class ClientCertificateRequirement { kRequired, kOptional };
+
+struct ClientAuthentication {
+  const TrustStore& roots;
+  ClientCertificateRequirement requirement;
+};
+
 struct ServerContextOptions {
   std::string_view certificate_pem;
   std::string_view private_key_pem;
   std::vector<std::string> alpn_protocols;
   ProtocolVersions protocol_versions = ProtocolVersions::kTls12And13;
   std::optional<std::vector<uint16_t>> cipher_suites;
+  std::optional<ClientAuthentication> client_authentication = std::nullopt;
 };
 
 class ServerContext {

@@ -25,7 +25,7 @@ class ServerLoopbackTest(unittest.TestCase):
             "clang++", "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror",
             "-fno-exceptions", "-fno-rtti", "-pthread", "-I", str(REPO_ROOT / "tls"),
             "-I", str(headers), *(str(REPO_ROOT / "tls" / name) for name in
-                                ("rustls_client.cc", "rustls_server.cc", "trust_store.cc")),
+                                ("rustls_client.cc", "rustls_identity.cc", "rustls_server.cc", "trust_store.cc")),
             str(REPO_ROOT / "tests/tls/server_loopback.cc"),
             str(rustls_adapter.archive_path(REPO_ROOT)), *libraries, "-o", str(output),
         ], check=True, timeout=300)
@@ -36,7 +36,9 @@ class ServerLoopbackTest(unittest.TestCase):
             marker = Path(scratch) / "marker"
             subprocess.run([
                 str(output), *(str(fixtures / name) for name in
-                               ("ca.pem", "server.pem", "server-key.pem", "rogue-server-key.pem")),
+                               ("ca.pem", "server.pem", "server-key.pem", "rogue-server-key.pem",
+                                "client-ca.pem", "client.pem", "client-key.pem")),
             ], check=True, timeout=60, env={**os.environ, "GRAVIOLA_SHIM_MARKER": str(marker)})
-            self.assertCountEqual(marker.read_text().splitlines(),
-                                  ["rustls-client-handshake", "rustls-server-handshake"])
+            marks = marker.read_text().splitlines()
+            self.assertGreaterEqual(marks.count("rustls-client-handshake"), 3)
+            self.assertEqual(marks.count("rustls-server-handshake"), 3)

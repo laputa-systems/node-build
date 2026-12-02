@@ -44,12 +44,18 @@ uint32_t ConfigureCryptoProvider(const std::optional<std::vector<uint16_t>>& cip
                                  const rustls_crypto_provider** provider);
 std::vector<uint16_t> ProtocolVersionList(ProtocolVersions versions);
 
+struct IdentityPem {
+  std::string_view certificate;
+  std::string_view private_key;
+};
+
 struct ClientContextOptions {
   const TrustStore& trusted_roots;
   ServerVerification server_verification = ServerVerification::kEnforce;
   ServerNameIndication server_name_indication = ServerNameIndication::kSend;
   ProtocolVersions protocol_versions = ProtocolVersions::kTls12And13;
   std::optional<std::vector<uint16_t>> cipher_suites;
+  std::optional<IdentityPem> identity = std::nullopt;
 };
 
 class ClientContext {

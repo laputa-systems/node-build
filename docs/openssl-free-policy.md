@@ -226,3 +226,9 @@ suites. Client authentication, server key logging, certificate selection and
 ALPN callbacks, and session callbacks are not wired yet and fail explicitly;
 resumption across server connections remains unfinished. The remaining T3a and
 T3b gates must pass before the server path is qualified.
+
+The standalone server adapter can require a client certificate or allow the
+client to omit it, while verifying every certificate that is supplied. The
+Node server binding has not yet connected client authentication to that
+adapter. Allowing an untrusted client certificate while reporting its verdict
+requires a separate recording verifier.
