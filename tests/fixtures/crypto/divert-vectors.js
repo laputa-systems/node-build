@@ -223,7 +223,12 @@ async function main() {
     return crypto.publicDecrypt({ key: publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, signature);
   });
 
+  await run('sha1-subtle', () => crypto.subtle.digest('SHA-1', Buffer.from('abc')));
+  await run('md5-copy', () => crypto.createHash('md5').update('ab').copy().update('c').digest());
   await run('sha1-abc', () => crypto.createHash('sha1').update('abc').digest());
+  await run('hmac-md5-rfc2202-2', () => crypto.createHmac('md5', rfc4231Key).update(rfc4231Data).digest());
+  await run('sha1-sign-refused', () => crypto.createSign('RSA-SHA1'));
+  await run('md5-sign-refused', () => crypto.createSign('RSA-MD5'));
   await run('md5-abc', () => crypto.createHash('md5').update('abc').digest());
   await run('hmac-sha1-rfc2202-2', () => crypto.createHmac('sha1', rfc4231Key).update(rfc4231Data).digest());
   await run('pbkdf2-sha1-rfc6070-1', () => crypto.pbkdf2Sync('password', 'salt', 1, 20, 'sha1'));

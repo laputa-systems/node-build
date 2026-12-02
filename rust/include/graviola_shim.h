@@ -24,6 +24,8 @@ enum {
   GSHIM_SHA512 = 3,
   GSHIM_SHA3_256 = 4,
   GSHIM_SHA3_512 = 5,
+  GSHIM_SHA1 = 6,
+  GSHIM_MD5 = 7,
 };
 
 enum {

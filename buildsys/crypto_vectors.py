@@ -71,17 +71,12 @@ class ServedRandom:
 
 
 @dataclass(frozen=True)
-class Legacy:
-    output: str
-
-
-@dataclass(frozen=True)
 class Refused:
     code: str | None
     tags: frozenset[str]
 
 
-type Expectation = Served | ServedRandom | Legacy | Refused
+type Expectation = Served | ServedRandom | Refused
 
 
 @dataclass(frozen=True)
@@ -188,12 +183,17 @@ def expectations() -> dict[str, Expectation]:
         "hkdf-sha512-stream": served("hkdf-sha512", hkdf("sha512", data[:80], data[80:160], data[160:240], 255).hex()),
         "hkdf-sha256-subtle": served("hkdf-sha256", HKDF_RFC5869_1),
         "rsa-sha256-digestinfo": served("sha256", DIGEST_INFO_SHA256 + SHA256_ABC),
-        "sha1-abc": Legacy("a9993e364706816aba3e25717850c26c9cd0d89d"),
-        "md5-abc": Legacy("900150983cd24fb0d6963f7d28e17f72"),
-        "hmac-sha1-rfc2202-2": Legacy("effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"),
-        "pbkdf2-sha1-rfc6070-1": Legacy("0c60c80f961f0e71f3a9b524af6012062fe037a6"),
-        "pbkdf2-sha1-rfc6070-2": Legacy("ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957"),
-        "hkdf-sha1-rfc5869-4": Legacy(
+        "sha1-abc": served("sha1", "a9993e364706816aba3e25717850c26c9cd0d89d"),
+        "hmac-md5-rfc2202-2": served("hmac-md5", "750c783e6ab0b503eaa86e310a5db738"),
+        "sha1-sign-refused": refused("ERR_CRYPTO_INVALID_DIGEST"),
+        "md5-sign-refused": refused("ERR_CRYPTO_INVALID_DIGEST"),
+        "md5-copy": served("md5", "900150983cd24fb0d6963f7d28e17f72"),
+        "sha1-subtle": served("sha1", "a9993e364706816aba3e25717850c26c9cd0d89d"),
+        "md5-abc": served("md5", "900150983cd24fb0d6963f7d28e17f72"),
+        "hmac-sha1-rfc2202-2": served("hmac-sha1", "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"),
+        "pbkdf2-sha1-rfc6070-1": served("pbkdf2-sha1", "0c60c80f961f0e71f3a9b524af6012062fe037a6"),
+        "pbkdf2-sha1-rfc6070-2": served("pbkdf2-sha1", "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957"),
+        "hkdf-sha1-rfc5869-4": served("hkdf-sha1",
             "085a01ea1b10f36933068b56efa5ad81a4f14b822f5b091568a9cdd4f155fda2c22e422478d305f3f896"),
         "sha224-refused": refused(UNSUPPORTED),
         "sha3-384-refused": refused(UNSUPPORTED),
@@ -263,13 +263,6 @@ def violation(expectation: Expectation, outcome: Outcome) -> str | None:
                 return f"random output has the wrong shape: {outcome.output}"
             if RANDOM_TAG not in outcome.tags or shim_tags:
                 return f"shim served {sorted(outcome.tags)}, expected only {RANDOM_TAG}"
-        case Legacy(output=output):
-            if outcome.errored:
-                return f"failed with {outcome.error_code}"
-            if outcome.output != output:
-                return f"output {outcome.output} != {output}"
-            if shim_tags:
-                return f"legacy primitive reached the shim: {sorted(shim_tags)}"
         case Refused(code=code, tags=tags):
             if not outcome.errored:
                 return f"unserved shape succeeded with output {outcome.output}"
@@ -309,5 +302,4 @@ def check(node: Path, work: Path, fixtures: Path) -> str:
         raise VectorError("; ".join(failures))
     served_count = sum(1 for item in expected.values() if isinstance(item, Served | ServedRandom))
     refused_count = sum(1 for item in expected.values() if isinstance(item, Refused))
-    legacy_count = sum(1 for item in expected.values() if isinstance(item, Legacy))
-    return f"{served_count} shim-served, {legacy_count} legacy OpenSSL, {refused_count} refused"
+    return f"{served_count} shim-served, {refused_count} refused"
