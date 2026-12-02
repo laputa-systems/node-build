@@ -21,5 +21,14 @@ assert.deepEqual(c.createPublicKey(certificatePem).export({format: 'der', type: 
 assert.equal(certificate.checkPrivateKey(privateKey), true);
 assert.equal(certificate.verify(publicKey), true);
 const other = c.generateKeyPairSync('ed25519');
+const rsa = c.generateKeyPairSync('rsa', {modulusLength: 2048});
+const rsaPem = rsa.publicKey.export({format: 'pem', type: 'pkcs1'});
+assert.deepEqual(c.createPublicKey(certificatePem + rsaPem).export({format: 'der', type: 'spki'}),
+                 rsa.publicKey.export({format: 'der', type: 'spki'}));
+const otherPem = other.publicKey.export({format: 'pem', type: 'spki'});
+assert.deepEqual(c.createPublicKey(certificatePem + rsaPem + otherPem).export({format: 'der', type: 'spki'}),
+                 other.publicKey.export({format: 'der', type: 'spki'}));
+assert.deepEqual(c.createPublicKey(certificatePem + otherPem).export({format: 'der', type: 'spki'}),
+                 other.publicKey.export({format: 'der', type: 'spki'}));
 assert.equal(certificate.checkPrivateKey(other.privateKey), false);
 assert.equal(certificate.verify(other.publicKey), false);
