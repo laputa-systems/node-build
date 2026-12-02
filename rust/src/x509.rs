@@ -1,5 +1,4 @@
 use x509_parser::prelude::{FromDer, GeneralName};
-use x509_parser::nom::Parser;
 use x509_parser::der_parser::asn1_rs::{Any, FromBer, Oid};
 use x509_parser::der_parser::asn1_rs::ToDer;
 
@@ -453,6 +452,53 @@ mod tests {
         }).collect()
     }
 
+    fn extension_samples(der: &[u8]) -> Vec<Vec<u8>> {
+        let (_, outer, _) = tlv(der).unwrap();
+        let tbs = super::take(&mut &outer[..], 0x30).unwrap();
+        let tail = &outer[tbs.len()..];
+        let body = super::content(tbs, 0x30).unwrap();
+        let mut fields = body;
+        if fields.first() == Some(&0xa0) { super::take(&mut fields, 0xa0).unwrap(); }
+        for tag in [0x02, 0x30, 0x30, 0x30, 0x30, 0x30] { super::take(&mut fields, tag).unwrap(); }
+        let prefix = &body[..body.len() - fields.len()];
+        let wrapper = super::take(&mut fields, 0xa3).unwrap();
+        assert!(fields.is_empty());
+        let original = super::content(super::content(wrapper, 0xa3).unwrap(), 0x30).unwrap();
+        let oid = super::der_value(0x06, b"\x2b\xce\x0f\x0c\x22");
+        let extension = |critical: bool, value: &[u8]| {
+            let mut data = oid.clone();
+            if critical { data.extend_from_slice(&[0x01, 0x01, 0xff]); }
+            data.extend(super::der_value(0x04, value));
+            super::der_sequence(&data)
+        };
+        let first = extension(false, b"\x00,\xff");
+        let second = extension(true, b"\x30\x00");
+        let (_, first_body, rest) = tlv(original).unwrap();
+        let mut indefinite = vec![0x30, 0x80];
+        indefinite.extend_from_slice(first_body);
+        indefinite.extend_from_slice(&[0, 0]);
+        indefinite.extend_from_slice(rest);
+        let mut noncanonical_true = oid.clone();
+        noncanonical_true.extend_from_slice(&[0x01, 0x01, 0x01]);
+        noncanonical_true.extend(super::der_value(0x04, b"\x30\x00"));
+        let noncanonical_true = super::der_sequence(&noncanonical_true);
+        let mut pieces = super::der_value(0x04, b"ab");
+        pieces.extend(super::der_value(0x04, b"cd"));
+        let mut constructed = oid.clone();
+        constructed.extend(super::der_value(0x24, &pieces));
+        let constructed = super::der_sequence(&constructed);
+        let cases = vec![None, Some([original, &first].concat()), Some([original, &first, &second].concat()), Some([original, &second].concat()), Some(indefinite), Some([original, &noncanonical_true].concat()), Some([original, &constructed].concat())];
+        cases.into_iter().map(|added| {
+            let mut tbs = prefix.to_vec();
+            if let Some(all) = added {
+                tbs.extend(super::der_value(0xa3, &super::der_sequence(&all)));
+            }
+            let mut cert = super::der_sequence(&tbs);
+            cert.extend_from_slice(tail);
+            super::der_sequence(&cert)
+        }).collect()
+    }
+
     fn spki_samples(der: &[u8]) -> Vec<Vec<u8>> {
         let (_, outer, _) = tlv(der).unwrap();
         let tbs = super::take(&mut &outer[..], 0x30).unwrap();
@@ -587,7 +633,7 @@ mod tests {
     #[test]
     #[ignore = "requires the locked Node source and a stock Node 26.14.0 reference"]
     fn golden_node_certificate_fields() {
-        use super::{gshim_x509_free, gshim_x509_get, gshim_x509_name_count, gshim_x509_name_entry, gshim_x509_new, gshim_x509_time, gshim_x509_value_data, gshim_x509_value_free};
+        use super::{gshim_x509_extension, gshim_x509_extension_count, gshim_x509_free, gshim_x509_get, gshim_x509_name_count, gshim_x509_name_entry, gshim_x509_new, gshim_x509_time, gshim_x509_value_data, gshim_x509_value_free};
         use std::{fs, path::{Path, PathBuf}, process::{Child, Command, Output, Stdio}, sync::atomic::{AtomicUsize, Ordering}, thread, time::{Duration, Instant}};
         struct Scratch(PathBuf);
         impl Drop for Scratch {
@@ -648,6 +694,11 @@ mod tests {
             fs::write(&path, input).unwrap();
             paths.push(path);
         }
+        for (i, input) in extension_samples(&pem.contents).into_iter().enumerate() {
+            let path = ber_scratch.0.join(format!("extension-{i}.cer"));
+            fs::write(&path, input).unwrap();
+            paths.push(path);
+        }
         for (i, input) in spki_samples(&pem.contents).into_iter().enumerate() {
             let path = ber_scratch.0.join(format!("spki-{i}.cer"));
             fs::write(&path, input).unwrap();
@@ -678,7 +729,7 @@ mod tests {
                 if pem.label == "CERTIFICATE" { certificates.push((path, pem.contents)); }
             }
         }
-        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); let key;try{key=c.publicKey.export({format:'der',type:'spki'})}catch{} const flatten=n=>n.rdns.flatMap((set,i)=>set.map(a=>[i,a.oid,a.value===undefined?'-':Buffer.from(a.value).toString('hex')].join(':'))).join(';'); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,c.serialNumber,c.fingerprint,c.fingerprint256,c.fingerprint512,c.subjectName.raw,c.issuerName.raw,key,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000),flatten(c.subjectName),flatten(c.issuerName),...['subject','issuer'].map(k=>Object.entries(c.toLegacyObject()[k]).map(([key,value])=>Buffer.from(key).toString('hex')+':'+(Array.isArray(value)?value:[value]).map(v=>Buffer.from(v).toString('hex')).join(',')).join(';'))]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
+        let js = r#"const fs=require('fs'),{X509Certificate}=require('crypto'); for(const p of process.argv.slice(1)){const bytes=fs.readFileSync(p);const blocks=bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g)||[];if(p.endsWith('.cer')&&blocks.length===0)blocks.push(bytes);for(const block of blocks){try{const c=new X509Certificate(block); let key;try{key=c.publicKey.export({format:'der',type:'spki'})}catch{} const flatten=n=>n.rdns.flatMap((set,i)=>set.map(a=>[i,a.oid,a.value===undefined?'-':Buffer.from(a.value).toString('hex')].join(':'))).join(';'); const vals=[c.subject,c.issuer,c.subjectAltName,c.infoAccess,c.raw,c.validFrom,c.validTo,c.serialNumber,c.fingerprint,c.fingerprint256,c.fingerprint512,c.subjectName.raw,c.issuerName.raw,key,String(c.validFromDate.getTime()/1000),String(c.validToDate.getTime()/1000),flatten(c.subjectName),flatten(c.issuerName),...['subject','issuer'].map(k=>Object.entries(c.toLegacyObject()[k]).map(([key,value])=>Buffer.from(key).toString('hex')+':'+(Array.isArray(value)?value:[value]).map(v=>Buffer.from(v).toString('hex')).join(',')).join(';')),c.extensions.map(e=>[e.oid,e.critical?1:0,e.value.toString('hex')].join(':')).join(';')]; console.log(vals.map(v=>v===undefined?'-':Buffer.from(v).toString('hex')).join(' '));}catch{console.log('error');}}}"#;
         let result = output(Command::new(reference).args(["-e", js]).args(&paths));
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         let reference_output = String::from_utf8(result.stdout).unwrap();
@@ -764,12 +815,37 @@ mod tests {
                 legacy_names.push(legacy.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>());
             }
             actual.extend(legacy_names);
+            let mut extension_count = 0;
+            // SAFETY: cert is live and extension_count is writable.
+            assert_eq!(unsafe { gshim_x509_extension_count(cert, &mut extension_count) }, 1);
+            let mut extensions = Vec::new();
+            for index in 0..extension_count {
+                let (mut critical, mut oid, mut value) = (0, std::ptr::null_mut(), std::ptr::null_mut());
+                // SAFETY: cert is live and the three output slots are writable and disjoint.
+                assert_eq!(unsafe { gshim_x509_extension(cert, index, &mut critical, &mut oid, &mut value) }, 1);
+                let mut segments = Vec::new();
+                for handle in [oid, value] {
+                    let mut len = 0;
+                    // SAFETY: handle is live and len is writable.
+                    let data = unsafe { gshim_x509_value_data(handle, &mut len) };
+                    // SAFETY: data points to len readable bytes owned by handle.
+                    let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+                    // SAFETY: handle is live and released once.
+                    unsafe { gshim_x509_value_free(handle) };
+                    segments.push(bytes);
+                }
+                let oid = String::from_utf8(segments[0].clone()).unwrap();
+                let value = segments[1].iter().map(|b| format!("{b:02x}")).collect::<String>();
+                extensions.push(format!("{oid}:{critical}:{value}"));
+            }
+            let extensions = extensions.join(";");
+            actual.push(extensions.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>());
             // SAFETY: cert was returned once by gshim_x509_new.
             unsafe { gshim_x509_free(cert) };
             assert_eq!(actual.join(" "), expected, "{}", path.display());
             count += 1;
         }
-        assert!(count >= 306, "only {count} certificates compared");
+        assert!(count >= 313, "only {count} certificates compared");
         assert!(spki_count >= 250, "only {spki_count} public keys compared");
         eprintln!("compared {count} certificates and {spki_count} public keys");
     }
@@ -851,6 +927,41 @@ mod tests {
             // SAFETY: cert is an unreleased handle.
             unsafe { gshim_x509_free(cert) };
         }
+    }
+
+    #[test]
+    fn structured_extensions_keep_order_criticality_and_raw_bytes() {
+        use super::{gshim_x509_extension, gshim_x509_extension_count, gshim_x509_free, gshim_x509_new, gshim_x509_value_data, gshim_x509_value_free};
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        // SAFETY: DER is readable for this call.
+        let cert = unsafe { gshim_x509_new(pem.contents.as_ptr(), pem.contents.len()) };
+        assert!(!cert.is_null());
+        let mut count = 0;
+        // SAFETY: cert is live and count is writable.
+        assert_eq!(unsafe { gshim_x509_extension_count(cert, &mut count) }, 1);
+        assert_eq!(count, 3);
+        let (mut critical, mut oid, mut value) = (0, std::ptr::null_mut(), std::ptr::null_mut());
+        // SAFETY: cert is live and the output slots are writable and disjoint.
+        assert_eq!(unsafe { gshim_x509_extension(cert, 1, &mut critical, &mut oid, &mut value) }, 1);
+        assert_eq!(critical, 1);
+        let mut len = 0;
+        // SAFETY: oid is live and len is writable.
+        let data = unsafe { gshim_x509_value_data(oid, &mut len) };
+        // SAFETY: data points to len readable bytes owned by oid.
+        assert_eq!(unsafe { std::slice::from_raw_parts(data, len) }, b"2.5.29.19");
+        // SAFETY: value is live and len is writable.
+        let data = unsafe { gshim_x509_value_data(value, &mut len) };
+        // SAFETY: data points to len readable bytes owned by value.
+        assert_eq!(unsafe { std::slice::from_raw_parts(data, len) }, b"\x30\x03\x01\x01\xff");
+        // SAFETY: oid is live and released once.
+        unsafe { gshim_x509_value_free(oid) };
+        // SAFETY: value is live and released once.
+        unsafe { gshim_x509_value_free(value) };
+        // SAFETY: cert is live and the output slots are writable and disjoint.
+        assert_eq!(unsafe { gshim_x509_extension(cert, 3, &mut critical, &mut oid, &mut value) }, 0);
+        assert!(oid.is_null() && value.is_null());
+        // SAFETY: cert is live and released once.
+        unsafe { gshim_x509_free(cert) };
     }
 
     #[test]
@@ -1086,6 +1197,12 @@ struct CertificateTime {
     value: Vec<u8>,
 }
 
+struct CertificateExtension {
+    oid: String,
+    critical: bool,
+    value: Vec<u8>,
+}
+
 pub struct X509Handle {
     raw_der: Vec<u8>,
     subject_entries: std::sync::OnceLock<Option<Vec<NameEntry>>>,
@@ -1096,8 +1213,7 @@ pub struct X509Handle {
     spki_der: Vec<u8>,
     subject: Vec<u8>,
     issuer: Vec<u8>,
-    subject_alt_name: Option<Vec<u8>>,
-    info_access: Option<Vec<u8>>,
+    extensions: Vec<CertificateExtension>,
 }
 
 pub struct X509Value {
@@ -1266,6 +1382,23 @@ fn spki_der(encoded: &[u8]) -> Option<Vec<u8>> {
     Some(der_sequence(&result))
 }
 
+fn certificate_extension(encoded: &[u8]) -> Option<CertificateExtension> {
+    let body = content(encoded, 0x30)?;
+    let (mut body, oid) = Oid::from_ber(body).ok()?;
+    let critical = if body.first() == Some(&0x01) {
+        let value = content(take(&mut body, 0x01)?, 0x01)?;
+        if value.len() != 1 { return None; }
+        value[0] != 0
+    } else { false };
+    let tag = *body.first()?;
+    if !matches!(tag, 0x04 | 0x24) { return None; }
+    let encoded = take(&mut body, tag)?;
+    if !body.is_empty() { return None; }
+    let mut value = Vec::new();
+    append_ber_string(encoded, 0x04, 0, &mut value)?;
+    Some(CertificateExtension { oid: oid.to_id_string(), critical, value })
+}
+
 fn certificate_time(input: &mut &[u8]) -> Option<CertificateTime> {
     let encoded_tag = *input.first()?;
     let tag = encoded_tag & !0x20;
@@ -1309,25 +1442,17 @@ fn certificate_envelope(data: &[u8]) -> Option<X509Handle> {
     for tag in [0x81, 0x82] {
         if tbs.first() == Some(&tag) { take(&mut tbs, tag)?; }
     }
-    let mut subject_alt_name = None;
-    let mut info_access = None;
+    let mut extensions = Vec::new();
     if tbs.first() == Some(&0xa3) {
-        let extensions = content(take(&mut tbs, 0xa3)?, 0xa3)?;
-        let mut extensions = content(extensions, 0x30)?;
-        while !extensions.is_empty() {
-            let encoded = take(&mut extensions, 0x30)?;
-            let (rest, extension) = x509_parser::extensions::X509ExtensionParser::new()
-                .with_deep_parse_extensions(false).parse(encoded).ok()?;
-            if !rest.is_empty() { return None; }
-            match extension.oid.to_id_string().as_str() {
-                "2.5.29.17" if subject_alt_name.is_none() => subject_alt_name = Some(extension.value.to_vec()),
-                "1.3.6.1.5.5.7.1.1" if info_access.is_none() => info_access = Some(extension.value.to_vec()),
-                _ => {}
-            }
+        let extension_wrapper = content(take(&mut tbs, 0xa3)?, 0xa3)?;
+        let mut encoded_extensions = content(extension_wrapper, 0x30)?;
+        while !encoded_extensions.is_empty() {
+            let encoded = take(&mut encoded_extensions, 0x30)?;
+            extensions.push(certificate_extension(encoded)?);
         }
     }
     if !tbs.is_empty() { return None; }
-    Some(X509Handle { raw_der, subject_entries: std::sync::OnceLock::new(), issuer_entries: std::sync::OnceLock::new(), valid_from, valid_to, serial_number, spki_der, subject: subject.to_vec(), issuer: issuer.to_vec(), subject_alt_name, info_access })
+    Some(X509Handle { raw_der, subject_entries: std::sync::OnceLock::new(), issuer_entries: std::sync::OnceLock::new(), valid_from, valid_to, serial_number, spki_der, subject: subject.to_vec(), issuer: issuer.to_vec(), extensions })
 }
 
 /// # Safety
@@ -1355,9 +1480,9 @@ fn field_value(cert: &X509Handle, field: i32) -> Result<Option<Vec<u8>>, ()> {
             name(encoded, false)
         }
         3 | 4 => {
-            let extension = if field == 3 { &cert.subject_alt_name } else { &cert.info_access };
-            let Some(extension) = extension else { return Ok(None) };
-            if field == 3 { subject_alt_name(extension) } else { info_access(extension) }
+            let oid = if field == 3 { "2.5.29.17" } else { "1.3.6.1.5.5.7.1.1" };
+            let Some(extension) = cert.extensions.iter().find(|extension| extension.oid == oid) else { return Ok(None) };
+            if field == 3 { subject_alt_name(&extension.value) } else { info_access(&extension.value) }
         }
         5 => return Ok(Some(cert.raw_der.clone())),
         6 | 7 => {
@@ -1451,6 +1576,48 @@ pub unsafe extern "C" fn gshim_x509_name_entry(
     *oid = Box::into_raw(Box::new(X509Value { bytes: entry.oid.as_bytes().to_vec() }));
     *label = Box::into_raw(Box::new(X509Value { bytes: entry.label.as_bytes().to_vec() }));
     if let Some(bytes) = &entry.value { *value = Box::into_raw(Box::new(X509Value { bytes: bytes.clone() })); }
+    1
+}
+
+/// # Safety
+/// `cert` is live and `count` is writable and does not alias its owned memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_extension_count(cert: *const X509Handle, count: *mut usize) -> i32 {
+    // SAFETY: caller supplies null or a writable count slot.
+    let Some(count) = (unsafe { count.as_mut() }) else { return -1 };
+    *count = 0;
+    // SAFETY: caller supplies null or a live handle.
+    let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
+    *count = cert.extensions.len();
+    1
+}
+
+/// # Safety
+/// `cert` is live. All output slots are writable, mutually disjoint, and do
+/// not alias the handle or any memory it owns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_extension(
+    cert: *const X509Handle,
+    index: usize,
+    critical: *mut i32,
+    oid: *mut *mut X509Value,
+    value: *mut *mut X509Value,
+) -> i32 {
+    // SAFETY: caller supplies null or a writable critical slot.
+    let Some(critical) = (unsafe { critical.as_mut() }) else { return -1 };
+    // SAFETY: caller supplies null or a writable OID slot disjoint from the others.
+    let Some(oid) = (unsafe { oid.as_mut() }) else { return -1 };
+    // SAFETY: caller supplies null or a writable value slot disjoint from the others.
+    let Some(value) = (unsafe { value.as_mut() }) else { return -1 };
+    *critical = 0;
+    *oid = std::ptr::null_mut();
+    *value = std::ptr::null_mut();
+    // SAFETY: caller supplies null or a live handle disjoint from output slots.
+    let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
+    let Some(extension) = cert.extensions.get(index) else { return 0 };
+    *critical = i32::from(extension.critical);
+    *oid = Box::into_raw(Box::new(X509Value { bytes: extension.oid.as_bytes().to_vec() }));
+    *value = Box::into_raw(Box::new(X509Value { bytes: extension.value.clone() }));
     1
 }
 

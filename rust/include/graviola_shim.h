@@ -85,6 +85,13 @@ int gshim_x509_name_count(const gshim_x509* cert, int field, size_t* count);
 int gshim_x509_name_entry(const gshim_x509* cert, int field, size_t index,
                           size_t* rdn, gshim_x509_value** oid,
                           gshim_x509_value** label, gshim_x509_value** value);
+/* Extensions retain certificate order, including duplicates. count returns
+ * PRESENT or ERROR; entry returns PRESENT, ABSENT for an out-of-range index,
+ * or ERROR. oid and value are independently owned. Output slots must be
+ * writable, mutually disjoint, and not alias cert or its owned memory. */
+int gshim_x509_extension_count(const gshim_x509* cert, size_t* count);
+int gshim_x509_extension(const gshim_x509* cert, size_t index, int* critical,
+                          gshim_x509_value** oid, gshim_x509_value** value);
 /* time returns PRESENT with epoch seconds, ABSENT for an invalid date, and
  * ERROR for an invalid handle or field. seconds must not alias cert or its
  * owned memory; the slot is cleared before validation. */
