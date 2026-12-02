@@ -26,6 +26,14 @@ std::unique_ptr<CertifiedIdentity> CertifiedIdentity::Bind(std::string_view chai
   return std::unique_ptr<CertifiedIdentity>(new CertifiedIdentity(bound, chain));
 }
 
+std::span<const uint8_t> CertifiedIdentity::LeafDer() const {
+  const uint8_t* data = nullptr;
+  size_t length = 0;
+  auto* leaf = rustls_certified_key_get_certificate(key_, 0);
+  if (rustls_certificate_get_der(leaf, &data, &length) != RUSTLS_RESULT_OK) return {};
+  return {data, length};
+}
+
 CertifiedIdentity::~CertifiedIdentity() { rustls_certified_key_free(key_); }
 
 std::unique_ptr<CertifiedIdentity> CertifiedIdentity::WithCertificateChain(std::string_view chain) const {

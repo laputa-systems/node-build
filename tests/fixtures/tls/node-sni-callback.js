@@ -18,7 +18,16 @@ async function check(mode, version) {
   const trustOnly = tls.createSecureContext({ ca: read('client-ca.pem') });
   const options = {
     key: read('server-key.pem'), cert: read('server.pem'), minVersion: version, maxVersion: version,
-    ALPNCallback(info) { events.push('alpn'); return info.protocols[0]; },
+    ALPNCallback(info) {
+      events.push('alpn');
+      if (mode === 'replace-trust') {
+        this.setKeyCert({ key: read('server-key.pem'), cert: read('server.pem'), ca: read('client-ca.pem') });
+      } else if (mode === 'replace') {
+        this.setKeyCert({ key: read('server-key.pem'), cert: read('server.pem') });
+        assert.equal(this.getX509Certificate().fingerprint256, primaryFingerprint);
+      }
+      return info.protocols[0];
+    },
     SNICallback(name, callback) {
       events.push('sni');
       assert.equal(name, 'localhost');
@@ -33,13 +42,20 @@ async function check(mode, version) {
     },
   };
   if (mode === 'sni-only') delete options.ALPNCallback;
-  if (mode === 'trust') {
+  if (mode === 'replace-trust') delete options.SNICallback;
+  const clientAuth = mode === 'trust' || mode === 'replace-trust';
+  if (clientAuth) {
     options.requestCert = true;
     options.rejectUnauthorized = true;
     options.ca = read('rogue-ca.pem');
   }
   const server = https.createServer(options, (req, res) => {
-    res.end(JSON.stringify({ authorized: req.socket.authorized }));
+    const socket = req.socket;
+    const local = socket.getCertificate().fingerprint256;
+    assert.equal(socket.getX509Certificate().fingerprint256, local);
+    socket.setKeyCert(alternate);
+    assert.equal(socket.getCertificate().fingerprint256, alternateFingerprint);
+    res.end(JSON.stringify({ authorized: socket.authorized, local }));
   });
   server.on('tlsClientError', () => {});
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -49,8 +65,8 @@ async function check(mode, version) {
       const request = https.get({ host: '127.0.0.1', port: server.address().port,
                                   servername: mode === 'no-sni' ? '' : 'localhost',
                                   ca: [read('ca.pem'), read('rogue-ca.pem')],
-                                  cert: mode === 'trust' ? read('client.pem') : undefined,
-                                  key: mode === 'trust' ? read('client-key.pem') : undefined,
+                                  cert: clientAuth ? read('client.pem') : undefined,
+                                  key: clientAuth ? read('client-key.pem') : undefined,
                                   ALPNProtocols: mode === 'sni-only' ? undefined : ['http/1.1'],
                                   minVersion: version, maxVersion: version,
                                   agent: false }, (res) => {
@@ -68,10 +84,12 @@ async function check(mode, version) {
       if (mode !== 'double')
         assert.deepEqual(events, version === 'TLSv1.2' ? ['sni'] : ['alpn', 'sni']);
     } else {
-      assert.equal(result.fingerprint, ['alternate', 'sni-only'].includes(mode) ? alternateFingerprint : primaryFingerprint);
-      assert.deepEqual(events, mode === 'no-sni' ? ['alpn'] : mode === 'sni-only' ? ['sni'] :
+      const selected = ['alternate', 'sni-only'].includes(mode) || (mode === 'replace' && version === 'TLSv1.3');
+      assert.equal(result.fingerprint, selected ? alternateFingerprint : primaryFingerprint);
+      assert.equal(result.body.local, result.fingerprint);
+      assert.deepEqual(events, ['no-sni', 'replace-trust'].includes(mode) ? ['alpn'] : mode === 'sni-only' ? ['sni'] :
                        version === 'TLSv1.2' ? ['sni', 'alpn'] : ['alpn', 'sni']);
-      if (mode === 'trust') assert.equal(result.body.authorized, true);
+      if (clientAuth) assert.equal(result.body.authorized, true);
     }
   } finally {
     await new Promise((resolve) => server.close(resolve));
@@ -106,7 +124,7 @@ async function checkAddedContext(version) {
 
 async function run() {
   for (const version of ['TLSv1.2', 'TLSv1.3']) {
-    for (const mode of ['alternate', 'sni-only', 'fallback', 'no-sni', 'trust', 'error', 'invalid', 'double']) await check(mode, version);
+    for (const mode of ['alternate', 'sni-only', 'replace', 'replace-trust', 'fallback', 'no-sni', 'trust', 'error', 'invalid', 'double']) await check(mode, version);
     await checkAddedContext(version);
   }
   if (process.env.NODE_RUSTLS_CONTRACT === '1') {

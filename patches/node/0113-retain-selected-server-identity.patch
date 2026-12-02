@@ -1,0 +1,175 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -55,7 +55,7 @@
+   bool HasSelectedCertificate() const;
+   bool HasClientIdentity() const;
+   std::string RustlsCertificateChain() const;
+-  const node_rustls::CertifiedIdentity* GetRustlsIdentity(node_rustls::Error* error);
++  std::shared_ptr<const node_rustls::CertifiedIdentity> GetRustlsIdentity(node_rustls::Error* error);
+   // True if CA certificates were added with addCACert(), as opposed to the
+   // context relying on the default root store.
+   bool has_own_ca() const { return has_own_ca_; }
+@@ -180,8 +180,8 @@
+   bool SelectCertificate(Environment* env, X509* leaf);
+   std::optional<KeyObjectData> owned_key_;
+   std::optional<KeyObjectData> rsa_key_;
+-  std::unique_ptr<node_rustls::CertifiedIdentity> ec_identity_;
+-  std::unique_ptr<node_rustls::CertifiedIdentity> rustls_identity_;
++  std::shared_ptr<const node_rustls::CertifiedIdentity> ec_identity_;
++  std::shared_ptr<const node_rustls::CertifiedIdentity> rustls_identity_;
+   ncrypto::SSLCtxPointer ctx_;
+   ncrypto::X509Pointer cert_;
+   ncrypto::X509Pointer issuer_;
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -264,6 +264,8 @@
+   bool rustls_reject_unauthorized_ = false;
+   v8::Global<v8::ArrayBufferView> ocsp_response_;
+   BaseObjectPtr<SecureContext> sni_context_;
++  BaseObjectPtr<SecureContext> key_cert_context_;
++  std::shared_ptr<const node_rustls::CertifiedIdentity> local_identity_;
+   BaseObjectPtr<SecureContext> sc_;
+   std::string servername_;
+ 
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -228,18 +228,18 @@
+ 
+ }  // namespace
+ 
+-const node_rustls::CertifiedIdentity* SecureContext::GetRustlsIdentity(node_rustls::Error* error) {
++std::shared_ptr<const node_rustls::CertifiedIdentity> SecureContext::GetRustlsIdentity(node_rustls::Error* error) {
+   if (ec_identity_) {
+     auto* cert = SSL_CTX_get0_certificate(ctx_.get());
+     if (cert && ncrypto::EVPKeyPointer::isA(X509_get0_pubkey(cert), ncrypto::KeyAlgorithm::EC))
+-      return ec_identity_.get();
++      return ec_identity_;
+   }
+   if (!rustls_identity_) {
+     auto encoded = EncodedTlsIdentity::Create(this);
+     if (!encoded) return nullptr;
+     rustls_identity_ = node_rustls::CertifiedIdentity::Create(encoded->view(), error);
+   }
+-  return rustls_identity_.get();
++  return rustls_identity_;
+ }
+ 
+ TLSWrap::TLSWrap(Environment* env,
+@@ -494,7 +494,7 @@
+   auto store = BuildRustlsRoots();
+   if (!store) return false;
+   node_rustls::Error error;
+-  const node_rustls::CertifiedIdentity* identity = nullptr;
++  std::shared_ptr<const node_rustls::CertifiedIdentity> identity;
+   if (sc_->HasClientIdentity()) {
+     identity = sc_->GetRustlsIdentity(&error);
+     if (!identity) {
+@@ -513,7 +513,7 @@
+   }
+   node_rustls::ClientContextOptions context_options{
+       *store, node_rustls::ServerVerification::kRecord, sni,
+-      restrictions->versions, restrictions->ciphers, identity,
++      restrictions->versions, restrictions->ciphers, identity.get(),
+       rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
+                              : node_rustls::KeyLogging::kDisabled,
+       rustls_ocsp_request_enabled_};
+@@ -548,8 +548,12 @@
+     if (has_certificate || sni_context_->has_own_ca()) trust_owner = sni_context_.get();
+   }
+   node_rustls::Error error;
+-  auto* identity = identity_owner->HasSelectedCertificate()
+-      ? identity_owner->GetRustlsIdentity(&error) : nullptr;
++  if (key_cert_context_) trust_owner = key_cert_context_.get();
++  if (!local_identity_) {
++    auto* selected = key_cert_context_ ? key_cert_context_.get() : identity_owner;
++    if (selected->HasSelectedCertificate()) local_identity_ = selected->GetRustlsIdentity(&error);
++  }
++  auto* identity = local_identity_.get();
+   if (!identity) {
+     RustlsError(error.code ? error : node_rustls::Error{
+         RUSTLS_RESULT_INVALID_PARAMETER, "Cannot encode TLS server identity", false});
+@@ -1253,6 +1257,8 @@
+   rustls_acceptor_.reset();
+   rustls_pending_error_.reset();
+   rustls_context_.reset();
++  local_identity_.reset();
++  key_cert_context_.reset();
+   rustls_server_context_.reset();
+   ssl_.reset();
+ 
+@@ -1424,6 +1430,7 @@
+ void TLSWrap::MemoryInfo(MemoryTracker* tracker) const {
+   tracker->TrackField("ocsp_response", ocsp_response_);
+   tracker->TrackField("sni_context", sni_context_);
++  tracker->TrackField("key_cert_context", key_cert_context_);
+   tracker->TrackField("error", error_);
+   tracker->TrackField("servername", servername_);
+   if (pending_cleartext_input_)
+@@ -1453,6 +1460,13 @@
+       SecureContext* selected = Unwrap<SecureContext>(ctx.As<Object>());
+       CHECK_NOT_NULL(selected);
+       w->sni_context_ = BaseObjectPtr<SecureContext>(selected);
++      if (selected->HasSelectedCertificate()) {
++        node_rustls::Error error;
++        w->local_identity_ = selected->GetRustlsIdentity(&error);
++        w->key_cert_context_.reset();
++      } else if (selected->has_own_ca()) {
++        w->key_cert_context_.reset();
++      }
+     } else if (ctx->IsObject()) {
+       Local<Value> error = Exception::TypeError(env->sni_context_err_string());
+       w->MakeCallback(env->onerror_string(), 1, &error);
+@@ -1567,10 +1581,19 @@
+   if (cons->HasInstance(ctx)) {
+     SecureContext* sc = Unwrap<SecureContext>(ctx.As<Object>());
+     CHECK_NOT_NULL(sc);
+-    if (!w->ssl_.setSniContext(sc->ctx()) || !w->SetCACerts(sc)) {
+-      unsigned long err = ERR_get_error();  // NOLINT(runtime/int)
+-      return ThrowCryptoError(env, err, "SetKeyCert");
+-    }
++    node_rustls::Error error;
++    auto identity = sc->HasSelectedCertificate() ? sc->GetRustlsIdentity(&error) : nullptr;
++    if (!identity) {
++      if (error.code) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, error.message.c_str());
++      if (sc->HasSelectedCertificate()) {
++        w->local_identity_.reset();
++        w->key_cert_context_ = BaseObjectPtr<SecureContext>(sc);
++      }
++      if (!w->ssl_.setSniContext(sc->ctx())) return ThrowCryptoError(env, ERR_get_error(), "SetKeyCert");
++      return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Cannot encode TLS server identity");
++    }
++    w->local_identity_ = std::move(identity);
++    w->key_cert_context_ = BaseObjectPtr<SecureContext>(sc);
+   } else {
+     return env->ThrowTypeError("Must give a SecureContext as first argument");
+   }
+@@ -1635,6 +1658,14 @@
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+   Environment* env = w->env();
++  if (w->local_identity_) {
++    auto leaf = w->local_identity_->LeafDer();
++    if (leaf.empty()) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Cannot read local TLS certificate");
++    Local<Value> value;
++    if (RustlsPeerCertificate(env, {leaf}, false).ToLocal(&value))
++      args.GetReturnValue().Set(value);
++    return;
++  }
+ 
+   Local<Value> ret;
+   if (GetCert(env, w->ssl_).ToLocal(&ret))
+@@ -1645,6 +1676,14 @@
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+   Environment* env = w->env();
++  if (w->local_identity_) {
++    auto leaf = w->local_identity_->LeafDer();
++    if (leaf.empty()) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Cannot read local TLS certificate");
++    Local<Object> value;
++    if (RustlsPeerX509Certificate(env, {leaf}).ToLocal(&value))
++      args.GetReturnValue().Set(value);
++    return;
++  }
+   Local<Value> ret;
+   if (X509Certificate::GetCert(env, w->ssl_).ToLocal(&ret))
+     args.GetReturnValue().Set(ret);

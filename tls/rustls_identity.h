@@ -27,6 +27,7 @@ class CertifiedIdentity {
   CertifiedIdentity(const CertifiedIdentity&) = delete;
   CertifiedIdentity& operator=(const CertifiedIdentity&) = delete;
   const std::string& certificate_chain() const { return certificate_chain_; }
+  std::span<const uint8_t> LeafDer() const;
   const rustls_certified_key* get() const { return key_; }
 
  private:
