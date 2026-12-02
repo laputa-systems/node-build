@@ -108,6 +108,15 @@ int gshim_argon2(int algorithm,
                   const uint8_t* data, size_t data_len,
                   uint8_t* out, size_t out_len);
 
+/* OAEP: encrypt 1 uses PKCS#1 public DER; encrypt 0 uses PKCS#1 private DER.
+ * Hash identifiers: 1 SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512,
+ * 5 SHA3-256, 6 SHA3-512. Inputs, output and out_len must not overlap.
+ * Plaintext is written only after padding and label validation succeed. */
+int gshim_rsa_oaep(int encrypt, const uint8_t* key, size_t key_len,
+                    int hash, int mgf1_hash, const uint8_t* label, size_t label_len,
+                    const uint8_t* data, size_t data_len,
+                    uint8_t* out, size_t out_cap, size_t* out_len);
+
 int gshim_random_fill(uint8_t* out, size_t len);
 
 /* SHA-2 PRFs only. */

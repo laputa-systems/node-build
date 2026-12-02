@@ -1,6 +1,9 @@
 mod cbc;
+mod rsa_oaep;
 #[cfg(test)]
 mod cbc_tests;
+#[cfg(test)]
+mod rsa_oaep_tests;
 #[cfg(test)]
 mod digest_tests;
 #[cfg(test)]

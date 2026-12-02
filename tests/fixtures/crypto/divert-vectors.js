@@ -149,6 +149,33 @@ async function main() {
     return crypto.subtle.sign('HMAC', key, rfc4231Data);
   });
 
+  const rsaPrivate = crypto.createPrivateKey({
+    key: fs.readFileSync(path.join(fixtures, 'oaep-rsa-private.der')), format: 'der', type: 'pkcs1',
+  });
+  const rsaPublic = crypto.createPublicKey(rsaPrivate);
+  const rsaLabel = Buffer.from(Array.from({ length: 20 }, (_, index) => index));
+  const rsaVector = fs.readFileSync(path.join(fixtures, 'oaep-wycheproof-9.ct'));
+  await run('rsa-oaep-wycheproof', () => crypto.privateDecrypt({
+    key: rsaPrivate, oaepHash: 'sha256', mgf1Hash: 'sha1', oaepLabel: rsaLabel,
+  }, rsaVector));
+  await run('rsa-oaep-classic', () => {
+    const options = { oaepHash: 'sha256', oaepLabel: rsaLabel };
+    const ciphertext = crypto.publicEncrypt({ key: rsaPublic, ...options }, Buffer.from('owned OAEP'));
+    return crypto.privateDecrypt({ key: rsaPrivate, ...options }, ciphertext);
+  });
+  await run('rsa-oaep-webcrypto', async () => {
+    const algorithm = { name: 'RSA-OAEP', hash: 'SHA-256' };
+    const pub = await crypto.subtle.importKey('spki', rsaPublic.export({ type: 'spki', format: 'der' }),
+                                              algorithm, false, ['encrypt']);
+    const priv = await crypto.subtle.importKey('pkcs8', rsaPrivate.export({ type: 'pkcs8', format: 'der' }),
+                                               algorithm, false, ['decrypt']);
+    const ciphertext = await crypto.subtle.encrypt({ name: 'RSA-OAEP', label: rsaLabel }, pub,
+                                                    Buffer.from('owned OAEP'));
+    return crypto.subtle.decrypt({ name: 'RSA-OAEP', label: rsaLabel }, priv, ciphertext);
+  });
+  await run('rsa-oaep-wrong-label', () => crypto.privateDecrypt({
+    key: rsaPrivate, oaepHash: 'sha256', mgf1Hash: 'sha1', oaepLabel: Buffer.from('wrong'),
+  }, rsaVector));
   await run('aes-128-gcm-stream', () => sealStream('aes-128-gcm', gcmKey128, gcmIv, gcmAad, gcmPlain));
   await run('aes-256-gcm-stream', () => sealStream('aes-256-gcm', gcmKey256, gcmIv, gcmAad, gcmPlain));
   await run('chacha20-poly1305-stream', () => sealStream('chacha20-poly1305', chachaKey, chachaNonce,

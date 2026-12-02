@@ -119,6 +119,10 @@ def refused(code: str | None, *tags: str) -> Refused:
 def expectations() -> dict[str, Expectation]:
     data = pattern()
     expected: dict[str, Expectation] = {
+        "rsa-oaep-wycheproof": served("rsa-oaep", "313233343030"),
+        "rsa-oaep-classic": served("rsa-oaep", "6f776e6564204f414550"),
+        "rsa-oaep-webcrypto": served("rsa-oaep", "6f776e6564204f414550"),
+        "rsa-oaep-wrong-label": refused("ERR_OSSL_RSA_OAEP_DECODING_ERROR"),
         "aes-128-cbc-stream": served("aes-128-cbc", "7649abac8119b246cee98e9b12e9197d"),
         "aes-192-cbc-stream": served("aes-192-cbc", "4f021db243bc633d7178183a9fa071e8"),
         "aes-256-cbc-stream": served("aes-256-cbc", "f58c4c04d6e5f1ba779eabfb5f7bfbd6"),
