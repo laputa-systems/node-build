@@ -103,7 +103,17 @@ fn attributes(input: &[u8]) -> Option<()> {
         while !values.is_empty() {
             let (rest, _) = Any::from_ber(values).ok()?;
             if rest.len() >= values.len() || values[0] == 0 { return None; }
-            if values[0] == 5 && !take(values, 5)?.0.is_empty() { return None; }
+            let (_, content, _) = crate::x509::tlv(values)?;
+            match values[0] {
+                2 if content.is_empty() => return None,
+                2 if content.len() > 1 &&
+                    ((content[0] == 0 && content[1] & 0x80 == 0) ||
+                     (content[0] == 0xff && content[1] & 0x80 != 0)) => return None,
+                3 if content.is_empty() || content[0] > 7 => return None,
+                5 if !content.is_empty() => return None,
+                0x1e if content.len() % 2 != 0 => return None,
+                _ => (),
+            }
             // Validate known primitive ASN.1 types; constructed ANY values remain opaque.
             if matches!(values[0], 1 | 2 | 3 | 5 | 6 | 10) {
                 let (parsed_rest, _) = x509_parser::der_parser::ber::parse_ber(values).ok()?;
@@ -202,6 +212,9 @@ mod tests {
             (&[0xa0, 0, 0xa0, 0][..], false),
             (&[0xa0, 10, 0x30, 8, 6, 1, 0x2a, 0x31, 3, 5, 1, 0][..], false),
             (&[0xa0, 9, 0x30, 7, 6, 1, 0x2a, 0x31, 2, 0, 0][..], false),
+            (&[0xa0, 10, 0x30, 8, 6, 1, 0x2a, 0x31, 3, 0x1e, 1, 0][..], false),
+            (&[0xa0, 11, 0x30, 9, 6, 1, 0x2a, 0x31, 4, 2, 2, 0, 1][..], false),
+            (&[0xa0, 10, 0x30, 8, 6, 1, 0x2a, 0x31, 3, 3, 1, 8][..], false),
         ] {
             let mut input = der.to_vec();
             input.extend_from_slice(suffix);

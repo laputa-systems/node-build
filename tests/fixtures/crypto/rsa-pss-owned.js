@@ -33,7 +33,7 @@ for (const hex of ['a000', 'a013301106092a864886f70d01091431041e020041', 'a00e30
 function detailsForAttributes() {
   return { modulusLength: 2048, publicExponent: 65537n, hashAlgorithm: 'sha256', mgf1HashAlgorithm: 'sha384', saltLength: 32 };
 }
-for (const hex of ['a00100', 'a005300306012a', 'a000a000', 'a00a300806012a3103050100', 'a009300706012a31020000']) {
+for (const hex of ['a00100', 'a005300306012a', 'a000a000', 'a00a300806012a3103050100', 'a009300706012a31020000', 'a00a300806012a31031e0100', 'a00b300906012a310402020001', 'a00a300806012a3103030108']) {
   const attribute = Buffer.from(hex, 'hex');
   const invalid = Buffer.concat([privateDer, attribute]);
   invalid.writeUInt16BE(invalid.readUInt16BE(2) + attribute.length, 2);
@@ -89,7 +89,33 @@ assert.deepEqual(unrestricted.asymmetricKeyDetails, { modulusLength: 2048, publi
 assert.deepEqual(crypto.createPublicKey(unrestricted).export({ format: 'der', type: 'spki' }), fixture('stock-pss-unrestricted.spki'));
 assert(crypto.verify('sha384', message, crypto.createPublicKey(unrestricted), crypto.sign('sha384', message, unrestricted)));
 assert.throws(() => crypto.sign('sha256', message, { key: unrestricted, padding: crypto.constants.RSA_PKCS1_PADDING }));
+const invalidVerifyOptions = [
+  ['sha384', {}, 'ERR_OSSL_DIGEST_NOT_ALLOWED'],
+  ['sha256', { padding: crypto.constants.RSA_PKCS1_PADDING }, 'ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE'],
+  ['sha256', { padding: 1234 }, 'ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE'],
+  ['sha256', { saltLength: 31 }, 'ERR_OSSL_PSS_SALTLEN_TOO_SMALL'],
+];
+for (const [digest, options, code] of invalidVerifyOptions) {
+  assert.throws(() => crypto.verify(digest, message, { key: publicKey, ...options }, signature), { code });
+  const stream = crypto.createVerify(digest).update(message);
+  assert.equal(stream.verify({ key: publicKey, ...options }, signature), false);
+}
+const wrongSignature = Buffer.from(signature);
+wrongSignature[0] ^= 1;
+assert.equal(crypto.verify('sha256', message, publicKey, wrongSignature), false);
+assert.equal(crypto.createVerify('sha256').update(message).verify(publicKey, wrongSignature), false);
 (async () => {
+  for (const [digest, options, code] of invalidVerifyOptions) {
+    await assert.rejects(new Promise((resolve, reject) => {
+      crypto.verify(digest, message, { key: publicKey, ...options }, signature,
+        (error, valid) => error ? reject(error) : resolve(valid));
+    }), { code });
+  }
+  const mismatch = await new Promise((resolve, reject) => {
+    crypto.verify('sha256', message, publicKey, wrongSignature,
+      (error, valid) => error ? reject(error) : resolve(valid));
+  });
+  assert.equal(mismatch, false);
   for (const name of ['RSA-PSS', 'RSA-OAEP', 'RSASSA-PKCS1-v1_5']) {
     const usage = name === 'RSA-OAEP' ? 'encrypt' : 'verify';
     await assert.rejects(crypto.webcrypto.subtle.importKey('spki', publicDer,
