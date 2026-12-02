@@ -62,6 +62,15 @@ assert.equal(leadingSignature[0], 0);
 assert.deepEqual(crypto.publicDecrypt({ key: leadingPublic, padding: crypto.constants.RSA_PKCS1_PADDING }, leadingSignature.subarray(1)),
   Buffer.concat([Buffer.from('3031300d060960864801650304020105000420', 'hex'), crypto.createHash('sha256').update(leadingMessage).digest()]));
 assert.equal(crypto.verify('sha256', leadingMessage, leadingPublic, leadingSignature.subarray(1)), false);
+// Wycheproof RSA-OAEP SHA-256, tcId 1, d17cc89fa5c8f4f4d378b5385ebf75da5d0926c9.
+for (const bits of [3072, 4096]) {
+  const key = crypto.createPrivateKey({ key: fs.readFileSync(path.join(__dirname, `wycheproof-${bits}-sha256.pk8`)), format: 'der', type: 'pkcs8' });
+  assert.equal(key.asymmetricKeyDetails.modulusLength, bits);
+  const ciphertext = fs.readFileSync(path.join(__dirname, `wycheproof-${bits}-sha256-1.ct`));
+  assert.deepEqual(crypto.privateDecrypt({ key, oaepHash: 'sha256' }, ciphertext), Buffer.alloc(0));
+  const signature = crypto.sign('sha256', message, key);
+  assert(crypto.verify('sha256', message, crypto.createPublicKey(key), signature));
+}
 const label = Buffer.from('oaep label');
 const ciphertext = crypto.publicEncrypt({ key: publicKey, oaepHash: 'sha256', oaepLabel: label }, message);
 assert.deepEqual(crypto.privateDecrypt({ key: privateKey, oaepHash: 'sha256', oaepLabel: label }, ciphertext), message);
