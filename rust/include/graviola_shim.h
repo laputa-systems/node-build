@@ -131,6 +131,11 @@ int gshim_x509_key_usage(const gshim_x509* cert, size_t index,
 /* ca returns PRESENT with a boolean, or ERROR when the inputs or an extension
  * cannot be classified. ca must not alias cert or its owned memory. */
 int gshim_x509_ca(const gshim_x509* cert, int* ca);
+/* peer_eligible returns PRESENT only for the supported peer-inspection
+ * subset, ABSENT for other certificates, or ERROR for an invalid handle. It
+ * checks structure and supported key formats; it does not verify trust or
+ * signatures. */
+int gshim_x509_peer_eligible(const gshim_x509* cert);
 /* rsa_bits returns PRESENT for a supported RSA key, ABSENT otherwise, or
  * ERROR for an invalid handle or output slot. */
 int gshim_x509_rsa_bits(const gshim_x509* cert, uint32_t* bits);

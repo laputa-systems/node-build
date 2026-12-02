@@ -732,7 +732,7 @@ mod tests {
     #[test]
     #[ignore = "requires the locked Node source and a stock Node 26.14.0 reference"]
     fn golden_node_certificate_fields() {
-        use super::{gshim_x509_ca, gshim_x509_version, gshim_x509_rsa_bits, gshim_x509_extension, gshim_x509_extension_count, gshim_x509_free, gshim_x509_get, gshim_x509_key_usage, gshim_x509_key_usage_count, gshim_x509_name_count, gshim_x509_name_entry, gshim_x509_new, gshim_x509_time, gshim_x509_value_data, gshim_x509_value_free};
+        use super::{gshim_x509_ca, gshim_x509_version, gshim_x509_rsa_bits, gshim_x509_peer_eligible, gshim_x509_extension, gshim_x509_extension_count, gshim_x509_free, gshim_x509_get, gshim_x509_key_usage, gshim_x509_key_usage_count, gshim_x509_name_count, gshim_x509_name_entry, gshim_x509_new, gshim_x509_time, gshim_x509_value_data, gshim_x509_value_free};
         use std::{fs, path::{Path, PathBuf}, process::{Child, Command, Output, Stdio}, sync::atomic::{AtomicUsize, Ordering}, thread, time::{Duration, Instant}};
         struct Scratch(PathBuf);
         impl Drop for Scratch {
@@ -874,6 +874,7 @@ mod tests {
         assert_eq!(lines.len(), certificates.len());
         let mut count = 0;
         let mut spki_count = 0;
+        let mut eligible_count = 0;
         for ((path, der), expected) in certificates.iter().zip(lines) {
             // SAFETY: the DER buffer is readable throughout this call.
             let cert = unsafe { gshim_x509_new(der.as_ptr(), der.len()) };
@@ -884,6 +885,10 @@ mod tests {
             }
             assert_ne!(expected, "error", "reference rejected {}", path.display());
             assert!(!cert.is_null(), "{}", path.display());
+            // SAFETY: cert is a live handle.
+            let eligible = unsafe { gshim_x509_peer_eligible(cert) };
+            assert!(matches!(eligible, 0 | 1));
+            if eligible == 1 { eligible_count += 1; }
             let mut actual = Vec::new();
             let reference_fields: Vec<_> = expected.split(' ').collect();
             for field in 1..=14 {
@@ -1098,7 +1103,8 @@ mod tests {
         }
         assert!(count >= 339, "only {count} certificates compared");
         assert!(spki_count >= 250, "only {spki_count} public keys compared");
-        eprintln!("compared {count} certificates and {spki_count} public keys");
+        assert!(eligible_count > 0, "no certificates admitted for peer handles");
+        eprintln!("compared {count} certificates and {spki_count} public keys; {eligible_count} passed peer inspection admission");
     }
 
     #[test]
@@ -1219,6 +1225,19 @@ mod tests {
         body.extend(super::der_value(0x03, &unaligned));
         let cert = super::certificate_envelope(&super::der_sequence(&body)).unwrap();
         assert!(super::field_value(&cert, 17).unwrap().is_none());
+    }
+
+    #[test]
+    fn peer_handle_admission_requires_supported_complete_inspection() {
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
+        let mut cert = super::certificate_envelope(&pem.contents).unwrap();
+        assert!(super::peer_eligible(&cert));
+        cert.valid_from.value = b"not-a-date".to_vec();
+        assert!(!super::peer_eligible(&cert));
+        cert.valid_from.value = b"261026020925Z".to_vec();
+        cert.spki_der[0] = 0x31;
+        cert.rsa_public = std::sync::OnceLock::new();
+        assert!(!super::peer_eligible(&cert));
     }
 
     #[test]
@@ -2228,6 +2247,31 @@ pub unsafe extern "C" fn gshim_x509_ca(cert: *const X509Handle, ca: *mut i32) ->
     let Some(value) = ca_status(&cert.extensions) else { return -1 };
     super::record_service("x509:ca");
     *ca = i32::from(value);
+    1
+}
+
+fn peer_eligible(cert: &X509Handle) -> bool {
+    let Ok((rest, parsed)) = x509_parser::parse_x509_certificate(&cert.raw_der) else { return false };
+    if !rest.is_empty() || parsed.extensions().iter().any(|extension| extension.parsed_extension().error().is_some()) { return false; }
+    if cert.version.is_none() || cert.signature_value.is_none() || time_value(cert.valid_from.tag, &cert.valid_from.value).is_none() ||
+        time_value(cert.valid_to.tag, &cert.valid_to.value).is_none() || ca_status(&cert.extensions).is_none() { return false; }
+    for field in [1, 2, 3, 4] {
+        if field_value(cert, field).is_err() { return false; }
+    }
+    const ED_PREFIX: &[u8] = b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00";
+    let ed25519 = cert.spki_der.len() == ED_PREFIX.len() + 32 && cert.spki_der.starts_with(ED_PREFIX);
+    ed25519 || p256_public(&cert.spki_der).is_some() || p384_public(&cert.spki_der).is_some() ||
+        cert.rsa_public.get_or_init(|| rsa_public(&cert.spki_der)).is_some()
+}
+
+/// # Safety
+/// `cert` is a live certificate handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_peer_eligible(cert: *const X509Handle) -> i32 {
+    // SAFETY: caller supplies null or a live handle.
+    let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
+    if !peer_eligible(cert) { return 0; }
+    super::record_service("x509:eligible");
     1
 }
 
