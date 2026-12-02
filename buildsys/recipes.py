@@ -42,7 +42,7 @@ def _linux_recipe(dest_cpu: str, cflag: str) -> dict:
             "--with-intl=small-icu",
         ],
         "cflags": [cflag],
-        "ldflags": ["-static-libstdc++", "-static-libgcc"],
+        "ldflags": ["-fuse-ld=mold", "-static-libstdc++", "-static-libgcc"],
         "crypto_shim": True,
         "optimization": "-O3",
         "deployment_target": "1.2.6",

@@ -96,6 +96,12 @@ def cmd_fetch(args: argparse.Namespace) -> int:
         return _fail(str(error))
     for path in cached:
         print(f"cached: {path} (verified)")
+    if wanted.is_linux:
+        try:
+            linker = bootstrap.fetch_mold(REPO_ROOT, wanted.triple)
+        except bootstrap.BootstrapError as error:
+            return _fail(f"mold: {error}")
+        print(f"cached: {linker} (verified)")
     if crypto_shim.links_shim(wanted.triple):
         try:
             vendored = crypto_shim.fetch(REPO_ROOT)

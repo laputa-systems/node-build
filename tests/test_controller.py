@@ -302,7 +302,7 @@ class InputsTest(unittest.TestCase):
 class RecipesTest(unittest.TestCase):
     def test_linux_link_flags_reach_build_environment(self):
         recipe = recipes.recipe_for_triple("x86_64-unknown-linux-musl")
-        self.assertEqual(node.configure_env(recipe)["LDFLAGS"], "-static-libstdc++ -static-libgcc")
+        self.assertEqual(node.configure_env(recipe)["LDFLAGS"], "-fuse-ld=mold -static-libstdc++ -static-libgcc")
 
     def test_native_recipes_preserve_release_baselines(self):
         cases = (
@@ -474,6 +474,40 @@ class BuildReceiptTest(unittest.TestCase):
                     node.build(root, triple, 1, node.CompilerCache.NONE)
                 make.assert_not_called()
 
+    def test_linux_build_uses_pinned_mold_and_records_the_two_linkers(self):
+        import shutil
+
+        for triple in ("x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"):
+            with self.subTest(triple=triple), tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work" / "tmp") as scratch:
+                root = Path(scratch)
+                for name in ("sources.lock.json", "bootstrap.lock.json"):
+                    shutil.copyfile(REPO_ROOT / name, root / name)
+                source = root / "source"
+                source.mkdir()
+                (source / "node").write_bytes(b"node binary")
+                mold = root / "build" / "toolchain" / triple / "bin" / "ld.mold"
+                recipe = recipes.recipe_for_triple(triple)
+                with (
+                    patch.object(node, "ensure_extracted", return_value=source),
+                    patch.object(node.bootstrap, "prepare_mold", return_value=mold),
+                    patch.object(node, "needs_configure", return_value=True),
+                    patch.object(node, "run_configure") as configure,
+                    patch.object(node, "run_make") as make,
+                    patch.object(node, "built_node", return_value=source / "node"),
+                    patch.object(node, "apply_product_patches", return_value=[]),
+                    patch.object(node.crypto_shim, "prepare", return_value=SHIM_RECORD),
+                    patch.object(node.crypto_shim, "patch_node", return_value="node patch: already applied"),
+                ):
+                    node.build(root, triple, 1, node.CompilerCache.NONE)
+                configure.assert_called_once_with(source, root, triple, recipe, node.CompilerCache.NONE,
+                                                  linker_dir=mold.parent)
+                linked = make.call_args.args[1]
+                self.assertEqual(linked["ldflags"], [f"-B{mold.parent}/", *recipe["ldflags"], SHIM_RECORD["archive"]])
+                receipt = json.loads((root / "build" / triple / "build-receipt.json").read_text())
+                self.assertEqual(receipt["linker"]["final"]["name"], f"mold-{triple}")
+                self.assertEqual(receipt["linker"]["relocatable_prelink"], "ld.bfd -r")
+                self.assertEqual(receipt["effective_env"]["LDFLAGS"], " ".join(linked["ldflags"]))
+
     def test_build_receipt_records_only_an_unchanged_clean_checkout(self):
         import shutil
 
@@ -588,12 +622,12 @@ class ConfigureMarkerTest(unittest.TestCase):
 
     def test_recipe_fingerprint_binds_order_independent_recipe_and_patch_level(self):
         recipe = {"configure": ["--prefix=/usr"], "cflags": ["-g", "-O2"]}
-        serialized = b'{"patch_level": 2, "recipe": {"cflags": ["-g", "-O2"], "configure": ["--prefix=/usr"]}}'
+        serialized = b'{"patch_level": 3, "recipe": {"cflags": ["-g", "-O2"], "configure": ["--prefix=/usr"]}}'
         fingerprint = hashlib.sha256(serialized).hexdigest()
         self.assertEqual(node.recipe_fingerprint(recipe), fingerprint)
         self.assertEqual(node.recipe_fingerprint(dict(reversed(list(recipe.items())))), fingerprint)
         self.assertNotEqual(node.recipe_fingerprint({**recipe, "cflags": ["-g"]}), fingerprint)
-        with patch.object(node, "PATCH_LEVEL", 3):
+        with patch.object(node, "PATCH_LEVEL", 4):
             self.assertNotEqual(node.recipe_fingerprint(recipe), fingerprint)
 
     def test_configure_receipt_follows_only_a_successful_command(self):

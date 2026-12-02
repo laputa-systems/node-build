@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import os
 import platform
 import re
 import subprocess
 import sys
+import tarfile
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,6 +44,70 @@ class DoctorFinding:
     name: str
     ok: bool
     detail: str
+
+
+class BootstrapError(Exception):
+    pass
+
+
+def mold_input(repo_root: Path, triple: str) -> locks.Input:
+    if triple not in ("x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"):
+        raise BootstrapError(f"unsupported mold target: {triple}")
+    try:
+        entry = locks.load_sources(repo_root / "sources.lock.json").get(f"mold-{triple}")
+    except locks.LockError as error:
+        raise BootstrapError(str(error)) from error
+    if entry.role != "toolchain" or entry.target != triple:
+        raise BootstrapError(f"invalid mold lock entry for {triple}")
+    return entry
+
+
+def mold_cache(repo_root: Path, entry: locks.Input) -> Path:
+    return repo_root / "build" / "cache" / f"{entry.name}-{entry.version}.tar.gz"
+
+
+def fetch_mold(repo_root: Path, triple: str) -> Path:
+    entry = mold_input(repo_root, triple)
+    try:
+        return locks.fetch_input(entry, mold_cache(repo_root, entry))
+    except locks.FetchError as error:
+        raise BootstrapError(str(error)) from error
+
+
+def prepare_mold(repo_root: Path, triple: str) -> Path:
+    entry = mold_input(repo_root, triple)
+    archive = mold_cache(repo_root, entry)
+    try:
+        locks.verify_file(archive, entry)
+        member_name = f"mold-{entry.version}-{triple.replace('-unknown', '')}/bin/mold"
+        with tarfile.open(archive, "r:gz") as tar:
+            member = tar.getmember(member_name)
+            if not member.isfile():
+                raise BootstrapError(f"mold archive has no regular binary: {member_name}")
+            stream = tar.extractfile(member)
+            if stream is None:
+                raise BootstrapError(f"mold archive has no binary: {member_name}")
+            with stream:
+                binary = stream.read()
+        if not binary:
+            raise BootstrapError("mold archive has an empty binary")
+        destination = repo_root / "build" / "toolchain" / triple / "bin" / "ld.mold"
+        if destination.is_symlink():
+            raise BootstrapError(f"mold binary is a symlink: {destination}")
+        if destination.exists():
+            if hashlib.sha256(destination.read_bytes()).digest() != hashlib.sha256(binary).digest():
+                raise BootstrapError(f"mold binary differs from verified archive: {destination}")
+            if not os.access(destination, os.X_OK):
+                raise BootstrapError(f"mold binary is not executable: {destination}")
+        else:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            partial = destination.with_name("ld.mold.partial")
+            partial.write_bytes(binary)
+            partial.chmod(0o755)
+            os.replace(partial, destination)
+        return destination
+    except (OSError, KeyError, tarfile.TarError, locks.FetchError) as error:
+        raise BootstrapError(f"mold unavailable; run fetch: {error}") from error
 
 
 def load_bootstrap_lock(path: Path) -> Mapping[str, Any]:
