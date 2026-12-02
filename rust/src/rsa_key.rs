@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 pub(crate) enum RsaMaterial {
     Public(Arc<OaepPublicKey>),
-    Private(OaepPrivateKey),
+    Private(Box<OaepPrivateKey>),
 }
 
 pub struct RsaKey {
@@ -22,7 +22,7 @@ pub unsafe extern "C" fn gshim_rsa_import_pkcs1(
     let Some(der) = (unsafe { super::input(der, len) }) else { return core::ptr::null_mut() };
     let material = match is_private {
         0 => OaepPublicKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
-        1 => OaepPrivateKey::from_pkcs1_der(der).ok().map(RsaMaterial::Private),
+        1 => OaepPrivateKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Private(Box::new(key))),
         _ => None,
     };
     let Some(material) = material else { return core::ptr::null_mut() };
@@ -105,8 +105,8 @@ pub unsafe extern "C" fn gshim_rsa_import_der(
     let material = match format {
         0 => OaepPublicKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
         1 => OaepPublicKey::from_spki_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
-        2 => OaepPrivateKey::from_pkcs1_der(der).ok().map(RsaMaterial::Private),
-        3 => OaepPrivateKey::from_pkcs8_der(der).ok().map(RsaMaterial::Private),
+        2 => OaepPrivateKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Private(Box::new(key))),
+        3 => OaepPrivateKey::from_pkcs8_der(der).ok().map(|key| RsaMaterial::Private(Box::new(key))),
         _ => None,
     };
     match material {
