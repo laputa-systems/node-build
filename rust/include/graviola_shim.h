@@ -229,6 +229,17 @@ int gshim_argon2(int algorithm,
                   const uint8_t* data, size_t data_len,
                   uint8_t* out, size_t out_len);
 
+enum {
+  GSHIM_KEY_ALGORITHM_INVALID = -1,
+  GSHIM_KEY_ALGORITHM_OTHER = 0,
+  GSHIM_KEY_ALGORITHM_RSA = 1,
+  GSHIM_KEY_ALGORITHM_RSA_PSS = 2,
+  GSHIM_KEY_ALGORITHM_ED25519 = 3,
+};
+/* Classifies the algorithm identifier in SPKI (format 1) or PKCS#8 (format 3).
+ * The recognized key must still be imported and validated by its provider. */
+int gshim_key_classify_der(int format, const uint8_t* der, size_t len);
+
 typedef struct gshim_rsa_key gshim_rsa_key;
 
 /* The DER input is PKCS#1; is_private is exactly 0 or 1. */
