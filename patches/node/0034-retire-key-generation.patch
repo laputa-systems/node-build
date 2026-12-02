@@ -220,7 +220,7 @@
 +    DsaKeyPairGenConfig*) {
 +  THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
 +      Environment::GetCurrent(args), "DSA is not supported by this Node.js build");
-+  return Nothing<void>();
++  return v8::Nothing<void>();
  }
  
  bool GetDsaKeyDetail(Environment* env,
