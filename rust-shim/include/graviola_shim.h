@@ -73,6 +73,22 @@ typedef struct {
   _Alignas(8) unsigned char opaque[1024];
 } GHmac512Ctx;
 
+typedef struct {
+  _Alignas(8) unsigned char opaque[512];
+} GSha3_256Ctx;
+
+int g_sha3_256_init(GSha3_256Ctx* ctx);
+int g_sha3_256_update(GSha3_256Ctx* ctx, const uint8_t* data, size_t len);
+int g_sha3_256_final(GSha3_256Ctx* ctx, uint8_t out[32]);
+
+typedef struct {
+  _Alignas(8) unsigned char opaque[512];
+} GSha3_512Ctx;
+
+int g_sha3_512_init(GSha3_512Ctx* ctx);
+int g_sha3_512_update(GSha3_512Ctx* ctx, const uint8_t* data, size_t len);
+int g_sha3_512_final(GSha3_512Ctx* ctx, uint8_t out[64]);
+
 int g_hmac_sha512_init(GHmac512Ctx* ctx, const uint8_t* key, size_t key_len);
 int g_hmac_sha512_update(GHmac512Ctx* ctx, const uint8_t* data, size_t len);
 int g_hmac_sha512_clone(GHmac512Ctx* dst, const GHmac512Ctx* src);

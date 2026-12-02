@@ -6,6 +6,7 @@
 // boundary on valid input; hardening (catch_unwind, zeroization) is an
 // explicit follow-up, not this prototype.
 use graviola::hashing::hmac::Hmac;
+use graviola::hashing::sha3::{Sha3_256Context, Sha3_512Context};
 use graviola::hashing::{Hash, HashContext, HashOutput, Sha256, Sha384, Sha512};
 
 /// Streaming SHA-2 contexts; named via the public `Hash` trait because the
@@ -768,4 +769,114 @@ pub extern "C" fn g_hmac_sha512_final(ctx: *mut GHmac512Ctx, out64: *mut u8) -> 
         }
         _ => 0,
     }
+}
+
+// --- SHA3-256 (same streaming shape; no Clone: copy fails closed) ----------
+
+#[repr(C, align(8))]
+pub struct GSha3_256Ctx {
+    opaque: [u8; 512],
+}
+
+const _: () = assert!(core::mem::size_of::<Option<Sha3_256Context>>() <= 512);
+const _: () = assert!(core::mem::align_of::<Option<Sha3_256Context>>() <= 8);
+
+fn slot3_256(raw: *mut GSha3_256Ctx) -> Option<*mut Option<Sha3_256Context>> {
+    if raw.is_null() {
+        return None;
+    }
+    Some(unsafe { (*raw).opaque.as_mut_ptr() as *mut Option<Sha3_256Context> })
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha3_256_init(ctx: *mut GSha3_256Ctx) -> i32 {
+    let Some(slot) = slot3_256(ctx) else { return 0 };
+    unsafe { slot.write(Some(Sha3_256Context::new())) };
+    mark("sha3-256");
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha3_256_update(ctx: *mut GSha3_256Ctx, data: *const u8, len: usize) -> i32 {
+    let Some(slot) = slot3_256(ctx) else { return 0 };
+    if len == 0 {
+        return 1;
+    }
+    if data.is_null() {
+        return 0;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    let Some(state) = (unsafe { (*slot).as_mut() }) else {
+        return 0;
+    };
+    state.update(bytes);
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha3_256_final(ctx: *mut GSha3_256Ctx, out32: *mut u8) -> i32 {
+    let Some(slot) = slot3_256(ctx) else { return 0 };
+    if out32.is_null() {
+        return 0;
+    }
+    let taken = unsafe { (*slot).take() };
+    let Some(state) = taken else { return 0 };
+    let bytes = state.finish();
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out32, 32) };
+    1
+}
+
+// --- SHA3-512 (same shape and copy limitation as SHA3-256) ------------------
+
+#[repr(C, align(8))]
+pub struct GSha3_512Ctx {
+    opaque: [u8; 512],
+}
+
+const _: () = assert!(core::mem::size_of::<Option<Sha3_512Context>>() <= 512);
+const _: () = assert!(core::mem::align_of::<Option<Sha3_512Context>>() <= 8);
+
+fn slot3_512(raw: *mut GSha3_512Ctx) -> Option<*mut Option<Sha3_512Context>> {
+    if raw.is_null() {
+        return None;
+    }
+    Some(unsafe { (*raw).opaque.as_mut_ptr() as *mut Option<Sha3_512Context> })
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha3_512_init(ctx: *mut GSha3_512Ctx) -> i32 {
+    let Some(slot) = slot3_512(ctx) else { return 0 };
+    unsafe { slot.write(Some(Sha3_512Context::new())) };
+    mark("sha3-512");
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha3_512_update(ctx: *mut GSha3_512Ctx, data: *const u8, len: usize) -> i32 {
+    let Some(slot) = slot3_512(ctx) else { return 0 };
+    if len == 0 {
+        return 1;
+    }
+    if data.is_null() {
+        return 0;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(data, len) };
+    let Some(state) = (unsafe { (*slot).as_mut() }) else {
+        return 0;
+    };
+    state.update(bytes);
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn g_sha3_512_final(ctx: *mut GSha3_512Ctx, out64: *mut u8) -> i32 {
+    let Some(slot) = slot3_512(ctx) else { return 0 };
+    if out64.is_null() {
+        return 0;
+    }
+    let taken = unsafe { (*slot).take() };
+    let Some(state) = taken else { return 0 };
+    let bytes = state.finish();
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), out64, 64) };
+    1
 }

@@ -1,5 +1,5 @@
 --- .work/tmp/pristine/node-v26.14.0/deps/ncrypto/ncrypto.h	2026-11-30 14:29:19
-+++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.h	2026-12-01 17:55:52
++++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.h	2026-12-01 19:13:50
 @@ -12,6 +12,8 @@
  #include <openssl/rsa.h>
  #include <openssl/ssl.h>
@@ -32,7 +32,7 @@
  };
  
  // Known key algorithms are identified by provider names, never synthetic NIDs.
-@@ -1995,6 +2010,17 @@
+@@ -1995,6 +2010,19 @@
  
   private:
    DeleteFnPtr<EVP_MD_CTX, EVP_MD_CTX_free> ctx_;
@@ -46,11 +46,13 @@
 +  mutable GSha256Ctx gsha_{};
 +  mutable GSha384Ctx gsha384_{};
 +  mutable GSha512Ctx gsha512_{};
++  mutable GSha3_256Ctx gsha3_256_{};
++  mutable GSha3_512Ctx gsha3_512_{};
 +  mutable int gsha_nid_ = 0;
  };
  
  #if !OPENSSL_WITH_EVP_MAC
-@@ -2140,8 +2166,11 @@
+@@ -2140,8 +2168,11 @@
    NCRYPTO_DISALLOW_COPY(HMACCtxPointer)
    ~HMACCtxPointer();
  
@@ -64,7 +66,7 @@
    void reset();
  
    bool init(const Buffer<const void>& buf, const Digest& md);
-@@ -2162,6 +2191,12 @@
+@@ -2162,6 +2193,12 @@
    EVPMacCtxPointer ctx_;
    const EVP_MD* md_ = nullptr;
    size_t md_size_ = 0;
@@ -78,7 +80,7 @@
  #endif  // OPENSSL_WITH_EVP_MAC
  
 --- .work/tmp/pristine/node-v26.14.0/deps/ncrypto/ncrypto.cc	2026-11-30 14:29:19
-+++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.cc	2026-12-01 17:55:47
++++ build/src/node-v26.14.0/deps/ncrypto/ncrypto.cc	2026-12-01 19:14:03
 @@ -1,4 +1,6 @@
  #include "ncrypto.h"
 +// Spike: Graviola SHA-256 divert (node-build openssl-spike worktree only).
@@ -276,7 +278,7 @@
    if (!finalize) {
      return EVP_CipherUpdate(ctx_.get(), out, out_len, in.data, in.len) == 1;
    }
-@@ -6162,9 +6216,21 @@
+@@ -6162,7 +6216,19 @@
  
  bool CipherCtxPointer::getAeadTag(size_t len, unsigned char* out) {
    if (!ctx_) return false;
@@ -286,19 +288,17 @@
 +    return g_aesgcm_get_tag(&ggcm_, out) == 1;
 +  }
    return EVP_CIPHER_CTX_ctrl(ctx_.get(), EVP_CTRL_AEAD_GET_TAG, len, out);
- }
- 
++}
++
 +size_t CipherCtxPointer::finalOutputSize() const {
 +  size_t block = static_cast<size_t>(getBlockSize());
 +  // Spike: the final call flushes the whole shim buffer at once.
 +  if (graviola_aesgcm_) return g_aesgcm_pending(&ggcm_) + block;
 +  return block;
-+}
-+
- // ============================================================================
+ }
  
- ECDSASigPointer::ECDSASigPointer() : sig_(nullptr) {}
-@@ -8073,11 +8139,27 @@
+ // ============================================================================
+@@ -8073,11 +8139,31 @@
  
  EVPMDCtxPointer::EVPMDCtxPointer(EVP_MD_CTX* ctx) : ctx_(ctx) {}
  
@@ -310,6 +310,8 @@
 +      gsha_(other.gsha_),
 +      gsha384_(other.gsha384_),
 +      gsha512_(other.gsha512_),
++      gsha3_256_(other.gsha3_256_),
++      gsha3_512_(other.gsha3_512_),
 +      gsha_nid_(other.gsha_nid_) {
 +  other.graviola_sha256_ = false;
 +  other.gsha_nid_ = 0;
@@ -321,13 +323,15 @@
 +  gsha_ = other.gsha_;
 +  gsha384_ = other.gsha384_;
 +  gsha512_ = other.gsha512_;
++  gsha3_256_ = other.gsha3_256_;
++  gsha3_512_ = other.gsha3_512_;
 +  gsha_nid_ = other.gsha_nid_;
 +  other.graviola_sha256_ = false;
 +  other.gsha_nid_ = 0;
    return *this;
  }
  
-@@ -8087,15 +8169,62 @@
+@@ -8087,15 +8173,68 @@
  
  void EVPMDCtxPointer::reset(EVP_MD_CTX* ctx) {
    ctx_.reset(ctx);
@@ -336,14 +340,16 @@
 +  gsha_nid_ = 0;
  }
  
-+// Spike: SHA-2 digests are served by the Graviola shim; everything else
-+// fails closed. Returns the NID when served, 0 otherwise.
++// Spike: SHA-2 and SHA-3 digests are served by the Graviola shim;
++// everything else fails closed. Returns the NID when served, 0 otherwise.
 +int GraviolaShaNid(const EVP_MD* digest) {
 +  if (digest == nullptr) return 0;
 +  switch (EVP_MD_get_type(digest)) {
 +    case NID_sha256:
 +    case NID_sha384:
 +    case NID_sha512:
++    case NID_sha3_256:
++    case NID_sha3_512:
 +      return EVP_MD_get_type(digest);
 +    default:
 +      return 0;
@@ -352,13 +358,15 @@
 +
 +size_t GraviolaShaSize(int nid) {
 +  if (nid == NID_sha384) return 48;
-+  if (nid == NID_sha512) return 64;
++  if (nid == NID_sha512 || nid == NID_sha3_512) return 64;
 +  return 32;
 +}
 +
 +const EVP_MD* GraviolaShaEvp(int nid) {
 +  if (nid == NID_sha384) return EVP_sha384();
 +  if (nid == NID_sha512) return EVP_sha512();
++  if (nid == NID_sha3_256) return EVP_sha3_256();
++  if (nid == NID_sha3_512) return EVP_sha3_512();
 +  return EVP_sha256();
 +}
 +
@@ -381,6 +389,8 @@
 +  if (nid == NID_sha256) ok = g_sha256_init(&gsha_);
 +  if (nid == NID_sha384) ok = g_sha384_init(&gsha384_);
 +  if (nid == NID_sha512) ok = g_sha512_init(&gsha512_);
++  if (nid == NID_sha3_256) ok = g_sha3_256_init(&gsha3_256_);
++  if (nid == NID_sha3_512) ok = g_sha3_512_init(&gsha3_512_);
 +  if (ok != 1) {
 +    graviola_sha256_ = false;
 +    return false;
@@ -391,7 +401,7 @@
  }
  
  #if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(4, 0)
-@@ -8108,6 +8237,16 @@
+@@ -8108,6 +8247,20 @@
  
  bool EVPMDCtxPointer::digestUpdate(const Buffer<const void>& in) {
    if (!ctx_) return false;
@@ -403,29 +413,35 @@
 +      return g_sha384_update(&gsha384_, bytes, in.len) == 1;
 +    if (gsha_nid_ == NID_sha512)
 +      return g_sha512_update(&gsha512_, bytes, in.len) == 1;
++    if (gsha_nid_ == NID_sha3_256)
++      return g_sha3_256_update(&gsha3_256_, bytes, in.len) == 1;
++    if (gsha_nid_ == NID_sha3_512)
++      return g_sha3_512_update(&gsha3_512_, bytes, in.len) == 1;
 +    return false;
 +  }
    return EVP_DigestUpdate(ctx_.get(), in.data, in.len) > 0;
  }
  
-@@ -8130,6 +8269,16 @@
-   if (!ctx_) return false;
+@@ -8131,6 +8284,18 @@
  
    auto ptr = static_cast<unsigned char*>(buf->data);
-+
-+  // Spike: diverted SHA-2 finalizes through the Graviola shim.
+ 
++  // Spike: diverted digests finalize through the Graviola shim.
 +  if (graviola_sha256_) {
 +    size_t want = GraviolaShaSize(gsha_nid_);
 +    if (buf->len < want) return false;
 +    if (gsha_nid_ == NID_sha256) return g_sha256_final(&gsha_, ptr) == 1;
 +    if (gsha_nid_ == NID_sha384) return g_sha384_final(&gsha384_, ptr) == 1;
 +    if (gsha_nid_ == NID_sha512) return g_sha512_final(&gsha512_, ptr) == 1;
++    if (gsha_nid_ == NID_sha3_256) return g_sha3_256_final(&gsha3_256_, ptr) == 1;
++    if (gsha_nid_ == NID_sha3_512) return g_sha3_512_final(&gsha3_512_, ptr) == 1;
 +    return false;
 +  }
- 
++
    int ret = (buf->len == getExpectedSize())
                  ? EVP_DigestFinal_ex(ctx_.get(), ptr, nullptr)
-@@ -8142,25 +8291,46 @@
+                 : EVP_DigestFinalXOF(ctx_.get(), ptr, buf->len);
+@@ -8142,25 +8307,48 @@
  }
  
  size_t EVPMDCtxPointer::getExpectedSize() {
@@ -459,7 +475,9 @@
  
  bool EVPMDCtxPointer::copyTo(const EVPMDCtxPointer& other) const {
 +  // Spike: clone shim state instead of EVP_MD_CTX_copy for diverted hashes.
++  // SHA-3 contexts are not Clone, so copying them fails closed.
 +  if (graviola_sha256_) {
++    if (gsha_nid_ == NID_sha3_256 || gsha_nid_ == NID_sha3_512) return false;
 +    int ok = 0;
 +    if (gsha_nid_ == NID_sha256) ok = g_sha256_clone(&other.gsha_, &gsha_);
 +    if (gsha_nid_ == NID_sha384) ok = g_sha384_clone(&other.gsha384_, &gsha384_);
@@ -472,7 +490,7 @@
    if (!ctx_ || !other) return {};
    if (EVP_MD_CTX_copy(other.get(), ctx_.get()) != 1) return false;
    return true;
-@@ -8610,13 +8780,21 @@
+@@ -8610,13 +8798,21 @@
  HMACCtxPointer::HMACCtxPointer(EVPMacPointer&& mac, EVPMacCtxPointer&& ctx)
      : mac_(std::move(mac)), ctx_(std::move(ctx)) {}
  
@@ -495,7 +513,7 @@
  }
  
  HMACCtxPointer& HMACCtxPointer::operator=(HMACCtxPointer&& other) noexcept {
-@@ -8625,8 +8803,15 @@
+@@ -8625,8 +8821,15 @@
    ctx_ = std::move(other.ctx_);
    md_ = other.md_;
    md_size_ = other.md_size_;
@@ -511,7 +529,7 @@
    return *this;
  }
  
-@@ -8639,29 +8824,63 @@
+@@ -8639,29 +8842,63 @@
    mac_.reset();
    md_ = nullptr;
    md_size_ = 0;
@@ -588,7 +606,7 @@
    return ctx_.update(buf);
  }
  
-@@ -8676,6 +8895,20 @@
+@@ -8676,6 +8913,20 @@
  
  bool HMACCtxPointer::digestInto(Buffer<void>* buf) {
    if (!ctx_) return false;
@@ -609,7 +627,7 @@
  
    size_t len = buf->len;
    if (EVP_MAC_final(
-@@ -8688,6 +8921,20 @@
+@@ -8688,6 +8939,20 @@
  }
  
  HMACCtxPointer HMACCtxPointer::clone() const {

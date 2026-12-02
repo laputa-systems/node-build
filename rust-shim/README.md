@@ -11,9 +11,12 @@ Unserved shapes fail closed instead of falling through to OpenSSL.
 - `Cargo.toml` / `Cargo.lock` — `graviola-node-shim` staticlib, path-dep on
   the local `laputa-systems/graviola` fork. Never vendored; spike only.
 - `src/lib.rs` — per-algorithm families (`g_sha{256,384,512}_*`,
-  `g_hmac_sha{256,384,512}_*`, `g_aesgcm_*`, `g_random_fill`) over opaque
-  contexts (compile-time size/align asserts). `GRAVIOLA_SHIM_MARKER` env
-  names a file that records every served init (proof of service).
+  `g_sha3_{256,512}_*`, `g_hmac_sha{256,384,512}_*`, `g_aesgcm_*`,
+  `g_random_fill`) over opaque contexts (compile-time size/align asserts;
+  the asserts caught SHA-3's 200-byte sponge needing 512-byte slots).
+  `GRAVIOLA_SHIM_MARKER` env names a file that records every served init
+  (proof of service). SHA-3 contexts are not `Clone`, so `hash.copy()`
+  fails closed for them by design.
 - `include/graviola_shim.h` — C header consumed via recipe cflags.
 - `graviola-divert.patch` — all C++ diverts, applied by hand to the
   extracted source (`build/src` is ignored):
