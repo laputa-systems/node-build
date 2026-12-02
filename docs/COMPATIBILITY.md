@@ -58,7 +58,7 @@ Behavior that differs from upstream:
 
 ## Runtime requirements
 
-macOS 26+ on arm64; Linux x86_64 or arm64 with musl 1.2.5 or later. The macOS binary links
+macOS 26+ on arm64; Linux x86_64 (Broadwell or newer) or arm64 (ARMv8-A with AES, SHA2, and PMULL) with musl 1.2.6 or later. These CPU floors are higher than earlier releases. The macOS binary links
 only system libraries (`/usr/lib/`, `/System/Library/`); the Linux binary
 needs only the musl libc shared library. The Linux product gate rejects other
 dynamic dependencies for `bin/node`.

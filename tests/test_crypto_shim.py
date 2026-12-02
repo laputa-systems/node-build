@@ -15,7 +15,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from buildlib import locks
 
-from buildsys import crypto_shim, crypto_vectors, node, node_patches, recipes
+from buildsys import crypto_shim, crypto_vectors, node, node_patches
 
 SCRATCH = REPO_ROOT / ".work" / "tmp"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
@@ -194,6 +194,13 @@ class SymbolTest(unittest.TestCase):
             with self.subTest(label=label), self.assertRaisesRegex(crypto_shim.CryptoShimError, error):
                 crypto_shim.check_mach_o_symbols_text(output, self.header)
 
+    def test_elf_symbol_gate_requires_only_declared_functions(self):
+        output = "\n".join(f"0000000000001000 T {name}" for name in self.declared)
+        crypto_shim.check_elf_symbols_text(output + "\n                 U memcpy", self.header)
+        for extra in ("0000000000002000 T rust_eh_personality", "                 U EVP_DigestInit_ex"):
+            with self.subTest(extra=extra), self.assertRaises(crypto_shim.CryptoShimError):
+                crypto_shim.check_elf_symbols_text(output + "\n" + extra, self.header)
+
 
 PATCH = """--- a/one.c
 +++ b/one.c
@@ -356,12 +363,10 @@ class NodePatchTest(unittest.TestCase):
 
 
 class RecipeTest(unittest.TestCase):
-    def test_only_the_darwin_recipe_links_the_shim(self):
-        self.assertTrue(crypto_shim.links_shim("aarch64-apple-darwin"))
-        for triple in ("x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"):
+    def test_all_recipes_link_the_shim(self):
+        for triple in ("aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"):
             with self.subTest(triple=triple):
-                self.assertFalse(crypto_shim.links_shim(triple))
-                self.assertNotIn("crypto_shim", recipes.recipe_for_triple(triple))
+                self.assertTrue(crypto_shim.links_shim(triple))
 
     def test_leak_prefixes_cover_shim_build_and_crate_paths(self):
         root = Path("/fixture/repo")

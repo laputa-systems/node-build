@@ -12,14 +12,14 @@
   },
   "linux_baseline": {
     "aarch64": {
-      "cflag": "-march=armv8-a",
-      "cflag_provenance": "AArch64 architecture baseline (ARMv8.0-A); portable across all arm64 hardware",
+      "cflag": "-march=armv8-a+crypto",
+      "cflag_provenance": "ARMv8-A with AES, SHA2 and PMULL required by Graviola",
       "deployment_provenance": "minimum musl libc version supported at runtime; Alpine 3.24 ships 1.2.6",
       "deployment_target": "1.2.6"
     },
     "x86_64": {
-      "cflag": "-march=x86-64-v2",
-      "cflag_provenance": "x86-64-v2 microarchitecture baseline (SSE4.2/AVX); portable across modern x86_64, matches Enterprise Linux 9 family floor",
+      "cflag": "-march=broadwell",
+      "cflag_provenance": "Broadwell baseline with AVX2, ADX and BMI2 required by Graviola",
       "deployment_provenance": "minimum musl libc version supported at runtime; Alpine 3.25 ships 1.2.6",
       "deployment_target": "1.2.6"
     }

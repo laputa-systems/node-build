@@ -32,13 +32,13 @@ class TargetTest(unittest.TestCase):
         wanted = targets.target_for_triple("x86_64-unknown-linux-musl")
         self.assertEqual(wanted.machine, "x86_64")
         self.assertEqual(wanted.family, "linux-musl")
-        self.assertEqual(wanted.cpu_baseline_cflag, "-march=x86-64-v2")
+        self.assertEqual(wanted.cpu_baseline_cflag, "-march=broadwell")
 
     def test_linux_arm64_musl_supported(self):
         wanted = targets.target_for_triple("aarch64-unknown-linux-musl")
         self.assertEqual(wanted.machine, "aarch64")
         self.assertEqual(wanted.family, "linux-musl")
-        self.assertEqual(wanted.cpu_baseline_cflag, "-march=armv8-a")
+        self.assertEqual(wanted.cpu_baseline_cflag, "-march=armv8-a+crypto")
         self.assertEqual(wanted.deployment_target, "1.2.6")
 
     def test_unknown_triple_rejected(self):
@@ -47,19 +47,19 @@ class TargetTest(unittest.TestCase):
 
     def test_target_extension_preserves_buildlib_platform_fields(self):
         triple = "x86_64-unknown-linux-musl"
-        target = targets._extend(triple, cpu_baseline_cflag="-march=x86-64-v2", deployment_target="1.2.6")
+        target = targets._extend(triple, cpu_baseline_cflag="-march=broadwell", deployment_target="1.2.6")
         base = host_targets.target_for_triple(triple)
         self.assertEqual(target.triple, base.triple)
         self.assertEqual(target.executable_format, base.executable_format)
         self.assertEqual(target.musl_loader, base.musl_loader)
-        self.assertEqual(target.cpu_baseline_cflag, "-march=x86-64-v2")
+        self.assertEqual(target.cpu_baseline_cflag, "-march=broadwell")
         self.assertEqual(target.deployment_target, "1.2.6")
 
     def test_native_target_uses_the_node_build_baseline(self):
         for system, machine, triple, baseline in (
             ("Darwin", "arm64", "aarch64-apple-darwin", "-mcpu=apple-m1"),
-            ("Linux", "x86_64", "x86_64-unknown-linux-musl", "-march=x86-64-v2"),
-            ("Linux", "aarch64", "aarch64-unknown-linux-musl", "-march=armv8-a"),
+            ("Linux", "x86_64", "x86_64-unknown-linux-musl", "-march=broadwell"),
+            ("Linux", "aarch64", "aarch64-unknown-linux-musl", "-march=armv8-a+crypto"),
         ):
             with (
                 self.subTest(system=system, machine=machine),
@@ -307,8 +307,8 @@ class RecipesTest(unittest.TestCase):
     def test_native_recipes_preserve_release_baselines(self):
         cases = (
             ("aarch64-apple-darwin", "mac", "arm64", "-mcpu=apple-m1", "26.0"),
-            ("x86_64-unknown-linux-musl", "linux", "x64", "-march=x86-64-v2", "1.2.6"),
-            ("aarch64-unknown-linux-musl", "linux", "arm64", "-march=armv8-a", "1.2.6"),
+            ("x86_64-unknown-linux-musl", "linux", "x64", "-march=broadwell", "1.2.6"),
+            ("aarch64-unknown-linux-musl", "linux", "arm64", "-march=armv8-a+crypto", "1.2.6"),
         )
         for triple, os_name, cpu, cflag, deployment in cases:
             with self.subTest(triple=triple):
@@ -668,7 +668,7 @@ class BootstrapTest(unittest.TestCase):
                      "bootstrap lock linux_baseline missing: aarch64"),
                     ("missing field", {**base, "linux_baseline": {
                         "aarch64": base["linux_baseline"]["aarch64"],
-                        "x86_64": {"cflag": "-march=x86-64-v2"},
+                        "x86_64": {"cflag": "-march=broadwell"},
                     }}, "bootstrap lock linux_baseline x86_64 missing: deployment_target"),
                     ("unsupported schema", {**base, "schema_version": 9}, f"{lock}: schema_version must be 1, found 9"),
                 ))
@@ -764,13 +764,13 @@ class BootstrapTest(unittest.TestCase):
         wanted = targets.target_for_triple("x86_64-unknown-linux-musl")
         self.assertEqual(
             bootstrap.check_linux_baseline(lock, wanted),
-            [bootstrap.DoctorFinding("cpu-baseline", True, "locked -march=x86-64-v2"),
+            [bootstrap.DoctorFinding("cpu-baseline", True, "locked -march=broadwell"),
              bootstrap.DoctorFinding("deployment-target", True, "locked 1.2.6")],
         )
         arm64 = targets.target_for_triple("aarch64-unknown-linux-musl")
         self.assertEqual(
             bootstrap.check_linux_baseline(lock, arm64),
-            [bootstrap.DoctorFinding("cpu-baseline", True, "locked -march=armv8-a"),
+            [bootstrap.DoctorFinding("cpu-baseline", True, "locked -march=armv8-a+crypto"),
              bootstrap.DoctorFinding("deployment-target", True, "locked 1.2.6")],
         )
         per_arch = {arch: dict(section) for arch, section in lock["linux_baseline"].items()}

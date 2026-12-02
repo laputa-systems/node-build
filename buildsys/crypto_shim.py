@@ -49,6 +49,7 @@ FORBIDDEN_SYMBOL_PREFIXES = ("SSL_", "OPENSSL_", "EVP_", "CRYPTO_", "RAND_", "ER
 EXPORT_PREFIX = "gshim_"
 UNDEFINED_SYMBOL_KINDS = frozenset("Uwv")
 MACH_O_ARCHS = {"aarch64-apple-darwin": "arm64"}
+ELF_CPUS = {"x86_64-unknown-linux-musl": "broadwell", "aarch64-unknown-linux-musl": "generic"}
 TOOL_TIMEOUT = 1200
 
 
@@ -188,14 +189,16 @@ def header_functions(header_text: str) -> set[str]:
     return set(re.findall(r"\b((?:gshim|rustls)_[a-z0-9_]+)\s*\(", header_text))
 
 
-def check_mach_o_symbols_text(nm_output: str, header_text: str) -> None:
+def check_symbols_text(nm_output: str, header_text: str, *, mach_o: bool) -> None:
     exported: set[str] = set()
     forbidden: set[str] = set()
     for line in nm_output.splitlines():
         parts = line.split()
         if len(parts) < 2 or len(parts[-2]) != 1:
             continue
-        kind, name = parts[-2], parts[-1].removeprefix("_")
+        kind, name = parts[-2], parts[-1]
+        if mach_o:
+            name = name.removeprefix("_")
         if name.startswith(FORBIDDEN_SYMBOL_PREFIXES):
             forbidden.add(name)
         if kind not in UNDEFINED_SYMBOL_KINDS:
@@ -208,6 +211,14 @@ def check_mach_o_symbols_text(nm_output: str, header_text: str) -> None:
             f"shim global definitions differ from {HEADER}: "
             f"undeclared {sorted(exported - declared)[:8]}, missing {sorted(declared - exported)}"
         )
+
+
+def check_mach_o_symbols_text(nm_output: str, header_text: str) -> None:
+    check_symbols_text(nm_output, header_text, mach_o=True)
+
+
+def check_elf_symbols_text(nm_output: str, header_text: str) -> None:
+    check_symbols_text(nm_output, header_text, mach_o=False)
 
 
 def _llvm_tool(env: dict[str, str], name: str) -> Path:
@@ -226,7 +237,7 @@ def toolchain_finding(toolchain: str = TOOLCHAIN) -> DoctorFinding:
     env = dict(os.environ)
     env["RUSTUP_TOOLCHAIN"] = toolchain
     try:
-        tools = [_llvm_tool(env, name) for name in ("llvm-nm", "llvm-ar")]
+        tools = [_llvm_tool(env, name) for name in ("llvm-nm", "llvm-ar", "llvm-objcopy")]
     except CryptoShimError as error:
         detail = " ".join(str(error).split())
         return DoctorFinding("rust", False, f"pinned {toolchain} unusable: {detail[:300]}")
@@ -288,17 +299,24 @@ def build_archive(repo_root: Path, triple: str) -> Path:
     check_vendor(vendor, cargo_lock_text)
     check_licenses(vendor, entries)
     arch = MACH_O_ARCHS.get(triple)
-    if arch is None:
-        raise CryptoShimError(f"the shim archive is only built for {sorted(MACH_O_ARCHS)}, not {triple}")
+    cpu = ELF_CPUS.get(triple)
+    if arch is None and cpu is None:
+        raise CryptoShimError(f"unsupported shim target: {triple}")
     recipe = recipes.recipe_for_triple(triple)
     env = _cargo_env(repo_root)
     env["CARGO_NET_OFFLINE"] = "true"
-    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join((
+    rustflags = [
         f"--remap-path-prefix={vendor}=/vendor",
         f"--remap-path-prefix={crate}=/rust",
         f"--remap-path-prefix={rustls.work_dir(repo_root)}=/rustls",
-    ))
-    env["MACOSX_DEPLOYMENT_TARGET"] = recipe["deployment_target"]
+    ]
+    if cpu is not None:
+        rustflags.append(f"-Ctarget-cpu={cpu}")
+        if triple.startswith("aarch64"):
+            rustflags.append("-Ctarget-feature=+aes,+sha2,+neon")
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(rustflags)
+    if arch is not None:
+        env["MACOSX_DEPLOYMENT_TARGET"] = recipe["deployment_target"]
     manifest = ["--manifest-path", str(crate / "Cargo.toml")]
     offline = ["--offline", "--frozen", *_source_replacement(vendor)]
     tree = _run(["cargo", "tree", *manifest, *offline, "--target", triple, "--edges", "normal,build"],
@@ -314,26 +332,31 @@ def build_archive(repo_root: Path, triple: str) -> Path:
     header_text = (repo_root / HEADER).read_text(encoding="utf-8") + rustls_header.read_text(encoding="utf-8")
     raw_symbols = _run([str(_llvm_tool(env, "llvm-nm")), "-g", str(built)], crate, env, "llvm-nm")
     rustls_symbols = {
-        parts[-1].removeprefix("_") for line in raw_symbols.splitlines()
+        (parts[-1].removeprefix("_") if arch else parts[-1]) for line in raw_symbols.splitlines()
         if len(parts := line.split()) >= 2 and parts[-2] == "T"
-        and parts[-1].removeprefix("_").startswith("rustls_")
+        and (parts[-1].removeprefix("_") if arch else parts[-1]).startswith("rustls_")
     }
     declared = header_functions(header_text)
     if not rustls_symbols or rustls_symbols - declared:
         raise CryptoShimError(f"rustls exports not declared in rustls.h: {sorted(rustls_symbols - declared)}")
     exports_set = header_functions((repo_root / HEADER).read_text(encoding="utf-8")) | rustls_symbols
     exports = release / f"{LIBRARY}.exports"
-    exports.write_text("".join(f"_{name}\n" for name in sorted(exports_set)), encoding="utf-8")
+    exports.write_text("".join(f"{'_' if arch else ''}{name}\n" for name in sorted(exports_set)), encoding="utf-8")
     prelinked = release / f"{LIBRARY}.o"
-    # Node's libnode_crates.a links its own Rust std; only the header's functions may stay global.
-    # -S drops the debug map, whose N_OSO entries would carry the cargo target path into node.
-    _run(["clang", "-r", "-nostdlib", "-arch", arch, "-Wl,-S", f"-Wl,-exported_symbols_list,{exports}",
-          str(built), "-o", str(prelinked)], crate, env, "prelink")
+    if arch:
+        _run(["clang", "-r", "-nostdlib", "-arch", arch, "-Wl,-S", f"-Wl,-exported_symbols_list,{exports}",
+              str(built), "-o", str(prelinked)], crate, env, "prelink")
+    else:
+        _run(["ld", "-r", "--whole-archive", str(built), "--no-whole-archive", "-o", str(prelinked)],
+             crate, env, "prelink")
+        _run([str(_llvm_tool(env, "llvm-objcopy")), "--strip-debug", f"--keep-global-symbols={exports}",
+              str(prelinked)], crate, env, "localize symbols")
     symbols = _run([str(_llvm_tool(env, "llvm-nm")), "-g", str(prelinked)], crate, env, "llvm-nm")
-    check_mach_o_symbols_text(symbols, " ".join(f"{name}(" for name in sorted(exports_set)))
+    check_symbols_text(symbols, " ".join(f"{name}(" for name in sorted(exports_set)), mach_o=bool(arch))
     archive = release / f"lib{LIBRARY}-prelinked.a"
     archive.unlink(missing_ok=True)
-    _run([str(_llvm_tool(env, "llvm-ar")), "rcsD", "--format=darwin", str(archive), str(prelinked)],
+    ar_format = ["--format=darwin"] if arch else []
+    _run([str(_llvm_tool(env, "llvm-ar")), "rcsD", *ar_format, str(archive), str(prelinked)],
          crate, env, "llvm-ar")
     digest = hashing.sha256_file(archive)
     staged = work_dir(repo_root) / triple / f"lib{LIBRARY}.a"
