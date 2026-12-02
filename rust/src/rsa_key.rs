@@ -20,6 +20,7 @@ pub unsafe extern "C" fn gshim_rsa_import_pkcs1(
 ) -> *mut RsaKey {
     // SAFETY: the caller provides a valid DER input buffer.
     let Some(der) = (unsafe { super::input(der, len) }) else { return core::ptr::null_mut() };
+    let Some(der) = first_pkcs1_object(der) else { return core::ptr::null_mut() };
     let material = match is_private {
         0 => OaepPublicKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
         1 => OaepPrivateKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Private(Box::new(key))),
@@ -94,6 +95,11 @@ pub unsafe extern "C" fn gshim_rsa_oaep_key(
     }
 }
 
+fn first_pkcs1_object(der: &[u8]) -> Option<&[u8]> {
+    let (0x30, _, rest) = crate::x509::tlv(der)? else { return None };
+    Some(&der[..der.len() - rest.len()])
+}
+
 /// # Safety
 /// `der` must be readable for `len` bytes and must not be modified during this call.
 #[unsafe(no_mangle)]
@@ -102,6 +108,10 @@ pub unsafe extern "C" fn gshim_rsa_import_der(
 ) -> *mut RsaKey {
     // SAFETY: the caller provides a valid DER input buffer.
     let Some(der) = (unsafe { super::input(der, len) }) else { return core::ptr::null_mut() };
+    let der = if matches!(format, 0 | 2) {
+        let Some(object) = first_pkcs1_object(der) else { return core::ptr::null_mut() };
+        object
+    } else { der };
     let material = match format {
         0 => OaepPublicKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
         1 => OaepPublicKey::from_spki_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),

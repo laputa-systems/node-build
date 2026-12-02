@@ -7,6 +7,15 @@ fn import_and_public_projection_own_independent_handles() {
     // SAFETY: the immutable fixture bytes are valid for the call.
     let private = unsafe { gshim_rsa_import_pkcs1(1, private_der.as_ptr(), private_der.len()) };
     assert!(!private.is_null());
+    let mut trailing = private_der.to_vec();
+    trailing.extend_from_slice(b"trailing");
+    // SAFETY: the input bytes remain readable for the call.
+    let trailing_key = unsafe { gshim_rsa_import_pkcs1(1, trailing.as_ptr(), trailing.len()) };
+    assert!(!trailing_key.is_null());
+    // SAFETY: trailing_key is released once.
+    unsafe { gshim_rsa_free(trailing_key); }
+    use zeroize::Zeroize;
+    trailing.zeroize();
     // SAFETY: private is live and retained for the call.
     let public = unsafe { gshim_rsa_public_only(private) };
     assert!(!public.is_null());
