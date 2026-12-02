@@ -126,6 +126,11 @@ class NodeX509NativeTest(unittest.TestCase):
                  and (path.suffix == ".cer" or b"-----BEGIN CERTIFICATE-----" in path.read_bytes())]
         paths += [fixtures / f"x509-escaping/alt-{i}-cert.pem" for i in range(31)]
         paths += [fixtures / f"x509-escaping/info-{i}-cert.pem" for i in range(5)]
+        extra_corpus = os.environ.get("NODE_X509_NATIVE_CORPUS")
+        if extra_corpus:
+            extra_paths = sorted(Path(extra_corpus).glob("*.cer"))
+            self.assertGreaterEqual(len(extra_paths), 339)
+            paths += extra_paths
         paths.sort()
         self.assertGreaterEqual(len(paths), 36)
         env = os.environ.copy()
