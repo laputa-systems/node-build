@@ -154,7 +154,7 @@ def expectations() -> dict[str, Expectation]:
         )},
         **{f"retired-import-{part}-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
            for part in ("private", "public", "public-from-private") for name in (
-               "dh", "dsa", "ed448", "x448", "ec", "ec-explicit", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87",
+               "dh", "dsa", "ed448", "x448", "ec", "ec-explicit", "sm2", "ml-dsa-44", "ml-dsa-65", "ml-dsa-87",
                "ml-kem-512", "ml-kem-1024",
            )},
         **{f"retired-import-raw-{part}-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
@@ -166,6 +166,14 @@ def expectations() -> dict[str, Expectation]:
         "retired-x509-public-key": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
         "retired-ec-key-alias-X448": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
         "retired-ec-key-alias-ED448": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        **{f"retired-ec-curve-{curve}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for curve in (
+            "SM2", "sm2", "SECP256K1", "1.3.132.0.10", "1.2.156.10197.1.301",
+        )},
+        "retired-sm2-ecdh": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-sm2-convert": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
+        "retired-sm2-gost-hidden": Legacy("6f6b"),
+        "retired-gost-keygen": refused("ERR_INVALID_ARG_VALUE"),
+        "retired-gost-hash": refused(None),
         **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
             "prime-sync", "prime-async", "pkcs12", "engine", "secure-heap", "fips-get", "fips-set",
             "fips-property-get", "fips-property-set",

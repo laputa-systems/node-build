@@ -312,6 +312,20 @@ async function main() {
     await run(`retired-ec-key-alias-${curve}`,
               () => crypto.generateKeyPairSync('ec', { namedCurve: curve }));
   }
+  for (const curve of ['SM2', 'sm2', 'SECP256K1', '1.3.132.0.10', '1.2.156.10197.1.301']) {
+    await run(`retired-ec-curve-${curve}`, () => crypto.generateKeyPairSync('ec', { namedCurve: curve }));
+  }
+  await run('retired-sm2-ecdh', () => crypto.createECDH('SM2'));
+  await run('retired-sm2-convert', () => crypto.ECDH.convertKey(Buffer.alloc(0), 'SM2'));
+  await run('retired-sm2-gost-hidden', () => {
+    if (crypto.getCurves().some((name) => /sm2|gost/i.test(name)) ||
+        crypto.getHashes().some((name) => /gost/i.test(name))) {
+      throw Object.assign(new Error('retired algorithm is listed'), { code: 'RETIRED_ALGORITHM_LISTED' });
+    }
+    return Buffer.from('ok');
+  });
+  await run('retired-gost-keygen', () => crypto.generateKeyPairSync('gost2012_256'));
+  await run('retired-gost-hash', () => crypto.createHash('md_gost12_256'));
   await run('retired-secp256k1-hidden', () => {
     if (crypto.getCurves().includes('secp256k1')) {
       throw Object.assign(new Error('secp256k1 is listed'), { code: 'RETIRED_CURVE_LISTED' });
@@ -331,7 +345,7 @@ async function main() {
     await run(`retired-web-keygen-${name}`, () => crypto.subtle.generateKey(name, false, usages));
   }
   const retiredKeys = path.join(fixtures, 'crypto', 'retired-keys');
-  for (const name of ['dh', 'dsa', 'ed448', 'x448', 'ec', 'ec-explicit',
+  for (const name of ['dh', 'dsa', 'ed448', 'x448', 'ec', 'ec-explicit', 'sm2',
                       'ml-dsa-44', 'ml-dsa-65', 'ml-dsa-87', 'ml-kem-512', 'ml-kem-1024']) {
     const privateKey = fs.readFileSync(path.join(retiredKeys, `${name}-private.pem`));
     const publicKey = fs.readFileSync(path.join(retiredKeys, `${name}-public.pem`));
