@@ -1053,6 +1053,7 @@ pub unsafe extern "C" fn gshim_ed25519_sign(key: *const keys::Ed25519Key, messag
     // SAFETY: the caller supplies a live handle and the specified buffers.
     let (Some(key), Some(message), Some(signature)) = (unsafe { shared(key) }, unsafe { input(message, len) }, unsafe { output(signature, 64) }) else { return 0 };
     let Some(signed) = key.sign(message) else { return 0 };
+    record_service("ed25519-sign");
     signature.copy_from_slice(&signed);
     1
 }
@@ -1063,7 +1064,9 @@ pub unsafe extern "C" fn gshim_ed25519_sign(key: *const keys::Ed25519Key, messag
 pub unsafe extern "C" fn gshim_ed25519_verify(key: *const keys::Ed25519Key, message: *const u8, len: usize, signature: *const u8, signature_len: usize) -> i32 {
     // SAFETY: the caller supplies a live handle and the specified buffers.
     let (Some(key), Some(message), Some(signature)) = (unsafe { shared(key) }, unsafe { input(message, len) }, unsafe { input(signature, signature_len) }) else { return 0 };
-    status(key.verify(message, signature))
+    let valid = key.verify(message, signature);
+    record_service("ed25519-verify");
+    status(valid)
 }
 
 /// # Safety
