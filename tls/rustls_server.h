@@ -16,6 +16,8 @@ namespace node_rustls {
 
 class TrustStore;
 
+inline constexpr uint32_t kDefaultServerSessionTimeoutSeconds = 2 * 60 * 60;
+
 enum class ClientCertificateRequirement { kRequired, kOptional, kRecord };
 
 struct ClientAuthentication {
@@ -33,6 +35,7 @@ struct ServerContextCacheKey {
   KeyLogging key_logging;
   bool client_authentication;
   bool reject_unauthorized;
+  uint32_t session_timeout_seconds;
   bool operator==(const ServerContextCacheKey&) const = default;
 };
 
@@ -44,6 +47,7 @@ struct ServerContextOptions {
   std::optional<std::vector<uint16_t>> cipher_suites;
   std::optional<ClientAuthentication> client_authentication = std::nullopt;
   KeyLogging key_logging = KeyLogging::kDisabled;
+  uint32_t session_timeout_seconds = kDefaultServerSessionTimeoutSeconds;
 };
 
 class ServerContext {

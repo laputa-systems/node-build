@@ -650,6 +650,7 @@ dependencies = [
  "rustls-graviola",
  "rustls-platform-verifier",
  "rustls-webpki",
+ "zeroize",
 ]
 
 [[package]]

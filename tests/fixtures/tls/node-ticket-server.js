@@ -11,8 +11,12 @@ function makeServer(options = {}) {
 const first = makeServer();
 const second = makeServer();
 const relaxed = makeServer({ requestCert: true, rejectUnauthorized: false, ca: read('client-ca.pem') });
+const expires = makeServer({ sessionTimeout: 1 });
+const defaultTimeout = makeServer();
+defaultTimeout._sharedCreds.context.setSessionTimeout(0);
 first.listen(0, '127.0.0.1', () => second.listen(0, '127.0.0.1', () =>
-  relaxed.listen(0, '127.0.0.1', () => {
-    process.stdout.write(`${first.address().port} ${second.address().port} ${relaxed.address().port}\n`);
-  })));
-process.on('SIGTERM', () => first.close(() => second.close(() => relaxed.close(() => process.exit(0)))));
+  relaxed.listen(0, '127.0.0.1', () => expires.listen(0, '127.0.0.1', () =>
+    defaultTimeout.listen(0, '127.0.0.1', () => {
+      process.stdout.write(`${first.address().port} ${second.address().port} ${relaxed.address().port} ${expires.address().port} ${defaultTimeout.address().port}\n`);
+    })))));
+process.on('SIGTERM', () => first.close(() => second.close(() => relaxed.close(() => expires.close(() => defaultTimeout.close(() => process.exit(0)))))));
