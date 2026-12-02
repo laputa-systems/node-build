@@ -72,6 +72,7 @@ enum {
   GSHIM_X509_P256_PUBLIC_RAW = 22,
   GSHIM_X509_RSA_MODULUS = 23,
   GSHIM_X509_RSA_EXPONENT = 24,
+  GSHIM_X509_P384_PUBLIC_RAW = 25,
 };
 
 enum {
@@ -96,7 +97,8 @@ enum {
  * absent for unregistered OIDs; SIGNATURE_PARAMETERS_DER is absent when no
  * parameters are encoded. TBS_SIGNATURE_ALGORITHM_DER is the normalized inner
  * AlgorithmIdentifier, separate from the outer algorithm for caller checks.
- * P256_PUBLIC_RAW is present only for a validated uncompressed P-256 point.
+ * P256_PUBLIC_RAW and P384_PUBLIC_RAW are present only for validated
+ * uncompressed points on their respective curves.
  * RSA_MODULUS and RSA_EXPONENT are present only for supported positive,
  * canonical RSA public keys; the exponent includes the 0x prefix. */
 gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);

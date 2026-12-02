@@ -151,7 +151,7 @@ class NodeX509NativeTest(unittest.TestCase):
                 paths.append(version)
             ed25519 = Path(directory) / "ed25519.cer"
             subprocess.run(
-                [reference, str(REPO_ROOT / "tests/fixtures/x509/ed25519-signed.js"), str(ed25519)],
+                [reference, str(REPO_ROOT / "tests/fixtures/x509/signed.js"), str(ed25519)],
                 capture_output=True, text=True, check=True, timeout=30, env=env,
             )
             paths.append(ed25519)
@@ -198,6 +198,12 @@ class NodeX509NativeTest(unittest.TestCase):
             self.assertEqual(marker.read_text().splitlines().count("x509:new"), 1)
 
     def test_ed25519_peer_details_use_owned_der(self):
+        self.check_named_peer("ed25519", "x509:spki")
+
+    def test_p384_peer_details_use_owned_der(self):
+        self.check_named_peer("p384", "x509:p384")
+
+    def check_named_peer(self, algorithm, service):
         candidate = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
             str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
@@ -219,7 +225,7 @@ class NodeX509NativeTest(unittest.TestCase):
             env.pop("NODE_OPTIONS", None)
             env.pop("GRAVIOLA_SHIM_MARKER", None)
             subprocess.run(
-                [reference, str(REPO_ROOT / "tests/fixtures/x509/ed25519-signed.js"), str(der), str(key)],
+                [reference, str(REPO_ROOT / "tests/fixtures/x509/signed.js"), str(der), str(key), algorithm],
                 capture_output=True, text=True, check=True, timeout=30, env=env,
             )
             cert.write_text(ssl.DER_cert_to_PEM_cert(der.read_bytes()))
@@ -231,7 +237,7 @@ class NodeX509NativeTest(unittest.TestCase):
                 deadline = time.monotonic() + 10
                 while not ready.exists() and server.poll() is None and time.monotonic() < deadline:
                     time.sleep(0.01)
-                self.assertTrue(ready.exists(), "Ed25519 TLS server did not start")
+                self.assertTrue(ready.exists(), f"{algorithm} TLS server did not start")
                 port = int(ready.read_text())
                 outputs = []
                 for binary in (reference, candidate):
@@ -269,7 +275,7 @@ class NodeX509NativeTest(unittest.TestCase):
                     bad_host_results.append(result.stdout)
                 self.assertEqual(bad_host_results, ["ERR_TLS_CERT_ALTNAME_INVALID\n"] * 2)
                 marks = marker.read_text().splitlines()
-                self.assertGreaterEqual(marks.count("x509:spki"), 2)
+                self.assertGreaterEqual(marks.count(service), 2)
                 self.assertEqual(marks.count("x509:new"), marks.count("x509:spki"))
             finally:
                 if server.poll() is None:

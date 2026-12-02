@@ -212,9 +212,8 @@ the rustls provider and fails if none are supported.
 The client TLSWrap uses rustls for handshakes and records. During the transition,
 SecureContext's OpenSSL CA objects are copied into rustls. Legacy peer details
 for byte-identical DER with an SPKI that normalizes to Ed25519, a validated
-uncompressed P-256 point, or a supported positive canonical RSA key use owned
-inspection;
-other peer details and X509Certificate handles still use Node's existing X.509
+uncompressed P-256 or P-384 point, or a supported positive canonical RSA key
+use owned inspection. Other peer details and X509Certificate handles still use Node's existing X.509
 conversion. T5b must remove the remaining conversion.
 The client refuses CRLs, auxiliary CA trust restrictions, client certificates,
 key logging, OCSP requests and keying-material export until their rustls paths
