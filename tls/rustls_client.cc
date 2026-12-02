@@ -145,8 +145,10 @@ std::vector<uint16_t> ProtocolVersionList(ProtocolVersions versions) {
 }
 
 ClientContext::ClientContext(const rustls_client_config* config,
-                             ServerVerification server_verification)
-    : config_(config), server_verification_(server_verification) {}
+                             ServerVerification server_verification,
+                             ProtocolVersions protocol_versions)
+    : config_(config), server_verification_(server_verification),
+      protocol_versions_(protocol_versions) {}
 
 ClientContext::~ClientContext() { rustls_client_config_free(config_); }
 
@@ -251,7 +253,7 @@ std::unique_ptr<ClientContext> ClientContext::Create(
     return nullptr;
   }
   return std::unique_ptr<ClientContext>(
-      new ClientContext(config, options.server_verification));
+      new ClientContext(config, options.server_verification, options.protocol_versions));
 }
 
 SessionCore::SessionCore(rustls_connection* connection,
