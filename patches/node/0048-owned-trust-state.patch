@@ -1,0 +1,498 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -4,12 +4,13 @@
+ #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
+ 
+ #include "base_object.h"
+ #include "crypto/crypto_keys.h"
+ #include "crypto/crypto_util.h"
+ #include "crypto/rustls/rustls_server.h"
++#include "crypto/rustls/trust_state.h"
+ #include "env.h"
+ #include "memory_tracker.h"
+ #include "v8.h"
+ 
+ #include <vector>
+ 
+@@ -22,14 +23,14 @@
+ void GetRootCertificates(
+     const v8::FunctionCallbackInfo<v8::Value>& args);
+ 
+ X509_STORE* NewRootCertStore(Environment* env);
+ 
+ X509_STORE* GetOrCreateRootCertStore(Environment* env);
+-bool HasUserRootCertificates(Environment* env);
+ void GetOpenSSLHashedCertificates(std::vector<ncrypto::X509Pointer>* certs);
++bool OpenSSLDefaultFileHasCrl();
+ 
+ // Installs the certificate verification callback that applies the SPKI
+ // blocklist (and, on OpenSSL 4.1+, the CN name-constraint handling) to every
+ // chain verified through `ctx`. Must be called for every SSL_CTX Node.js
+ // creates, since SSL_CTX_set_cert_verify_callback replaces any earlier hook.
+ void InstallCertVerifyCallback(SSL_CTX* ctx);
+@@ -52,13 +53,13 @@
+   static SecureContext* Create(Environment* env);
+ 
+   const ncrypto::SSLCtxPointer& ctx() const { return ctx_; }
+   // True if CA certificates were added with addCACert(), as opposed to the
+   // context relying on the default root store.
+   bool has_own_ca() const { return has_own_ca_; }
+-  bool uses_openssl_paths() const { return uses_openssl_paths_; }
++  const node_rustls::ContextTrust& rustls_trust() const { return *rustls_trust_; }
+   std::shared_ptr<node_rustls::ServerContext> FindRustlsServerContext(
+       const node_rustls::ServerContextCacheKey& key) const;
+   void CacheRustlsServerContext(node_rustls::ServerContextCacheKey key,
+                                 std::shared_ptr<node_rustls::ServerContext> context);
+   const std::string& session_id_context() const { return session_id_context_; }
+ 
+@@ -212,13 +213,14 @@
+ 
+ #ifdef NODE_OPENSSL_HAS_CERT_COMP
+   int cert_comp_prefs_[TLSEXT_comp_cert_limit] = {};
+   size_t cert_comp_prefs_len_ = 0;
+   std::vector<CompressedCertData> compressed_certs_;
+ #endif
+-  bool uses_openssl_paths_ = false;
++  std::shared_ptr<node_rustls::ContextTrust> rustls_trust_ =
++      std::make_shared<node_rustls::ContextTrust>();
+   std::optional<node_rustls::ServerContextCacheKey> rustls_server_cache_key_;
+   std::shared_ptr<node_rustls::ServerContext> rustls_server_cache_;
+ };
+ 
+ }  // namespace crypto
+ }  // namespace node
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -101,30 +101,33 @@
+ struct RootCertStore {
+   // See NewRootCertStore() on what it contains.
+   DeleteFnPtr<X509_STORE, X509_STORE_free> store;
+   // Set by tls.setDefaultCACertificates(). Once set, NewRootCertStore()
+   // copies these certificates instead of loading the defaults.
+   std::unique_ptr<X509Set> certs_from_users;
++  std::shared_ptr<node_rustls::ContextTrust> rustls_trust;
+ };
+ 
+ void FreeRootCertStore(RootCertStore* root_certs) {
+   delete root_certs;
+ }
+ 
+ static RootCertStore* GetRootCertStore(Environment* env) {
+   if (!env->root_cert_store) env->root_cert_store.reset(new RootCertStore());
+   return env->root_cert_store.get();
+ }
+ 
+-bool HasUserRootCertificates(Environment* env) {
+-  return GetRootCertStore(env)->certs_from_users != nullptr;
+-}
++static node_rustls::ContextTrust CaptureRootTrust(Environment* env);
+ 
+ X509_STORE* GetOrCreateRootCertStore(Environment* env) {
+   RootCertStore* root_certs = GetRootCertStore(env);
+-  if (!root_certs->store) root_certs->store.reset(NewRootCertStore(env));
++  if (!root_certs->store) {
++    root_certs->store.reset(NewRootCertStore(env));
++    root_certs->rustls_trust =
++        std::make_shared<node_rustls::ContextTrust>(CaptureRootTrust(env));
++  }
+   return root_certs->store.get();
+ }
+ 
+ // Takes a string or buffer and loads it into a BIO.
+ // Caller responsible for BIO_free_all-ing the returned object.
+ BIOPointer LoadBIO(Environment* env, Local<Value> v) {
+@@ -855,12 +858,21 @@
+ 
+   if (!cert_dir.empty()) {
+     LoadCertsFromDir(system_store_certs, cert_dir.c_str());
+   }
+ }
+ 
++static void LoadOpenSSLCertFile(std::vector<X509Pointer>* certs, const char* file) {
++  ClearErrorOnReturn clear_error_on_return;
++  BIOPointer bio(BIO_new_file(file, "r"));
++  if (!bio) return;
++  while (X509* cert = PEM_read_bio_X509_AUX(
++             bio.get(), nullptr, NoPasswordCallback, nullptr))
++    certs->emplace_back(cert);
++}
++
+ static void LoadHashedOpenSSLCerts(std::vector<X509Pointer>* certs,
+                                    const std::string& directory) {
+   uv_fs_t request;
+   int result = uv_fs_scandir(nullptr, &request, directory.c_str(), 0, nullptr);
+   if (result < 0) {
+     uv_fs_req_cleanup(&request);
+@@ -895,25 +907,39 @@
+         valid = false;
+         break;
+       }
+     }
+     if (!valid) continue;
+     std::vector<X509Pointer> parsed;
+-    LoadCertsFromFile(&parsed, (directory + "/" + name).c_str());
++    LoadOpenSSLCertFile(&parsed, (directory + "/" + name).c_str());
+     for (auto& cert : parsed) {
+       if (X509_subject_name_hash(cert.get()) == hash)
+         certs->emplace_back(std::move(cert));
+     }
+   }
++}
++
++bool OpenSSLDefaultFileHasCrl() {
++  std::string file;
++  if (!credentials::SafeGetenv(X509_get_default_cert_file_env(), &file))
++    file = X509_get_default_cert_file();
++  if (file.empty()) return false;
++  ClearErrorOnReturn clear_error_on_return;
++  BIOPointer bio(BIO_new_file(file.c_str(), "r"));
++  X509_CRL* crl = bio ? PEM_read_bio_X509_CRL(bio.get(), nullptr, NoPasswordCallback, nullptr)
++                      : nullptr;
++  bool found = crl != nullptr;
++  X509_CRL_free(crl);
++  return found;
+ }
+ 
+ void GetOpenSSLHashedCertificates(std::vector<X509Pointer>* certs) {
+   std::string file;
+   if (!credentials::SafeGetenv(X509_get_default_cert_file_env(), &file))
+     file = X509_get_default_cert_file();
+-  if (!file.empty()) LoadCertsFromFile(certs, file.c_str());
++  if (!file.empty()) LoadOpenSSLCertFile(certs, file.c_str());
+   std::string dirs;
+   if (!credentials::SafeGetenv(X509_get_default_cert_dir_env(), &dirs))
+     dirs = X509_get_default_cert_dir();
+   size_t start = 0;
+   while (start < dirs.size()) {
+     size_t end = dirs.find(':', start);
+@@ -1172,12 +1198,45 @@
+     for (const auto& cert : GetExtraCACertificates()) {
+       CHECK_EQ(1, X509_STORE_add_cert(store, cert.get()));
+     }
+   }
+ 
+   return store;
++}
++
++static node_rustls::ContextTrust CaptureRootTrust(Environment* env) {
++  node_rustls::ContextTrust trust;
++  const auto& user_certs = GetRootCertStore(env)->certs_from_users;
++  if (user_certs) {
++    for (const auto& cert : *user_certs) RecordCACertificate(&trust, cert.get());
++    return trust;
++  }
++  bool openssl_paths;
++  bool system_ca;
++  {
++    Mutex::ScopedLock lock(node::per_process::cli_options_mutex);
++    openssl_paths = per_process::cli_options->ssl_openssl_cert_store;
++    system_ca = env->options()->use_system_ca;
++  }
++  if (openssl_paths) {
++    trust.SetOpenSslPaths();
++    if (OpenSSLDefaultFileHasCrl()) trust.AddCrl({});
++    std::string file;
++    if (!credentials::SafeGetenv(X509_get_default_cert_file_env(), &file))
++      file = X509_get_default_cert_file();
++    std::vector<X509Pointer> certs;
++    if (!file.empty()) LoadOpenSSLCertFile(&certs, file.c_str());
++    for (const auto& cert : certs) RecordCACertificate(&trust, cert.get());
++  } else {
++    for (const auto& cert : GetBundledRootCertificates()) RecordCACertificate(&trust, cert.get());
++    if (system_ca)
++      for (const auto& cert : GetSystemStoreCACertificates()) RecordCACertificate(&trust, cert.get());
++  }
++  if (!extra_root_certs_file.empty())
++    for (const auto& cert : GetExtraCACertificates()) RecordCACertificate(&trust, cert.get());
++  return trust;
+ }
+ 
+ void CleanupCachedRootCertificates() {
+   // Serialize with starters to avoid the race window.
+   {
+     Mutex::ScopedLock lock(start_cert_loading_thread_mutex);
+@@ -1757,13 +1816,14 @@
+                                                  kExternalSize);
+   }
+   ctx_.reset();
+   cert_.reset();
+   issuer_.reset();
+   has_own_ca_ = false;
+-  uses_openssl_paths_ = false;
++  own_cert_store_cache_ = nullptr;
++  rustls_trust_ = std::make_shared<node_rustls::ContextTrust>();
+   rustls_server_cache_key_.reset();
+   rustls_server_cache_.reset();
+ }
+ 
+ SecureContext::~SecureContext() {
+   Reset();
+@@ -2104,13 +2164,13 @@
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+   sc->SetX509StoreFlag(X509_V_FLAG_PARTIAL_CHAIN);
+ }
+ 
+ void SecureContext::SetCACert(const BIOPointer& bio) {
+   ClearErrorOnReturn clear_error_on_return;
+-  AddCACertificates(env(), ctx_.get(), bio, &own_cert_store_cache_);
++  AddCACertificates(env(), ctx_.get(), bio, &own_cert_store_cache_, &rustls_trust_);
+   has_own_ca_ = true;
+ }
+ 
+ void SecureContext::AddCACert(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+ 
+@@ -2125,13 +2185,24 @@
+ 
+ Maybe<void> SecureContext::SetCRL(Environment* env, const BIOPointer& bio) {
+   ClearErrorOnReturn clear_error_on_return;
+   // TODO(tniessen): this should be checked by the caller and not treated as ok
+   if (!bio) return JustVoid();
+ 
+-  if (!crypto::AddCRL(env, ctx_.get(), bio, &own_cert_store_cache_)) {
++  char* data = nullptr;
++  long length = BIO_get_mem_data(bio.get(), &data);
++  std::string crl = length > 0 && data != nullptr
++                        ? std::string(data, static_cast<size_t>(length))
++                        : std::string();
++  X509_STORE* before = SSL_CTX_get_cert_store(ctx_.get());
++  bool added = crypto::AddCRL(env, ctx_.get(), bio, &own_cert_store_cache_);
++  if (before != SSL_CTX_get_cert_store(ctx_.get()))
++    rustls_trust_ = std::make_shared<node_rustls::ContextTrust>(*rustls_trust_);
++  if (crl.empty()) rustls_trust_->FailEncoding();
++  else rustls_trust_->AddCrl(std::move(crl));
++  if (!added) {
+     THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to parse CRL");
+     return Nothing<void>();
+   }
+ 
+   return JustVoid();
+ }
+@@ -2146,19 +2217,16 @@
+ 
+   BIOPointer bio(LoadBIO(env, args[0]));
+   USE(sc->SetCRL(env, bio));
+ }
+ 
+ void SecureContext::SetRootCerts() {
+-  {
+-    Mutex::ScopedLock lock(node::per_process::cli_options_mutex);
+-    uses_openssl_paths_ = node::per_process::cli_options->ssl_openssl_cert_store &&
+-                          !HasUserRootCertificates(env());
+-  }
+   ClearErrorOnReturn clear_error_on_return;
+   UseDefaultRootCertStore(env(), ctx_.get());
++  own_cert_store_cache_ = nullptr;
++  rustls_trust_ = GetRootCertStore(env())->rustls_trust;
+ }
+ 
+ void SecureContext::AddRootCerts(const FunctionCallbackInfo<Value>& args) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+   sc->SetRootCerts();
+--- a/src/crypto/crypto_tls_certificates.h
++++ b/src/crypto/crypto_tls_certificates.h
+@@ -1,12 +1,13 @@
+ #ifndef SRC_CRYPTO_CRYPTO_TLS_CERTIFICATES_H_
+ #define SRC_CRYPTO_CRYPTO_TLS_CERTIFICATES_H_
+ 
+ #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
+ 
+ #include "ncrypto.h"
++#include "crypto/rustls/trust_state.h"
+ 
+ namespace node {
+ 
+ class Environment;
+ 
+ namespace crypto {
+@@ -22,16 +23,19 @@
+ 
+ // Attach Node's process-wide default root store to the SSL_CTX.
+ void UseDefaultRootCertStore(Environment* env, SSL_CTX* ctx);
+ 
+ // Add every PEM certificate in |bio| to the context's certificate store and
+ // acceptable-client-CA list. Returns the number of certificates read.
++void RecordCACertificate(node_rustls::ContextTrust* trust, X509* certificate);
++
+ size_t AddCACertificates(Environment* env,
+                          SSL_CTX* ctx,
+                          const ncrypto::BIOPointer& bio,
+-                         X509_STORE** cache = nullptr);
++                         X509_STORE** cache,
++                         std::shared_ptr<node_rustls::ContextTrust>* trust);
+ 
+ // Add every PEM CRL in |bio| to the context's certificate store and enable CRL
+ // checking. Returns false unless every CRL in the bundle was read.
+ bool AddCRL(Environment* env,
+             SSL_CTX* ctx,
+             const ncrypto::BIOPointer& bio,
+--- a/src/crypto/crypto_tls_certificates.cc
++++ b/src/crypto/crypto_tls_certificates.cc
+@@ -30,25 +30,48 @@
+ 
+   // Increment reference count so global store is not deleted along with CTX.
+   X509_STORE_up_ref(store);
+   SSL_CTX_set_cert_store(ctx, store);
+ }
+ 
++void RecordCACertificate(node_rustls::ContextTrust* trust, X509* certificate) {
++  const auto restriction = sk_ASN1_OBJECT_num(X509_get0_trust_objects(certificate)) > 0 ||
++                           sk_ASN1_OBJECT_num(X509_get0_reject_objects(certificate)) > 0
++      ? node_rustls::CertificateTrust::kAuxiliaryRestrictions
++      : node_rustls::CertificateTrust::kUnrestricted;
++  ncrypto::BIOPointer pem(BIO_new(BIO_s_mem()));
++  if (!pem || PEM_write_bio_X509(pem.get(), certificate) != 1) {
++    trust->FailEncoding();
++    return;
++  }
++  char* data = nullptr;
++  long length = BIO_get_mem_data(pem.get(), &data);
++  if (length <= 0 || data == nullptr) {
++    trust->FailEncoding();
++    return;
++  }
++  trust->AddCertificate(std::string(data, static_cast<size_t>(length)), restriction);
++}
++
+ size_t AddCACertificates(Environment* env,
+                          SSL_CTX* ctx,
+                          const ncrypto::BIOPointer& bio,
+-                         X509_STORE** cache) {
++                         X509_STORE** cache,
++                         std::shared_ptr<node_rustls::ContextTrust>* trust) {
+   if (!bio) return 0;
+ 
+   size_t count = 0;
+   while (X509Pointer x509 = X509Pointer(PEM_read_bio_X509_AUX(
+              bio.get(), nullptr, NoPasswordCallback, nullptr))) {
+-    CHECK_EQ(1,
+-             X509_STORE_add_cert(GetOrCreateOwnedCertStore(env, ctx, cache),
+-                                 x509.get()));
++    X509_STORE* before = SSL_CTX_get_cert_store(ctx);
++    X509_STORE* store = GetOrCreateOwnedCertStore(env, ctx, cache);
++    if (before != store)
++      *trust = std::make_shared<node_rustls::ContextTrust>(**trust);
++    CHECK_EQ(1, X509_STORE_add_cert(store, x509.get()));
+     CHECK_EQ(1, SSL_CTX_add_client_CA(ctx, x509.get()));
++    RecordCACertificate(trust->get(), x509.get());
+     count++;
+   }
+   return count;
+ }
+ 
+ bool AddCRL(Environment* env,
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -18,12 +18,13 @@
+ // DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ // OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ // USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 
+ #include "crypto/crypto_tls.h"
+ #include "crypto/crypto_x509.h"
++#include "crypto/crypto_tls_certificates.h"
+ #include "crypto/rustls/trust_store.h"
+ #include "crypto/rustls/rustls_identity.h"
+ #include "crypto/rustls/node_peer_certificate.h"
+ #include "crypto/rustls/rustls_ffi.h"
+ #include <cstdio>
+ #include "async_wrap-inl.h"
+@@ -728,81 +729,40 @@
+     data += copy;
+     len -= copy;
+   }
+ }
+ 
+ std::unique_ptr<node_rustls::TrustStore> TLSWrap::BuildRustlsRoots(std::string* pem_out) {
+-  X509_STORE* source = SSL_CTX_get_cert_store(sc_->ctx().get());
+-  ncrypto::BIOPointer pem(BIO_new(BIO_s_mem()));
+-  if (!pem || X509_STORE_lock(source) != 1) {
+-    RustlsError({RUSTLS_RESULT_IO, "Cannot read client CA store", false});
+-    return nullptr;
+-  }
+-  STACK_OF(X509_OBJECT)* objects = X509_STORE_get0_objects(source);
+-  bool ok = true;
+-  bool has_crl = false;
+-  bool has_auxiliary_trust = false;
+-  for (int i = 0; i < sk_X509_OBJECT_num(objects); i++) {
+-    X509_OBJECT* object = sk_X509_OBJECT_value(objects, i);
+-    if (X509_OBJECT_get_type(object) == X509_LU_CRL) {
+-      has_crl = true;
+-      break;
+-    }
+-    X509* cert = X509_OBJECT_get0_X509(object);
+-    if (cert && (sk_ASN1_OBJECT_num(X509_get0_trust_objects(cert)) > 0 ||
+-                 sk_ASN1_OBJECT_num(X509_get0_reject_objects(cert)) > 0)) {
+-      has_auxiliary_trust = true;
+-      break;
+-    }
+-    if (X509_OBJECT_get_type(object) == X509_LU_X509 &&
+-        PEM_write_bio_X509(pem.get(), cert) != 1) {
+-      ok = false;
+-      break;
+-    }
+-  }
+-  X509_STORE_unlock(source);
+-  if (has_crl) {
++  node_rustls::ContextTrust trust = sc_->rustls_trust();
++  if (trust.openssl_paths()) {
++    if (OpenSSLDefaultFileHasCrl()) trust.AddCrl({});
++    std::vector<X509Pointer> certs;
++    GetOpenSSLHashedCertificates(&certs);
++    for (const auto& cert : certs) RecordCACertificate(&trust, cert.get());
++  }
++  if (trust.has_crls()) {
+     RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+                  "TLS client certificate revocation lists are not supported", false});
+     return nullptr;
+   }
+-  if (has_auxiliary_trust) {
++  if (trust.has_auxiliary_restrictions()) {
+     RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+                  "CA auxiliary trust restrictions are not supported", false});
+     return nullptr;
+   }
+-  if (!ok) {
++  if (trust.encoding_failed()) {
+     RustlsError({RUSTLS_RESULT_IO, "Cannot encode client CA store", false});
+     return nullptr;
+   }
+-  if (sc_->uses_openssl_paths()) {
+-    std::vector<X509Pointer> certs;
+-    GetOpenSSLHashedCertificates(&certs);
+-    for (const auto& cert : certs) {
+-      if (sk_ASN1_OBJECT_num(X509_get0_trust_objects(cert.get())) > 0 ||
+-          sk_ASN1_OBJECT_num(X509_get0_reject_objects(cert.get())) > 0) {
+-        RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+-                     "CA auxiliary trust restrictions are not supported", false});
+-        return nullptr;
+-      }
+-      if (PEM_write_bio_X509(pem.get(), cert.get()) != 1) {
+-        RustlsError({RUSTLS_RESULT_IO, "Cannot encode system CA store", false});
+-        return nullptr;
+-      }
+-    }
+-  }
+-  char* data = nullptr;
+-  long length = BIO_get_mem_data(pem.get(), &data);
+-  if (length < 0) {
+-    RustlsError({RUSTLS_RESULT_IO, "Cannot read encoded CA store", false});
+-    return nullptr;
+-  }
+-  std::string roots(data == nullptr ? "" : data, static_cast<size_t>(length));
+-  if (pem_out) *pem_out = roots;
++  auto certificates = trust.certificates();
++  if (pem_out) {
++    pem_out->clear();
++    for (auto pem : certificates) pem_out->append(pem);
++  }
+   node_rustls::TrustSources sources;
+-  sources.bundled = {roots};
++  sources.context_ca = certificates;
+   node_rustls::Error error;
+   auto store = node_rustls::TrustStore::Build(sources, &error);
+   if (!store) RustlsError(error);
+   return store;
+ }
+ 

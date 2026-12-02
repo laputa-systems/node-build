@@ -44,6 +44,20 @@ class NodeTlsNativeTest(unittest.TestCase):
             subprocess.run([str(binary), str(fixtures / "node-relaxed-mtls.js"),
                             str(fixtures), str(marker)], check=True, timeout=30, env=env)
 
+    def test_ca_context_snapshots_and_additions(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        if not binary.is_file():
+            self.skipTest("native Node artifact not built")
+        env = {**os.environ, "NODE_RUSTLS_TRUST_STATE": "1"}
+        for name in ("NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA"):
+            env.pop(name, None)
+        fixtures = REPO_ROOT / "tests/fixtures/tls"
+        subprocess.run([str(binary), str(fixtures / "node-ca-state.js"), str(fixtures)],
+                       check=True, timeout=30, env=env)
+
     def test_https_client_contract(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
@@ -72,8 +86,11 @@ class NodeTlsNativeTest(unittest.TestCase):
             cert_dir = Path(scratch) / "certs"
             cert_dir.mkdir()
             shutil.copyfile(fixture_dir / "ca.pem", cert_dir / "528011b8.0")
+            restricted_dir = Path(scratch) / "restricted"
+            restricted_dir.mkdir()
+            shutil.copyfile(fixture_dir / "restricted-ca.pem", restricted_dir / "528011b8.0")
             for mode in ("extra", "openssl-file", "openssl-dir", "openssl-dirs", "openssl-unhashed", "openssl-wrong-hash", "openssl-gap",
-                         "openssl-restricted"):
+                         "openssl-restricted", "openssl-restricted-dir"):
                 with self.subTest(mode=mode):
                     env = base_env.copy()
                     options = []
@@ -91,11 +108,12 @@ class NodeTlsNativeTest(unittest.TestCase):
                             else str(cert_dir) if mode == "openssl-dir"
                             else str(wrong_dir) if mode == "openssl-unhashed"
                             else str(wrong_hash_dir) if mode == "openssl-wrong-hash"
-                            else str(gap_dir) if mode == "openssl-gap" else ""
+                            else str(gap_dir) if mode == "openssl-gap"
+                            else str(restricted_dir) if mode == "openssl-restricted-dir" else ""
                         )
                         if mode in ("openssl-unhashed", "openssl-wrong-hash", "openssl-gap"):
                             env["NODE_RUSTLS_CA_EXPECT_MISSING"] = "1"
-                        if mode == "openssl-restricted":
+                        if mode in ("openssl-restricted", "openssl-restricted-dir"):
                             env["NODE_RUSTLS_AUX_EXPECT_ERROR"] = "1"
                         options.append("--use-openssl-ca")
                     marker.unlink(missing_ok=True)

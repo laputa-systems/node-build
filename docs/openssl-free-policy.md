@@ -202,16 +202,16 @@ mutually exclusive.
 
 The standalone rustls builder accepts the selected source data as PEM and
 the client adapter consumes its resulting store. Node acquires CA sources with
-its existing precedence and warnings, then copies the `SecureContext` store
-into rustls. A rustls parse error is returned to the caller. The client adapter
-can omit SNI independently
-of the name used to verify the certificate and can restrict protocol versions to
+its existing precedence and warnings, then records the selected certificates in
+`SecureContext` trust state for rustls. The caller receives any rustls parse
+error. The client adapter can omit SNI independently of the name used to verify
+the certificate and can restrict protocol versions to
 TLS 1.2 or TLS 1.3. The adapter intersects configured cipher suite IDs with
 the rustls provider and fails if none are supported.
 
 The client TLSWrap uses rustls for handshakes and records. During the transition,
-SecureContext's OpenSSL CA objects are copied into rustls, and peer DER is
-converted with Node's existing X.509 implementation; T5b removes that conversion.
+SecureContext's owned CA state supplies rustls. Peer DER is converted with
+Node's existing X.509 implementation; T5b removes that conversion.
 The client refuses CRLs, auxiliary CA trust restrictions, OCSP requests and
 keying-material export until their rustls paths
 are implemented. Retired client session import/export, PSK, trace, finished
