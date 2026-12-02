@@ -1,5 +1,6 @@
 import json
 import re
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -379,3 +380,19 @@ class VectorEvaluationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ToolchainFindingTest(unittest.TestCase):
+    def test_unknown_toolchain_is_reported_unusable(self):
+        finding = crypto_shim.toolchain_finding("node-build-unlinked-toolchain")
+        self.assertEqual(finding.name, "rust")
+        self.assertFalse(finding.ok)
+        self.assertIn("node-build-unlinked-toolchain", finding.detail)
+
+    def test_pinned_toolchain_with_llvm_tools_passes(self):
+        if shutil.which("rustup") is None:
+            self.skipTest("rustup is not installed")
+        finding = crypto_shim.toolchain_finding()
+        self.assertTrue(finding.ok, finding.detail)
+        self.assertIn("llvm-nm", finding.detail)
+        self.assertIn("llvm-ar", finding.detail)

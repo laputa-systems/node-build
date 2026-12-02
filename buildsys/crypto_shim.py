@@ -12,6 +12,7 @@ from pathlib import Path
 from buildlib import hashing, locks
 
 from buildsys import recipes
+from buildsys.bootstrap import DoctorFinding
 from buildsys.rustls import TOOLCHAIN, tree_packages
 
 
@@ -189,6 +190,17 @@ def _llvm_tool(env: dict[str, str], name: str) -> Path:
     if not tool.is_file():
         raise CryptoShimError(f"pinned toolchain has no {name} (install llvm-tools for {TOOLCHAIN}): {tool}")
     return tool
+
+
+def toolchain_finding(toolchain: str = TOOLCHAIN) -> DoctorFinding:
+    env = dict(os.environ)
+    env["RUSTUP_TOOLCHAIN"] = toolchain
+    try:
+        tools = [_llvm_tool(env, name) for name in ("llvm-nm", "llvm-ar")]
+    except CryptoShimError as error:
+        detail = " ".join(str(error).split())
+        return DoctorFinding("rust", False, f"pinned {toolchain} unusable: {detail[:300]}")
+    return DoctorFinding("rust", True, f"{toolchain} with {', '.join(tool.name for tool in tools)}")
 
 
 def _source_replacement(vendor: Path) -> list[str]:

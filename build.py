@@ -74,6 +74,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     print(f"host: {identity.host_machine} {identity.host_system}")
     findings = bootstrap.check_locked_toolchain(lock, identity)
     findings += bootstrap.check_locked_baseline(lock)
+    findings.append(crypto_shim.toolchain_finding())
     failed = [finding for finding in findings if not finding.ok]
     for finding in findings:
         print(f"[{'ok' if finding.ok else 'MISMATCH'}] {finding.name}: {finding.detail}")
