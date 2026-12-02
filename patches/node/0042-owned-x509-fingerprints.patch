@@ -1,0 +1,42 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -194,11 +194,26 @@
+   return OneByteString(env->isolate(), fp.data(), fp.length());
+ }
+ 
++MaybeLocal<Value> OwnedCertificateString(Environment* env,
++                                         X509Certificate* cert,
++                                         int field,
++                                         bool* handled);
++
+ template <const ncrypto::Digest& algo>
+ void Fingerprint(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  const int field = &algo == &Digest::SHA1 ? GSHIM_X509_FINGERPRINT_SHA1 :
++                    &algo == &Digest::SHA256 ? GSHIM_X509_FINGERPRINT_SHA256 :
++                                               GSHIM_X509_FINGERPRINT_SHA512;
++  bool handled;
++  auto owned = OwnedCertificateString(env, cert, field, &handled);
++  if (handled) {
++    Local<Value> result;
++    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
++    return;
++  }
+   Local<Value> ret;
+   if (GetFingerprintDigest(env, algo, cert->view()).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
+@@ -1396,9 +1411,9 @@
+       Undefined(env->isolate()),  // bits
+       field(GSHIM_X509_VALID_FROM, [&] { return GetValidFrom(env, cert); }),
+       field(GSHIM_X509_VALID_TO, [&] { return GetValidTo(env, cert); }),
+-      GetFingerprintDigest(env, Digest::SHA1, cert),
+-      GetFingerprintDigest(env, Digest::SHA256, cert),
+-      GetFingerprintDigest(env, Digest::SHA512, cert),
++      field(GSHIM_X509_FINGERPRINT_SHA1, [&] { return GetFingerprintDigest(env, Digest::SHA1, cert); }),
++      field(GSHIM_X509_FINGERPRINT_SHA256, [&] { return GetFingerprintDigest(env, Digest::SHA256, cert); }),
++      field(GSHIM_X509_FINGERPRINT_SHA512, [&] { return GetFingerprintDigest(env, Digest::SHA512, cert); }),
+       GetKeyUsage(env, cert),
+       field(GSHIM_X509_SERIAL_NUMBER, [&] { return GetSerialNumber(env, cert); }),
+       GetDer(env, cert),
