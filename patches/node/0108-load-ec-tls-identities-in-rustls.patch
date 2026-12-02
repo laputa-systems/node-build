@@ -268,27 +268,15 @@
        if (ncrypto::EVPKeyPointer::isA(SSL_CTX_get0_privatekey(sc->ctx_.get()),
                                        ncrypto::KeyAlgorithm::RSA))
          sc->rsa_key_.reset();
-@@ -2158,12 +2193,19 @@
-   // The SSL_CTX_use_certificate_chain call here is not from openssl, this is
-   // the method implemented elsewhere in this file. The naming is a bit
-   // confusing, unfortunately.
--  if (SSL_CTX_use_certificate_chain(
--          ctx_.get(), std::move(bio), &cert_, &issuer_) == 0) {
--    ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_certificate_chain");
-+  const bool loaded = SSL_CTX_use_certificate_chain(
-+      ctx_.get(), std::move(bio), &cert_, &issuer_) != 0;
-+  auto error = loaded ? 0 : ERR_get_error();
-+  auto* cert = SSL_CTX_get0_certificate(ctx_.get());
+@@ -2164,6 +2199,11 @@
+     return Nothing<void>();
+   }
+   auto* cert = SSL_CTX_get0_certificate(ctx_.get());
 +  if (ec_identity_ && IsEcCertificate(cert)) {
 +    auto chain = RustlsCertificateChain();
 +    if (chain != ec_identity_->certificate_chain())
 +      ec_identity_ = ec_identity_->WithCertificateChain(chain);
 +  }
-+  if (!loaded) {
-+    ThrowCryptoError(env, error, "SSL_CTX_use_certificate_chain");
-     return Nothing<void>();
-   }
--  auto* cert = SSL_CTX_get0_certificate(ctx_.get());
    if (rsa_key_ && IsRsaCertificate(cert) && !RsaMatchesCertificate(cert, rsa_key_->GetRsa()))
      rsa_key_.reset();
    if (owned_key_ && owned_key_->GetEd25519() &&

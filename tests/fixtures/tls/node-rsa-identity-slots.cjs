@@ -51,6 +51,8 @@ async function run() {
   const issuer = read('ca.pem');
   ecContext.context.setCert(Buffer.concat([ec.cert, issuer]));
   await expectPeer(ecContext, ec, issuer);
+  assert.throws(() => ecContext.context.setCert(Buffer.from('invalid certificate')));
+  await expectPeer(ecContext, ec, issuer);
   assert.throws(() => ecContext.context.setKey(read('rogue-server-key.pem')),
     { code: 'ERR_OSSL_X509_KEY_VALUES_MISMATCH' });
   await expectPeer(ecContext, ec, issuer);
