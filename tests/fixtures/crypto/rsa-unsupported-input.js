@@ -10,6 +10,21 @@ if (process.argv[2] === 'produce-pbe') {
 } else if (process.argv[2] === 'produce-pss') {
   const { publicKey } = crypto.generateKeyPairSync('rsa-pss', { modulusLength: 2048 });
   process.stdout.write(publicKey.export({ type: 'spki', format: 'pem' }));
+} else if (process.argv[2] === 'produce-trailing') {
+  const fixture = fs.readFileSync(path.join(__dirname, '..', 'oaep-rsa-public.der'));
+  const key = crypto.createPublicKey({ key: fixture, format: 'der', type: 'pkcs1' });
+  process.stdout.write(Buffer.concat([key.export({ type: 'spki', format: 'der' }), Buffer.from([0])]).toString('base64'));
+} else if (process.argv[2] === 'reject-trailing') {
+  const der = Buffer.from(fs.readFileSync(0, 'utf8'), 'base64');
+  assert.throws(() => crypto.createPublicKey({ key: der, format: 'der', type: 'spki' }));
+} else if (process.argv[2] === 'reject-inconsistent') {
+  const fixture = fs.readFileSync(path.join(__dirname, '..', 'oaep-rsa-private.der'));
+  const key = crypto.createPrivateKey({ key: fixture, format: 'der', type: 'pkcs1' });
+  const jwk = key.export({ format: 'jwk' });
+  const coefficient = Buffer.from(jwk.qi, 'base64url');
+  coefficient[0] ^= 1;
+  jwk.qi = coefficient.toString('base64url');
+  assert.throws(() => crypto.createPrivateKey({ key: jwk, format: 'jwk' }), { code: 'ERR_CRYPTO_INVALID_JWK' });
 } else if (process.argv[2] === 'reject-pbe') {
   assert.throws(() => crypto.createPrivateKey({ key: fs.readFileSync(0), format: 'pem', passphrase: 'pw' }),
     { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
@@ -17,5 +32,5 @@ if (process.argv[2] === 'produce-pbe') {
   assert.throws(() => crypto.createPublicKey({ key: fs.readFileSync(0), format: 'pem' }),
     { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
 } else {
-  throw new Error('expected produce-pbe, produce-pss, reject-pbe, or reject-pss');
+  throw new Error('unknown RSA conformance operation');
 }

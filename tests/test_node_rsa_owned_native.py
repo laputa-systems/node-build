@@ -44,11 +44,13 @@ class NodeRsaOwnedNativeTest(unittest.TestCase):
                                         capture_output=True, text=True, env=env, timeout=60, check=True)
                 self.assertEqual(result.stdout, "cross-provider RSA passed\n")
             unsupported = REPO_ROOT / "tests/fixtures/crypto/rsa-unsupported-input.js"
-            for kind in ("pbe", "pss"):
+            for kind in ("pbe", "pss", "trailing"):
                 data = subprocess.run([reference, str(unsupported), f"produce-{kind}"],
                                       capture_output=True, text=True, env=env, timeout=60, check=True).stdout
                 subprocess.run([str(binary), str(unsupported), f"reject-{kind}"], input=data,
                                capture_output=True, text=True, env=env, timeout=60, check=True)
+            subprocess.run([str(binary), str(unsupported), "reject-inconsistent"],
+                           capture_output=True, text=True, env=env, timeout=60, check=True)
             self.assertTrue({"rsa-key", "rsa-signature", "rsa-oaep"}.issubset(
                 set(marker.read_text(encoding="utf-8").splitlines())
             ))
