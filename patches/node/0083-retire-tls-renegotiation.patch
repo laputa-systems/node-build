@@ -1,0 +1,188 @@
+--- a/lib/internal/tls/wrap.js
++++ b/lib/internal/tls/wrap.js
+@@ -39,7 +39,6 @@
+ 
+ assertCrypto();
+ 
+-const { openssl_is_boringssl: isBoringSSL } = process.features;
+ 
+ const { setImmediate } = require('timers');
+ const assert = require('internal/assert');
+@@ -1012,53 +1011,11 @@
+     validateFunction(callback, 'callback');
+   }
+ 
+-  debug('%s renegotiate()',
+-        this._tlsOptions.isServer ? 'server' : 'client',
+-        'destroyed?', this.destroyed,
+-  );
+-
+   if (this.destroyed)
+     return;
+-
+-  let requestCert = !!this._requestCert;
+-  let rejectUnauthorized = !!this._rejectUnauthorized;
+-
+-  if (options.requestCert !== undefined)
+-    requestCert = !!options.requestCert;
+-  if (options.rejectUnauthorized !== undefined)
+-    rejectUnauthorized = !!options.rejectUnauthorized;
+-
+-  if (requestCert !== this._requestCert ||
+-      rejectUnauthorized !== this._rejectUnauthorized) {
+-    this._handle.setVerifyMode(requestCert, rejectUnauthorized);
+-    this._requestCert = requestCert;
+-    this._rejectUnauthorized = rejectUnauthorized;
+-  }
+-  // Ensure that we'll cycle through internal openssl's state
+-  this.write('');
+-
+-  try {
+-    this._handle.renegotiate();
+-  } catch (err) {
+-    const isBoringSSLRenegotiationUnsupported =
+-      isBoringSSL &&
+-      err?.code === 'ERR_SSL_FUNCTION_SHOULD_NOT_HAVE_BEEN_CALLED';
+-    const error = isBoringSSLRenegotiationUnsupported ?
+-      new ERR_TLS_RENEGOTIATION_UNSUPPORTED() : err;
+-    if (callback) {
+-      process.nextTick(callback, error);
+-    }
+-    return false;
+-  }
+-
+-  // Ensure that we'll cycle through internal openssl's state
+-  this.write('');
+-
+-  if (callback) {
+-    this.once('secure', () => callback(null));
+-  }
+-
+-  return true;
++  if (callback)
++    process.nextTick(callback, new ERR_TLS_RENEGOTIATION_UNSUPPORTED());
++  return false;
+ };
+ 
+ TLSSocket.prototype.exportKeyingMaterial = function(length, label, context) {
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -643,19 +643,7 @@
+   // - https://wiki.openssl.org/index.php/TLS1.3#Non-application_data_records
+   SSL_set_mode(ssl_.get(), SSL_MODE_AUTO_RETRY);
+ 
+-#ifdef OPENSSL_IS_BORINGSSL
+-  // OpenSSL allows renegotiation by default, but BoringSSL disables it.
+-  // Configure BoringSSL to match OpenSSL's behavior.
+-  SSL_set_renegotiate_mode(ssl_.get(), ssl_renegotiate_freely);
+-#endif
+-
+   SSL_set_app_data(ssl_.get(), this);
+-  // Using InfoCallback isn't how we are supposed to check handshake progress:
+-  //   https://github.com/openssl/openssl/issues/7199#issuecomment-420915993
+-  //
+-  // Note on when this gets called on various openssl versions:
+-  //   https://github.com/openssl/openssl/issues/7199#issuecomment-420670544
+-  SSL_set_info_callback(ssl_.get(), SSLInfoCallback);
+ 
+   if (is_server()) sc_->SetSelectSNIContextCallback(AcknowledgeServerName);
+ 
+@@ -1033,48 +1021,6 @@
+   wrap->EncOut();
+   return;
+ 
+-}
+-
+-void TLSWrap::SSLInfoCallback(const SSL* ssl_, int where, int ret) {
+-  if (!(where & (SSL_CB_HANDSHAKE_START | SSL_CB_HANDSHAKE_DONE)))
+-    return;
+-
+-  // SSL_renegotiate_pending() should take `const SSL*`, but it does not.
+-  SSL* ssl = const_cast<SSL*>(ssl_);
+-  TLSWrap* c = static_cast<TLSWrap*>(SSL_get_app_data(ssl_));
+-  Environment* env = c->env();
+-  HandleScope handle_scope(env->isolate());
+-  Context::Scope context_scope(env->context());
+-  Local<Object> object = c->object();
+-
+-  if (where & SSL_CB_HANDSHAKE_START) {
+-    Debug(c, "SSLInfoCallback(SSL_CB_HANDSHAKE_START);");
+-    // Start is tracked to limit number and frequency of renegotiation attempts,
+-    // since excessive renegotiation may be an attack.
+-    Local<Value> callback;
+-
+-    if (object->Get(env->context(), env->onhandshakestart_string())
+-            .ToLocal(&callback) && callback->IsFunction()) {
+-      Local<Value> argv[] = { env->GetNow() };
+-      c->MakeCallback(callback.As<Function>(), arraysize(argv), argv);
+-    }
+-  }
+-
+-  // SSL_CB_HANDSHAKE_START and SSL_CB_HANDSHAKE_DONE are called
+-  // sending HelloRequest in OpenSSL-1.1.1.
+-  // We need to check whether this is in a renegotiation state or not.
+-  if (where & SSL_CB_HANDSHAKE_DONE && !SSL_renegotiate_pending(ssl)) {
+-    Debug(c, "SSLInfoCallback(SSL_CB_HANDSHAKE_DONE);");
+-    CHECK(!SSL_renegotiate_pending(ssl));
+-    Local<Value> callback;
+-
+-    c->flags_.established = true;
+-
+-    if (object->Get(env->context(), env->onhandshakedone_string())
+-          .ToLocal(&callback) && callback->IsFunction()) {
+-      c->MakeCallback(callback.As<Function>(), 0, nullptr);
+-    }
+-  }
+ }
+ 
+ void TLSWrap::EncOut() {
+@@ -2553,15 +2499,6 @@
+   w->Cycle();
+ }
+ 
+-void TLSWrap::Renegotiate(const FunctionCallbackInfo<Value>& args) {
+-  TLSWrap* w;
+-  ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS renegotiation are not supported");
+-  ClearErrorOnReturn clear_error_on_return;
+-  if (SSL_renegotiate(w->ssl_.get()) != 1)
+-    return ThrowCryptoError(w->env(), ERR_get_error());
+-}
+-
+ void TLSWrap::GetTLSTicket(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+@@ -2777,7 +2714,6 @@
+   SetProtoMethod(isolate, t, "loadSession", LoadSession);
+   SetProtoMethod(isolate, t, "newSessionDone", NewSessionDone);
+   SetProtoMethod(isolate, t, "receive", Receive);
+-  SetProtoMethod(isolate, t, "renegotiate", Renegotiate);
+   SetProtoMethod(isolate, t, "requestOCSP", RequestOCSP);
+   SetProtoMethod(isolate, t, "setALPNProtocols", SetALPNProtocols);
+   SetProtoMethod(isolate, t, "setKeyCert", SetKeyCert);
+@@ -2846,7 +2782,6 @@
+   registry->Register(LoadSession);
+   registry->Register(NewSessionDone);
+   registry->Register(Receive);
+-  registry->Register(Renegotiate);
+   registry->Register(RequestOCSP);
+   registry->Register(SetALPNProtocols);
+   registry->Register(SetOCSPResponse);
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -198,7 +198,6 @@
+           SecureContext* sc,
+           UnderlyingStreamWriteStatus under_stream_ws);
+ 
+-  static void SSLInfoCallback(const SSL* ssl_, int where, int ret);
+   void InitSSL();
+   std::unique_ptr<node_rustls::TrustStore> BuildRustlsRoots(std::string* pem = nullptr);
+   bool StartRustls();
+@@ -285,7 +284,6 @@
+   static void NewSessionDone(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void ResumeAfterCertCb(void* arg);
+   static void Receive(const v8::FunctionCallbackInfo<v8::Value>& args);
+-  static void Renegotiate(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void RequestOCSP(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void SetALPNProtocols(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void SetKeyCert(const v8::FunctionCallbackInfo<v8::Value>& args);
