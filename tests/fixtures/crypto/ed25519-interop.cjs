@@ -10,6 +10,9 @@ const privateKey = crypto.createPrivateKey({key: privateDer, format: 'der', type
 const publicKey = crypto.createPublicKey({key: publicDer, format: 'der', type: 'spki'});
 assert.deepEqual(crypto.sign(null, Buffer.alloc(0), privateKey), signature);
 assert.equal(crypto.verify(null, Buffer.alloc(0), publicKey, signature), true);
+assert.deepEqual(crypto.sign(null, Buffer.alloc(0), {key: privateDer, format: 'der', type: 'pkcs8'}), signature);
+assert.equal(crypto.verify(null, Buffer.alloc(0), {key: publicDer, format: 'der', type: 'spki'}, signature), true);
+assert.equal(crypto.verify(null, Buffer.alloc(0), {key: privateDer, format: 'der', type: 'pkcs8'}, signature), true);
 assert.equal(crypto.verify(null, Buffer.from('different'), publicKey, signature), false);
 assert.deepEqual(privateKey.export({format: 'der', type: 'pkcs8'}), privateDer);
 assert.deepEqual(publicKey.export({format: 'der', type: 'spki'}), publicDer);
