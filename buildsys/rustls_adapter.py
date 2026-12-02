@@ -111,10 +111,11 @@ def run_loopback(binary: Path, *, ca: Path, cert: Path, key: Path, server_name: 
                  alpn: str | None = None,
                  server_close: Literal["notify", "abrupt"] = "notify",
                  verify: Literal["enforce", "record"] = "enforce",
-                 connections: int = 1, marker: Path | None = None) -> dict[str, str]:
+                 connections: int = 1, marker: Path | None = None,
+                 sni: Literal["send", "omit"] = "send") -> dict[str, str]:
     command = [str(binary), "--ca", str(ca), "--cert", str(cert), "--key", str(key),
                "--server-name", server_name, "--server-close", server_close,
-               "--verify", verify, "--connections", str(connections)]
+               "--verify", verify, "--connections", str(connections), "--sni", sni]
     if alpn is not None:
         command += ["--alpn", alpn]
     env = os.environ.copy()

@@ -202,4 +202,5 @@ The standalone rustls builder accepts the selected source data as PEM and
 the client adapter consumes its resulting store. The Node integration must acquire and cache each source with Node's existing
 semantics, including warnings for an unreadable extra file, before calling it.
 A rustls parse error is returned to the caller. The builder does not yet wire
-these sources into `SecureContext`.
+these sources into `SecureContext`. The client adapter can omit SNI independently
+of the name used to verify the certificate.

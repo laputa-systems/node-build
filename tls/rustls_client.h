@@ -34,9 +34,12 @@ enum class ServerVerification {
 
 class TrustStore;
 
+enum class ServerNameIndication { kSend, kOmit };
+
 struct ClientContextOptions {
   const TrustStore& trusted_roots;
   ServerVerification server_verification = ServerVerification::kEnforce;
+  ServerNameIndication server_name_indication = ServerNameIndication::kSend;
 };
 
 class ClientContext {

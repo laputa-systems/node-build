@@ -89,6 +89,8 @@ std::unique_ptr<ClientContext> ClientContext::Create(
 
   rustls_client_config_builder* builder = rustls_client_config_builder_new();
   rustls_client_config_builder_set_server_verifier(builder, verifier);
+  rustls_client_config_builder_set_enable_sni(
+      builder, options.server_name_indication == ServerNameIndication::kSend);
   rustls_server_cert_verifier_free(verifier);
   rustls_client_config_builder_set_record_server_cert_verdict(
       builder, options.server_verification == ServerVerification::kRecord);

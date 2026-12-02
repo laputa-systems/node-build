@@ -34,12 +34,13 @@ class LoopbackTest(unittest.TestCase):
                  alpn: str | None = None,
                  server_close: Literal["notify", "abrupt"] = "notify",
                  verify: Literal["enforce", "record"] = "enforce",
-                 connections: int = 1, marker: Path | None = None) -> dict[str, str]:
+                 connections: int = 1, marker: Path | None = None,
+                 sni: Literal["send", "omit"] = "send") -> dict[str, str]:
         fixtures = rustls_adapter.fixtures_dir(REPO_ROOT)
         return rustls_adapter.run_loopback(
             self.binary, ca=fixtures / roots, cert=fixtures / chain, key=fixtures / key,
             server_name=server_name, alpn=alpn, server_close=server_close,
-            verify=verify, connections=connections, marker=marker,
+            verify=verify, connections=connections, marker=marker, sni=sni,
         )
 
     def assert_echoed(self, report: dict[str, str], connection: int = 1) -> None:
@@ -96,6 +97,18 @@ class LoopbackTest(unittest.TestCase):
                                      server_name="localhost", marker=marker)
             self.assert_echoed(accepted)
             self.assertEqual(marker.read_text().splitlines(), ["rustls-client-handshake"])
+
+    def test_sni_can_be_omitted_without_disabling_name_verification(self):
+        for sni, expected in (("send", "localhost"), ("omit", "")):
+            with self.subTest(sni=sni):
+                report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                                       server_name="localhost", sni=sni)
+                self.assert_echoed(report)
+                self.assertEqual(report["server.server_name"], expected)
+                self.assert_verdict(report, chain=VERIFIED, name=VERIFIED)
+        report = self.run_case(roots="ca.pem", chain="server.pem", key="server-key.pem",
+                               server_name="wrong.test", sni="omit")
+        self.assert_rejected(report, CERT_NOT_VALID_FOR_NAME)
 
     def test_untrusted_issuer_is_rejected(self):
         report = self.run_case(roots="ca.pem", chain="rogue-server.pem",
