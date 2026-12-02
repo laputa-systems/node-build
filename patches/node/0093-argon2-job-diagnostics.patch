@@ -1,0 +1,42 @@
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -3169,12 +3169,33 @@
+   }
+   auto dp = DataPointer::Alloc(length);
+   if (!dp) return {};
+-  if (gshim_argon2(algorithm,
+-                   reinterpret_cast<const uint8_t*>(pass.data), pass.len,
+-                   salt.data, salt.len, lanes, memcost, iter, version,
+-                   secret.data, secret.len, ad.data, ad.len,
+-                   dp.get<unsigned char>(), length) != 1) return {};
+-  return dp;
++  const int status = gshim_argon2(algorithm,
++                                  reinterpret_cast<const uint8_t*>(pass.data), pass.len,
++                                  salt.data, salt.len, lanes, memcost, iter, version,
++                                  secret.data, secret.len, ad.data, ad.len,
++                                  dp.get<unsigned char>(), length);
++  switch (status) {
++    case 1:
++      return dp;
++    case GSHIM_ARGON2_INVALID_THREAD_POOL_SIZE:
++      ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_THREAD_POOL_SIZE);
++      break;
++    case GSHIM_ARGON2_INVALID_MEMORY_SIZE:
++      ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_MEMORY_SIZE);
++      break;
++    case GSHIM_ARGON2_INVALID_ITERATION_COUNT:
++      ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_ITERATION_COUNT);
++      break;
++    case GSHIM_ARGON2_INVALID_OUTPUT_LENGTH:
++      ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_OUTPUT_LENGTH);
++      break;
++    case GSHIM_ARGON2_INVALID_SALT_LENGTH:
++      ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_SALT_LENGTH);
++      break;
++    default:
++      break;
++  }
++  return {};
+ }
+ #endif
+ 

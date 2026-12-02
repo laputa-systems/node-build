@@ -947,6 +947,11 @@ pub unsafe extern "C" fn gshim_argon2(
     data: *const u8, data_len: usize,
     out: *mut u8, out_len: usize,
 ) -> i32 {
+    const INVALID_THREAD_POOL_SIZE: i32 = 2;
+    const INVALID_MEMORY_SIZE: i32 = 3;
+    const INVALID_ITERATION_COUNT: i32 = 4;
+    const INVALID_OUTPUT_LENGTH: i32 = 5;
+    const INVALID_SALT_LENGTH: i32 = 6;
     let (algorithm, name) = match algorithm {
         1 => (argon2::Algorithm::Argon2d, "argon2d"),
         2 => (argon2::Algorithm::Argon2i, "argon2i"),
@@ -954,7 +959,7 @@ pub unsafe extern "C" fn gshim_argon2(
         _ => return 0,
     };
     let Ok(version) = argon2::Version::try_from(version) else { return 0 };
-    let Ok(params) = argon2::Params::new(memory, iterations, lanes, Some(out_len)) else { return 0 };
+    if out.is_null() || out_len > isize::MAX as usize { return 0; }
     // SAFETY: the caller provides readable pass bytes.
     let Some(pass) = (unsafe { input(pass, pass_len) }) else { return 0 };
     // SAFETY: the caller provides readable salt bytes.
@@ -963,7 +968,22 @@ pub unsafe extern "C" fn gshim_argon2(
     let Some(secret) = (unsafe { input(secret, secret_len) }) else { return 0 };
     // SAFETY: the caller provides readable associated data bytes.
     let Some(data) = (unsafe { input(data, data_len) }) else { return 0 };
-    if out.is_null() || out_len > isize::MAX as usize { return 0; }
+    // Match OpenSSL's parameter-error precedence at Node's provider boundary:
+    // salt errors override parameters, then iterations, lanes, memory, output.
+    if salt.len() < argon2::MIN_SALT_LEN || salt.len() > argon2::MAX_SALT_LEN {
+        return INVALID_SALT_LENGTH;
+    }
+    if iterations == 0 { return INVALID_ITERATION_COUNT; }
+    if lanes == 0 || lanes > argon2::Params::MAX_P_COST {
+        return INVALID_THREAD_POOL_SIZE;
+    }
+    if memory < argon2::Params::MIN_M_COST || memory < lanes.saturating_mul(8) {
+        return INVALID_MEMORY_SIZE;
+    }
+    if out_len < argon2::Params::MIN_OUTPUT_LEN || out_len > argon2::Params::MAX_OUTPUT_LEN {
+        return INVALID_OUTPUT_LENGTH;
+    }
+    let Ok(params) = argon2::Params::new(memory, iterations, lanes, Some(out_len)) else { return 0 };
     let Ok(argon) = argon2::Argon2::new_with_secret(secret, algorithm, version, params) else { return 0 };
     let mut result = Vec::new();
     if result.try_reserve_exact(out_len).is_err() { return 0; }

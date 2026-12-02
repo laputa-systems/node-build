@@ -41,6 +41,37 @@ fn invalid_parameters_fail_without_writing() {
     // SAFETY: all input and output buffers are valid and distinct.
     let result = unsafe { gshim_argon2(3, std::ptr::null(), 0, b"12345678".as_ptr(), 8, 0, 8, 1, 0x13,
                                        std::ptr::null(), 0, std::ptr::null(), 0, out.as_mut_ptr(), out.len()) };
-    assert_eq!(result, 0);
+    assert_eq!(result, 2);
+    assert_eq!(out, [0x55; 32]);
+}
+
+#[test]
+fn invalid_parameter_diagnostics_preserve_node_provider_precedence() {
+    const INVALID_THREAD_POOL_SIZE: i32 = 2;
+    const INVALID_MEMORY_SIZE: i32 = 3;
+    const INVALID_ITERATION_COUNT: i32 = 4;
+    const INVALID_OUTPUT_LENGTH: i32 = 5;
+    const INVALID_SALT_LENGTH: i32 = 6;
+    let salt = [0u8; 16];
+    let short_salt = [0u8; 7];
+    let mut out = [0x55u8; 32];
+    let mut diagnostic = |lanes, memory, iterations, salt: &[u8], out_len| {
+        // SAFETY: all input and output buffers are valid and distinct.
+        unsafe {
+            gshim_argon2(3, b"p".as_ptr(), 1, salt.as_ptr(), salt.len(), lanes, memory,
+                        iterations, 0x13, std::ptr::null(), 0, std::ptr::null(), 0,
+                        out.as_mut_ptr(), out_len)
+        }
+    };
+    assert_eq!(diagnostic(0, 16, 1, &salt, 32), INVALID_THREAD_POOL_SIZE);
+    assert_eq!(diagnostic(1, 0, 1, &salt, 32), INVALID_MEMORY_SIZE);
+    assert_eq!(diagnostic(1, 16, 0, &salt, 32), INVALID_ITERATION_COUNT);
+    assert_eq!(diagnostic(1, 16, 1, &salt, 1), INVALID_OUTPUT_LENGTH);
+    assert_eq!(diagnostic(1, 16, 1, &short_salt, 32), INVALID_SALT_LENGTH);
+    assert_eq!(diagnostic(0, 0, 1, &salt, 32), INVALID_THREAD_POOL_SIZE);
+    assert_eq!(diagnostic(0, 16, 0, &salt, 32), INVALID_ITERATION_COUNT);
+    assert_eq!(diagnostic(1, 0, 0, &salt, 32), INVALID_ITERATION_COUNT);
+    assert_eq!(diagnostic(1, 0, 1, &salt, 1), INVALID_MEMORY_SIZE);
+    assert_eq!(diagnostic(1, 16, 0, &short_salt, 1), INVALID_SALT_LENGTH);
     assert_eq!(out, [0x55; 32]);
 }
