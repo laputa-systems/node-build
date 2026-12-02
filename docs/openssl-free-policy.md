@@ -1,4 +1,4 @@
-# OpenSSL-free product policy (ADOPTED 2026-12-02 via /yea)
+# OpenSSL-free product policy (ADOPTED 2026-12-02; amended by decisions 8–12)
 
 > Status: adopted. Open questions below are decided; the decision log
 > records each answer. The spike record lives on
@@ -33,6 +33,47 @@
    and lets the handshake continue. Handshake signatures stay enforced.
    Rationale: `rejectUnauthorized: false` is too widely used to break;
    rustls-ffi 0.15.7 aborts the handshake on any certificate failure.
+8. Architecture: port in place. Node's `lib/` and binding names stay;
+   `deps/ncrypto` is the seam for non-TLS crypto; TLS and X.509 binding
+   classes become owned overlay files over rustls. One Rust staticlib
+   (crypto shim, patched rustls-ffi, x509-parser, RustCrypto) with one
+   prelink and export list. Two committed ratchets that only go down: the
+   census of OpenSSL symbols node's objects reference (baseline 634) and
+   a red list over Node's own `crypto`/`webcrypto`/`tls`/`https` tests,
+   each entry tagged `retire` or with its fixing slice. Rejected:
+   `--without-ssl` plus a new binding (re-provides 136 binding names and
+   ~37K lines, red until complete) and an OpenSSL-shaped facade (634
+   functions with OpenSSL semantics; indistinguishable from OpenSSL in an
+   `nm` audit).
+9. SHA-1/MD5 (amends decision 1): port digests and HMAC via RustCrypto
+   `sha1`/`md-5`; SHA-1 signatures stay refused (rustls and webpki reject
+   them). Decision 1 assumed the TLS session ID context was the only
+   internal use; SHA-1 also carries the global `WebSocket` handshake
+   (`deps/undici`), the inspector WebSocket handshake
+   (`src/inspector_socket.cc`), and `node inspect`.
+10. CPU baselines: x86_64 rises to `broadwell` and aarch64 to
+    `armv8-a+crypto`. Graviola requires AVX2/ADX/BMI2 and AES/SHA2/PMULL;
+    python-build ships the same floors. This is a breaking runtime floor
+    change, documented in `docs/COMPATIBILITY.md`.
+11. QUIC and DTLS: retire. Neither is compiled by any recipe today and
+    rustls-ffi has no API for either. ECH: not applicable; Node exposes no
+    ECH API.
+12. Remaining verdicts. Port: CRL (webpki), server OCSP stapling, Argon2
+    (RustCrypto), `exportKeyingMaterial` (rustls-ffi patch), session
+    tickets via rustls's ticketer, `--use-system-ca`,
+    `NODE_EXTRA_CA_CERTS`, `--use-openssl-ca` as `SSL_CERT_FILE` /
+    `SSL_CERT_DIR`, `X509Certificate` via x509-parser 0.16 without its
+    `verify` feature (which pulls ring), RSA-OAEP only through an owned
+    Graviola addition. Client `requestOCSP` ports only if a rustls-ffi
+    patch exposes the stapled response; otherwise it retires. Retire:
+    TLS PSK, renegotiation, `getFinished`/`getPeerFinished`, client
+    session export/import, `ticketKeys`, `enableTrace`, PFX/PKCS#12,
+    `setDHParam`; PKCS#1 v1.5 encryption, FFDH, DSA, prime generation,
+    X448/Ed448, secp256k1, ML-DSA, ML-KEM-512/1024, KMAC,
+    TurboSHAKE/KangarooTwelve, SPKAC, engines, FIPS, the secure heap,
+    `--openssl-config`, `--openssl-legacy-provider`. Trust defaults to
+    Node's pinned `node_root_certs.h`. LIEF's bundled mbedtls (single
+    executable tooling) is recorded as a non-OpenSSL exception.
 
 ## Principles (non-negotiable)
 
@@ -60,20 +101,17 @@ own decision. Nothing deferred ships as "openssl-free".
 | --- | --- | --- |
 | SHA-256/384/512 | Port (proven) | Graviola `hashing` |
 | SHA-3 (256/384/512) | Port | Graviola `mid::sha3` (present, unused so far) |
-| SHA-1 | Retire* | No Graviola provider; legacy only |
-| MD5 | Retire | No Graviola provider; legacy only |
+| SHA-1 | Port via RustCrypto (decision 9) | Load-bearing in WebSocket, inspector and TLS handshakes; signatures stay refused |
+| MD5 | Port via RustCrypto (decision 9) | Digest and HMAC only |
 | BLAKE2, SHAKE, SM3, RIPEMD, SHA-512/224/256 | Retire | No provider; niche or legacy |
 
-\* SHA-1 is load-bearing in one place: `setSecureContext` hashes the
-session ID with SHA-1. That call site dies with the TLS port anyway, so
-SHA-1 retirement and the TLS port must land together, not separately.
 
 ### MACs (`createHmac`)
 
 | Primitive | Verdict | Provider / note |
 | --- | --- | --- |
 | HMAC-SHA-2 (256/384/512) | Port (proven) | Graviola `hashing::hmac` |
-| HMAC-SHA-1/MD5 | Retire | Follows the digest verdicts |
+| HMAC-SHA-1/MD5 | Port via RustCrypto (decision 9) | Follows the digest verdicts |
 | KMAC | Retire | Niche; no consumer evidence |
 | Poly1305 one-shot / ChaCha20-Poly1305 MAC use | Defer | AEAD covers the standard need; standalone use undecided |
 
@@ -121,8 +159,8 @@ SHA-1 retirement and the TLS port must land together, not separately.
 | Trust roots | Port | webpki + pinned Mozilla bundle; CA-source precedence becomes explicit policy with contract tests |
 | TLS 1.0/1.1, SSLv2/3, renegotiation, compression, static-RSA suites, CBC suites | Retire | With the TLS port |
 | Mutual TLS, SNI, ALPN, tickets/resumption, keylog | Port | rustls-ffi covers all five |
-| QUIC (`--experimental-quic`), DTLS | Defer | rustls-ffi has no API; retire-or-defer is its own decision |
-| ECH | Defer | Client-side API exists; server posture undecided |
+| QUIC (`--experimental-quic`), DTLS | Retire (decision 11) | Not compiled by any recipe; rustls-ffi has no API |
+| ECH | Not applicable (decision 11) | Node exposes no ECH API |
 | CRL/OCSP | Defer | Verifier options exist; product stance undecided |
 | `X509Certificate` field access | Sub-decision | Needs a vetted X.509 parser (new dep) or getter retirement |
 | Inspector over TLS contexts | Evaluate | Confirm linkage, not just the configure flag |
