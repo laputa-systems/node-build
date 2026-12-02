@@ -1,0 +1,52 @@
+--- a/src/certificate.rs
++++ b/src/certificate.rs
+@@ -209,6 +209,33 @@
+         }
+     }
+ 
++    /// Bind a replacement PEM chain to an existing signing key. Both inputs
++    /// are borrowed. The caller owns the output on success, and the output
++    /// slot is unchanged if parsing or key matching fails.
++    #[no_mangle]
++    pub extern "C" fn rustls_certified_key_with_chain(
++        key: *const rustls_certified_key,
++        chain: *const u8,
++        chain_len: size_t,
++        out: *mut *const rustls_certified_key,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let key = try_ref_from_ptr!(key);
++            let pem = try_slice!(chain, chain_len);
++            let out = try_ref_from_ptr_ptr!(out);
++            let chain = match CertificateDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>() {
++                Ok(chain) => chain,
++                Err(_) => return rustls_result::CertificateParseError,
++            };
++            let replacement = CertifiedKey::new(chain, key.key.clone());
++            if let Err(error) = replacement.keys_match() {
++                return map_error(error);
++            }
++            set_arc_mut_ptr(out, replacement);
++            rustls_result::Ok
++        }
++    }
++
+     /// Return the i-th `rustls_certificate` in the `rustls_certified_key`.
+     ///
+     /// 0 gives the end-entity certificate. 1 and higher give certificates from the chain.
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -1286,6 +1286,13 @@
+                                                           struct rustls_signing_key *signing_key,
+                                                           const struct rustls_certified_key **certified_key_out);
+ 
++/** Bind a replacement PEM chain to a borrowed signing identity. On success
++ * the caller owns the resulting certified key. On error the slot is unchanged. */
++rustls_result rustls_certified_key_with_chain(const struct rustls_certified_key *key,
++                                              const uint8_t *chain,
++                                              size_t chain_len,
++                                              const struct rustls_certified_key **out);
++
+ /**
+  * Return the i-th `rustls_certificate` in the `rustls_certified_key`.
+  *

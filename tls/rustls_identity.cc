@@ -6,6 +6,14 @@ namespace node_rustls {
 
 CertifiedIdentity::~CertifiedIdentity() { rustls_certified_key_free(key_); }
 
+std::unique_ptr<CertifiedIdentity> CertifiedIdentity::WithCertificateChain(std::string_view chain) const {
+  const rustls_certified_key* replacement = nullptr;
+  if (rustls_certified_key_with_chain(key_, reinterpret_cast<const uint8_t*>(chain.data()),
+                                      chain.size(), &replacement) != RUSTLS_RESULT_OK)
+    return nullptr;
+  return std::unique_ptr<CertifiedIdentity>(new CertifiedIdentity(replacement, chain));
+}
+
 std::unique_ptr<CertifiedIdentity> CertifiedIdentity::Create(const EncodedIdentity& pem,
                                                              Error* error) {
   const rustls_certified_key* key = nullptr;

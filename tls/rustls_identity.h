@@ -14,6 +14,7 @@ namespace node_rustls {
 class CertifiedIdentity {
  public:
   static std::unique_ptr<CertifiedIdentity> Create(const EncodedIdentity& pem, Error* error);
+  std::unique_ptr<CertifiedIdentity> WithCertificateChain(std::string_view chain) const;
   ~CertifiedIdentity();
   CertifiedIdentity(const CertifiedIdentity&) = delete;
   CertifiedIdentity& operator=(const CertifiedIdentity&) = delete;

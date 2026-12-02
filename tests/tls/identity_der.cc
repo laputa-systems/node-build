@@ -4,6 +4,7 @@
 #include <string>
 
 #include "rustls_identity.h"
+#include "rustls_ffi.h"
 #include "rustls_server.h"
 
 static std::string Read(const char* path) {
@@ -24,6 +25,20 @@ int main(int argc, char** argv) {
   node_rustls::ServerContextOptions options{*identity, {},
       node_rustls::ProtocolVersions::kTls12And13, std::nullopt};
   assert(node_rustls::ServerContext::Create(options, &error));
+  const auto chain = certificate + certificate;
+  auto replacement = identity->WithCertificateChain(chain);
+  assert(replacement && replacement->certificate_chain() == chain);
+  assert(rustls_certified_key_get_certificate(replacement->get(), 1));
+  assert(!rustls_certified_key_get_certificate(identity->get(), 1));
+  const auto* unchanged = identity->get();
+  const uint8_t invalid[] = {0xff};
+  assert(rustls_certified_key_with_chain(identity->get(), invalid, sizeof(invalid),
+                                         &unchanged) != RUSTLS_RESULT_OK);
+  assert(unchanged == identity->get());
+  identity.reset();
+  node_rustls::ServerContextOptions rebound{*replacement, {},
+      node_rustls::ProtocolVersions::kTls12And13, std::nullopt};
+  assert(node_rustls::ServerContext::Create(rebound, &error));
   auto wrong = key;
   wrong.back() ^= 1;
   assert(!node_rustls::CertifiedIdentity::Create(
