@@ -6,7 +6,7 @@ This is the single plan for this repository: all current and future work, and th
 
 OpenSSL-free campaign, integration branch `product/openssl-free` (pushed), run under run-until-done authority. Landed: the policy with decisions 1–12 (`docs/openssl-free-policy.md`; decision 8 is the architecture, 9–12 amend verdicts from measurement), phase 1 rustls-ffi vendoring, T2a client adapter, the recording verifier (`patches/rustls-ffi/0002-*`), C1 crypto diverts on aarch64-apple-darwin (qualify 19/19), and the `doctor` Rust toolchain check.
 
-In flight: `product/shim-relink` (stable shim archive name, relink only shim consumers; native proof build running), **S0a** and **S0b**.
+**Winding down** (2026-12-02): no new lanes. In flight: `product/shim-relink` (stable shim archive name, relink only shim consumers; native proof build running), **S0a** and **S0b**.
 
 `spike/openssl-graviola` (worktree `.work/wt/openssl-spike`) is reference material and is never merged.
 
