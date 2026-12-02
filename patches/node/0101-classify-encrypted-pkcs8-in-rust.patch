@@ -1,0 +1,46 @@
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -699,14 +699,10 @@
+   } else {
+     return std::nullopt;
+   }
+-  if (format == GSHIM_RSA_PRIVATE_PKCS8 && !plaintext &&
+-      config.format == EVPKeyPointer::PKFormatType::DER &&
+-      gshim_key_classify_der(format, der.data, der.len) == GSHIM_KEY_ALGORITHM_INVALID &&
+-      der.len <= static_cast<size_t>(LONG_MAX)) {
+-    const unsigned char* cursor = der.data;
+-    std::unique_ptr<X509_SIG, decltype(&X509_SIG_free)> encrypted(
+-        d2i_X509_SIG(nullptr, &cursor, static_cast<long>(der.len)), X509_SIG_free);
+-    if (encrypted) {
++  if (format == GSHIM_RSA_PUBLIC_SPKI || format == GSHIM_RSA_PRIVATE_PKCS8) {
++    int algorithm = gshim_key_classify_der(format, der.data, der.len);
++    if (algorithm == GSHIM_KEY_ENCRYPTED_PKCS8 && !plaintext &&
++        config.format == EVPKeyPointer::PKFormatType::DER) {
+       if (!config.passphrase.has_value()) {
+         THROW_ERR_MISSING_PASSPHRASE(env, "Passphrase required for encrypted key");
+         return KeyObjectData();
+@@ -724,12 +720,10 @@
+       const auto* bytes = gshim_pbe_decrypted_data(plaintext.get(), &size);
+       if (!bytes) return KeyObjectData();
+       der = {bytes, size};
+-    }
+-  }
+-  if (format == GSHIM_RSA_PUBLIC_SPKI || format == GSHIM_RSA_PRIVATE_PKCS8) {
+-    const int algorithm = gshim_key_classify_der(format, der.data, der.len);
++      algorithm = gshim_key_classify_der(format, der.data, der.len);
++    }
+     if (algorithm == GSHIM_KEY_ALGORITHM_OTHER) return std::nullopt;
+-    if (algorithm == GSHIM_KEY_ALGORITHM_INVALID) {
++    if (algorithm == GSHIM_KEY_ALGORITHM_INVALID || algorithm == GSHIM_KEY_ENCRYPTED_PKCS8) {
+       THROW_ERR_INVALID_ARG_VALUE(env, "Invalid key data");
+       return KeyObjectData();
+     }
+@@ -806,7 +800,7 @@
+   }
+   const int algorithm = gshim_key_classify_der(GSHIM_RSA_PRIVATE_PKCS8, der.data, der.len);
+   if (algorithm != GSHIM_KEY_ALGORITHM_ED25519) {
+-    if (algorithm != GSHIM_KEY_ALGORITHM_INVALID || !config.passphrase.has_value() ||
++    if (algorithm != GSHIM_KEY_ENCRYPTED_PKCS8 || !config.passphrase.has_value() ||
+         (!encrypted && config.format != EVPKeyPointer::PKFormatType::DER))
+       return std::nullopt;
+     const auto& passphrase = *config.passphrase;

@@ -49,6 +49,8 @@ class NodeRsaOwnedNativeTest(unittest.TestCase):
                                       capture_output=True, text=True, env=env, timeout=60, check=True).stdout
                 subprocess.run([str(binary), str(unsupported), f"reject-{kind}"], input=data,
                                capture_output=True, text=True, env=env, timeout=60, check=True)
+            subprocess.run([str(binary), str(unsupported), "encrypted-envelope"],
+                           capture_output=True, text=True, env=env, timeout=60, check=True)
             subprocess.run([str(binary), str(unsupported), "reject-inconsistent"],
                            capture_output=True, text=True, env=env, timeout=60, check=True)
             self.assertTrue({"rsa-key", "rsa-signature", "rsa-oaep"}.issubset(

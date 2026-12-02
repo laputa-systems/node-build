@@ -6,6 +6,27 @@ pub(crate) fn take(input: &[u8], expected: u8) -> Option<(&[u8], &[u8], &[u8])> 
     Some((content, &input[..input.len() - rest.len()], rest))
 }
 
+fn take_parameter(input: &[u8]) -> Option<&[u8]> {
+    let (rest, _) = Any::from_ber(input).ok()?;
+    if rest.len() >= input.len() || input[0] == 0 { return None; }
+    let (_, content, _) = crate::x509::tlv(input)?;
+    match input[0] {
+        2 if content.is_empty() => return None,
+        2 if content.len() > 1 &&
+            ((content[0] == 0 && content[1] & 0x80 == 0) ||
+             (content[0] == 0xff && content[1] & 0x80 != 0)) => return None,
+        3 if content.is_empty() || content[0] > 7 => return None,
+        5 if !content.is_empty() => return None,
+        0x1e if content.len() % 2 != 0 => return None,
+        _ => (),
+    }
+    if matches!(input[0], 1 | 2 | 3 | 5 | 6 | 10) {
+        let (parsed_rest, _) = x509_parser::der_parser::ber::parse_ber(input).ok()?;
+        if parsed_rest.len() != rest.len() { return None; }
+    }
+    Some(rest)
+}
+
 pub(crate) fn pkcs8_attributes(input: &[u8]) -> Option<()> {
     let (mut attributes, _, rest) = take(input, 0xa0)?;
     if !rest.is_empty() { return None; }
@@ -15,34 +36,44 @@ pub(crate) fn pkcs8_attributes(input: &[u8]) -> Option<()> {
         let (mut values, _, trailing) = take(values, 0x31)?;
         if !trailing.is_empty() { return None; }
         while !values.is_empty() {
-            let (rest, _) = Any::from_ber(values).ok()?;
-            if rest.len() >= values.len() || values[0] == 0 { return None; }
-            let (_, content, _) = crate::x509::tlv(values)?;
-            match values[0] {
-                2 if content.is_empty() => return None,
-                2 if content.len() > 1 &&
-                    ((content[0] == 0 && content[1] & 0x80 == 0) ||
-                     (content[0] == 0xff && content[1] & 0x80 != 0)) => return None,
-                3 if content.is_empty() || content[0] > 7 => return None,
-                5 if !content.is_empty() => return None,
-                0x1e if content.len() % 2 != 0 => return None,
-                _ => (),
-            }
-            // Validate known primitive ASN.1 types; constructed ANY values remain opaque.
-            if matches!(values[0], 1 | 2 | 3 | 5 | 6 | 10) {
-                let (parsed_rest, _) = x509_parser::der_parser::ber::parse_ber(values).ok()?;
-                if parsed_rest.len() != rest.len() { return None; }
-            }
-            values = rest;
+            values = take_parameter(values)?;
         }
         attributes = rest;
     }
     Some(())
 }
 
+fn complete_chunks(mut content: &[u8], depth: usize) -> bool {
+    if depth >= 30 { return false; }
+    while !content.is_empty() {
+        let Some((tag, bytes, rest)) = crate::x509::tlv(content) else { return false };
+        if tag == 0 || (tag & 0x20 != 0 && !complete_chunks(bytes, depth + 1)) { return false; }
+        content = rest;
+    }
+    true
+}
+
+fn encrypted_private_key(body: &[u8]) -> bool {
+    let Some((algorithm, _, ciphertext)) = take(body, 0x30) else { return false };
+    let Some((oid, _, parameters)) = take(algorithm, 0x06) else { return false };
+    if oid.is_empty() || oid.last().is_some_and(|byte| byte & 0x80 != 0) ||
+        oid.split_inclusive(|byte| byte & 0x80 == 0).any(|arc| arc[0] == 0x80) {
+        return false;
+    }
+    if !parameters.is_empty() && !take_parameter(parameters).is_some_and(<[u8]>::is_empty) {
+        return false;
+    }
+    match crate::x509::tlv(ciphertext) {
+        Some((0x04, _, [])) => true,
+        Some((0x24, chunks, [])) => complete_chunks(chunks, 0),
+        _ => false,
+    }
+}
+
 fn classify(format: i32, der: &[u8]) -> i32 {
     let Some((0x30, mut body, _)) = crate::x509::tlv(der) else { return -1 };
     if format == 3 {
+        if body.first() == Some(&0x30) { return if encrypted_private_key(body) { 4 } else { -1 }; }
         let Some((0x02, _, rest)) = crate::x509::tlv(body) else { return -1 };
         body = rest;
     } else if format != 1 {

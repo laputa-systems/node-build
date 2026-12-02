@@ -57,6 +57,18 @@ if (process.argv[2] === 'produce-pbe') {
   coefficient[0] ^= 1;
   jwk.qi = coefficient.toString('base64url');
   assert.throws(() => crypto.createPrivateKey({ key: jwk, format: 'jwk' }), { code: 'ERR_CRYPTO_INVALID_JWK' });
+} else if (process.argv[2] === 'encrypted-envelope') {
+  function importDer(hex, passphrase) {
+    return crypto.createPrivateKey({ key: Buffer.from(hex, 'hex'), format: 'der', type: 'pkcs8', passphrase });
+  }
+  for (const envelope of ['3009300406022a03040100', '300b300406022a032403040100']) {
+    assert.throws(() => importDer(envelope), { code: 'ERR_MISSING_PASSPHRASE' });
+    assert.throws(() => importDer(envelope, 'pw'), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
+  }
+  for (const malformed of ['30053000040100', '3009300406022a80040100',
+                           '300c300706022a03050100040100', '3006300406022a03']) {
+    assert.throws(() => importDer(malformed), { code: 'ERR_INVALID_ARG_VALUE' });
+  }
 } else if (process.argv[2] === 'reject-pbe') {
   assert.throws(() => crypto.createPrivateKey({ key: fs.readFileSync(0), format: 'pem', passphrase: 'pw' }),
     { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
