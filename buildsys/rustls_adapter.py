@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 from typing import Literal
 
-from buildsys import rustls
+from buildsys import crypto_shim, rustls
 
 
 class AdapterError(Exception):
@@ -57,11 +57,15 @@ def unavailable_reason(repo_root: Path) -> str | None:
                 f"not {platform.system()} {platform.machine()}")
     if shutil.which("clang++") is None:
         return "clang++ is not on PATH"
-    if not rustls.archive_path(repo_root).is_file():
-        return "librustls_ffi.a is not built; run `python3 build.py rustls-ffi`"
+    if not archive_path(repo_root).is_file():
+        return "unified Rust archive is not built; run `python3 build.py rustls-ffi`"
     if header_dir(repo_root) is None:
         return "rustls.h is missing from build/rustls/source; rerun `python3 build.py rustls-ffi`"
     return None
+
+
+def archive_path(repo_root: Path) -> Path:
+    return crypto_shim.work_dir(repo_root) / "aarch64-apple-darwin" / f"lib{crypto_shim.LIBRARY}.a"
 
 
 def build_loopback(repo_root: Path) -> Path:
@@ -79,7 +83,7 @@ def build_loopback(repo_root: Path) -> Path:
         "-fno-exceptions", "-fno-rtti", "-pthread",
         "-I", str(repo_root / "tls"), "-I", str(headers),
         *(str(repo_root / source) for source in (*ADAPTER_SOURCES, DRIVER_SOURCE)),
-        str(rustls.archive_path(repo_root)), *libraries,
+        str(archive_path(repo_root)), *libraries,
         "-o", str(output),
     ]
     try:

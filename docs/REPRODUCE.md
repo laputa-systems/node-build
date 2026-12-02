@@ -45,10 +45,11 @@ Application is idempotent, fails loudly on unexpected content, and forces
 reconfiguration through the recipe fingerprint.
 
 On macOS, `build` also applies `patches/node/0001-graviola-crypto-divert.patch`
-with exact context and no fuzz, and copies `crypto-shim/include/graviola_shim.h`
+with exact context and no fuzz, and copies `rust/include/graviola_shim.h`
 into `deps/ncrypto`. A tree that holds a different revision of the patch fails
 and needs a clean build. The shim compiles offline with the pinned Rust
 toolchain from the crates `fetch` vendored into `build/crypto-shim/vendor`.
+The same archive includes patched rustls-ffi for the adapter loopback.
 The archive reaches the link through `LDFLAGS` under a stable name, so a
 changed shim leaves every link command unchanged. Instead, `build` records the
 archive digest in `out/Release/.graviola-shim.sha256` and, when it differs,

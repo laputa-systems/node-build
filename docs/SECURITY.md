@@ -46,17 +46,19 @@ validator fails when it should.
 
 ## Crypto shim gates (macOS)
 
-`buildsys/crypto_shim.py` builds `crypto-shim` before Node links it:
+`buildsys/crypto_shim.py` builds `rust` before Node links it:
 
-- `sources.lock.json` pins each direct crate by version, crates.io URL, and
-  SHA-256, and that SHA-256 must equal the `crypto-shim/Cargo.lock` checksum.
+- `sources.lock.json` pins every registry crate in `rust/Cargo.lock` by version,
+  crates.io URL, license, and SHA-256. The checksums and licenses must match.
 - `fetch` vendors the locked closure. Every vendored package checksum must
   equal its `Cargo.lock` entry before `build` uses it offline.
-- `cargo tree` must contain the pinned crates and none of `ring`, `aws-lc-*`,
+- The active `cargo tree` must contain the required crates and none of `ring`, `aws-lc-*`,
   `openssl*`, `boring*`, or `native-tls`.
+- Cargo includes inactive optional dependencies in its lock. In particular,
+  `ring` is locked through `rustls-webpki` but is absent from the active tree.
 - The crate's static library is prelinked into one object whose only global
   definitions are the functions declared in
-  `crypto-shim/include/graviola_shim.h`. Its Rust runtime stays local, so it
+  `rust/include/graviola_shim.h` and the active rustls declarations. Its Rust runtime stays local, so it
   cannot collide with the Rust standard library in Node's `libnode_crates.a`.
   The object must reference no OpenSSL symbols.
 - Shipped bytes must not contain the shim build or crate paths.
