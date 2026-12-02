@@ -79,15 +79,13 @@ struct CertificateVerdict {
   std::optional<Error> name_error;
 };
 
-class ClientSession {
+enum class SessionRole { kClient, kServer };
+
+class SessionCore {
  public:
-  static std::unique_ptr<ClientSession> Create(
-      const ClientContext& context,
-      const ClientSessionOptions& options,
-      Error* error);
-  ~ClientSession();
-  ClientSession(const ClientSession&) = delete;
-  ClientSession& operator=(const ClientSession&) = delete;
+  virtual ~SessionCore();
+  SessionCore(const SessionCore&) = delete;
+  SessionCore& operator=(const SessionCore&) = delete;
 
   bool ReceiveEncrypted(const uint8_t* data, size_t length);
   void ReceiveEof();
@@ -118,17 +116,20 @@ class ClientSession {
 
   const Error* error() const { return failed_ ? &error_ : nullptr; }
 
- private:
-  ClientSession(rustls_connection* connection,
-                ServerVerification server_verification);
+ protected:
+  SessionCore(rustls_connection* connection,
+              ServerVerification server_verification,
+              SessionRole role);
+  void DrainEncrypted();
+  rustls_connection* connection_;
 
+ private:
   bool Pump();
   bool Process();
-  void DrainEncrypted();
   void Fail(uint32_t code);
 
-  rustls_connection* connection_;
   ServerVerification server_verification_;
+  SessionRole role_;
   std::vector<uint8_t> incoming_;
   std::deque<std::vector<uint8_t>> outgoing_;
   size_t outgoing_offset_ = 0;
@@ -139,6 +140,18 @@ class ClientSession {
   bool handshake_done_reported_ = false;
   bool failed_ = false;
   Error error_;
+};
+
+class ClientSession final : public SessionCore {
+ public:
+  static std::unique_ptr<ClientSession> Create(
+      const ClientContext& context,
+      const ClientSessionOptions& options,
+      Error* error);
+
+ private:
+  ClientSession(rustls_connection* connection,
+                ServerVerification server_verification);
 };
 
 }  // namespace node_rustls

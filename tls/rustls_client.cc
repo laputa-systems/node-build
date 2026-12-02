@@ -173,11 +173,16 @@ std::unique_ptr<ClientContext> ClientContext::Create(
       new ClientContext(config, options.server_verification));
 }
 
+SessionCore::SessionCore(rustls_connection* connection,
+                         ServerVerification server_verification,
+                         SessionRole role)
+    : connection_(connection), server_verification_(server_verification), role_(role) {}
+
+SessionCore::~SessionCore() { rustls_connection_free(connection_); }
+
 ClientSession::ClientSession(rustls_connection* connection,
                              ServerVerification server_verification)
-    : connection_(connection), server_verification_(server_verification) {}
-
-ClientSession::~ClientSession() { rustls_connection_free(connection_); }
+    : SessionCore(connection, server_verification, SessionRole::kClient) {}
 
 std::unique_ptr<ClientSession> ClientSession::Create(
     const ClientContext& context,
@@ -215,7 +220,7 @@ std::unique_ptr<ClientSession> ClientSession::Create(
   return session;
 }
 
-bool ClientSession::ReceiveEncrypted(const uint8_t* data, size_t length) {
+bool SessionCore::ReceiveEncrypted(const uint8_t* data, size_t length) {
   if (failed_) return false;
   if (eof_received_ || length == 0) return true;
   incoming_.insert(incoming_.end(), data, data + length);
@@ -223,13 +228,13 @@ bool ClientSession::ReceiveEncrypted(const uint8_t* data, size_t length) {
   return !failed_;
 }
 
-void ClientSession::ReceiveEof() {
+void SessionCore::ReceiveEof() {
   if (eof_received_) return;
   eof_received_ = true;
   Pump();
 }
 
-bool ClientSession::Pump() {
+bool SessionCore::Pump() {
   bool progress = false;
   size_t consumed = 0;
   while (!failed_ && consumed < incoming_.size()) {
@@ -259,7 +264,7 @@ bool ClientSession::Pump() {
   return progress;
 }
 
-bool ClientSession::Process() {
+bool SessionCore::Process() {
   rustls_result result = rustls_connection_process_new_packets(connection_);
   DrainEncrypted();
   if (result != RUSTLS_RESULT_OK) {
@@ -271,13 +276,14 @@ bool ClientSession::Process() {
     const char* marker = std::getenv("GRAVIOLA_SHIM_MARKER");
     if (marker != nullptr && marker[0] != '\0') {
       std::ofstream output(marker, std::ios::app);
-      output << "rustls-client-handshake\n";
+      output << (role_ == SessionRole::kClient ? "rustls-client-handshake\n"
+                                               : "rustls-server-handshake\n");
     }
   }
   return true;
 }
 
-void ClientSession::DrainEncrypted() {
+void SessionCore::DrainEncrypted() {
   while (rustls_connection_wants_write(connection_)) {
     size_t before = outgoing_.size();
     size_t count = 0;
@@ -291,7 +297,7 @@ void ClientSession::DrainEncrypted() {
   }
 }
 
-size_t ClientSession::PeekEncrypted(std::span<const uint8_t>* views,
+size_t SessionCore::PeekEncrypted(std::span<const uint8_t>* views,
                                     size_t count) const {
   size_t filled = 0;
   size_t offset = outgoing_offset_;
@@ -303,7 +309,7 @@ size_t ClientSession::PeekEncrypted(std::span<const uint8_t>* views,
   return filled;
 }
 
-void ClientSession::ConsumeEncrypted(size_t length) {
+void SessionCore::ConsumeEncrypted(size_t length) {
   length = std::min(length, outgoing_size_);
   outgoing_size_ -= length;
   while (length > 0) {
@@ -318,7 +324,7 @@ void ClientSession::ConsumeEncrypted(size_t length) {
   }
 }
 
-bool ClientSession::WritePlaintext(const uint8_t* data,
+bool SessionCore::WritePlaintext(const uint8_t* data,
                                    size_t length,
                                    size_t* accepted) {
   *accepted = 0;
@@ -338,7 +344,7 @@ bool ClientSession::WritePlaintext(const uint8_t* data,
   return true;
 }
 
-ReadResult ClientSession::ReadPlaintext(uint8_t* buffer,
+ReadResult SessionCore::ReadPlaintext(uint8_t* buffer,
                                         size_t capacity,
                                         size_t* length) {
   *length = 0;
@@ -369,32 +375,32 @@ ReadResult ClientSession::ReadPlaintext(uint8_t* buffer,
   }
 }
 
-void ClientSession::SendCloseNotify() {
+void SessionCore::SendCloseNotify() {
   rustls_connection_send_close_notify(connection_);
   DrainEncrypted();
 }
 
-bool ClientSession::IsHandshaking() const {
+bool SessionCore::IsHandshaking() const {
   return rustls_connection_is_handshaking(connection_);
 }
 
-bool ClientSession::TakeHandshakeDone() {
+bool SessionCore::TakeHandshakeDone() {
   if (!handshake_done_ || handshake_done_reported_) return false;
   handshake_done_reported_ = true;
   return true;
 }
 
-uint16_t ClientSession::ProtocolVersion() const {
+uint16_t SessionCore::ProtocolVersion() const {
   return rustls_connection_get_protocol_version(connection_);
 }
 
-std::string ClientSession::CipherSuiteName() const {
+std::string SessionCore::CipherSuiteName() const {
   rustls_str name =
       rustls_connection_get_negotiated_ciphersuite_name(connection_);
   return std::string(name.data, name.len);
 }
 
-std::string ClientSession::AlpnProtocol() const {
+std::string SessionCore::AlpnProtocol() const {
   const uint8_t* protocol = nullptr;
   size_t length = 0;
   rustls_connection_get_alpn_protocol(connection_, &protocol, &length);
@@ -402,7 +408,7 @@ std::string ClientSession::AlpnProtocol() const {
   return std::string(reinterpret_cast<const char*>(protocol), length);
 }
 
-std::optional<CertificateVerdict> ClientSession::ServerCertVerdict() const {
+std::optional<CertificateVerdict> SessionCore::ServerCertVerdict() const {
   if (!handshake_done_) return std::nullopt;
   if (server_verification_ == ServerVerification::kEnforce)
     return CertificateVerdict{};
@@ -417,7 +423,7 @@ std::optional<CertificateVerdict> ClientSession::ServerCertVerdict() const {
   return CertificateVerdict{CheckError(chain), CheckError(name)};
 }
 
-std::vector<std::span<const uint8_t>> ClientSession::PeerCertificates() const {
+std::vector<std::span<const uint8_t>> SessionCore::PeerCertificates() const {
   std::vector<std::span<const uint8_t>> chain;
   for (size_t i = 0;; i++) {
     const rustls_certificate* certificate =
@@ -434,7 +440,7 @@ std::vector<std::span<const uint8_t>> ClientSession::PeerCertificates() const {
   return chain;
 }
 
-void ClientSession::Fail(uint32_t code) {
+void SessionCore::Fail(uint32_t code) {
   if (failed_) return;
   failed_ = true;
   error_ = MakeError(code);
