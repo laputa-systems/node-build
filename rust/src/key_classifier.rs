@@ -43,6 +43,8 @@ pub(crate) fn pkcs8_attributes(input: &[u8]) -> Option<()> {
     Some(())
 }
 
+// Node's password prompt recognizes constructed ciphertext containing arbitrary TLVs.
+// The PBES2 decoder independently validates the encrypted data before decryption.
 fn complete_chunks(mut content: &[u8], depth: usize) -> bool {
     if depth >= 30 { return false; }
     while !content.is_empty() {

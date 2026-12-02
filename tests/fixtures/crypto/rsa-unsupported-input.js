@@ -61,7 +61,8 @@ if (process.argv[2] === 'produce-pbe') {
   function importDer(hex, passphrase) {
     return crypto.createPrivateKey({ key: Buffer.from(hex, 'hex'), format: 'der', type: 'pkcs8', passphrase });
   }
-  for (const envelope of ['3009300406022a03040100', '300b300406022a032403040100']) {
+  for (const envelope of ['3009300406022a03040100', '300b300406022a032403040100',
+                          '300b300406022a032403020100']) {
     assert.throws(() => importDer(envelope), { code: 'ERR_MISSING_PASSPHRASE' });
     assert.throws(() => importDer(envelope, 'pw'), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
   }
