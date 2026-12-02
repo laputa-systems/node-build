@@ -1,0 +1,388 @@
+--- a/lib/internal/tls/wrap.js
++++ b/lib/internal/tls/wrap.js
+@@ -58,7 +58,6 @@
+ const tls_wrap = internalBinding('tls_wrap');
+ const { Pipe, constants: PipeConstants } = internalBinding('pipe_wrap');
+ const { owner_symbol } = require('internal/async_hooks').symbols;
+-const { isArrayBufferView } = require('internal/util/types');
+ const { SecureContext: NativeSecureContext } = internalBinding('crypto');
+ const {
+   ConnResetException,
+@@ -81,7 +80,6 @@
+     ERR_TLS_SNI_FROM_SERVER,
+   },
+ } = require('internal/errors');
+-const { onpskexchange: kOnPskExchange } = internalBinding('symbols');
+ const {
+   getOptionValue,
+   getAllowUnauthorized,
+@@ -110,8 +108,6 @@
+ const kSecureContext = Symbol('secureContext');
+ const kSNICallback = Symbol('snicallback');
+ const kALPNCallback = Symbol('alpncallback');
+-const kPskCallback = Symbol('pskcallback');
+-const kPskIdentityHint = Symbol('pskidentityhint');
+ const kPendingSession = Symbol('pendingSession');
+ const kIsVerified = Symbol('verified');
+ 
+@@ -486,79 +482,6 @@
+     done();
+ }
+ 
+-function onPskServerCallback(identity, maxPskLen) {
+-  const owner = this[owner_symbol];
+-
+-  try {
+-    const ret = owner[kPskCallback](owner, identity);
+-    if (ret == null)
+-      return undefined;
+-
+-    let psk;
+-    if (isArrayBufferView(ret)) {
+-      psk = ret;
+-    } else {
+-      if (typeof ret !== 'object') {
+-        throw new ERR_INVALID_ARG_TYPE(
+-          'ret',
+-          ['Object', 'Buffer', 'TypedArray', 'DataView'],
+-          ret,
+-        );
+-      }
+-      psk = ret.psk;
+-      validateBuffer(psk, 'psk');
+-    }
+-
+-    if (psk.length > maxPskLen) {
+-      throw new ERR_INVALID_ARG_VALUE(
+-        'psk',
+-        psk,
+-        `Pre-shared key exceeds ${maxPskLen} bytes`,
+-      );
+-    }
+-
+-    return psk;
+-  } catch (err) {
+-    owner.destroy(err);
+-    return undefined;
+-  }
+-}
+-
+-function onPskClientCallback(hint, maxPskLen, maxIdentityLen) {
+-  const owner = this[owner_symbol];
+-
+-  try {
+-    const ret = owner[kPskCallback](hint);
+-    if (ret == null)
+-      return undefined;
+-
+-    validateObject(ret, 'ret');
+-
+-    validateBuffer(ret.psk, 'psk');
+-    if (ret.psk.length > maxPskLen) {
+-      throw new ERR_INVALID_ARG_VALUE(
+-        'psk',
+-        ret.psk,
+-        `Pre-shared key exceeds ${maxPskLen} bytes`,
+-      );
+-    }
+-
+-    validateString(ret.identity, 'identity');
+-    if (Buffer.byteLength(ret.identity) > maxIdentityLen) {
+-      throw new ERR_INVALID_ARG_VALUE(
+-        'identity',
+-        ret.identity,
+-        `PSK identity exceeds ${maxIdentityLen} bytes`,
+-      );
+-    }
+-
+-    return { psk: ret.psk, identity: ret.identity };
+-  } catch (err) {
+-    owner.destroy(err);
+-    return undefined;
+-  }
+-}
+-
+ function onkeylog(line) {
+   debug('onkeylog');
+   this[owner_symbol].emit('keylog', line);
+@@ -624,6 +547,15 @@
+   tlsSocket.read(0);
+ }
+ 
++function validatePskOptions(options) {
++  if (options.pskCallback != null)
++    validateFunction(options.pskCallback, 'options.pskCallback');
++  if (options.pskIdentityHint != null)
++    validateString(options.pskIdentityHint, 'options.pskIdentityHint');
++  if (options.pskCallback != null || options.pskIdentityHint != null)
++    throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('TLS PSK');
++}
++
+ function validateTraceOption(value) {
+   if (value != null)
+     validateBoolean(value, 'options.enableTrace');
+@@ -638,6 +570,7 @@
+ function TLSSocket(socket, opts) {
+   const tlsOptions = { ...opts };
+   validateTraceOption(tlsOptions.enableTrace);
++  validatePskOptions(tlsOptions);
+ 
+   if (tlsOptions.ALPNProtocols)
+     tls.convertALPNProtocols(tlsOptions.ALPNProtocols, tlsOptions);
+@@ -1041,21 +974,6 @@
+   if (options.ALPNProtocols)
+     ssl.setALPNProtocols(options.ALPNProtocols);
+ 
+-  if (options.pskCallback && ssl.enablePskCallback) {
+-    validateFunction(options.pskCallback, 'pskCallback');
+-
+-    ssl[kOnPskExchange] = options.isServer ?
+-      onPskServerCallback : onPskClientCallback;
+-
+-    this[kPskCallback] = options.pskCallback;
+-    ssl.enablePskCallback();
+-
+-    if (options.pskIdentityHint) {
+-      validateString(options.pskIdentityHint, 'options.pskIdentityHint');
+-      ssl.setPskIdentityHint(options.pskIdentityHint);
+-    }
+-  }
+-
+   // We can only come here via [kWrapConnectedHandle]() call that happens
+   // if the connection is established with `autoSelectFamily` set to `true`.
+   const connectOptions = this[kConnectOptions];
+@@ -1398,8 +1316,6 @@
+     SNICallback: this[kSNICallback] || SNICallback,
+     enableTrace: false,
+     pauseOnConnect: this.pauseOnConnect,
+-    pskCallback: this[kPskCallback],
+-    pskIdentityHint: this[kPskIdentityHint],
+   });
+ 
+   socket.on('secure', onServerSocketSecure);
+@@ -1492,6 +1408,7 @@
+   }
+ 
+   validateTraceOption(options.enableTrace);
++  validatePskOptions(options);
+   this._contexts = [];
+   this.requestCert = options.requestCert === true;
+   this.rejectUnauthorized = options.rejectUnauthorized !== false;
+@@ -1514,21 +1431,11 @@
+ 
+   this[kHandshakeTimeout] = options.handshakeTimeout || (120 * 1000);
+   this[kSNICallback] = options.SNICallback;
+-  this[kPskCallback] = options.pskCallback;
+-  this[kPskIdentityHint] = options.pskIdentityHint;
+ 
+   validateNumber(this[kHandshakeTimeout], 'options.handshakeTimeout');
+ 
+   if (this[kSNICallback]) {
+     validateFunction(this[kSNICallback], 'options.SNICallback');
+-  }
+-
+-  if (this[kPskCallback]) {
+-    validateFunction(this[kPskCallback], 'options.pskCallback');
+-  }
+-
+-  if (this[kPskIdentityHint]) {
+-    validateString(this[kPskIdentityHint], 'options.pskIdentityHint');
+   }
+ 
+   // constructor call
+@@ -1895,6 +1802,7 @@
+     requestOCSP: options.requestOCSP,
+     enableTrace: options.enableTrace,
+     pskCallback: options.pskCallback,
++    pskIdentityHint: options.pskIdentityHint,
+     highWaterMark: options.highWaterMark,
+     onread: options.onread,
+     signal: options.signal,
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -2035,136 +2035,6 @@
+   return 1;
+ }
+ 
+-#ifndef OPENSSL_NO_PSK
+-
+-void TLSWrap::SetPskIdentityHint(const FunctionCallbackInfo<Value>& args) {
+-  TLSWrap* p;
+-  ASSIGN_OR_RETURN_UNWRAP(&p, args.This());
+-  CHECK_NOT_NULL(p->ssl_);
+-
+-  Environment* env = p->env();
+-  Isolate* isolate = env->isolate();
+-
+-  CHECK(args[0]->IsString());
+-  Utf8Value hint(isolate, args[0].As<String>());
+-
+-  if (!SSL_use_psk_identity_hint(p->ssl_.get(), *hint)) {
+-    Local<Value> err = node::ERR_TLS_PSK_SET_IDENTITY_HINT_FAILED(isolate);
+-    p->MakeCallback(env->onerror_string(), 1, &err);
+-  }
+-}
+-
+-void TLSWrap::EnablePskCallback(const FunctionCallbackInfo<Value>& args) {
+-  TLSWrap* wrap;
+-  ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+-  if (wrap->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(wrap->env(), "TLS client PSK is not supported");
+-  CHECK_NOT_NULL(wrap->ssl_);
+-
+-  SSL_set_psk_server_callback(wrap->ssl_.get(), PskServerCallback);
+-  SSL_set_psk_client_callback(wrap->ssl_.get(), PskClientCallback);
+-}
+-
+-unsigned int TLSWrap::PskServerCallback(
+-    SSL* s,
+-    const char* identity,
+-    unsigned char* psk,
+-    unsigned int max_psk_len) {
+-  TLSWrap* p = static_cast<TLSWrap*>(SSL_get_app_data(s));
+-
+-  Environment* env = p->env();
+-  HandleScope scope(env->isolate());
+-
+-  Local<String> identity_str =
+-      String::NewFromUtf8(env->isolate(), identity).FromMaybe(Local<String>());
+-  if (identity_str.IsEmpty()) [[unlikely]]
+-    return 0;
+-
+-  // Make sure there are no utf8 replacement symbols.
+-  Utf8Value identity_utf8(env->isolate(), identity_str);
+-  if (identity_utf8 != identity) return 0;
+-
+-  Local<Value> argv[] = {
+-    identity_str,
+-    Integer::NewFromUnsigned(env->isolate(), max_psk_len)
+-  };
+-
+-  Local<Value> psk_val =
+-      p->MakeCallback(env->onpskexchange_symbol(), arraysize(argv), argv)
+-          .FromMaybe(Local<Value>());
+-  if (psk_val.IsEmpty() || !psk_val->IsArrayBufferView()) [[unlikely]]
+-    return 0;
+-
+-  ArrayBufferViewContents<char> psk_buf(psk_val);
+-
+-  if (psk_buf.length() > max_psk_len)
+-    return 0;
+-
+-  memcpy(psk, psk_buf.data(), psk_buf.length());
+-  return psk_buf.length();
+-}
+-
+-unsigned int TLSWrap::PskClientCallback(
+-    SSL* s,
+-    const char* hint,
+-    char* identity,
+-    unsigned int max_identity_len,
+-    unsigned char* psk,
+-    unsigned int max_psk_len) {
+-  TLSWrap* p = static_cast<TLSWrap*>(SSL_get_app_data(s));
+-
+-  Environment* env = p->env();
+-  HandleScope scope(env->isolate());
+-
+-  Local<Value> argv[] = {
+-    Null(env->isolate()),
+-    Integer::NewFromUnsigned(env->isolate(), max_psk_len),
+-    Integer::NewFromUnsigned(env->isolate(), max_identity_len)
+-  };
+-
+-  if (hint != nullptr) {
+-    Local<String> local_hint =
+-        String::NewFromUtf8(env->isolate(), hint).FromMaybe(Local<String>());
+-    if (local_hint.IsEmpty()) [[unlikely]]
+-      return 0;
+-
+-    argv[0] = local_hint;
+-  }
+-
+-  Local<Value> ret =
+-      p->MakeCallback(env->onpskexchange_symbol(), arraysize(argv), argv)
+-          .FromMaybe(Local<Value>());
+-  if (ret.IsEmpty() || !ret->IsObject()) [[unlikely]]
+-    return 0;
+-
+-  Local<Object> obj = ret.As<Object>();
+-
+-  Local<Value> psk_val = obj->Get(env->context(), env->psk_string())
+-      .FromMaybe(Local<Value>());
+-  if (psk_val.IsEmpty() || !psk_val->IsArrayBufferView()) [[unlikely]]
+-    return 0;
+-
+-  ArrayBufferViewContents<char> psk_buf(psk_val);
+-  if (psk_buf.length() > max_psk_len)
+-    return 0;
+-
+-  Local<Value> identity_val = obj->Get(env->context(), env->identity_string())
+-      .FromMaybe(Local<Value>());
+-  if (identity_val.IsEmpty() || !identity_val->IsString()) [[unlikely]]
+-    return 0;
+-
+-  Utf8Value identity_buf(env->isolate(), identity_val);
+-
+-  if (identity_buf.length() > max_identity_len)
+-    return 0;
+-
+-  memcpy(identity, *identity_buf, identity_buf.length());
+-  memcpy(psk, psk_buf.data(), psk_buf.length());
+-
+-  return psk_buf.length();
+-}
+-
+-#endif  // ifndef OPENSSL_NO_PSK
+-
+ void TLSWrap::GetWriteQueueSize(const FunctionCallbackInfo<Value>& info) {
+   TLSWrap* wrap;
+   ASSIGN_OR_RETURN_UNWRAP(&wrap, info.This());
+@@ -2949,11 +2819,6 @@
+ #ifdef SSL_set_max_send_fragment
+   SetProtoMethod(isolate, t, "setMaxSendFragment", SetMaxSendFragment);
+ #endif  // SSL_set_max_send_fragment
+-
+-#ifndef OPENSSL_NO_PSK
+-  SetProtoMethod(isolate, t, "enablePskCallback", EnablePskCallback);
+-  SetProtoMethod(isolate, t, "setPskIdentityHint", SetPskIdentityHint);
+-#endif  // !OPENSSL_NO_PSK
+ 
+   StreamBase::AddMethods(env, t);
+ 
+@@ -3012,10 +2877,6 @@
+   registry->Register(SetMaxSendFragment);
+ #endif  // SSL_set_max_send_fragment
+ 
+-#ifndef OPENSSL_NO_PSK
+-  registry->Register(EnablePskCallback);
+-  registry->Register(SetPskIdentityHint);
+-#endif  // !OPENSSL_NO_PSK
+ }
+ 
+ }  // namespace crypto
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -303,23 +303,6 @@
+   static void SetMaxSendFragment(
+       const v8::FunctionCallbackInfo<v8::Value>& args);
+ #endif  // SSL_set_max_send_fragment
+-
+-#ifndef OPENSSL_NO_PSK
+-  static void EnablePskCallback(
+-      const v8::FunctionCallbackInfo<v8::Value>& args);
+-  static void SetPskIdentityHint(
+-      const v8::FunctionCallbackInfo<v8::Value>& args);
+-  static unsigned int PskServerCallback(SSL* s,
+-                                        const char* identity,
+-                                        unsigned char* psk,
+-                                        unsigned int max_psk_len);
+-  static unsigned int PskClientCallback(SSL* s,
+-                                        const char* hint,
+-                                        char* identity,
+-                                        unsigned int max_identity_len,
+-                                        unsigned char* psk,
+-                                        unsigned int max_psk_len);
+-#endif
+ 
+   Environment* const env_;
+   Kind kind_;
