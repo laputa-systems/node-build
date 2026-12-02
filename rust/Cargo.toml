@@ -10,6 +10,7 @@ crate-type = ["staticlib"]
 path = "src/lib.rs"
 
 [dependencies]
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 aes = { version = "=0.9.4", default-features = false, features = ["zeroize"] }
 cbc = { version = "=0.2.1", default-features = false, features = ["zeroize"] }
 rustls-ffi = { path = "../build/rustls/source/rustls-ffi-0.15.7", default-features = false, features = ["graviola"] }

@@ -131,6 +131,12 @@ def expectations() -> dict[str, Expectation]:
         "aes-128-cbc-bad-padding": refused("ERR_OSSL_BAD_DECRYPT", "aes-128-cbc"),
         "aes-192-cbc-bad-padding": refused("ERR_OSSL_BAD_DECRYPT", "aes-192-cbc"),
         "aes-256-cbc-bad-padding": refused("ERR_OSSL_BAD_DECRYPT", "aes-256-cbc"),
+        "argon2d-rfc9106": served("argon2d", "512b391b6f1162975371d30919734294f868e3be3984f3c1a13a4db9fabe4acb"),
+        "argon2i-rfc9106": served("argon2i", "c814d9d1dc7f37aa13f0d77f2494bda1c8de6b016dd388d29952a4c4672b6ce8"),
+        "argon2id-rfc9106": served("argon2id", "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"),
+        "argon2id-async": served("argon2id", "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"),
+        "argon2id-subtle": served("argon2id", "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"),
+        "argon2id-long-data": served("argon2id", "0406a6c97aa1a139edd5fc0f6629758294ff915e397de0a4f01d969c4e051029"),
         "sha256-abc": served("sha256", SHA256_ABC),
         "sha384-abc": served("sha384", SHA384_ABC),
         "sha512-abc": served("sha512", (

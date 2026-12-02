@@ -26,12 +26,17 @@ GRAVIOLA_FILE = "src/mid/sha3.rs"
 GRAVIOLA_PATCH = Path("patches/graviola/0001-sha3-copy.patch")
 GRAVIOLA_ORIGINAL_SHA256 = "212db37775cc314d8c357965259490fe8b3ddc55665b77496ffd504aa5fa0ece"
 GRAVIOLA_PATCHED_SHA256 = "b569c8067050e390bef00a5ce0379ec50468df089a93fbe233a90d2b1d10daab"
+ARGON2_CRATE = "argon2-0.6.0"
+ARGON2_FILE = "src/lib.rs"
+ARGON2_PATCH = Path("patches/argon2/0001-associated-data.patch")
+ARGON2_ORIGINAL_SHA256 = "9ac55c0154746bc2b3216d79d99b4ffa60e8b39efc74ed7475c5d9d1c4f957b5"
+ARGON2_PATCHED_SHA256 = "e83832b12717386fd4969f2bc0dbb923de15372ad6fed74625e041cdd722982a"
 CRATE_DIR = Path("rust")
 HEADER = CRATE_DIR / "include" / "graviola_shim.h"
 NODE_HEADER = Path("deps/ncrypto/graviola_shim.h")
 NODE_PATCH = Path("patches/node/0001-graviola-crypto-divert.patch")
 LINK_STAMP = ".graviola-shim.sha256"
-LOCKED_CRATES = frozenset({"aes", "cbc", "graviola", "hkdf", "pbkdf2", "scrypt", "sha2", "subtle", "zeroize"})
+LOCKED_CRATES = frozenset({"aes", "argon2", "cbc", "graviola", "hkdf", "pbkdf2", "scrypt", "sha2", "subtle", "zeroize"})
 REQUIRED_CRATES = LOCKED_CRATES | {"rustls-ffi", "rustls-graviola"}
 ALLOWED_LICENSES = frozenset({
     "MIT OR Apache-2.0", "Apache-2.0 OR MIT", "MIT", "Apache-2.0 OR ISC OR MIT-0",
@@ -159,33 +164,51 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             raise CryptoShimError(f"vendored {name} has no checksum record: {error}") from error
         if not isinstance(record, dict) or record.get("package") != checksum:
             raise CryptoShimError(f"vendored {name} does not match its Cargo.lock checksum")
-        if name == GRAVIOLA_CRATE and patched:
+        for crate, source, result, label in (
+            (GRAVIOLA_CRATE, GRAVIOLA_FILE, GRAVIOLA_PATCHED_SHA256, "Graviola"),
+            (ARGON2_CRATE, ARGON2_FILE, ARGON2_PATCHED_SHA256, "Argon2"),
+        ):
+            if name != crate or not patched:
+                continue
             try:
-                actual = hashing.sha256_file(vendor / name / GRAVIOLA_FILE)
+                actual = hashing.sha256_file(vendor / name / source)
             except OSError as error:
-                raise CryptoShimError(f"patched Graviola source unavailable: {error}") from error
+                raise CryptoShimError(f"patched {label} source unavailable: {error}") from error
             files = record.get("files")
-            if actual != GRAVIOLA_PATCHED_SHA256 or not isinstance(files, dict) or files.get(GRAVIOLA_FILE) != actual:
-                raise CryptoShimError("patched Graviola source does not match its pinned checksum")
+            if actual != result or not isinstance(files, dict) or files.get(source) != actual:
+                raise CryptoShimError(f"patched {label} source does not match its pinned checksum")
 
 
-def patch_graviola(repo_root: Path, vendor: Path) -> None:
-    crate = vendor / GRAVIOLA_CRATE
-    path = crate / GRAVIOLA_FILE
+def patch_crate(repo_root: Path, vendor: Path, *, crate_name: str, source: str,
+                patch: Path, original: str, result: str, label: str) -> None:
+    crate = vendor / crate_name
+    path = crate / source
     record_path = crate / ".cargo-checksum.json"
     try:
         record = json.loads(record_path.read_text(encoding="utf-8"))
         if not isinstance(record, dict) or not isinstance(record.get("files"), dict):
-            raise CryptoShimError("original Graviola checksum record is invalid")
-        if hashing.sha256_file(path) != GRAVIOLA_ORIGINAL_SHA256 or record["files"].get(GRAVIOLA_FILE) != GRAVIOLA_ORIGINAL_SHA256:
-            raise CryptoShimError("original Graviola source does not match its pinned checksum")
-        node_patches.apply_patch(crate, repo_root / GRAVIOLA_PATCH)
-        if hashing.sha256_file(path) != GRAVIOLA_PATCHED_SHA256:
-            raise CryptoShimError("patched Graviola source does not match its pinned checksum")
-        record["files"][GRAVIOLA_FILE] = GRAVIOLA_PATCHED_SHA256
+            raise CryptoShimError(f"original {label} checksum record is invalid")
+        if hashing.sha256_file(path) != original or record["files"].get(source) != original:
+            raise CryptoShimError(f"original {label} source does not match its pinned checksum")
+        node_patches.apply_patch(crate, repo_root / patch)
+        if hashing.sha256_file(path) != result:
+            raise CryptoShimError(f"patched {label} source does not match its pinned checksum")
+        record["files"][source] = result
         record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
     except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
-        raise CryptoShimError(f"cannot patch Graviola: {error}") from error
+        raise CryptoShimError(f"cannot patch {label}: {error}") from error
+
+
+def patch_graviola(repo_root: Path, vendor: Path) -> None:
+    patch_crate(repo_root, vendor, crate_name=GRAVIOLA_CRATE, source=GRAVIOLA_FILE,
+                patch=GRAVIOLA_PATCH, original=GRAVIOLA_ORIGINAL_SHA256,
+                result=GRAVIOLA_PATCHED_SHA256, label="Graviola")
+
+
+def patch_argon2(repo_root: Path, vendor: Path) -> None:
+    patch_crate(repo_root, vendor, crate_name=ARGON2_CRATE, source=ARGON2_FILE,
+                patch=ARGON2_PATCH, original=ARGON2_ORIGINAL_SHA256,
+                result=ARGON2_PATCHED_SHA256, label="Argon2")
 
 
 def check_licenses(vendor: Path, entries: list[locks.Input]) -> None:
@@ -294,6 +317,7 @@ def fetch(repo_root: Path) -> Path:
         check_vendor(staging, cargo_lock_text, patched=False)
         check_licenses(staging, entries)
         patch_graviola(repo_root, staging)
+        patch_argon2(repo_root, staging)
         check_vendor(staging, cargo_lock_text)
     except CryptoShimError:
         shutil.rmtree(staging, ignore_errors=True)

@@ -1,0 +1,100 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -288,6 +288,26 @@
+         self.hash_password_into_with_memory(pwd, salt, out, blocks.as_slice())
+     }
+ 
++    /// Hash using the supplied associated data in place of the data in [`Params`].
++    ///
++    /// # Errors
++    /// Returns [`Error::AdTooLong`] if `data` is longer than `u32::MAX` bytes.
++    /// Other input and allocation failures match [`Argon2::hash_password_into`].
++    #[cfg(feature = "alloc")]
++    pub fn hash_password_into_with_data(
++        &self,
++        pwd: &[u8],
++        salt: &[u8],
++        data: &[u8],
++        out: &mut [u8],
++    ) -> Result<()> {
++        if data.len() > u32::MAX as usize {
++            return Err(Error::AdTooLong);
++        }
++        let mut blocks = block::Blocks::new(self.params.block_count()).ok_or(Error::OutOfMemory)?;
++        self.hash_password_into_with_memory_and_data(pwd, salt, data, out, blocks.as_slice())
++    }
++
+     /// Hash a password and associated parameters into the provided output buffer.
+     ///
+     /// This method takes an explicit `memory_blocks` parameter which allows
+@@ -305,12 +325,32 @@
+     /// - Returns [`Error::OutputTooShort`] if `out` is too short.
+     /// - Returns [`Error::OutputTooLong`] if `out` is too long.
+     pub fn hash_password_into_with_memory(
++        &self,
++        pwd: &[u8],
++        salt: &[u8],
++        out: &mut [u8],
++        memory_blocks: impl AsMut<[Block]>,
++    ) -> Result<()> {
++        self.hash_password_into_with_memory_and_data(pwd, salt, self.params.data(), out, memory_blocks)
++    }
++
++    /// Hash using supplied associated data and caller-provided memory blocks.
++    /// The supplied data replaces any associated data in [`Params`].
++    ///
++    /// # Errors
++    /// Returns [`Error::AdTooLong`] if `data` is longer than `u32::MAX` bytes.
++    /// Other input failures match [`Argon2::hash_password_into_with_memory`].
++    pub fn hash_password_into_with_memory_and_data(
+         &self,
+         pwd: &[u8],
+         salt: &[u8],
++        data: &[u8],
+         out: &mut [u8],
+         mut memory_blocks: impl AsMut<[Block]>,
+     ) -> Result<()> {
++        if data.len() > u32::MAX as usize {
++            return Err(Error::AdTooLong);
++        }
+         // Validate output length
+         if out.len() < self.params.output_len().unwrap_or(Params::MIN_OUTPUT_LEN) {
+             return Err(Error::OutputTooShort);
+@@ -323,7 +363,7 @@
+         Self::verify_inputs(pwd, salt)?;
+ 
+         // Hashing all inputs
+-        let initial_hash = self.initial_hash(pwd, salt, out);
++        let initial_hash = self.initial_hash(pwd, salt, out, data);
+         self.fill_blocks(memory_blocks.as_mut(), initial_hash)?;
+         self.finalize(memory_blocks.as_mut(), out)
+     }
+@@ -346,7 +386,7 @@
+     ) -> Result<()> {
+         Self::verify_inputs(pwd, salt)?;
+ 
+-        let initial_hash = self.initial_hash(pwd, salt, &[]);
++        let initial_hash = self.initial_hash(pwd, salt, &[], self.params.data());
+         self.fill_blocks(memory_blocks.as_mut(), initial_hash)
+     }
+ 
+@@ -589,7 +629,7 @@
+ 
+     /// Hashes all the inputs into `blockhash[PREHASH_DIGEST_LEN]`.
+     #[allow(clippy::cast_possible_truncation)]
+-    fn initial_hash(&self, pwd: &[u8], salt: &[u8], out: &[u8]) -> digest::Output<Blake2b512> {
++    fn initial_hash(&self, pwd: &[u8], salt: &[u8], out: &[u8], data: &[u8]) -> digest::Output<Blake2b512> {
+         let mut digest = Blake2b512::new();
+         digest.update(self.params.p_cost().to_le_bytes());
+         digest.update((out.len() as u32).to_le_bytes());
+@@ -609,8 +649,8 @@
+             digest.update(0u32.to_le_bytes());
+         }
+ 
+-        digest.update((self.params.data().len() as u32).to_le_bytes());
+-        digest.update(self.params.data());
++        digest.update((data.len() as u32).to_le_bytes());
++        digest.update(data);
+         digest.finalize()
+     }
+ 

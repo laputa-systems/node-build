@@ -34,13 +34,14 @@ OpenSSL.
 | `createCipheriv`/`createDecipheriv`, WebCrypto AES-GCM and ChaCha20-Poly1305 | AES-128/256-GCM and ChaCha20-Poly1305 with a 12-byte nonce and 16-byte tag | AES-192-GCM, any other GCM IV length, any other tag length |
 | `createCipheriv`/`createDecipheriv`, WebCrypto AES-CBC | AES-128/192/256-CBC with PKCS#7 padding or disabled padding | invalid padding and incomplete blocks |
 | `pbkdf2`, `hkdf`, WebCrypto PBKDF2/HKDF | SHA-256/384/512 PRFs | every other PRF except SHA-1 and MD5 |
+| `argon2`, WebCrypto Argon2 | Argon2d/i/id with secret and associated data | invalid parameters |
 | `scrypt` | parameters OpenSSL's scrypt accepts | parameters OpenSSL rejects (`ERR_CRYPTO_INVALID_SCRYPT_PARAMS`) |
 | `randomBytes`, `getRandomValues`, `randomUUID`, V8 entropy | system CSPRNG | — |
 
 SHA-1 and MD5 stay on OpenSSL in these entry points because
 `setSecureContext` hashes TLS session IDs with SHA-1. Everything outside the
 table also stays on OpenSSL: TLS, signatures and other asymmetric operations,
-X.509, other ciphers, `crypto.createMac`, KMAC, Argon2, and OpenSSL's
+X.509, other ciphers, `crypto.createMac`, KMAC, and OpenSSL's
 internal hashing and randomness. The Linux targets do not link the shim.
 
 Behavior that differs from upstream:

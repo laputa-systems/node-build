@@ -146,6 +146,35 @@ class VendorTest(unittest.TestCase):
                 with self.assertRaisesRegex(crypto_shim.CryptoShimError, "original Graviola"):
                     crypto_shim.patch_graviola(root, vendor)
 
+    def test_argon2_patch_rejects_tampered_source_and_metadata(self):
+        original = b"before\n"
+        changed = b"after\n"
+        old_hash = hashlib.sha256(original).hexdigest()
+        new_hash = hashlib.sha256(changed).hexdigest()
+        cargo = f'[[package]]\nname = "argon2"\nversion = "0.6.0"\nsource = "{CRATES_IO}"\nchecksum = "{"11" * 32}"\n'
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            vendor = self.vendor(root, {"argon2-0.6.0": "11" * 32})
+            crate = vendor / "argon2-0.6.0"
+            source = crate / "src/lib.rs"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(original)
+            record = crate / ".cargo-checksum.json"
+            record.write_text(json.dumps({"package": "11" * 32, "files": {"src/lib.rs": old_hash}}))
+            patch_path = root / "patches/argon2/0001-associated-data.patch"
+            patch_path.parent.mkdir(parents=True)
+            patch_path.write_text("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-before\n+after\n")
+            with patch.object(crypto_shim, "ARGON2_ORIGINAL_SHA256", old_hash), \
+                 patch.object(crypto_shim, "ARGON2_PATCHED_SHA256", new_hash):
+                crypto_shim.patch_argon2(root, vendor)
+                crypto_shim.check_vendor(vendor, cargo)
+                record.write_text(json.dumps({"package": "11" * 32, "files": {"src/lib.rs": old_hash}}))
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched Argon2"):
+                    crypto_shim.check_vendor(vendor, cargo)
+                source.write_bytes(b"tampered\n")
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "original Argon2"):
+                    crypto_shim.patch_argon2(root, vendor)
+
     def test_license_must_match_the_locked_manifest(self):
         entry = next(item for item in locks.load_sources(REPO_ROOT / "sources.lock.json").inputs
                      if item.name.startswith("crate-hkdf-"))
@@ -161,6 +190,7 @@ class VendorTest(unittest.TestCase):
 class ClosureTest(unittest.TestCase):
     TREE = """graviola-node-shim v0.1.0 (/crypto-shim)
 ├── aes v0.9.4
+├── argon2 v0.6.0
 ├── cbc v0.2.1
 ├── graviola v0.4.4
 │   ├── cfg-if v1.0.5
@@ -203,7 +233,7 @@ class SymbolTest(unittest.TestCase):
         source = (REPO_ROOT / crypto_shim.CRATE_DIR / "src" / "lib.rs").read_text(encoding="utf-8")
         exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
         self.assertEqual(sorted(exported), self.declared)
-        self.assertEqual(len(self.declared), 28)
+        self.assertEqual(len(self.declared), 29)
 
     def nm(self, names, extra: str = "") -> str:
         lines = ["graviola_node_shim.o:"]
@@ -431,7 +461,7 @@ class VectorEvaluationTest(unittest.TestCase):
             "sha256", "sha384", "sha512", "sha3-256", "sha3-512",
             "hmac-sha256", "hmac-sha384", "hmac-sha512",
             "aes-128-gcm", "aes-256-gcm", "chacha20-poly1305",
-            "aes-128-cbc", "aes-192-cbc", "aes-256-cbc",
+            "aes-128-cbc", "aes-192-cbc", "aes-256-cbc", "argon2d", "argon2i", "argon2id",
             "pbkdf2-sha256", "pbkdf2-sha384", "pbkdf2-sha512", "hkdf-sha256", "hkdf-sha512", "scrypt",
         })
         self.assertIsInstance(self.expected["random-bytes"], crypto_vectors.ServedRandom)
