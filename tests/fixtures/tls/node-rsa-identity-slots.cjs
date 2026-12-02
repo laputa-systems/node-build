@@ -33,10 +33,22 @@ async function expectPeer(context, identity) {
 
 async function run() {
   const passphrase = 'test RSA identity';
-  const key = createPrivateKey(rsa.key).export({
+  const privateKey = createPrivateKey(rsa.key);
+  const key = privateKey.export({
     type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase,
   });
   await expectPeer(tls.createSecureContext({ cert: rsa.cert, key, passphrase }), rsa);
+
+  const pkcs1 = privateKey.export({ type: 'pkcs1', format: 'pem' });
+  await expectPeer(tls.createSecureContext({ cert: rsa.cert, key: pkcs1 }), rsa);
+
+  const other = { cert: read('client.pem'), key: read('client-key.pem') };
+  const kept = tls.createSecureContext(rsa);
+  assert.throws(() => kept.context.setKey(other.key), { code: 'ERR_OSSL_X509_KEY_VALUES_MISMATCH' });
+  await expectPeer(kept, rsa);
+  kept.context.setCert(other.cert);
+  kept.context.setCert(rsa.cert);
+  await assert.rejects(expectPeer(kept, rsa), { code: 'ECONNRESET' });
 
   const late = tls.createSecureContext();
   late.context.setKey(rsa.key);

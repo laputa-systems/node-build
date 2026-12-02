@@ -1,0 +1,217 @@
+--- a/src/crypto/crypto_keys.h
++++ b/src/crypto/crypto_keys.h
+@@ -80,6 +80,9 @@
+                                         ncrypto::EVPKeyPointer&& pkey);
+ 
+   // Returns nullopt for non-Ed25519 PEM; an empty value indicates a thrown error.
++  static OwnedRsaKey TryImportTlsRsaPrivatePem(
++      const ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig& config,
++      const ncrypto::Buffer<const unsigned char>& input);
+   static std::optional<KeyObjectData> TryImportEd25519PrivatePem(
+       Environment* env, const ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig& config,
+       const ncrypto::Buffer<const unsigned char>& input);
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -936,6 +936,34 @@
+ }
+ }  // namespace
+ 
++OwnedRsaKey KeyObjectData::TryImportTlsRsaPrivatePem(
++    const EVPKeyPointer::PrivateKeyEncodingConfig& config,
++    const ncrypto::Buffer<const unsigned char>& input) {
++  ClearErrorOnReturn clear_errors;
++  auto pem = ReadPemKeyEnvelope(input, true);
++  const uint8_t* bytes = pem.data.get<const uint8_t>();
++  size_t length = pem.data.size();
++  if (pem.kind == PemKeyKind::RsaPrivate) {
++    if (pem.header.size() > 1) return {};
++    return OwnedRsaKey(gshim_rsa_import_der(GSHIM_RSA_PRIVATE_PKCS1, bytes, length));
++  }
++  std::unique_ptr<gshim_pbe_decrypted_key, decltype(&gshim_pbe_decrypted_free)>
++      plaintext(nullptr, gshim_pbe_decrypted_free);
++  if (pem.kind == PemKeyKind::EncryptedPkcs8 && config.passphrase) {
++    const auto& password = *config.passphrase;
++    gshim_pbe_decrypted_key* raw = nullptr;
++    if (gshim_pbe_decrypt_pkcs8(bytes, length, password.get<const uint8_t>(),
++                                password.size(), &raw) != 1) return {};
++    plaintext.reset(raw);
++    bytes = gshim_pbe_decrypted_data(plaintext.get(), &length);
++  } else if (pem.kind != PemKeyKind::PrivatePkcs8) {
++    return {};
++  }
++  if (gshim_key_classify_der(GSHIM_RSA_PRIVATE_PKCS8, bytes, length) !=
++      GSHIM_KEY_ALGORITHM_RSA) return {};
++  return OwnedRsaKey(gshim_rsa_import_der(GSHIM_RSA_PRIVATE_PKCS8, bytes, length));
++}
++
+ std::optional<KeyObjectData> KeyObjectData::TryImportEd25519PrivatePem(
+     Environment* env, const EVPKeyPointer::PrivateKeyEncodingConfig& config,
+     const ncrypto::Buffer<const unsigned char>& input) {
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -53,7 +53,7 @@
+   static SecureContext* Create(Environment* env);
+ 
+   const ncrypto::SSLCtxPointer& ctx() const { return ctx_; }
+-  const KeyObjectData* rustls_owned_key() const { return owned_key_ ? &*owned_key_ : nullptr; }
++  const KeyObjectData* rustls_owned_key() const;
+   // True if CA certificates were added with addCACert(), as opposed to the
+   // context relying on the default root store.
+   bool has_own_ca() const { return has_own_ca_; }
+@@ -169,6 +169,7 @@
+ 
+  private:
+   std::optional<KeyObjectData> owned_key_;
++  std::optional<KeyObjectData> rsa_key_;
+   ncrypto::SSLCtxPointer ctx_;
+   ncrypto::X509Pointer cert_;
+   ncrypto::X509Pointer issuer_;
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1786,6 +1786,7 @@
+ }
+ 
+ inline void SecureContext::Reset() {
++  rsa_key_.reset();
+   owned_key_.reset();
+   if (ctx_ != nullptr) {
+     env()->external_memory_accounter()->Decrease(env()->isolate(),
+@@ -1984,6 +1985,29 @@
+   rustls_server_cache_ = std::move(context);
+ }
+ 
++static bool IsRsaCertificate(X509* cert) {
++  return cert && ncrypto::EVPKeyPointer::isA(X509_get0_pubkey(cert), ncrypto::KeyAlgorithm::RSA);
++}
++
++static bool RsaMatchesCertificate(X509* cert, const gshim_rsa_key* key) {
++  auto* spki = X509_get_X509_PUBKEY(cert);
++  int length = spki ? i2d_X509_PUBKEY(spki, nullptr) : 0;
++  if (length <= 0) return false;
++  std::vector<uint8_t> der(length);
++  unsigned char* cursor = der.data();
++  if (i2d_X509_PUBKEY(spki, &cursor) != length) return false;
++  OwnedRsaKey public_key(gshim_rsa_import_der(GSHIM_RSA_PUBLIC_SPKI, der.data(), der.size()));
++  return public_key && gshim_rsa_public_equals(key, public_key.get()) == 1;
++}
++
++const KeyObjectData* SecureContext::rustls_owned_key() const {
++  if (rsa_key_) {
++    auto* cert = SSL_CTX_get0_certificate(ctx_.get());
++    if (!cert || IsRsaCertificate(cert)) return &*rsa_key_;
++  }
++  return owned_key_ ? &*owned_key_ : nullptr;
++}
++
+ static bool OwnedEd25519MatchesCertificate(SSL_CTX* context, const gshim_ed25519_key* key) {
+   X509* cert = SSL_CTX_get0_certificate(context);
+   if (!cert) return true;
+@@ -2015,8 +2039,19 @@
+     return JustVoid();
+   }
+   if (key.GetRsa()) {
+-    THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Owned RSA TLS identities are not available");
+-    return Nothing<void>();
++    if (GetOwnedRsaPssInfo(key.GetRsa()).kind != 0) {
++      THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env, "RSA-PSS TLS identities are not supported");
++      return Nothing<void>();
++    }
++    auto* cert = SSL_CTX_get0_certificate(ctx_.get());
++    if (cert && !RsaMatchesCertificate(cert, key.GetRsa())) {
++      ERR_raise(ERR_LIB_X509, X509_R_KEY_VALUES_MISMATCH);
++      ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_PrivateKey");
++      return Nothing<void>();
++    }
++    rsa_key_ = key.addRef();
++    owned_key_.reset();
++    return JustVoid();
+   }
+   if (!SSL_CTX_use_PrivateKey(ctx_.get(), key.GetAsymmetricKey().get())) {
+     ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_PrivateKey");
+@@ -2050,6 +2085,15 @@
+         false, ncrypto::EVPKeyPointer::PKFormatType::PEM, ncrypto::EVPKeyPointer::PKEncodingType::PKCS8);
+     if (args[1]->IsString()) {
+       config.passphrase = ncrypto::DataPointer::Copy({passphrase.data(), passphrase.size()});
++    }
++    auto* cert = SSL_CTX_get0_certificate(sc->ctx_.get());
++    if (!cert || IsRsaCertificate(cert)) {
++      auto rsa = KeyObjectData::TryImportTlsRsaPrivatePem(
++          config, {reinterpret_cast<const unsigned char*>(pem), static_cast<size_t>(length)});
++      if (rsa) {
++        sc->UseKey(env, KeyObjectData::CreateRsa(kKeyTypePrivate, std::move(rsa)));
++        return;
++      }
+     }
+     auto parsed = KeyObjectData::TryImportEd25519PrivatePem(
+         env, config, {reinterpret_cast<const unsigned char*>(pem), static_cast<size_t>(length)});
+@@ -2066,6 +2110,9 @@
+   }
+   switch (UsePrivateKey(sc->ctx_.get(), bio, &passphrase)) {
+     case PrivateKeyResult::kSuccess:
++      if (ncrypto::EVPKeyPointer::isA(SSL_CTX_get0_privatekey(sc->ctx_.get()),
++                                      ncrypto::KeyAlgorithm::RSA))
++        sc->rsa_key_.reset();
+       sc->owned_key_.reset();
+       break;
+     case PrivateKeyResult::kParseError:
+@@ -2112,6 +2159,9 @@
+     ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_certificate_chain");
+     return Nothing<void>();
+   }
++  auto* cert = SSL_CTX_get0_certificate(ctx_.get());
++  if (rsa_key_ && IsRsaCertificate(cert) && !RsaMatchesCertificate(cert, rsa_key_->GetRsa()))
++    rsa_key_.reset();
+   if (owned_key_ && owned_key_->GetEd25519() &&
+       !OwnedEd25519MatchesCertificate(ctx_.get(), owned_key_->GetEd25519())) {
+     owned_key_.reset();
+@@ -2535,6 +2585,7 @@
+ }
+ 
+ void SecureContext::MemoryInfo(MemoryTracker* tracker) const {
++  if (rsa_key_) tracker->TrackField("rsa_key", &*rsa_key_);
+   if (owned_key_) tracker->TrackField("owned_key", &*owned_key_);
+   tracker->TrackFieldWithSize("ctx", ctx_ ? kSizeOf_SSL_CTX : 0);
+   tracker->TrackFieldWithSize("cert", cert_ ? kSizeOf_X509 : 0);
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -222,13 +222,20 @@
+     auto identity = std::unique_ptr<EncodedTlsIdentity>(new EncodedTlsIdentity());
+     if (!identity->certificate_ ||
+         PEM_write_bio_X509(identity->certificate_.get(), cert) != 1) return nullptr;
+-    if (owned) {
++    if (owned && owned->GetRsa()) {
++      identity->key_der_ = ncrypto::DataPointer::SecureAlloc(16384);
++      if (!identity->key_der_ ||
++          !gshim_rsa_export_der(owned->GetRsa(), GSHIM_RSA_PRIVATE_PKCS8,
++                                identity->key_der_.get<uint8_t>(), identity->key_der_.size(),
++                                &identity->key_length_)) return nullptr;
++    } else if (owned) {
+       const auto* ed25519 = owned->GetEd25519();
+       if (!ed25519) return nullptr;
+-      identity->key_der_ = ncrypto::DataPointer::Alloc(48);
++      identity->key_length_ = 48;
++      identity->key_der_ = ncrypto::DataPointer::Alloc(identity->key_length_);
+       if (!identity->key_der_ ||
+           !gshim_ed25519_export(ed25519, GSHIM_ED25519_PRIVATE_PKCS8,
+-                                identity->key_der_.get<uint8_t>(), 48)) return nullptr;
++                                identity->key_der_.get<uint8_t>(), identity->key_length_)) return nullptr;
+     } else {
+       identity->legacy_key_der_ = ncrypto::BIOPointer::NewMem();
+       if (!identity->legacy_key_der_ ||
+@@ -252,7 +259,7 @@
+     char* cert_data = nullptr;
+     long cert_len = BIO_get_mem_data(certificate_.get(), &cert_data);
+     const char* key_data = key_der_.get<const char>();
+-    size_t key_len = key_der_.size();
++    size_t key_len = key_length_;
+     if (legacy_key_der_) {
+       const BUF_MEM* buffer = legacy_key_der_;
+       key_data = buffer->data;
+@@ -267,6 +274,7 @@
+   ncrypto::BIOPointer certificate_;
+   ncrypto::BIOPointer legacy_key_der_;
+   ncrypto::DataPointer key_der_;
++  size_t key_length_ = 0;
+ };
+ 
+ struct RustlsRestrictions {
