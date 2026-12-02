@@ -453,6 +453,10 @@ bool SessionCore::IsHandshaking() const {
   return rustls_connection_is_handshaking(connection_);
 }
 
+bool SessionCore::IsResumed() const {
+  return rustls_connection_handshake_kind(connection_) == RUSTLS_HANDSHAKE_KIND_RESUMED;
+}
+
 bool SessionCore::TakeHandshakeDone() {
   if (!handshake_done_ || handshake_done_reported_) return false;
   handshake_done_reported_ = true;

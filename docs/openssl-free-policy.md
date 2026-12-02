@@ -237,3 +237,8 @@ recording verifier.
 Client and server keylog listeners receive NSS-format lines from rustls. They
 must be attached before the handshake begins; enabling key logging later
 reports an error.
+
+The rustls-ffi Graviola server configuration uses its rotating stateless
+ticketer. The adapter proves resumption with stateful storage disabled; the
+Node binding must still retain its server configuration across connections
+before that resumption is available to Node servers.

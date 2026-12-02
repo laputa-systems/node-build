@@ -1,0 +1,16 @@
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -454,6 +454,13 @@
+             } else {
+                 return rustls_result::NoCertResolver;
+             };
++            #[cfg(feature = "graviola")]
++            {
++                config.ticketer = match rustls_graviola::Ticketer::new() {
++                    Ok(ticketer) => ticketer,
++                    Err(error) => return map_error(error),
++                };
++            }
+             if let Some(ss) = builder.session_storage {
+                 config.session_storage = ss;
+             }

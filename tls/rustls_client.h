@@ -123,6 +123,7 @@ class SessionCore {
   void SendCloseNotify();
 
   bool IsHandshaking() const;
+  bool IsResumed() const;
   bool TakeHandshakeDone();
   uint16_t ProtocolVersion() const;
   std::string CipherSuiteName() const;

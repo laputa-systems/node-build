@@ -95,6 +95,11 @@ int main(int argc, char** argv) {
   std::sort(server_log.begin(), server_log.end());
   assert(client_log == server_log);
   assert(client->TakeKeyLog().empty() && server->TakeKeyLog().empty());
+  Transfer(*server, *client);
+  auto resumed_client = node_rustls::ClientSession::Create(*client_config, {"localhost", {"http/1.1"}}, &error);
+  auto resumed_server = node_rustls::ServerSession::Create(*server_config, &error);
+  assert(resumed_client && resumed_server && TryHandshake(*resumed_client, *resumed_server));
+  assert(resumed_client->IsResumed() && resumed_server->IsResumed());
   std::string data(100000, 'x');
   size_t written = 0;
   assert(server->WritePlaintext(reinterpret_cast<const uint8_t*>(data.data()), data.size(), &written));
