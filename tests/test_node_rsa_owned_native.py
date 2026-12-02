@@ -1,0 +1,81 @@
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+class NodeRsaOwnedNativeTest(unittest.TestCase):
+    def test_import_export_signatures_and_oaep_match_reference(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        version = subprocess.run(
+            [reference, "-p", "process.versions.node + '/' + process.versions.openssl"],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        self.assertEqual(version.stdout, "26.14.0/3.5.9\n")
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        script = REPO_ROOT / "tests/fixtures/crypto/rsa-owned.js"
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            marker = Path(directory) / "services"
+            env = os.environ.copy()
+            env.pop("NODE_OPTIONS", None)
+            env.pop("GRAVIOLA_SHIM_MARKER", None)
+            expected = subprocess.run([reference, str(script)], capture_output=True, text=True,
+                                      env=env, timeout=60, check=True)
+            env["GRAVIOLA_SHIM_MARKER"] = str(marker)
+            actual = subprocess.run([str(binary), str(script)], capture_output=True, text=True,
+                                    env=env, timeout=60, check=True)
+            self.assertEqual(actual.stdout, expected.stdout)
+            exchange = REPO_ROOT / "tests/fixtures/crypto/rsa-interoperability.js"
+            reference_data = subprocess.run([reference, str(exchange), "produce"], capture_output=True,
+                                            text=True, env=env, timeout=60, check=True).stdout
+            candidate_data = subprocess.run([str(binary), str(exchange), "produce"], capture_output=True,
+                                            text=True, env=env, timeout=60, check=True).stdout
+            for verifier, data in ((str(binary), reference_data), (reference, candidate_data)):
+                result = subprocess.run([verifier, str(exchange), "verify"], input=data,
+                                        capture_output=True, text=True, env=env, timeout=60, check=True)
+                self.assertEqual(result.stdout, "cross-provider RSA passed\n")
+            unsupported = REPO_ROOT / "tests/fixtures/crypto/rsa-unsupported-input.js"
+            for kind in ("pbe", "trailing", "pss-trailing", "pss-sha3", "pss-sha1"):
+                data = subprocess.run([reference, str(unsupported), f"produce-{kind}"],
+                                      capture_output=True, text=True, env=env, timeout=60, check=True).stdout
+                subprocess.run([str(binary), str(unsupported), f"reject-{kind}"], input=data,
+                               capture_output=True, text=True, env=env, timeout=60, check=True)
+            subprocess.run([str(binary), str(unsupported), "reject-inconsistent"],
+                           capture_output=True, text=True, env=env, timeout=60, check=True)
+            self.assertTrue({"rsa-key", "rsa-signature", "rsa-oaep"}.issubset(
+                set(marker.read_text(encoding="utf-8").splitlines())
+            ))
+
+    def test_pss_restrictions_and_stock_interoperability(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        env = os.environ.copy()
+        env.pop("NODE_OPTIONS", None)
+        env.pop("GRAVIOLA_SHIM_MARKER", None)
+        contract = REPO_ROOT / "tests/fixtures/crypto/rsa-pss-owned.js"
+        exchange = REPO_ROOT / "tests/fixtures/crypto/rsa-pss-exchange.js"
+        for node in (reference, str(binary)):
+            result = subprocess.run([node, str(contract)], capture_output=True, text=True,
+                                    env=env, timeout=60, check=True)
+            self.assertEqual(result.stdout, "RSA-PSS restrictions passed\n")
+        reference_data = subprocess.run([reference, str(exchange), "produce"], capture_output=True,
+                                        text=True, env=env, timeout=60, check=True).stdout
+        candidate_data = subprocess.run([str(binary), str(exchange), "produce"], capture_output=True,
+                                        text=True, env=env, timeout=60, check=True).stdout
+        for verifier, data in ((str(binary), reference_data), (reference, candidate_data)):
+            result = subprocess.run([verifier, str(exchange), "verify"], input=data,
+                                    capture_output=True, text=True, env=env, timeout=60, check=True)
+            self.assertEqual(result.stdout, "PSS cross-provider signatures passed\n")

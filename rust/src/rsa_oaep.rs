@@ -1,7 +1,7 @@
 use graviola::public_key_encryption::rsa::{OaepDigest, OaepParameters, OaepPrivateKey, OaepPublicKey};
 use zeroize::Zeroize;
 
-fn digest(id: i32) -> Option<OaepDigest> {
+pub(crate) fn digest(id: i32) -> Option<OaepDigest> {
     match id {
         1 => Some(OaepDigest::Sha1),
         2 => Some(OaepDigest::Sha256),

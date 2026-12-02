@@ -3,6 +3,8 @@ mod pbe;
 mod cbc;
 mod rsa_oaep;
 mod rsa_key;
+mod rsa_pss;
+mod key_classifier;
 #[cfg(test)]
 mod cbc_tests;
 use hmac::{KeyInit, Mac};

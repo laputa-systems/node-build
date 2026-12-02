@@ -40,6 +40,40 @@ Acceptance shorthand: **MT** is `make test`; **NB** is `make build verify TARGET
 - **T4a.** Standalone trust-store builder and CA-source precedence policy. Acceptance: MT contract driver.
 - **T5a.** x509-parser 0.16 (no `verify`) plus owned printers matching OpenSSL output. The prototype covers name, structured subject/issuer and extensions, SAN, AIA, extended key usage, validity, serial, fingerprints, SPKI, signed TBS and outer signature details, partial CA status and raw-DER inspection; The bounded BER reader handles non-minimal and indefinite certificate/name envelopes and constructed signatures; other nested BER encodings and name-encoding edge cases remain open. CA classification returns an explicit error for unsupported or unclassified cached extensions; complete CA parity, Public KeyObjects and signature verification remain open. Compare the C ABI against stock Node 26.14.0 with `NODE_SOURCE=<source> NODE_REFERENCE=<node> cargo test --locked --manifest-path rust/Cargo.toml --lib x509::tests::golden_node_certificate_fields -- --ignored`. Acceptance: golden equality over `test/fixtures/keys` and `test/fixtures/x509-escaping`, including malformed names and extensions.
 - **C2a.** AES-CBC via RustCrypto. **C2b1–4.** Owned key handle with PEM/DER/JWK, sign/verify, ECDH/X25519/keygen, ML-KEM-768. **C2c.** Streaming AEAD encryption, SHA-3 `copy`, Argon2. **C2d.** SHA-1/MD5 via RustCrypto (decision 9). Acceptance: MT vectors and NB per slice.
+
+  The RSA owned-key candidate accepts public moduli of 256–1024 bytes, odd
+  public exponents from 3 through 2³²−1, and private primes of 128–512 bytes.
+  Its planned import rejects inconsistent private components, private exponents
+  at least as large as the modulus, and trailing SPKI bytes; stock Node can
+  parse these inputs. RSA-PSS PKCS#8 preserves stock acceptance of bytes after
+  the outer object, accepts valid optional attributes, and rejects other extra
+  fields inside that object. Stock Node also
+  accepts 1024-bit RSA keys, which are outside
+  this provider range. Its locked source fixture set includes a 512-bit RSA key
+  and certificate used by `test-tls-reduced-SECLEVEL-in-cipher.js`; those are
+  outside the provider range too. These are open compatibility gaps; no EVP
+  fallback is allowed. Owned RSA PEM, DER and JWK imports, projection, signatures and
+  OAEP are routed through the candidate. Restricted RSA-PSS containers retain
+  their hash, MGF1 and minimum salt constraints across import, projection and
+  export; constrained SHA-3 identifiers are rejected. SHA-1-restricted PSS
+  keys import and retain their restrictions, but signature operations are
+  refused under decision 9. WebCrypto rejects PSS
+  key containers as stock Node does. Raw or non-PKCS#1 signature-recovery
+  paddings remain unsupported. Unsupported
+  encrypted key containers and STORE imports are rejected before any EVP key
+  fallback; STORE rejection affects all key algorithms. Encrypted PKCS#8
+  currently supports the owned PBES2 subset. Pinned patches clear known KDF
+  workspaces; independent review, x86 qualification and compiler-copy limits
+  remain open. The native mixed-object contract and
+  bidirectional stock interoperability passed; a clean integrated build,
+  deployment-floor and cross-architecture qualification remain open.
+  RSA key generation remains on the existing path. Graviola exposes signing-key
+  generation but its OAEP handle has no generation constructor, and its own
+  documentation says generation is not side-channel safe in untrusted
+  multi-tenant or physical environments. Replacing Node keygen requires an owned
+  constructor, qualification of supported sizes and public exponents, review of
+  that stated limitation, and native generation/interoperability tests. Until
+  that work lands, generated EVP-backed keys cannot use the owned OAEP route.
 - **R2.** Crypto retirements per decision 12, each with an error test. Acceptance: NB.
 - **T3a.** rustls server: certificate and key, mTLS, ALPN, keylog, tickets; the SHA-1 session ID context goes. **T3b.** Acceptor-based SNI/ALPN callbacks, OCSP stapling, CRL, keying-material export (rustls-ffi patch 0003). Acceptance: NB.
 - **T4b.** Trust wired into SecureContext. **T5b.** An isolate-local owned inspection handle is cached alongside the existing OpenSSL certificate handle. The `crypto_x509.cc` overlay routes direct subject, issuer, SAN, AIA, validity, serial, fingerprints, raw bytes and PEM, structured names and extensions, version, signed TBS and signature details, extended key usage and classifiable CA status through owned inspection when available, retaining existing handling for unsupported inputs. Stock Node 26.14 differential and TLS contract tests pass on a privately relinked native binary; a clean integrated build remains required. To include generated malformed and BER inputs in the native differential, set `NODE_X509_NATIVE_CORPUS` to a new `.work/tmp` directory for the T5a golden command, then pass the same directory with `NODE_BUILD_TEST_BINARY`, `NODE_REFERENCE` and `NODE_SOURCE` to `python3 -m unittest tests.test_node_x509_native`. The normal and detailed `getPeerCertificate` objects also use owned subject and issuer names, SAN, AIA, validity strings, serial, fingerprints, raw bytes, extended key usage and classifiable CA status where available; Ed25519, uncompressed validated P-256/P-384, and supported canonical RSA peer details and `toLegacyObject()` are built directly from DER; supported peer X509Certificate handles defer OpenSSL parsing until an unported operation needs it. Supported direct DER and simple single-certificate PEM inputs also use owned handles; ambiguous PEM and unsupported inputs still parse eagerly; owned snapshots remain owned across worker deserialization, while legacy snapshots deserialize eagerly; other key types and issuer-chain completion remain open. `checkIP()` uses owned matching for simple, uniquely decoded SANs. `checkEmail()` uses owned matching for default options and ASCII email SANs in a uniquely decoded simple SAN. `checkHost()` uses owned matching for default options and exact ASCII DNS SANs without wildcards in a uniquely decoded simple SAN. Other host and email forms, key objects and comparisons, and signature verification remain open. Acceptance: NB.

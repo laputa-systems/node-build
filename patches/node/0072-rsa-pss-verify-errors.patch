@@ -1,0 +1,213 @@
+--- a/src/crypto/crypto_sig.cc
++++ b/src/crypto/crypto_sig.cc
+@@ -1,45 +1,46 @@
+ #include "crypto/crypto_sig.h"
+ #include "async_wrap-inl.h"
+ #include "base_object-inl.h"
+ #include "crypto/crypto_ec.h"
+ #include "crypto/crypto_hash.h"
+ #include "crypto/crypto_keys.h"
+ #include "crypto/crypto_util.h"
+ #include "env-inl.h"
+ #include "memory_tracker-inl.h"
+ #include "openssl/ec.h"
++#include "openssl/proverr.h"
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+ #include <openssl/core_names.h>
+ #include <openssl/evp.h>
+ #endif
+ #include "threadpoolwork-inl.h"
+ #include "v8.h"
+ 
+ namespace node {
+ 
+ using ncrypto::BignumPointer;
+ using ncrypto::ClearErrorOnReturn;
+ using ncrypto::DataPointer;
+ using ncrypto::Digest;
+ using ncrypto::ECDSASigPointer;
+ using ncrypto::EVPKeyCtxPointer;
+ using ncrypto::EVPKeyPointer;
+ using ncrypto::EVPMDCtxPointer;
+ using v8::ArrayBuffer;
+ using v8::BackingStore;
+ using v8::BackingStoreInitializationMode;
+ using v8::Boolean;
+ using v8::FunctionCallbackInfo;
+ using v8::FunctionTemplate;
+ using v8::HandleScope;
+ using v8::Int32;
+ using v8::Isolate;
+ using v8::JustVoid;
+ using v8::Local;
+ using v8::Maybe;
+ using v8::MaybeLocal;
+ using v8::Nothing;
+ using v8::Object;
+ using v8::Uint32;
+ using v8::Value;
+ 
+@@ -583,70 +584,87 @@
+     }
+     Error err = verify->Update(data, size);
+     crypto::CheckThrow(verify->env(), err);
+   });
+ }
+ 
+ SignBase::Error Verify::VerifyFinal(const EVPKeyPointer& pkey,
+                                     const ByteSource& sig,
+                                     int padding,
+                                     std::optional<int> saltlen,
+                                     bool* verify_result) {
+   if (!mdctx_) [[unlikely]]
+     return Error::NotInitialised;
+ 
+   *verify_result = false;
+   EVPMDCtxPointer mdctx = std::move(mdctx_);
+ 
+   auto data = mdctx.digestFinal(mdctx.getExpectedSize());
+   if (!data) [[unlikely]]
+     return Error::PublicKey;
+ 
+   EVPKeyCtxPointer pkctx = pkey.newCtx();
+   if (pkctx) [[likely]] {
+     const int init_ret = pkctx.initForVerify();
+     if (init_ret == -2) [[unlikely]]
+       return Error::PublicKey;
+     if (init_ret > 0 && ApplyRSAOptions(pkey, pkctx.get(), padding, saltlen) &&
+         pkctx.setSignatureMd(mdctx)) {
+       *verify_result = pkctx.verify(sig, data);
+     }
+   }
+ 
+   return Error::Ok;
+ }
+ 
++// PSS key restrictions are configuration errors, not signature mismatches.
++static int OwnedRsaPssVerifyError(const OwnedRsaPssInfo& pss,
++                                  int digest,
++                                  int padding,
++                                  int salt,
++                                  size_t hash_length) {
++  if (pss.kind == 0) return 0;
++  if (pss.kind == 2 && digest != pss.hash) return PROV_R_DIGEST_NOT_ALLOWED;
++  if (padding != RSA_PKCS1_PSS_PADDING)
++    return PROV_R_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE;
++  if (pss.kind == 2 &&
++      ((salt >= 0 && static_cast<size_t>(salt) < pss.minimum_salt) ||
++       (salt == -1 && hash_length < pss.minimum_salt)))
++    return PROV_R_PSS_SALTLEN_TOO_SMALL;
++  return 0;
++}
++
+ void Verify::VerifyFinal(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   ClearErrorOnReturn clear_error_on_return;
+ 
+   Verify* verify;
+   ASSIGN_OR_RETURN_UNWRAP(&verify, args.This());
+ 
+   unsigned int offset = 0;
+   auto data = KeyObjectData::GetPublicOrPrivateKeyFromJs(args, &offset);
+   if (!data) [[unlikely]]
+     return;
+   if (data.GetEd25519()) return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+   if (const auto* rsa = data.GetRsa()) {
+     if (!verify->mdctx_) return crypto::CheckThrow(env, Error::NotInitialised);
+     ArrayBufferOrViewContents<char> signature(args[offset]);
+     if (!signature.CheckSizeInt32()) return THROW_ERR_OUT_OF_RANGE(env, "buffer is too big");
+     EVPMDCtxPointer mdctx = std::move(verify->mdctx_);
+     const int digest = OwnedRsaDigest(mdctx.getDigest());
+     auto hash = mdctx.digestFinal(mdctx.getExpectedSize());
+     const int padding = args[offset + 1]->IsUndefined()
+         ? (GetOwnedRsaPssInfo(rsa).kind == 0 ? RSA_PKCS1_PADDING : RSA_PKCS1_PSS_PADDING)
+         : args[offset + 1].As<Int32>()->Value();
+     const auto pss = GetOwnedRsaPssInfo(rsa);
+     const int salt = GetSaltLenFromJS(args[offset + 2]).value_or(
+         pss.kind == 2 ? static_cast<int>(pss.minimum_salt) : -2);
+     if (!digest || !hash) return crypto::CheckThrow(env, Error::PublicKey);
+     args.GetReturnValue().Set(gshim_rsa_verify_prehashed(rsa, digest, padding, salt,
+         hash.get<const uint8_t>(), hash.size(), reinterpret_cast<const uint8_t*>(signature.data()),
+         signature.size()) == 1);
+     return;
+   }
+   const auto& key = data.GetAsymmetricKey();
+   if (!key) [[unlikely]]
+     return;
+ 
+@@ -813,70 +831,75 @@
+                             CryptoJobMode mode,
+                             CryptoErrorStore* errors) {
+   if (const auto* rsa = params.key.GetRsa()) {
+     if (params.flags & SignConfiguration::kHasContextString && params.context_string.size() > 0) return false;
+     const auto pss = GetOwnedRsaPssInfo(rsa);
+     if (pss.kind < 0) return false;
+     Digest selected = params.digest;
+     if (!selected) {
+       const char* name = OwnedRsaDigestName(pss.kind == 2 ? pss.hash : GSHIM_SHA256);
+       if (!name) return false;
+       selected = Digest::FromName(name);
+     }
+     const int digest = OwnedRsaDigest(selected.get());
+     auto context = EVPMDCtxPointer::New();
+     if (!digest || !context || !context.digestInit(selected) ||
+         !context.digestUpdate(params.data)) return false;
+     auto hash = context.digestFinal(context.getExpectedSize());
+     if (!hash) return false;
+     const int padding = params.flags & SignConfiguration::kHasPadding ? params.padding :
+         (pss.kind == 0 ? RSA_PKCS1_PADDING : RSA_PKCS1_PSS_PADDING);
+     const int salt = params.flags & SignConfiguration::kHasSaltLength ? params.salt_length :
+         (pss.kind == 2 ? static_cast<int>(pss.minimum_salt) : -2);
+     if (params.mode == SignConfiguration::Mode::Sign && pss.kind == 2 &&
+         padding == RSA_PKCS1_PSS_PADDING && params.flags & SignConfiguration::kHasPadding &&
+         !(params.flags & SignConfiguration::kHasSaltLength)) return false;
+     if (params.mode == SignConfiguration::Mode::Sign) {
+       auto result = DataPointer::Alloc(1024);
+       if (!result) return false;
+       size_t length = 0;
+       if (!gshim_rsa_sign_prehashed(rsa, digest, padding, salt, hash.get<const uint8_t>(),
+                                     hash.size(), result.get<uint8_t>(), result.size(), &length)) return false;
+       result = result.resize(length);
+       if (!result) return false;
+       *out = ByteSource::Allocated(result.release());
+     } else {
++      if (const int reason = OwnedRsaPssVerifyError(pss, digest, padding, salt, hash.size())) {
++        ERR_raise(ERR_LIB_PROV, reason);
++        errors->Capture();
++        return false;
++      }
+       auto result = DataPointer::Alloc(1);
+       if (!result) return false;
+       result.get<uint8_t>()[0] = gshim_rsa_verify_prehashed(rsa, digest, padding, salt,
+           hash.get<const uint8_t>(), hash.size(), params.signature.data<const uint8_t>(), params.signature.size());
+       *out = ByteSource::Allocated(result.release());
+     }
+     return true;
+   }
+   if (const auto* key = params.key.GetEd25519()) {
+     if (params.digest) {
+       errors->SetNodeErrorCode("ERR_CRYPTO_UNSUPPORTED_OPERATION");
+       return false;
+     }
+     if (params.mode == SignConfiguration::Mode::Sign) {
+       auto result = DataPointer::Alloc(64);
+       if (!gshim_ed25519_sign(key, params.data.data<const uint8_t>(), params.data.size(),
+                               result.get<uint8_t>())) return false;
+       *out = ByteSource::Allocated(result.release());
+     } else {
+       auto result = DataPointer::Alloc(1);
+       result.get<uint8_t>()[0] = gshim_ed25519_verify(
+           key, params.data.data<const uint8_t>(), params.data.size(),
+           params.signature.data<const uint8_t>(), params.signature.size());
+       *out = ByteSource::Allocated(result.release());
+     }
+     return true;
+   }
+   const auto& key = params.key.GetAsymmetricKey();
+ 
+   bool has_context = (params.flags & SignConfiguration::kHasContextString &&
+                       params.context_string.size() > 0);
+ 
+   if (has_context && !key.supportsContextString()) {
+     errors->Insert(NodeCryptoError::CONTEXT_UNSUPPORTED);
+     errors->SetNodeErrorCode("ERR_CRYPTO_OPERATION_FAILED");

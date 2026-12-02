@@ -184,6 +184,7 @@ class VendorTest(unittest.TestCase):
                  patch.object(crypto_shim, "GRAVIOLA_PATCHED_SHA256", new_hash), \
                  patch.object(crypto_shim, "GRAVIOLA_STREAM_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_RSA_FILES", {}), \
+                 patch.object(crypto_shim, "GRAVIOLA_RSA_KEYS_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_ED25519_FILES", {}):
                 crypto_shim.patch_graviola(root, vendor)
                 self.assertEqual(source.read_bytes(), changed)
@@ -221,6 +222,7 @@ class VendorTest(unittest.TestCase):
             with patch.object(crypto_shim, "GRAVIOLA_STREAM_FILES", {"src/lib.rs": (old_hash, new_hash)}), \
                  patch.object(crypto_shim, "GRAVIOLA_PATCHED_SHA256", digest_hash), \
                  patch.object(crypto_shim, "GRAVIOLA_RSA_FILES", {}), \
+                 patch.object(crypto_shim, "GRAVIOLA_RSA_KEYS_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_ED25519_FILES", {}):
                 crypto_shim.patch_graviola_streaming(root, vendor)
                 self.assertEqual(source.read_bytes(), changed)
@@ -325,6 +327,33 @@ class VendorTest(unittest.TestCase):
                 crypto_shim.patch_graviola_rsa(root, vendor)
                 self.assertEqual(source.read_bytes(), b"after\n")
                 self.assertEqual((crate / "src/high/oaep.rs").read_bytes(), b"overlay\n")
+
+    def test_rsa_keys_patch_checks_source_and_overlay(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            vendor = self.vendor(root, {"graviola-0.4.4": "11" * 32})
+            crate = vendor / "graviola-0.4.4"
+            source = crate / "src/high/mod.rs"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"before\n")
+            digest = lambda value: hashlib.sha256(value).hexdigest()
+            old, new = digest(b"before\n"), digest(b"after\n")
+            record = crate / ".cargo-checksum.json"
+            record.write_text(json.dumps({"package": "11" * 32, "files": {"src/high/mod.rs": old}}))
+            patch_path = root / crypto_shim.GRAVIOLA_RSA_KEYS_PATCH
+            patch_path.parent.mkdir(parents=True)
+            patch_path.write_text("--- a/src/high/mod.rs\n+++ b/src/high/mod.rs\n@@ -1 +1 @@\n-before\n+after\n")
+            overlay = root / crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY
+            overlay.parent.mkdir(parents=True)
+            overlay.write_bytes(b"overlay\n")
+            with patch.object(crypto_shim, "GRAVIOLA_RSA_KEYS_FILES", {"src/high/mod.rs": (old, new)}), \
+                 patch.object(crypto_shim, "GRAVIOLA_RSA_KEYS_OVERLAY_SHA256", digest(b"overlay\n")):
+                crypto_shim.patch_graviola_rsa_keys(root, vendor)
+                self.assertEqual(source.read_bytes(), b"after\n")
+                self.assertEqual((crate / "src/high/rsa_prehashed.rs").read_bytes(), b"overlay\n")
+                files = json.loads(record.read_text())["files"]
+                self.assertEqual(files["src/high/mod.rs"], new)
+                self.assertEqual(files["src/high/rsa_prehashed.rs"], digest(b"overlay\n"))
 
     def test_vendor_lock_only_differs_in_patched_dependencies(self):
         build = (REPO_ROOT / "rust/Cargo.lock").read_text(encoding="utf-8")
@@ -435,6 +464,7 @@ class VendorTest(unittest.TestCase):
                 with self.assertRaisesRegex(crypto_shim.CryptoShimError, "patched PBE cleanup"):
                     crypto_shim.check_vendor(vendor, cargo)
 
+
     def test_rustls_graviola_patch_checks_both_pinned_files(self):
         old, new = b"before\n", b"after\n"
         before, after = hashlib.sha256(old).hexdigest(), hashlib.sha256(new).hexdigest()
@@ -493,15 +523,19 @@ class VendorTest(unittest.TestCase):
                         crypto_shim.check_vendor(vendor, cargo)
                     source.write_bytes(changed)
 
+
     def test_patch_rustflags_change_when_patch_changes(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
+
             for path in (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH,
                          crypto_shim.GRAVIOLA_RSA_PATCH, crypto_shim.GRAVIOLA_RSA_OVERLAY,
-                         crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.ARGON2_PATCH,
+                         crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.GRAVIOLA_RSA_KEYS_PATCH,
+                         crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY, crypto_shim.ARGON2_PATCH,
                          crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.PKCS5_PATCH,
                          crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH,
                          crypto_shim.RUSTLS_VERIFY_PATCH, crypto_shim.RUSTLS_GRAVIOLA_PATCH,
+
                          *(entry[2] for entry in crypto_shim.PBE_SECRET_PATCHES)):
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -509,7 +543,9 @@ class VendorTest(unittest.TestCase):
             before = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
             after = crypto_shim.patch_rustflags(root)
-            self.assertEqual(len(before), 13 + len(crypto_shim.PBE_SECRET_PATCHES))
+
+            self.assertEqual(len(before), 15 + len(crypto_shim.PBE_SECRET_PATCHES))
+
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
             self.assertEqual(before[2], after[2])
@@ -520,6 +556,7 @@ class VendorTest(unittest.TestCase):
             web_changed = crypto_shim.patch_rustflags(root)
             self.assertNotEqual(ed_changed, web_changed)
             (root / crypto_shim.PKCS5_PATCH).write_text("changed", encoding="utf-8")
+
             self.assertNotEqual(web_changed, crypto_shim.patch_rustflags(root))
             original = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.PBE_SECRET_PATCHES[0][2]).write_text("changed", encoding="utf-8")
@@ -537,6 +574,7 @@ class VendorTest(unittest.TestCase):
             after_client = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.RUSTLS_VERIFY_PATCH).write_text("changed", encoding="utf-8")
             self.assertNotEqual(after_client, crypto_shim.patch_rustflags(root))
+
 
     def test_license_must_match_the_locked_manifest(self):
         entry = next(item for item in locks.load_sources(REPO_ROOT / "sources.lock.json").inputs
@@ -631,7 +669,9 @@ class SymbolTest(unittest.TestCase):
         source = "\n".join(path.read_text(encoding="utf-8") for path in (REPO_ROOT / crypto_shim.CRATE_DIR / "src").glob("*.rs"))
         exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
         self.assertEqual(sorted(exported), self.declared)
-        self.assertEqual(len(self.declared), 73)
+
+        self.assertEqual(len(self.declared), 85)
+
 
     def nm(self, names, extra: str = "") -> str:
         lines = ["graviola_node_shim.o:"]
@@ -892,6 +932,7 @@ class VectorEvaluationTest(unittest.TestCase):
             "aes-128-gcm", "aes-256-gcm", "chacha20-poly1305",
             "aes-128-cbc", "aes-192-cbc", "aes-256-cbc", "argon2d", "argon2i", "argon2id", "rsa-oaep",
             "pbkdf2-sha256", "pbkdf2-sha384", "pbkdf2-sha512", "hkdf-sha256", "hkdf-sha512", "scrypt",
+            "rsa-key", "rsa-signature", "x509:new", "x509:spki",
         })
         self.assertIsInstance(self.expected["random-bytes"], crypto_vectors.ServedRandom)
         self.assertIsInstance(self.expected["aes-256-gcm-iv16-refused"], crypto_vectors.Refused)
