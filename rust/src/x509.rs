@@ -31,7 +31,7 @@ fn escaped(bytes: &[u8], unicode: bool, prefix: Option<&str>) -> Vec<u8> {
     out
 }
 
-fn tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+pub(crate) fn tlv(input: &[u8]) -> Option<(u8, &[u8], &[u8])> {
     tlv_at_depth(input, 0)
 }
 

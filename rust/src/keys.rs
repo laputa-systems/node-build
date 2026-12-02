@@ -1,9 +1,54 @@
 use graviola::signing::eddsa::{Ed25519SigningKey, Ed25519VerifyingKey};
 use zeroize::Zeroizing;
+use x509_parser::der_parser::asn1_rs::{FromBer, Oid};
 
 pub enum Ed25519Key {
     Private(Ed25519SigningKey),
     Public(Ed25519VerifyingKey),
+}
+
+pub(crate) enum SpkiImport {
+    Ed25519(Ed25519Key),
+    Other,
+    Invalid,
+}
+
+fn append_spki_bits(tag: u8, content: &[u8], depth: usize, output: &mut Vec<u8>) -> Option<()> {
+    if depth >= 30 { return None; }
+    match tag {
+        0x03 => {
+            let (&unused, data) = content.split_first()?;
+            if unused != 0 || output.len().checked_add(data.len())? > 32 { return None; }
+            output.extend_from_slice(data);
+        }
+        0x23 => {
+            let mut rest = content;
+            while !rest.is_empty() {
+                let (tag, child, next) = crate::x509::tlv(rest)?;
+                append_spki_bits(tag, child, depth + 1, output)?;
+                rest = next;
+            }
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+pub(crate) fn import_spki(der: &[u8]) -> SpkiImport {
+    let Some((0x30, content, _)) = crate::x509::tlv(der) else { return SpkiImport::Invalid };
+    let Some((0x30, algorithm, rest)) = crate::x509::tlv(content) else { return SpkiImport::Invalid };
+    let Ok((parameters, oid)) = Oid::from_ber(algorithm) else { return SpkiImport::Invalid };
+    if oid.to_id_string() != "1.3.101.112" { return SpkiImport::Other; }
+    if !parameters.is_empty() { return SpkiImport::Invalid; }
+    let Some((tag, content, rest)) = crate::x509::tlv(rest) else { return SpkiImport::Invalid };
+    let mut bits = Vec::new();
+    if !rest.is_empty() || append_spki_bits(tag, content, 0, &mut bits).is_none() || bits.len() != 32 {
+        return SpkiImport::Invalid;
+    }
+    match Ed25519Key::public_jwk(&bits) {
+        Some(key) => SpkiImport::Ed25519(key),
+        None => SpkiImport::Invalid,
+    }
 }
 
 impl Ed25519Key {
@@ -170,6 +215,29 @@ mod tests {
             gshim_ed25519_free(public);
             gshim_ed25519_free(private);
         }
+    }
+
+    #[test]
+    fn spki_classifier_distinguishes_key_types_and_validation() {
+        use super::{SpkiImport, import_spki};
+        let public = Ed25519Key::public_jwk(&PUBLIC).unwrap().export_public_spki().unwrap();
+        assert!(matches!(import_spki(&public), SpkiImport::Ed25519(_)));
+        let mut other = public.clone();
+        other[8] = 0x6e;
+        assert!(matches!(import_spki(&other), SpkiImport::Other));
+        let mut invalid = public.clone();
+        invalid[12..].fill(0);
+        assert!(matches!(import_spki(&invalid), SpkiImport::Invalid));
+        let mut ber = vec![0x30, 0x80];
+        ber.extend_from_slice(&public[2..]);
+        ber.extend_from_slice(&[0, 0]);
+        assert!(matches!(import_spki(&ber), SpkiImport::Ed25519(_)));
+        let mut constructed = vec![0x30, 0x80];
+        constructed.extend_from_slice(&public[2..9]);
+        constructed.extend_from_slice(&[0x23, 0x80, 0x03, 0x21, 0]);
+        constructed.extend_from_slice(&PUBLIC);
+        constructed.extend_from_slice(&[0, 0, 0, 0]);
+        assert!(matches!(import_spki(&constructed), SpkiImport::Ed25519(_)));
     }
 
     #[test]
