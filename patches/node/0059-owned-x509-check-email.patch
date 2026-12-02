@@ -1,0 +1,22 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -1507,6 +1507,19 @@
+ }
+ 
+ void CheckEmail(const FunctionCallbackInfo<Value>& args) {
++  Environment* env = Environment::GetCurrent(args);
++  X509Certificate* cert;
++  ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
++  CHECK(args[0]->IsString());
++  CHECK(args[1]->IsUint32());
++  Utf8Value input(env->isolate(), args[0]);
++  const std::string_view text = input.ToStringView();
++  if (cert->owned() && args[1].As<Uint32>()->Value() == 0) {
++    const int result = gshim_x509_check_email(
++        cert->owned(), reinterpret_cast<const uint8_t*>(text.data()), text.size());
++    if (result == 1) { args.GetReturnValue().Set(args[0]); return; }
++    if (result == 0) return;
++  }
+   CheckX509Subject(
+       args,
+       [](X509View& cert,

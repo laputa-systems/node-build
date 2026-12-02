@@ -199,6 +199,8 @@ int gshim_x509_ca(const gshim_x509* cert, int* ca);
 /* check_ip returns 1 for a match, 0 for no match, and -1 when arguments or
  * SAN decoding require the caller's fallback. ip is len readable bytes. */
 int gshim_x509_check_ip(const gshim_x509* cert, const uint8_t* ip, size_t len);
+/* check_email has the same return contract as check_ip. */
+int gshim_x509_check_email(const gshim_x509* cert, const uint8_t* email, size_t len);
 /* peer_eligible returns PRESENT only for the supported peer-inspection
  * subset, ABSENT for other certificates, or ERROR for an invalid handle. It
  * checks structure and supported key formats; it does not verify trust or

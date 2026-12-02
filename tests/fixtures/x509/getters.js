@@ -29,6 +29,12 @@ for (const file of process.argv.slice(2)) {
         try { values.push({ value: cert.checkIP(ip) }); }
         catch (error) { values.push({ error: error.code }); }
       }
+      for (const email of ['Alice@example.test', 'Alice@EXAMPLE.TEST', 'alice@example.test', 'missing@example.test', 'Alice@example.test\0', '']) {
+        for (const options of [undefined, { subject: 'always' }, { subject: 'never' }]) {
+          try { values.push({ value: cert.checkEmail(email, options) }); }
+          catch (error) { values.push({ error: error.code }); }
+        }
+      }
       try { const legacy = cert.toLegacyObject(); values.push({ value: legacy.subject }, { value: legacy.issuer }, { value: legacy }); }
       catch (error) { values.push({ error: error.code }); }
       console.log(JSON.stringify(values));

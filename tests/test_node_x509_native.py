@@ -164,6 +164,16 @@ class NodeX509NativeTest(unittest.TestCase):
             duplicate = Path(directory) / "duplicate-san.cer"
             duplicate.write_bytes(san_certificate(ipv6_san, duplicate=True))
             paths.append(duplicate)
+            email_san = tlv(0x30, tlv(0x81, b"Alice@example.test") + tlv(0x81, b"second@example.test"))
+            email = Path(directory) / "email-san.cer"
+            email.write_bytes(san_certificate(email_san))
+            paths.append(email)
+            duplicate_email = Path(directory) / "duplicate-email.cer"
+            duplicate_email.write_bytes(san_certificate(email_san, duplicate=True))
+            paths.append(duplicate_email)
+            complex_email = Path(directory) / "complex-email.cer"
+            complex_email.write_bytes(san_certificate(tlv(0x30, tlv(0x81, b"Alice@example.test") + tlv(0xa0, tlv(0x06, b"\x2a\x03") + tlv(0xa0, tlv(0x0c, b"value"))))))
+            paths.append(complex_email)
             for index, value in enumerate((None, b"\x00", b"\x01", b"\x02", b"\x03", b"\xff")):
                 version = Path(directory) / f"version-{index}.cer"
                 version.write_bytes(version_certificate(value))
@@ -203,6 +213,23 @@ class NodeX509NativeTest(unittest.TestCase):
                 capture_output=True, text=True, check=True, timeout=30, env=duplicate_env,
             )
             self.assertNotIn("x509:check-ip", duplicate_marker.read_text().splitlines())
+            email_marker = Path(directory) / "email-marker"
+            email_env = env.copy()
+            email_env["GRAVIOLA_SHIM_MARKER"] = str(email_marker)
+            subprocess.run(
+                [str(candidate), "-e", "const c=new(require('crypto').X509Certificate)(require('fs').readFileSync(process.argv[1]));if(c.checkEmail('Alice@EXAMPLE.TEST')!=='Alice@EXAMPLE.TEST'||c.checkEmail('alice@example.test')!==undefined)process.exitCode=1", str(email)],
+                capture_output=True, text=True, check=True, timeout=30, env=email_env,
+            )
+            self.assertEqual(email_marker.read_text().splitlines().count("x509:check-email"), 2)
+            for unsupported in (duplicate_email, complex_email):
+                unsupported_marker = Path(directory) / (unsupported.stem + "-marker")
+                unsupported_env = env.copy()
+                unsupported_env["GRAVIOLA_SHIM_MARKER"] = str(unsupported_marker)
+                subprocess.run(
+                    [str(candidate), "-e", "const c=new(require('crypto').X509Certificate)(require('fs').readFileSync(process.argv[1]));void c.checkEmail('Alice@example.test')", str(unsupported)],
+                    capture_output=True, text=True, check=True, timeout=30, env=unsupported_env,
+                )
+                self.assertNotIn("x509:check-email", unsupported_marker.read_text().splitlines())
             marks = set(marker.read_text().splitlines())
             self.assertTrue({f"x509:{field}" for field in (1, 2, 3, 4, 6, 7, 8)} <= marks)
             self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:time", "x509:extensions", "x509:tbs", "x509:subject-name", "x509:issuer-name", "x509:signature", "x509:version", "x509:pem", "sha1", "sha256", "sha512"} <= marks)
