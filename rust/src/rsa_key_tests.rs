@@ -94,7 +94,9 @@ fn der_formats_roundtrip_and_public_cannot_export_private() {
     assert_eq!(length, 0);
     assert_eq!(der, [0xa5; 8192]);
     // SAFETY: both handles are released once.
-    unsafe { gshim_rsa_free(public); gshim_rsa_free(private); }
+    unsafe { gshim_rsa_free(public); }
+    // SAFETY: the private handle is separately owned and released once.
+    unsafe { gshim_rsa_free(private); }
 }
 
 #[test]
@@ -132,7 +134,9 @@ fn signature_modes_reject_invalid_signatures_and_public_signing() {
         }
     }
     // SAFETY: both handles are released exactly once.
-    unsafe { gshim_rsa_free(public); gshim_rsa_free(private); }
+    unsafe { gshim_rsa_free(public); }
+    // SAFETY: the private handle is separately owned and released once.
+    unsafe { gshim_rsa_free(private); }
 }
 
 #[test]
@@ -163,5 +167,7 @@ fn pkcs1_message_recovers_signature_data_and_preserves_failed_output() {
     assert_eq!(out_len, 0);
     assert_eq!(output, [0xa5; 256]);
     // SAFETY: both handles are separately owned and released once.
-    unsafe { gshim_rsa_free(public); gshim_rsa_free(private); }
+    unsafe { gshim_rsa_free(public); }
+    // SAFETY: the private handle is separately owned and released once.
+    unsafe { gshim_rsa_free(private); }
 }

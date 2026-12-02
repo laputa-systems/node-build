@@ -393,7 +393,11 @@ mod component_tests {
         assert_eq!(length, 0);
         assert_eq!(out, [0xa5; 1025]);
         // SAFETY: all three handles are owned independently and released once.
-        unsafe { gshim_rsa_free(public); gshim_rsa_free(imported); gshim_rsa_free(key); }
+        unsafe { gshim_rsa_free(public); }
+        // SAFETY: imported is separately owned and released once.
+        unsafe { gshim_rsa_free(imported); }
+        // SAFETY: key is separately owned and released once.
+        unsafe { gshim_rsa_free(key); }
         values[7][0] ^= 1;
         let parts: Vec<RsaComponent> = values.iter().map(|value| RsaComponent {
             data: value.as_ptr(), len: value.len(),
