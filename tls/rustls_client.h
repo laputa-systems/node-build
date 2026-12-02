@@ -84,12 +84,15 @@ class ClientContext {
   ServerVerification server_verification() const {
     return server_verification_;
   }
+  ProtocolVersions protocol_versions() const { return protocol_versions_; }
 
  private:
   ClientContext(const rustls_client_config* config,
-                ServerVerification server_verification);
+                ServerVerification server_verification,
+                ProtocolVersions protocol_versions);
   const rustls_client_config* config_;
   ServerVerification server_verification_;
+  ProtocolVersions protocol_versions_;
 };
 
 struct ClientSessionOptions {

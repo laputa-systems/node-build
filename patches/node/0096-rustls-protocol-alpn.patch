@@ -1,0 +1,48 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -2345,14 +2345,15 @@
+ void TLSWrap::GetProtocol(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  if (w->rustls_session_) {
+-    const char* version = w->rustls_session_->ProtocolVersion() == 0x0304
+-                              ? "TLSv1.3" : "TLSv1.2";
+-    args.GetReturnValue().Set(OneByteString(args.GetIsolate(), version));
+-    return;
++  uint16_t version = w->rustls_session_ ? w->rustls_session_->ProtocolVersion() : 0;
++  if (version == 0 && w->rustls_session_ && w->is_client()) {
++    CHECK(w->rustls_context_);
++    version = w->rustls_context_->protocol_versions() == node_rustls::ProtocolVersions::kTls12
++                  ? 0x0303 : 0x0304;
+   }
+-  args.GetReturnValue().Set(
+-      OneByteString(args.GetIsolate(), SSL_get_version(w->ssl_.get())));
++  CHECK(version == 0 || version == 0x0303 || version == 0x0304);
++  args.GetReturnValue().Set(OneByteString(
++      args.GetIsolate(), version == 0x0303 ? "TLSv1.2" : "TLSv1.3"));
+ }
+ 
+ void TLSWrap::GetALPNNegotiatedProto(const FunctionCallbackInfo<Value>& args) {
+@@ -2360,18 +2361,11 @@
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+ 
+-  const unsigned char* alpn_proto;
+-  unsigned int alpn_proto_len;
++  std::string rustls_alpn = w->rustls_session_
++      ? w->rustls_session_->AlpnProtocol() : std::string();
++  const auto* alpn_proto = reinterpret_cast<const unsigned char*>(rustls_alpn.data());
++  size_t alpn_proto_len = rustls_alpn.size();
+ 
+-  std::string rustls_alpn;
+-  if (w->rustls_session_) {
+-    rustls_alpn = w->rustls_session_->AlpnProtocol();
+-    alpn_proto = reinterpret_cast<const unsigned char*>(rustls_alpn.data());
+-    alpn_proto_len = rustls_alpn.size();
+-  } else {
+-    SSL_get0_alpn_selected(w->ssl_.get(), &alpn_proto, &alpn_proto_len);
+-  }
+-
+   Local<Value> result;
+   if (alpn_proto_len == 0) {
+     result = False(env->isolate());

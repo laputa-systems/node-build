@@ -11,6 +11,33 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class NodeTlsNativeTest(unittest.TestCase):
+    def test_protocol_and_alpn_across_handshake_stages(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixtures = REPO_ROOT / "tests/fixtures/tls"
+        script = fixtures / "node-protocol-alpn.js"
+        env = os.environ.copy()
+        env.pop("NODE_OPTIONS", None)
+        expected = json.loads(subprocess.check_output(
+            [reference, str(script), str(fixtures)], env=env, text=True, timeout=30))
+        golden = [["TLSv1.3", False]] * 4 + [
+            ["TLSv1.3", False], ["TLSv1.2", False],
+            ["TLSv1.3", False], ["TLSv1.2", False],
+            ["TLSv1.3", False],
+        ]
+        for version in ("TLSv1.2", "TLSv1.3"):
+            for protocol in (False, "\x00\x80\xff", "h2", "http/1.1"):
+                golden.extend([[version, protocol], [version, protocol]])
+        self.assertEqual(expected, golden)
+        actual = json.loads(subprocess.check_output(
+            [str(binary), str(script), str(fixtures)], env=env, text=True, timeout=30))
+        self.assertEqual(actual, golden)
+
     def test_owned_ed25519_identity_and_sni_chain(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
