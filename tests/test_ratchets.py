@@ -65,6 +65,12 @@ except (KeyboardInterrupt, subprocess.TimeoutExpired):
         with self.assertRaises(ratchets.RatchetError):
             ratchets.compare_census({"a"}, {"a": 1})
 
+    def test_suite_refuses_a_missing_crypto_skip_but_accepts_platform_skips(self):
+        report = "1..1\nok 1 parallel/test-crypto-hash # skip missing crypto\n"
+        with self.assertRaisesRegex(ratchets.RatchetError, "test-crypto-hash"):
+            ratchets.parse_tap(report)
+        self.assertEqual(ratchets.parse_tap(report.replace("missing crypto", "platform-specific test.")), set())
+
     def test_suite_requires_complete_tap_and_tagged_baseline(self):
         report = "TAP version 13\n1..2\nok 1 parallel/test-crypto-a\nnot ok 2 parallel/test-tls-b\n"
         observed = ratchets.parse_tap(report)

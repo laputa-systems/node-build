@@ -52,13 +52,16 @@ def census(source: Path) -> set[str]:
 
 def parse_tap(text: str) -> set[str]:
     plan = re.search(r"(?m)^1\.\.(\d+)\s*$", text)
-    results = re.findall(r"(?m)^(not ok|ok) (\d+) (\S+)(?: .*)?$", text)
+    results = re.findall(r"(?m)^(not ok|ok) (\d+) (\S+)([^\n]*)$", text)
     if plan is None or int(plan.group(1)) == 0 or len(results) != int(plan.group(1)):
         raise RatchetError("incomplete or empty Node test runner TAP output")
-    numbers = [int(number) for _, number, _ in results]
+    numbers = [int(number) for _, number, _, _ in results]
     if sorted(numbers) != list(range(1, len(results) + 1)):
         raise RatchetError("invalid Node test runner TAP numbering")
-    return {name for status, _, name in results if status == "not ok"}
+    for _, _, name, directive in results:
+        if directive.strip().lower() == "# skip missing crypto":
+            raise RatchetError(f"Node test runner skipped {name} because crypto is unavailable")
+    return {name for status, _, name, _ in results if status == "not ok"}
 
 
 class _Termination(BaseException):
