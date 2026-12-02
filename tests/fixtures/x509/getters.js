@@ -1,0 +1,19 @@
+'use strict';
+const fs = require('fs');
+const { X509Certificate } = require('crypto');
+for (const file of process.argv.slice(2)) {
+  const bytes = fs.readFileSync(file);
+  const blocks = bytes.toString('utf8').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) || [];
+  if (file.endsWith('.cer') && blocks.length === 0) blocks.push(bytes);
+  for (const block of blocks) {
+    try {
+      const cert = new X509Certificate(block);
+      const fields = ['subject', 'issuer', 'subjectAltName', 'infoAccess', 'validFrom', 'validTo', 'serialNumber'];
+      const values = fields.map((field) => {
+        try { return { value: cert[field] }; }
+        catch (error) { return { error: error.code }; }
+      });
+      console.log(JSON.stringify(values));
+    } catch (error) { console.log(JSON.stringify({ error: error.code })); }
+  }
+}

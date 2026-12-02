@@ -1769,6 +1769,11 @@ pub unsafe extern "C" fn gshim_x509_get(cert: *const X509Handle, field: i32, val
         Err(()) => return -1,
     };
     *value = Box::into_raw(Box::new(X509Value { bytes }));
+    let service = match field {
+        1 => "x509:1", 2 => "x509:2", 3 => "x509:3", 4 => "x509:4",
+        6 => "x509:6", 7 => "x509:7", 8 => "x509:8", _ => "x509:other",
+    };
+    super::record_service(service);
     1
 }
 
