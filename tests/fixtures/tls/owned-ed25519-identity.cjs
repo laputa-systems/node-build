@@ -39,6 +39,7 @@ assert.throws(() => tls.createSecureContext({cert:pem(selectedCert), key:encrypt
               {code:'ERR_OSSL_BAD_DECRYPT'});
 assert.doesNotThrow(() => tls.createSecureContext({cert:pem(selectedCert), key:emptyKey, passphrase:''}));
 const alternate = tls.createSecureContext({cert:pem(selectedCert) + pem(caCert), key:encryptedKey, passphrase:'sec\0ret'});
+assert.throws(() => alternate.context.setKey(wrongKey));
 const server = tls.createServer({cert:pem(primaryCert) + pem(caCert), key:primaryKey,
   requestCert:true, rejectUnauthorized:false,
   SNICallback(host, callback) { assert.equal(host, 'selected.test'); callback(null, alternate); }},
