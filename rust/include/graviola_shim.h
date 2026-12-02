@@ -289,6 +289,11 @@ typedef struct { const uint8_t* data; size_t len; } gshim_rsa_component;
 gshim_rsa_key* gshim_rsa_import_components(const gshim_rsa_component* components, size_t count);
 int gshim_rsa_export_component(const gshim_rsa_key* key, size_t index,
                                uint8_t* out, size_t out_cap, size_t* out_len);
+/* Returns 0 for RSA, 1 for unrestricted RSA-PSS, 2 for restricted RSA-PSS,
+ * and -1 for invalid arguments. Outputs are written only for restricted keys. */
+int gshim_rsa_pss_details(const gshim_rsa_key* key, int* hash, int* mgf1_hash, size_t* minimum_salt);
+/* Compare public values and RSA versus RSA-PSS type, independent of restrictions. */
+int gshim_rsa_public_equals(const gshim_rsa_key* left, const gshim_rsa_key* right);
 /* Returns public modulus bit length and exponent for either key type. */
 int gshim_rsa_public_details(const gshim_rsa_key* key, uint32_t* bits, uint32_t* exponent);
 /* Returns a separately owned public-only handle. */
