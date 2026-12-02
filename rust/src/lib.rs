@@ -981,7 +981,10 @@ pub extern "C" fn gshim_ed25519_generate() -> *mut keys::Ed25519Key {
 pub unsafe extern "C" fn gshim_ed25519_private_der(der: *const u8, len: usize) -> *mut keys::Ed25519Key {
     // SAFETY: the caller supplies the readable input range.
     let Some(der) = (unsafe { input(der, len) }) else { return core::ptr::null_mut() };
-    keys::Ed25519Key::private_pkcs8(der).map_or(core::ptr::null_mut(), |key| Box::into_raw(Box::new(key)))
+    keys::Ed25519Key::private_pkcs8(der).map_or(core::ptr::null_mut(), |key| {
+        record_service("ed25519-import-private-der");
+        Box::into_raw(Box::new(key))
+    })
 }
 
 /// # Safety
@@ -990,7 +993,10 @@ pub unsafe extern "C" fn gshim_ed25519_private_der(der: *const u8, len: usize) -
 pub unsafe extern "C" fn gshim_ed25519_public_der(der: *const u8, len: usize) -> *mut keys::Ed25519Key {
     // SAFETY: the caller supplies the readable input range.
     let Some(der) = (unsafe { input(der, len) }) else { return core::ptr::null_mut() };
-    keys::Ed25519Key::public_spki(der).map_or(core::ptr::null_mut(), |key| Box::into_raw(Box::new(key)))
+    keys::Ed25519Key::public_spki(der).map_or(core::ptr::null_mut(), |key| {
+        record_service("ed25519-import-public-der");
+        Box::into_raw(Box::new(key))
+    })
 }
 
 /// # Safety
