@@ -76,6 +76,13 @@ only system libraries (`/usr/lib/`, `/System/Library/`); the Linux binary
 needs only the musl libc shared library. The Linux product gate rejects other
 dynamic dependencies for `bin/node`.
 
+In the development build, rustls checks explicit PEM revocation lists from the
+TLS `crl` option for server and client certificates. With
+`rejectUnauthorized: false`, the socket reports the verification result in
+`authorizationError`. With OpenSSL default CA paths, configuring a CRL or finding one
+in the default CA file still prevents the handshake. Directly trusted leaves require a verifiable
+chain when revocation checking is enabled.
+
 Rustls handles server ticket resumption. A server requesting a client certificate
 with an empty session ID context performs a full handshake on every connection.
 A server with a `newSession` or

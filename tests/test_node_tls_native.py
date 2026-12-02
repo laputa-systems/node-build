@@ -11,6 +11,32 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class NodeTlsNativeTest(unittest.TestCase):
+    def test_configured_crls_check_peer_chain(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        if not binary.is_file():
+            self.skipTest("native Node artifact not built")
+        fixtures = REPO_ROOT / "tests/fixtures/tls/crl"
+        for mode in ("server", "server-record", "client-record", "client-required"):
+            for name, crl, expected in (
+                ("good", "revoked-crl.pem", "ok"),
+                ("revoked", "revoked-crl.pem", "CERT_REVOKED"),
+                ("chain", "intermediate-crl.pem", "UNABLE_TO_GET_CRL"),
+                ("revoked", "expired.pem", "CRL_HAS_EXPIRED"),
+                ("revoked", "future.pem", "CRL_NOT_YET_VALID"),
+                ("revoked", "bad-signature.pem", "CRL_SIGNATURE_FAILURE"),
+            ):
+                with self.subTest(mode=mode, name=name, crl=crl):
+                    result = subprocess.run(
+                        [str(binary), str(fixtures.parent / "node-crl-reference.js"),
+                         str(fixtures), mode, name, str(fixtures / crl)],
+                        check=True, capture_output=True, text=True, timeout=15,
+                    )
+                    verdict = "rejected" if mode == "client-required" and expected != "ok" else expected
+                    self.assertEqual(result.stdout.strip(), verdict)
+
     def test_negotiated_ephemeral_key_groups(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
