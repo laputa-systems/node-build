@@ -1,0 +1,70 @@
+'use strict';
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const fixture = (name) => fs.readFileSync(path.join(__dirname, name));
+const privateDer = fixture('stock-pss-mgf384.pk8');
+const publicDer = fixture('stock-pss-mgf384.spki');
+const message = fixture('stock-pss-mgf384.msg');
+const privateKey = crypto.createPrivateKey({ key: privateDer, format: 'der', type: 'pkcs8' });
+const publicKey = crypto.createPublicKey({ key: publicDer, format: 'der', type: 'spki' });
+const projected = crypto.createPublicKey(privateKey);
+const details = { modulusLength: 2048, publicExponent: 65537n, hashAlgorithm: 'sha256', mgf1HashAlgorithm: 'sha384', saltLength: 32 };
+for (const key of [privateKey, publicKey, projected]) {
+  assert.equal(key.asymmetricKeyType, 'rsa-pss');
+  assert.deepEqual(key.asymmetricKeyDetails, details);
+}
+assert.deepEqual(projected.export({ format: 'der', type: 'spki' }), publicDer);
+assert.deepEqual(privateKey.export({ format: 'der', type: 'pkcs8' }), privateDer);
+for (const key of [privateKey, publicKey]) {
+  assert.throws(() => key.export({ format: 'der', type: 'pkcs1' }), { code: 'ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS' });
+  assert.throws(() => key.export({ format: 'jwk' }), { code: 'ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE' });
+}
+for (const format of ['pem', 'der']) {
+  const serialized = privateKey.export({ format, type: 'pkcs8', cipher: 'aes-256-cbc', passphrase: Buffer.from([1, 0, 2]) });
+  const imported = crypto.createPrivateKey({ key: serialized, format, type: 'pkcs8', passphrase: Buffer.from([1, 0, 2]) });
+  assert.equal(imported.asymmetricKeyType, 'rsa-pss');
+  assert.deepEqual(imported.asymmetricKeyDetails, details);
+}
+const signature = fixture('stock-pss-mgf384.sig');
+assert(crypto.verify('sha256', message, { key: publicKey, saltLength: 32 }, signature));
+assert.throws(() => crypto.sign('sha384', message, privateKey));
+assert.throws(() => crypto.sign('sha256', message, { key: privateKey, saltLength: 31 }));
+assert.throws(() => crypto.sign('sha256', message, { key: privateKey, saltLength: -2 }));
+assert.throws(() => crypto.sign('sha256', message, { key: privateKey, padding: crypto.constants.RSA_PKCS1_PSS_PADDING }));
+const maximumSalt = crypto.sign('sha256', message, { key: privateKey, saltLength: -3 });
+assert(crypto.verify('sha256', message, { key: publicKey, saltLength: -3 }, maximumSalt));
+assert(crypto.verify('sha256', message, { key: publicKey, saltLength: -2 }, maximumSalt));
+assert.equal(crypto.verify('sha256', message, publicKey, maximumSalt), false);
+assert.throws(() => crypto.sign('sha256', message, { key: privateKey, padding: crypto.constants.RSA_PKCS1_PADDING }));
+assert.throws(() => crypto.publicEncrypt(publicKey, message));
+const otherDer = Buffer.from(publicDer);
+const marker = Buffer.from('a203020120', 'hex');
+const at = otherDer.indexOf(marker);
+assert(at >= 0);
+otherDer[at + 4] = 48;
+const other = crypto.createPublicKey({ key: otherDer, format: 'der', type: 'spki' });
+assert(publicKey.equals(other));
+const ordinary = crypto.createPrivateKey({ key: fixture('stock-pss-mgf384.pk1'), format: 'der', type: 'pkcs1' });
+assert(!publicKey.equals(crypto.createPublicKey(ordinary)));
+const sha1Mgf = crypto.createPrivateKey({ key: fixture('stock-pss-mgf1-sha1.pk8'), format: 'der', type: 'pkcs8' });
+const sha1MgfPublic = crypto.createPublicKey(sha1Mgf);
+assert.equal(sha1Mgf.asymmetricKeyDetails.mgf1HashAlgorithm, 'sha1');
+assert.deepEqual(sha1MgfPublic.export({ format: 'der', type: 'spki' }), fixture('stock-pss-mgf1-sha1.spki'));
+assert(crypto.verify('sha256', fixture('stock-pss-mgf1-sha1.msg'), { key: sha1MgfPublic, saltLength: 32 }, fixture('stock-pss-mgf1-sha1.sig')));
+const unrestricted = crypto.createPrivateKey({ key: fixture('stock-pss-unrestricted.pk8'), format: 'der', type: 'pkcs8' });
+assert.equal(unrestricted.asymmetricKeyType, 'rsa-pss');
+assert.deepEqual(unrestricted.asymmetricKeyDetails, { modulusLength: 2048, publicExponent: 65537n });
+assert.deepEqual(crypto.createPublicKey(unrestricted).export({ format: 'der', type: 'spki' }), fixture('stock-pss-unrestricted.spki'));
+assert(crypto.verify('sha384', message, crypto.createPublicKey(unrestricted), crypto.sign('sha384', message, unrestricted)));
+assert.throws(() => crypto.sign('sha256', message, { key: unrestricted, padding: crypto.constants.RSA_PKCS1_PADDING }));
+(async () => {
+  for (const name of ['RSA-PSS', 'RSA-OAEP', 'RSASSA-PKCS1-v1_5']) {
+    const usage = name === 'RSA-OAEP' ? 'encrypt' : 'verify';
+    await assert.rejects(crypto.webcrypto.subtle.importKey('spki', publicDer,
+      { name, hash: 'SHA-256' }, true, [usage]), { name: 'DataError' });
+  }
+  assert.throws(() => privateKey.toCryptoKey({ name: 'RSA-PSS', hash: 'SHA-256' }, true, ['sign']), { name: 'DataError' });
+  process.stdout.write('RSA-PSS restrictions passed\n');
+})().catch((error) => { console.error(error); process.exitCode = 1; });

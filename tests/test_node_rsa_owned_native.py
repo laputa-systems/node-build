@@ -44,7 +44,7 @@ class NodeRsaOwnedNativeTest(unittest.TestCase):
                                         capture_output=True, text=True, env=env, timeout=60, check=True)
                 self.assertEqual(result.stdout, "cross-provider RSA passed\n")
             unsupported = REPO_ROOT / "tests/fixtures/crypto/rsa-unsupported-input.js"
-            for kind in ("pbe", "pss", "trailing"):
+            for kind in ("pbe", "trailing", "pss-sha3"):
                 data = subprocess.run([reference, str(unsupported), f"produce-{kind}"],
                                       capture_output=True, text=True, env=env, timeout=60, check=True).stdout
                 subprocess.run([str(binary), str(unsupported), f"reject-{kind}"], input=data,
@@ -54,3 +54,28 @@ class NodeRsaOwnedNativeTest(unittest.TestCase):
             self.assertTrue({"rsa-key", "rsa-signature", "rsa-oaep"}.issubset(
                 set(marker.read_text(encoding="utf-8").splitlines())
             ))
+
+    def test_pss_restrictions_and_stock_interoperability(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        env = os.environ.copy()
+        env.pop("NODE_OPTIONS", None)
+        env.pop("GRAVIOLA_SHIM_MARKER", None)
+        contract = REPO_ROOT / "tests/fixtures/crypto/rsa-pss-owned.js"
+        exchange = REPO_ROOT / "tests/fixtures/crypto/rsa-pss-exchange.js"
+        for node in (reference, str(binary)):
+            result = subprocess.run([node, str(contract)], capture_output=True, text=True,
+                                    env=env, timeout=60, check=True)
+            self.assertEqual(result.stdout, "RSA-PSS restrictions passed\n")
+        reference_data = subprocess.run([reference, str(exchange), "produce"], capture_output=True,
+                                        text=True, env=env, timeout=60, check=True).stdout
+        candidate_data = subprocess.run([str(binary), str(exchange), "produce"], capture_output=True,
+                                        text=True, env=env, timeout=60, check=True).stdout
+        for verifier, data in ((str(binary), reference_data), (reference, candidate_data)):
+            result = subprocess.run([verifier, str(exchange), "verify"], input=data,
+                                    capture_output=True, text=True, env=env, timeout=60, check=True)
+            self.assertEqual(result.stdout, "PSS cross-provider signatures passed\n")

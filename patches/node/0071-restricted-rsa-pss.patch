@@ -1,0 +1,1097 @@
+--- a/src/crypto/crypto_keys.h
++++ b/src/crypto/crypto_keys.h
+@@ -1,70 +1,83 @@
+ #ifndef SRC_CRYPTO_CRYPTO_KEYS_H_
+ #define SRC_CRYPTO_CRYPTO_KEYS_H_
+ 
+ #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
+ 
+ #include "crypto/crypto_util.h"
+ #include "graviola_shim.h"
+ #include "base_object.h"
+ #include "env.h"
+ #include "memory_tracker.h"
+ #include "node_buffer.h"
+ #include "node_worker.h"
+ #include "v8.h"
+ 
+ #include <openssl/evp.h>
+ 
+ #include <cstdint>
+ #include <memory>
+ #include <string>
+ #include <variant>
+ 
+ namespace node::crypto {
+ struct Ed25519KeyDeleter {
+   void operator()(gshim_ed25519_key* key) const { gshim_ed25519_free(key); }
+ };
+ using OwnedEd25519Key = std::unique_ptr<gshim_ed25519_key, Ed25519KeyDeleter>;
+ struct RsaKeyDeleter {
+   void operator()(gshim_rsa_key* key) const { gshim_rsa_free(key); }
+ };
+ using OwnedRsaKey = std::unique_ptr<gshim_rsa_key, RsaKeyDeleter>;
++struct OwnedRsaPssInfo {
++  int kind;
++  int hash;
++  int mgf1;
++  size_t minimum_salt;
++};
++
++inline OwnedRsaPssInfo GetOwnedRsaPssInfo(const gshim_rsa_key* key) {
++  OwnedRsaPssInfo value{};
++  value.kind = gshim_rsa_pss_details(key, &value.hash, &value.mgf1, &value.minimum_salt);
++  return value;
++}
++
+ 
+ enum class OwnedPbeCipher : int {
+   None = 0,
+   Aes128Cbc = GSHIM_PBE_AES_128_CBC,
+   Aes192Cbc = GSHIM_PBE_AES_192_CBC,
+   Aes256Cbc = GSHIM_PBE_AES_256_CBC,
+ };
+ 
+ enum KeyType {
+   kKeyTypeSecret,
+   kKeyTypePublic,
+   kKeyTypePrivate
+ };
+ 
+ enum KeyEncodingContext {
+   kKeyContextInput,
+   kKeyContextExport,
+   kKeyContextGenerate
+ };
+ 
+ enum class ParseKeyResult {
+   kParseKeyNotRecognized =
+       static_cast<int>(ncrypto::EVPKeyPointer::PKParseError::NOT_RECOGNIZED),
+   kParseKeyNeedPassphrase =
+       static_cast<int>(ncrypto::EVPKeyPointer::PKParseError::NEED_PASSPHRASE),
+   kParseKeyFailed =
+       static_cast<int>(ncrypto::EVPKeyPointer::PKParseError::FAILED),
+   kParseKeyOk,
+ };
+ 
+ // Objects of this class can safely be shared among threads.
+ class KeyObjectData final : public MemoryRetainer {
+  public:
+   static KeyObjectData CreateSecret(ByteSource key);
+ 
+   static KeyObjectData CreateAsymmetric(KeyType type,
+                                         ncrypto::EVPKeyPointer&& pkey);
+ 
+   static KeyObjectData CreateEd25519(KeyType type, OwnedEd25519Key key);
+   static KeyObjectData CreateRsa(KeyType type, OwnedRsaKey key);
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -304,81 +304,87 @@
+     return KeyObjectData::CreateEd25519(type, std::move(owned));
+   }
+   auto pkey = EVPKeyPointer::NewRawJwk(
+       *algorithm,
+       {public_bytes.data<const unsigned char>(), public_bytes.size()},
+       private_key);
+   if (!pkey) {
+     THROW_ERR_CRYPTO_INVALID_JWK(env, invalid_key);
+     return {};
+   }
+   return KeyObjectData::CreateAsymmetric(type, std::move(pkey));
+ }
+ 
+ bool ExportJWKAsymmetricKey(Environment* env,
+                             const KeyObjectData& key,
+                             Local<Object> target,
+                             bool handleRsaPss) {
+   if (auto owned = key.GetEd25519()) {
+     auto public_data = ncrypto::DataPointer::Alloc(32);
+     if (!gshim_ed25519_export(owned, GSHIM_ED25519_PUBLIC_RAW,
+                               public_data.get<uint8_t>(), 32)) return false;
+     Local<Value> public_value;
+     if (!StringBytes::Encode(env->isolate(), public_data.get<const char>(), 32,
+                              BASE64URL).ToLocal(&public_value)) return false;
+     auto context = env->context();
+     if (!target->DefineOwnProperty(context, env->jwk_kty_string(), env->jwk_okp_string()).FromMaybe(false) ||
+         !target->DefineOwnProperty(context, env->jwk_crv_string(), OneByteString(env->isolate(), "Ed25519")).FromMaybe(false) ||
+         !target->DefineOwnProperty(context, env->jwk_x_string(), public_value).FromMaybe(false)) return false;
+     if (key.GetKeyType() == kKeyTypePrivate) {
+       auto raw = ncrypto::DataPointer::Alloc(32);
+       auto* raw_data = raw.get<uint8_t>();
+       if (!gshim_ed25519_export(owned, GSHIM_ED25519_PRIVATE_RAW, raw_data, 32)) return false;
+       ByteSource private_data = ByteSource::Allocated(raw.release());
+       Local<Value> private_value;
+       return StringBytes::Encode(env->isolate(), private_data.data<const char>(), 32,
+                                  BASE64URL).ToLocal(&private_value) &&
+              target->DefineOwnProperty(context, env->jwk_d_string(), private_value).FromMaybe(false);
+     }
+     return true;
+   }
+-  if (key.GetRsa()) return ExportJWKRsaKey(env, key, target);
++  if (key.GetRsa()) {
++    if (GetOwnedRsaPssInfo(key.GetRsa()).kind != 0) {
++      THROW_ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE(env);
++      return false;
++    }
++    return ExportJWKRsaKey(env, key, target);
++  }
+   const auto& pkey = key.GetAsymmetricKey();
+   const auto* algorithm = pkey.getAlgorithm();
+   if (algorithm == &KeyAlgorithm::RSA ||
+       (handleRsaPss && algorithm == &KeyAlgorithm::RSA_PSS)) {
+     return ExportJWKRsaKey(env, key, target);
+   }
+   if (algorithm == &KeyAlgorithm::EC) return ExportJWKEcKey(env, key, target);
+   if (algorithm != nullptr && (algorithm->isOkp() || algorithm->isPqc())) {
+     return ExportJWKRawKey(env, key, target);
+   }
+   THROW_ERR_CRYPTO_JWK_UNSUPPORTED_KEY_TYPE(env);
+   return false;
+ }
+ 
+ bool GetSecretKeyDetail(Environment* env,
+                         const KeyObjectData& key,
+                         Local<Object> target) {
+   // For the secret key detail, all we care about is the length,
+   // converted to bits.
+   return target
+       ->Set(env->context(),
+             env->length_string(),
+             Number::New(
+                 env->isolate(),
+                 static_cast<double>(key.GetSymmetricKeySize() * CHAR_BIT)))
+       .IsJust();
+ }
+ 
+ bool GetAsymmetricKeyDetail(Environment* env,
+                             const KeyObjectData& key,
+                             Local<Object> target) {
+   if (!key) {
+     THROW_ERR_CRYPTO_OPERATION_FAILED(env);
+     return false;
+   }
+   if (key.GetRsa()) return GetRsaKeyDetail(env, key, target);
+   const auto& pkey = key.GetAsymmetricKey();
+   const auto* algorithm = pkey.getAlgorithm();
+   // Preserve RSA2 support on legacy backends without exposing its numeric ID.
+   if (algorithm != nullptr ? algorithm->isRsa() : pkey.isRsaVariant()) {
+@@ -450,80 +456,85 @@
+                                      const KeyObjectData& key,
+                                      const EVPKeyPointer::AsymmetricKeyEncodingConfig& config,
+                                      bool private_key) {
+   const auto expected = private_key ? EVPKeyPointer::PKEncodingType::PKCS8
+                                     : EVPKeyPointer::PKEncodingType::SPKI;
+   if (config.type != expected ||
+       (config.format != EVPKeyPointer::PKFormatType::DER &&
+        config.format != EVPKeyPointer::PKFormatType::PEM)) {
+     THROW_ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(env);
+     return {};
+   }
+   size_t length = private_key ? 48 : 44;
+   auto allocation = ncrypto::DataPointer::Alloc(length);
+   int format = private_key ? GSHIM_ED25519_PRIVATE_PKCS8 : GSHIM_ED25519_PUBLIC_SPKI;
+   if (!gshim_ed25519_export(key.GetEd25519(), format, allocation.get<uint8_t>(), length)) {
+     THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to export Ed25519 key");
+     return {};
+   }
+   ByteSource bytes = ByteSource::Allocated(allocation.release());
+   if (config.format == EVPKeyPointer::PKFormatType::DER)
+     return Buffer::Copy(env, bytes.data<const char>(), length);
+   Local<Value> encoded;
+   if (!StringBytes::Encode(env->isolate(), bytes.data<const char>(), length, BASE64)
+            .ToLocal(&encoded)) return {};
+   auto* isolate = env->isolate();
+   Local<String> prefix = OneByteString(isolate, private_key ? "-----BEGIN PRIVATE KEY-----\n"
+                                                             : "-----BEGIN PUBLIC KEY-----\n");
+   Local<String> suffix = OneByteString(isolate, private_key ? "\n-----END PRIVATE KEY-----\n"
+                                                             : "\n-----END PUBLIC KEY-----\n");
+   return String::Concat(isolate, String::Concat(isolate, prefix, encoded.As<String>()), suffix);
+ }
+ 
+ MaybeLocal<Value> ExportRsa(Environment* env,
+                             const KeyObjectData& key,
+                             const EVPKeyPointer::AsymmetricKeyEncodingConfig& config,
+                             bool private_key,
+                             OwnedPbeCipher cipher = OwnedPbeCipher::None,
+                             const EVPKeyPointer::PrivateKeyEncodingConfig* private_config = nullptr) {
+   int format;
+   const char* label;
++  if (GetOwnedRsaPssInfo(key.GetRsa()).kind != 0 &&
++      config.type == EVPKeyPointer::PKEncodingType::PKCS1) {
++    THROW_ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(env);
++    return {};
++  }
+   if (config.type == EVPKeyPointer::PKEncodingType::PKCS1) {
+     format = private_key ? GSHIM_RSA_PRIVATE_PKCS1 : GSHIM_RSA_PUBLIC_PKCS1;
+     label = private_key ? "RSA PRIVATE KEY" : "RSA PUBLIC KEY";
+   } else if (private_key && config.type == EVPKeyPointer::PKEncodingType::PKCS8) {
+     format = GSHIM_RSA_PRIVATE_PKCS8;
+     label = "PRIVATE KEY";
+   } else if (!private_key && config.type == EVPKeyPointer::PKEncodingType::SPKI) {
+     format = GSHIM_RSA_PUBLIC_SPKI;
+     label = "PUBLIC KEY";
+   } else {
+     THROW_ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(env);
+     return {};
+   }
+   if (config.format != EVPKeyPointer::PKFormatType::DER &&
+       config.format != EVPKeyPointer::PKFormatType::PEM) {
+     THROW_ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(env);
+     return {};
+   }
+   auto encoded = ncrypto::DataPointer::SecureAlloc(16384);
+   size_t size = 0;
+   if (!encoded || !gshim_rsa_export_der(key.GetRsa(), format, encoded.get<uint8_t>(), encoded.size(), &size)) {
+     THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA key export failed");
+     return {};
+   }
+   const uint8_t* bytes = encoded.get<const uint8_t>();
+   std::unique_ptr<gshim_pbe_encrypted_key, decltype(&gshim_pbe_encrypted_free)> encrypted(nullptr, gshim_pbe_encrypted_free);
+   if (cipher != OwnedPbeCipher::None) {
+     if (format != GSHIM_RSA_PRIVATE_PKCS8 || !private_config || !private_config->passphrase.has_value()) {
+       THROW_ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(env);
+       return {};
+     }
+     const auto& password = *private_config->passphrase;
+     encrypted.reset(gshim_pbe_encrypt_pkcs8(bytes, size, static_cast<int>(cipher),
+                                              password.get<const uint8_t>(), password.size()));
+     if (!encrypted) return {};
+     bytes = gshim_pbe_encrypted_data(encrypted.get(), &size);
+     if (!bytes) return {};
+     label = "ENCRYPTED PRIVATE KEY";
+   } else if (private_config && private_config->cipher) {
+     THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+@@ -680,89 +691,86 @@
+     } else if (config.type == EVPKeyPointer::PKEncodingType::PKCS8) {
+       format = GSHIM_RSA_PRIVATE_PKCS8;
+     } else if (config.type == EVPKeyPointer::PKEncodingType::SPKI) {
+       format = GSHIM_RSA_PUBLIC_SPKI;
+     } else {
+       return std::nullopt;
+     }
+   } else {
+     return std::nullopt;
+   }
+   if (format == GSHIM_RSA_PRIVATE_PKCS8 && !plaintext &&
+       config.format == EVPKeyPointer::PKFormatType::DER &&
+       gshim_key_classify_der(format, der.data, der.len) == GSHIM_KEY_ALGORITHM_INVALID &&
+       der.len <= static_cast<size_t>(LONG_MAX)) {
+     const unsigned char* cursor = der.data;
+     std::unique_ptr<X509_SIG, decltype(&X509_SIG_free)> encrypted(
+         d2i_X509_SIG(nullptr, &cursor, static_cast<long>(der.len)), X509_SIG_free);
+     if (encrypted) {
+       if (!config.passphrase.has_value()) {
+         THROW_ERR_MISSING_PASSPHRASE(env, "Passphrase required for encrypted key");
+         return KeyObjectData();
+       }
+       const auto& password = *config.passphrase;
+       gshim_pbe_decrypted_key* raw = nullptr;
+       const int status = gshim_pbe_decrypt_pkcs8(der.data, der.len,
+           password.get<const uint8_t>(), password.size(), &raw);
+       plaintext.reset(raw);
+       if (status != 1 || !plaintext) {
+         THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+         return KeyObjectData();
+       }
+       size_t size = 0;
+       const auto* bytes = gshim_pbe_decrypted_data(plaintext.get(), &size);
+       if (!bytes) return KeyObjectData();
+       der = {bytes, size};
+     }
+   }
+   if (format == GSHIM_RSA_PUBLIC_SPKI || format == GSHIM_RSA_PRIVATE_PKCS8) {
+     const int algorithm = gshim_key_classify_der(format, der.data, der.len);
+     if (algorithm == GSHIM_KEY_ALGORITHM_OTHER) return std::nullopt;
+-    if (algorithm == GSHIM_KEY_ALGORITHM_RSA_PSS) {
+-      THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+-      return KeyObjectData();
+-    }
+     if (algorithm == GSHIM_KEY_ALGORITHM_INVALID) {
+       THROW_ERR_INVALID_ARG_VALUE(env, "Invalid key data");
+       return KeyObjectData();
+     }
+-    if (algorithm != GSHIM_KEY_ALGORITHM_RSA) return std::nullopt;
++    if (algorithm != GSHIM_KEY_ALGORITHM_RSA && algorithm != GSHIM_KEY_ALGORITHM_RSA_PSS)
++      return std::nullopt;
+   }
+   OwnedRsaKey key(gshim_rsa_import_der(format, der.data, der.len));
+   if (!key) {
+     THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Invalid RSA key data");
+     return KeyObjectData();
+   }
+   const KeyType type = (format == GSHIM_RSA_PRIVATE_PKCS1 || format == GSHIM_RSA_PRIVATE_PKCS8)
+                            ? kKeyTypePrivate : kKeyTypePublic;
+   return KeyObjectData::CreateRsa(type, std::move(key));
+ }
+ 
+ std::optional<KeyObjectData> TryImportEd25519(
+     Environment* env,
+     const EVPKeyPointer::PrivateKeyEncodingConfig& config,
+     const ncrypto::Buffer<const unsigned char>& input,
+     bool private_key) {
+   ClearErrorOnReturn clear_errors;
+   ncrypto::DataPointer pem_data;
+   ncrypto::Buffer<const unsigned char> der = input;
+   bool encrypted = false;
+   if (config.format == EVPKeyPointer::PKFormatType::PEM) {
+     auto envelope = ReadPemKeyEnvelope(input, private_key);
+     if (envelope.kind == PemKeyKind::PrivatePkcs8 ||
+         envelope.kind == PemKeyKind::EncryptedPkcs8 ||
+         envelope.kind == PemKeyKind::PublicSpki) {
+       encrypted = envelope.kind == PemKeyKind::EncryptedPkcs8;
+       pem_data = std::move(envelope.data);
+     } else if (envelope.kind == PemKeyKind::Certificate) {
+       auto& certificate_data = envelope.data;
+       std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> cert(
+           gshim_x509_new(certificate_data.get<const uint8_t>(), certificate_data.size()),
+           gshim_x509_free);
+       if (!cert) return std::nullopt;
+       gshim_x509_value* raw_value = nullptr;
+       if (gshim_x509_get(cert.get(), GSHIM_X509_SPKI_DER, &raw_value) != GSHIM_X509_PRESENT)
+         return std::nullopt;
+       std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> value(
+           raw_value, gshim_x509_value_free);
+       size_t length = 0;
+       const uint8_t* spki = gshim_x509_value_data(value.get(), &length);
+@@ -1900,156 +1908,145 @@
+     THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+         env, "key algorithm is not supported by this Node.js build");
+   }
+ }
+ 
+ void KeyObjectHandle::GetKeyType(const FunctionCallbackInfo<Value>& args) {
+   KeyObjectHandle* key;
+   ASSIGN_OR_RETURN_UNWRAP(&key, args.This());
+ 
+   args.GetReturnValue().Set(
+       Uint32::NewFromUnsigned(args.GetIsolate(), key->Data().GetKeyType()));
+ }
+ 
+ void KeyObjectHandle::Equals(const FunctionCallbackInfo<Value>& args) {
+   KeyObjectHandle* self_handle;
+   KeyObjectHandle* arg_handle;
+   ASSIGN_OR_RETURN_UNWRAP(&self_handle, args.This());
+   ASSIGN_OR_RETURN_UNWRAP(&arg_handle, args[0].As<Object>());
+   const auto& key = self_handle->Data();
+   const auto& key2 = arg_handle->Data();
+ 
+   KeyType key_type = key.GetKeyType();
+   CHECK_EQ(key_type, key2.GetKeyType());
+ 
+   bool ret;
+   switch (key_type) {
+     case kKeyTypeSecret: {
+       size_t size = key.GetSymmetricKeySize();
+       if (size == key2.GetSymmetricKeySize()) {
+         ret = CRYPTO_memcmp(
+                   key.GetSymmetricKey(), key2.GetSymmetricKey(), size) == 0;
+       } else {
+         ret = false;
+       }
+       break;
+     }
+     case kKeyTypePublic:
+       // Fall through
+     case kKeyTypePrivate: {
+       if (key.GetRsa() || key2.GetRsa()) {
+-        if (!key.GetRsa() || !key2.GetRsa()) { ret = false; break; }
+-        auto left = ncrypto::DataPointer::Alloc(1200);
+-        auto right = ncrypto::DataPointer::Alloc(1200);
+-        size_t left_len = 0, right_len = 0;
+-        if (!left || !right ||
+-            !gshim_rsa_export_der(key.GetRsa(), GSHIM_RSA_PUBLIC_SPKI,
+-                                  left.get<uint8_t>(), left.size(), &left_len) ||
+-            !gshim_rsa_export_der(key2.GetRsa(), GSHIM_RSA_PUBLIC_SPKI,
+-                                  right.get<uint8_t>(), right.size(), &right_len)) {
+-          ret = false;
+-        } else {
+-          ret = left_len == right_len && CRYPTO_memcmp(left.get(), right.get(), left_len) == 0;
+-        }
++        ret = key.GetRsa() && key2.GetRsa() && gshim_rsa_public_equals(key.GetRsa(), key2.GetRsa()) == 1;
+         break;
+       }
+       if (key.GetEd25519() || key2.GetEd25519()) {
+         if (!key.GetEd25519() || !key2.GetEd25519()) { ret = false; break; }
+         auto left_allocation = ncrypto::DataPointer::Alloc(32);
+         auto right_allocation = ncrypto::DataPointer::Alloc(32);
+         int format = key_type == kKeyTypePrivate ? GSHIM_ED25519_PRIVATE_RAW : GSHIM_ED25519_PUBLIC_RAW;
+         CHECK(gshim_ed25519_export(key.GetEd25519(), format, left_allocation.get<uint8_t>(), 32));
+         CHECK(gshim_ed25519_export(key2.GetEd25519(), format, right_allocation.get<uint8_t>(), 32));
+         ByteSource left = ByteSource::Allocated(left_allocation.release());
+         ByteSource right = ByteSource::Allocated(right_allocation.release());
+         ret = CRYPTO_memcmp(left.data(), right.data(), 32) == 0;
+         break;
+       }
+       ClearErrorOnReturn clear_error_on_return;
+       EVP_PKEY* pkey = key.GetAsymmetricKey().get();
+       EVP_PKEY* pkey2 = key2.GetAsymmetricKey().get();
+ #if OPENSSL_VERSION_MAJOR >= 3
+       int ok = EVP_PKEY_eq(pkey, pkey2);
+ #else
+       int ok = EVP_PKEY_cmp(pkey, pkey2);
+ #endif
+       if (ok == -2) {
+         Environment* env = Environment::GetCurrent(args);
+         return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+       }
+       ret = ok == 1;
+       break;
+     }
+     default:
+       UNREACHABLE("unsupported key type");
+   }
+ 
+   args.GetReturnValue().Set(ret);
+ }
+ 
+ void KeyObjectHandle::GetKeyDetail(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   KeyObjectHandle* key;
+   ASSIGN_OR_RETURN_UNWRAP(&key, args.This());
+ 
+   CHECK(args[0]->IsObject());
+ 
+   const auto& data = key->Data();
+ 
+   if (data.GetKeyType() == kKeyTypeSecret) {
+     if (GetSecretKeyDetail(env, data, args[0].As<Object>())) [[likely]] {
+       args.GetReturnValue().Set(args[0]);
+     }
+     return;
+   }
+ 
+   if (data.GetEd25519()) {
+     args.GetReturnValue().Set(args[0]);
+     return;
+   }
+   if (GetAsymmetricKeyDetail(env, data, args[0].As<Object>())) [[likely]] {
+     args.GetReturnValue().Set(args[0]);
+   }
+ }
+ 
+ Local<Value> KeyObjectHandle::GetAsymmetricKeyType() const {
+-  if (data_.GetRsa()) return OneByteString(env()->isolate(), "rsa");
++  if (data_.GetRsa()) return OneByteString(env()->isolate(),
++      GetOwnedRsaPssInfo(data_.GetRsa()).kind == 0 ? "rsa" : "rsa-pss");
+   if (data_.GetEd25519()) return OneByteString(env()->isolate(), "ed25519");
+   const char* name = data_.GetAsymmetricKey().getKeyTypeName();
+   if (name == nullptr) return Undefined(env()->isolate());
+   return OneByteString(
+       env()->isolate(), name, -1, NewStringType::kInternalized);
+ }
+ 
+ void KeyObjectHandle::GetAsymmetricKeyType(
+     const FunctionCallbackInfo<Value>& args) {
+   KeyObjectHandle* key;
+   ASSIGN_OR_RETURN_UNWRAP(&key, args.This());
+ 
+   args.GetReturnValue().Set(key->GetAsymmetricKeyType());
+ }
+ 
+ bool KeyObjectHandle::CheckEcKeyData() const {
+   if (data_.GetEd25519() || data_.GetRsa()) return false;
+   MarkPopErrorOnReturn mark_pop_error_on_return;
+ 
+   const auto& key = data_.GetAsymmetricKey();
+   EVPKeyCtxPointer ctx = key.newCtx();
+   CHECK(ctx);
+   DCHECK(key.isA(KeyAlgorithm::EC));
+ 
+   return data_.GetKeyType() == kKeyTypePrivate ? ctx.privateCheck()
+                                                : ctx.publicCheck();
+ }
+ 
+ void KeyObjectHandle::CheckEcKeyData(const FunctionCallbackInfo<Value>& args) {
+   KeyObjectHandle* key;
+   ASSIGN_OR_RETURN_UNWRAP(&key, args.This());
+ 
+   args.GetReturnValue().Set(key->CheckEcKeyData());
+ }
+ 
+ void KeyObjectHandle::GetSymmetricKeySize(
+     const FunctionCallbackInfo<Value>& args) {
+   KeyObjectHandle* key;
+   ASSIGN_OR_RETURN_UNWRAP(&key, args.This());
+   args.GetReturnValue().Set(
+--- a/src/crypto/crypto_rsa.cc
++++ b/src/crypto/crypto_rsa.cc
+@@ -162,80 +162,93 @@
+ 
+   if (params->params.variant == kKeyVariantRSA_PSS) {
+     if (!args[*offset]->IsUndefined()) {
+       CHECK(args[*offset]->IsString());
+       Utf8Value digest(env->isolate(), args[*offset]);
+       params->params.md = Digest::FromName(*digest);
+       if (!params->params.md) {
+         THROW_ERR_CRYPTO_INVALID_DIGEST(env, "Invalid digest: %s", digest);
+         return Nothing<void>();
+       }
+     }
+ 
+     if (!args[*offset + 1]->IsUndefined()) {
+       CHECK(args[*offset + 1]->IsString());
+       Utf8Value digest(env->isolate(), args[*offset + 1]);
+       params->params.mgf1_md = Digest::FromName(*digest);
+       if (!params->params.mgf1_md) {
+         THROW_ERR_CRYPTO_INVALID_DIGEST(env, "Invalid MGF1 digest: %s", digest);
+         return Nothing<void>();
+       }
+     }
+ 
+     if (!args[*offset + 2]->IsUndefined()) {
+       CHECK(args[*offset + 2]->IsInt32());
+       params->params.saltlen = args[*offset + 2].As<Int32>()->Value();
+       if (params->params.saltlen < 0) {
+         THROW_ERR_OUT_OF_RANGE(
+           env,
+           "salt length is out of range");
+         return Nothing<void>();
+       }
+     }
+ 
+     *offset += 3;
+   }
+ 
+   return JustVoid();
+ }
+ 
+ namespace {
++const char* OwnedRsaHashName(int id) {
++  switch (id) {
++    case GSHIM_SHA1: return "sha1";
++    case GSHIM_SHA256: return "sha256";
++    case GSHIM_SHA384: return "sha384";
++    case GSHIM_SHA512: return "sha512";
++    case GSHIM_SHA3_256: return "sha3-256";
++    case GSHIM_SHA3_384: return "sha3-384";
++    case GSHIM_SHA3_512: return "sha3-512";
++    default: return nullptr;
++  }
++}
++
+ int OwnedRsaOaepDigest(const Digest& digest) {
+   if (digest.get() == nullptr) return 1;
+   switch (EVP_MD_get_type(digest.get())) {
+     case NID_sha1: return 1;
+     case NID_sha256: return 2;
+     case NID_sha384: return 3;
+     case NID_sha512: return 4;
+     case NID_sha3_256: return 5;
+     case NID_sha3_512: return 6;
+     case NID_sha3_384: return 7;
+     default: return 0;
+   }
+ }
+ using Cipher_t = DataPointer(const EVPKeyPointer& key,
+                              const ncrypto::Rsa::CipherParams& params,
+                              const ncrypto::Buffer<const void> in);
+ 
+ template <Cipher_t cipher>
+ WebCryptoCipherStatus RSA_Cipher(Environment* env,
+                                  const KeyObjectData& key_data,
+                                  const RSACipherConfig& params,
+                                  const ByteSource& in,
+                                  ByteSource* out) {
+   CHECK_NE(key_data.GetKeyType(), kKeyTypeSecret);
+   if (const auto* rsa = key_data.GetRsa()) {
+     const int hash = OwnedRsaOaepDigest(params.digest);
+     if (!hash || params.padding != RSA_PKCS1_OAEP_PADDING) return WebCryptoCipherStatus::FAILED;
+     auto data = DataPointer::Alloc(1024);
+     if (!data) return WebCryptoCipherStatus::FAILED;
+     size_t length = 0;
+     const bool encrypt = cipher == ncrypto::Rsa::encrypt;
+     if (!gshim_rsa_oaep_key(rsa, encrypt ? 1 : 0, hash, hash,
+         params.label.data<const uint8_t>(), params.label.size(), in.data<const uint8_t>(), in.size(),
+         data.get<uint8_t>(), data.size(), &length)) return WebCryptoCipherStatus::FAILED;
+     auto exact = DataPointer::Alloc(length);
+     if (!exact && length != 0) return WebCryptoCipherStatus::FAILED;
+     if (length != 0) memcpy(exact.get(), data.get(), length);
+     *out = ByteSource::Allocated(exact.release());
+     return WebCryptoCipherStatus::OK;
+   }
+@@ -429,82 +442,96 @@
+     return {};
+   }
+   const bool private_key = d->IsString();
+   const size_t count = private_key ? 8 : 2;
+   ByteSource decoded[8];
+   gshim_rsa_component components[8]{};
+   for (size_t i = 0; i < count; ++i) {
+     Local<Value> value;
+     if (!jwk->Get(env->context(), names[i]).ToLocal(&value) || !value->IsString()) {
+       THROW_ERR_CRYPTO_INVALID_JWK(env, "Invalid JWK RSA key");
+       return {};
+     }
+     decoded[i] = ByteSource::FromEncodedString(env, value.As<String>());
+     components[i] = {decoded[i].data<const uint8_t>(), decoded[i].size()};
+   }
+   OwnedRsaKey key(gshim_rsa_import_components(components, count));
+   if (!key) {
+     THROW_ERR_CRYPTO_INVALID_JWK(env, "Invalid JWK RSA key");
+     return {};
+   }
+   return KeyObjectData::CreateRsa(private_key ? kKeyTypePrivate : kKeyTypePublic, std::move(key));
+ }
+ 
+ bool GetRsaKeyDetail(Environment* env,
+                      const KeyObjectData& key,
+                      Local<Object> target) {
+   if (const auto* owned = key.GetRsa()) {
+     uint32_t bits = 0, exponent = 0;
+     if (!gshim_rsa_public_details(owned, &bits, &exponent)) return false;
+     if (target->Set(env->context(), env->modulus_length_string(),
+                     Number::New(env->isolate(), bits)).IsNothing()) return false;
+     unsigned char bytes[4] = {static_cast<unsigned char>(exponent >> 24),
+                               static_cast<unsigned char>(exponent >> 16),
+                               static_cast<unsigned char>(exponent >> 8),
+                               static_cast<unsigned char>(exponent)};
+     size_t start = 0;
+     while (start < 3 && bytes[start] == 0) ++start;
+     auto value = ArrayBuffer::NewBackingStore(env->isolate(), 4 - start,
+                                               BackingStoreInitializationMode::kUninitialized);
+     memcpy(value->Data(), bytes + start, 4 - start);
+-    return target->Set(env->context(), env->public_exponent_string(),
+-                       ArrayBuffer::New(env->isolate(), std::move(value))).IsJust();
++    if (target->Set(env->context(), env->public_exponent_string(),
++                    ArrayBuffer::New(env->isolate(), std::move(value))).IsNothing()) return false;
++    const auto pss = GetOwnedRsaPssInfo(owned);
++    if (pss.kind < 0) return false;
++    if (pss.kind == 2) {
++      const char* hash = OwnedRsaHashName(pss.hash);
++      const char* mgf = OwnedRsaHashName(pss.mgf1);
++      if (!hash || !mgf || pss.minimum_salt > INT_MAX) return false;
++      if (target->Set(env->context(), env->hash_algorithm_string(),
++                      OneByteString(env->isolate(), hash)).IsNothing() ||
++          target->Set(env->context(), env->mgf1_hash_algorithm_string(),
++                      OneByteString(env->isolate(), mgf)).IsNothing() ||
++          target->Set(env->context(), env->salt_length_string(),
++                      Integer::New(env->isolate(), static_cast<int>(pss.minimum_salt))).IsNothing()) return false;
++    }
++    return true;
+   }
+   const auto& m_pkey = key.GetAsymmetricKey();
+ 
+   const auto rsa = ncrypto::Rsa::PublicOnly(m_pkey);
+   if (!rsa) return false;
+ 
+   auto pub_key = rsa.getPublicKey();
+ 
+   if (target
+           ->Set(env->context(),
+                 env->modulus_length_string(),
+                 Number::New(
+                     env->isolate(),
+                     static_cast<double>(BignumPointer::GetBitCount(pub_key.n))))
+           .IsNothing()) {
+     return false;
+   }
+ 
+   auto public_exponent = ArrayBuffer::NewBackingStore(
+       env->isolate(),
+       BignumPointer::GetByteCount(pub_key.e),
+       BackingStoreInitializationMode::kUninitialized);
+   CHECK_EQ(BignumPointer::EncodePaddedInto(
+                pub_key.e,
+                static_cast<unsigned char*>(public_exponent->Data()),
+                public_exponent->ByteLength()),
+            public_exponent->ByteLength());
+ 
+   if (target
+           ->Set(env->context(),
+                 env->public_exponent_string(),
+                 ArrayBuffer::New(env->isolate(), std::move(public_exponent)))
+           .IsNothing()) {
+     return false;
+   }
+ 
+   if (m_pkey.isA(KeyAlgorithm::RSA_PSS)) {
+     // An absent RSASSA-PSS-params sequence means the key is unrestricted.
+     // An empty sequence restricts the key to the default parameter values.
+     auto maybe_params = rsa.getPssParams();
+--- a/src/crypto/crypto_sig.cc
++++ b/src/crypto/crypto_sig.cc
+@@ -8,80 +8,92 @@
+ #include "env-inl.h"
+ #include "memory_tracker-inl.h"
+ #include "openssl/ec.h"
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+ #include <openssl/core_names.h>
+ #include <openssl/evp.h>
+ #endif
+ #include "threadpoolwork-inl.h"
+ #include "v8.h"
+ 
+ namespace node {
+ 
+ using ncrypto::BignumPointer;
+ using ncrypto::ClearErrorOnReturn;
+ using ncrypto::DataPointer;
+ using ncrypto::Digest;
+ using ncrypto::ECDSASigPointer;
+ using ncrypto::EVPKeyCtxPointer;
+ using ncrypto::EVPKeyPointer;
+ using ncrypto::EVPMDCtxPointer;
+ using v8::ArrayBuffer;
+ using v8::BackingStore;
+ using v8::BackingStoreInitializationMode;
+ using v8::Boolean;
+ using v8::FunctionCallbackInfo;
+ using v8::FunctionTemplate;
+ using v8::HandleScope;
+ using v8::Int32;
+ using v8::Isolate;
+ using v8::JustVoid;
+ using v8::Local;
+ using v8::Maybe;
+ using v8::MaybeLocal;
+ using v8::Nothing;
+ using v8::Object;
+ using v8::Uint32;
+ using v8::Value;
+ 
+ namespace crypto {
+ namespace {
++const char* OwnedRsaDigestName(int id) {
++  switch (id) {
++    case GSHIM_SHA256: return "sha256";
++    case GSHIM_SHA384: return "sha384";
++    case GSHIM_SHA512: return "sha512";
++    case GSHIM_SHA3_256: return "sha3-256";
++    case GSHIM_SHA3_384: return "sha3-384";
++    case GSHIM_SHA3_512: return "sha3-512";
++    default: return nullptr;
++  }
++}
++
+ int OwnedRsaDigest(const EVP_MD* digest) {
+   if (digest == nullptr) return 0;
+   switch (EVP_MD_get_type(digest)) {
+     case NID_sha256: return GSHIM_SHA256;
+     case NID_sha384: return GSHIM_SHA384;
+     case NID_sha512: return GSHIM_SHA512;
+     case NID_sha3_256: return GSHIM_SHA3_256;
+     case NID_sha3_384: return GSHIM_SHA3_384;
+     case NID_sha3_512: return GSHIM_SHA3_512;
+     default: return 0;
+   }
+ }
+ 
+ int GetPaddingFromJS(const EVPKeyPointer& key, Local<Value> val) {
+   if (!val->IsUndefined()) [[likely]] {
+     CHECK(val->IsInt32());
+     return val.As<Int32>()->Value();
+   }
+   return key.getDefaultSignPadding();
+ }
+ 
+ std::optional<int> GetSaltLenFromJS(Local<Value> val) {
+   std::optional<int> salt_len;
+   if (!val->IsUndefined()) [[likely]] {
+     CHECK(val->IsInt32());
+     salt_len = val.As<Int32>()->Value();
+   }
+   return salt_len;
+ }
+ 
+ DSASigEnc GetDSASigEncFromJS(Local<Value> val) {
+   CHECK(val->IsInt32());
+   int i = val.As<Int32>()->Value();
+   if (i < 0 || i >= static_cast<int>(DSASigEnc::Invalid)) [[unlikely]] {
+     return DSASigEnc::Invalid;
+   }
+   return static_cast<DSASigEnc>(val.As<Int32>()->Value());
+ }
+ 
+ bool ApplyRSAOptions(const EVPKeyPointer& pkey,
+@@ -438,82 +450,91 @@
+                                  int padding,
+                                  std::optional<int> salt_len,
+                                  DSASigEnc dsa_sig_enc) {
+   if (!mdctx_) [[unlikely]] {
+     return SignResult(Error::NotInitialised);
+   }
+ 
+   EVPMDCtxPointer mdctx = std::move(mdctx_);
+ 
+   if (!pkey.validateDsaParameters()) {
+     return SignResult(Error::PrivateKey);
+   }
+ 
+   auto buffer =
+       Node_SignFinal(env(), std::move(mdctx), pkey, padding, salt_len);
+   Error error = buffer ? Error::Ok : Error::PrivateKey;
+   if (error == Error::Ok && dsa_sig_enc == DSASigEnc::P1363) {
+     buffer = ConvertSignatureToP1363(env(), pkey, std::move(buffer));
+     CHECK_NOT_NULL(buffer->Data());
+   }
+   return SignResult(error, std::move(buffer));
+ }
+ 
+ void Sign::SignFinal(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   Sign* sign;
+   ASSIGN_OR_RETURN_UNWRAP(&sign, args.This());
+ 
+   ClearErrorOnReturn clear_error_on_return;
+ 
+   unsigned int offset = 0;
+   auto data = KeyObjectData::GetPrivateKeyFromJs(args, &offset, true);
+   if (!data) [[unlikely]]
+     return;
+   if (data.GetEd25519()) return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+   if (const auto* rsa = data.GetRsa()) {
+     if (!sign->mdctx_) return crypto::CheckThrow(env, Error::NotInitialised);
+     EVPMDCtxPointer mdctx = std::move(sign->mdctx_);
+     const int digest = OwnedRsaDigest(mdctx.getDigest());
+     auto hash = mdctx.digestFinal(mdctx.getExpectedSize());
+-    const int padding = args[offset]->IsUndefined() ? RSA_PKCS1_PADDING : args[offset].As<Int32>()->Value();
+-    const int salt = GetSaltLenFromJS(args[offset + 1]).value_or(-2);
++    const int padding = args[offset]->IsUndefined()
++        ? (GetOwnedRsaPssInfo(rsa).kind == 0 ? RSA_PKCS1_PADDING : RSA_PKCS1_PSS_PADDING)
++        : args[offset].As<Int32>()->Value();
++    const auto pss = GetOwnedRsaPssInfo(rsa);
++    if (pss.kind == 2 && padding == RSA_PKCS1_PSS_PADDING &&
++        !args[offset]->IsUndefined() && args[offset + 1]->IsUndefined()) {
++      ERR_raise(ERR_LIB_RSA, RSA_R_INVALID_SALT_LENGTH);
++      return ThrowCryptoError(env, ERR_get_error());
++    }
++    const int salt = GetSaltLenFromJS(args[offset + 1]).value_or(
++        pss.kind == 2 ? static_cast<int>(pss.minimum_salt) : -2);
+     uint8_t signature[1024];
+     size_t length = 0;
+     if (!digest || !hash || !gshim_rsa_sign_prehashed(rsa, digest, padding, salt,
+         hash.get<const uint8_t>(), hash.size(), signature, sizeof(signature), &length))
+       return crypto::CheckThrow(env, Error::PrivateKey);
+     Local<Value> result;
+     if (Buffer::Copy(env, reinterpret_cast<const char*>(signature), length).ToLocal(&result))
+       args.GetReturnValue().Set(result);
+     return;
+   }
+   const auto& key = data.GetAsymmetricKey();
+   if (!key) [[unlikely]]
+     return;
+ 
+   const auto* algorithm = key.getAlgorithm();
+   if (algorithm != nullptr && algorithm->isOneShot()) [[unlikely]] {
+     THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+     return;
+   }
+ 
+   int padding = GetPaddingFromJS(key, args[offset]);
+   std::optional<int> salt_len = GetSaltLenFromJS(args[offset + 1]);
+   DSASigEnc dsa_sig_enc = GetDSASigEncFromJS(args[offset + 2]);
+   if (dsa_sig_enc == DSASigEnc::Invalid) [[unlikely]] {
+     THROW_ERR_OUT_OF_RANGE(env, "invalid signature encoding");
+     return;
+   }
+ 
+   SignResult ret = sign->SignFinal(key, padding, salt_len, dsa_sig_enc);
+ 
+   if (ret.error != Error::Ok) [[unlikely]] {
+     return crypto::CheckThrow(env, ret.error);
+   }
+ 
+   auto ab = ArrayBuffer::New(env->isolate(), std::move(ret.signature));
+   args.GetReturnValue().Set(
+       Buffer::New(env, ab, 0, ab->ByteLength()).FromMaybe(Local<Value>()));
+ }
+ 
+ Verify::Verify(Environment* env, Local<Object> wrap) : SignBase(env, wrap) {}
+@@ -576,82 +597,86 @@
+   *verify_result = false;
+   EVPMDCtxPointer mdctx = std::move(mdctx_);
+ 
+   auto data = mdctx.digestFinal(mdctx.getExpectedSize());
+   if (!data) [[unlikely]]
+     return Error::PublicKey;
+ 
+   EVPKeyCtxPointer pkctx = pkey.newCtx();
+   if (pkctx) [[likely]] {
+     const int init_ret = pkctx.initForVerify();
+     if (init_ret == -2) [[unlikely]]
+       return Error::PublicKey;
+     if (init_ret > 0 && ApplyRSAOptions(pkey, pkctx.get(), padding, saltlen) &&
+         pkctx.setSignatureMd(mdctx)) {
+       *verify_result = pkctx.verify(sig, data);
+     }
+   }
+ 
+   return Error::Ok;
+ }
+ 
+ void Verify::VerifyFinal(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   ClearErrorOnReturn clear_error_on_return;
+ 
+   Verify* verify;
+   ASSIGN_OR_RETURN_UNWRAP(&verify, args.This());
+ 
+   unsigned int offset = 0;
+   auto data = KeyObjectData::GetPublicOrPrivateKeyFromJs(args, &offset);
+   if (!data) [[unlikely]]
+     return;
+   if (data.GetEd25519()) return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+   if (const auto* rsa = data.GetRsa()) {
+     if (!verify->mdctx_) return crypto::CheckThrow(env, Error::NotInitialised);
+     ArrayBufferOrViewContents<char> signature(args[offset]);
+     if (!signature.CheckSizeInt32()) return THROW_ERR_OUT_OF_RANGE(env, "buffer is too big");
+     EVPMDCtxPointer mdctx = std::move(verify->mdctx_);
+     const int digest = OwnedRsaDigest(mdctx.getDigest());
+     auto hash = mdctx.digestFinal(mdctx.getExpectedSize());
+-    const int padding = args[offset + 1]->IsUndefined() ? RSA_PKCS1_PADDING : args[offset + 1].As<Int32>()->Value();
+-    const int salt = GetSaltLenFromJS(args[offset + 2]).value_or(-2);
++    const int padding = args[offset + 1]->IsUndefined()
++        ? (GetOwnedRsaPssInfo(rsa).kind == 0 ? RSA_PKCS1_PADDING : RSA_PKCS1_PSS_PADDING)
++        : args[offset + 1].As<Int32>()->Value();
++    const auto pss = GetOwnedRsaPssInfo(rsa);
++    const int salt = GetSaltLenFromJS(args[offset + 2]).value_or(
++        pss.kind == 2 ? static_cast<int>(pss.minimum_salt) : -2);
+     if (!digest || !hash) return crypto::CheckThrow(env, Error::PublicKey);
+     args.GetReturnValue().Set(gshim_rsa_verify_prehashed(rsa, digest, padding, salt,
+         hash.get<const uint8_t>(), hash.size(), reinterpret_cast<const uint8_t*>(signature.data()),
+         signature.size()) == 1);
+     return;
+   }
+   const auto& key = data.GetAsymmetricKey();
+   if (!key) [[unlikely]]
+     return;
+ 
+   const auto* algorithm = key.getAlgorithm();
+   if (algorithm != nullptr && algorithm->isOneShot()) [[unlikely]] {
+     THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+     return;
+   }
+ 
+   ArrayBufferOrViewContents<char> hbuf(args[offset]);
+   if (!hbuf.CheckSizeInt32()) [[unlikely]] {
+     return THROW_ERR_OUT_OF_RANGE(env, "buffer is too big");
+   }
+ 
+   int padding = GetPaddingFromJS(key, args[offset + 1]);
+   std::optional<int> salt_len = GetSaltLenFromJS(args[offset + 2]);
+   DSASigEnc dsa_sig_enc = GetDSASigEncFromJS(args[offset + 3]);
+   if (dsa_sig_enc == DSASigEnc::Invalid) [[unlikely]] {
+     THROW_ERR_OUT_OF_RANGE(env, "invalid signature encoding");
+     return;
+   }
+ 
+   ByteSource signature = hbuf.ToByteSource();
+   if (dsa_sig_enc == DSASigEnc::P1363) {
+     signature = ConvertSignatureToDER(key, hbuf.ToByteSource());
+     if (signature.data() == nullptr) [[unlikely]] {
+       return crypto::CheckThrow(env, Error::MalformedSignature);
+     }
+   }
+ 
+   bool verify_result;
+   Error err =
+       verify->VerifyFinal(key, signature, padding, salt_len, &verify_result);
+@@ -751,90 +776,102 @@
+ 
+   if (!args[offset + 11]->IsUndefined()) {  // Context string
+     ArrayBufferOrViewContents<char> context_string(args[offset + 11]);
+     if (context_string.size() > 255) [[unlikely]] {
+       THROW_ERR_OUT_OF_RANGE(env, "context string must be at most 255 bytes");
+       return Nothing<void>();
+     }
+     params->flags |= SignConfiguration::kHasContextString;
+     params->context_string = IsCryptoJobAsync(mode)
+                                  ? context_string.ToCopy()
+                                  : context_string.ToByteSource();
+   }
+ 
+   if (params->mode == SignConfiguration::Mode::Verify) {
+     ArrayBufferOrViewContents<char> signature(args[offset + 12]);
+     if (!signature.CheckSizeInt32()) [[unlikely]] {
+       THROW_ERR_OUT_OF_RANGE(env, "signature is too big");
+       return Nothing<void>();
+     }
+     // If this is an EC key (assuming ECDSA) we need to convert the
+     // the signature from WebCrypto format into DER format...
+     if (!params->key.GetEd25519() && !params->key.GetRsa() &&
+         UseP1363Encoding(params->key.GetAsymmetricKey(), params->dsa_encoding)) {
+       const auto& akey = params->key.GetAsymmetricKey();
+       params->signature = ConvertSignatureToDER(akey, signature.ToByteSource());
+     } else {
+       params->signature = IsCryptoJobAsync(mode) ? signature.ToCopy()
+                                                  : signature.ToByteSource();
+     }
+   }
+ 
+   return JustVoid();
+ }
+ 
+ bool SignTraits::DeriveBits(Environment* env,
+                             const SignConfiguration& params,
+                             ByteSource* out,
+                             CryptoJobMode mode,
+                             CryptoErrorStore* errors) {
+   if (const auto* rsa = params.key.GetRsa()) {
+-    if (!params.digest || (params.flags & SignConfiguration::kHasContextString &&
+-                           params.context_string.size() > 0)) return false;
+-    const int digest = OwnedRsaDigest(params.digest.get());
++    if (params.flags & SignConfiguration::kHasContextString && params.context_string.size() > 0) return false;
++    const auto pss = GetOwnedRsaPssInfo(rsa);
++    if (pss.kind < 0) return false;
++    Digest selected = params.digest;
++    if (!selected) {
++      const char* name = OwnedRsaDigestName(pss.kind == 2 ? pss.hash : GSHIM_SHA256);
++      if (!name) return false;
++      selected = Digest::FromName(name);
++    }
++    const int digest = OwnedRsaDigest(selected.get());
+     auto context = EVPMDCtxPointer::New();
+-    if (!digest || !context || !context.digestInit(params.digest) ||
++    if (!digest || !context || !context.digestInit(selected) ||
+         !context.digestUpdate(params.data)) return false;
+     auto hash = context.digestFinal(context.getExpectedSize());
+     if (!hash) return false;
+-    const int padding = params.flags & SignConfiguration::kHasPadding ? params.padding : RSA_PKCS1_PADDING;
+-    const int salt = params.flags & SignConfiguration::kHasSaltLength ? params.salt_length : -2;
++    const int padding = params.flags & SignConfiguration::kHasPadding ? params.padding :
++        (pss.kind == 0 ? RSA_PKCS1_PADDING : RSA_PKCS1_PSS_PADDING);
++    const int salt = params.flags & SignConfiguration::kHasSaltLength ? params.salt_length :
++        (pss.kind == 2 ? static_cast<int>(pss.minimum_salt) : -2);
++    if (params.mode == SignConfiguration::Mode::Sign && pss.kind == 2 &&
++        padding == RSA_PKCS1_PSS_PADDING && params.flags & SignConfiguration::kHasPadding &&
++        !(params.flags & SignConfiguration::kHasSaltLength)) return false;
+     if (params.mode == SignConfiguration::Mode::Sign) {
+       auto result = DataPointer::Alloc(1024);
+       if (!result) return false;
+       size_t length = 0;
+       if (!gshim_rsa_sign_prehashed(rsa, digest, padding, salt, hash.get<const uint8_t>(),
+                                     hash.size(), result.get<uint8_t>(), result.size(), &length)) return false;
+       result = result.resize(length);
+       if (!result) return false;
+       *out = ByteSource::Allocated(result.release());
+     } else {
+       auto result = DataPointer::Alloc(1);
+       if (!result) return false;
+       result.get<uint8_t>()[0] = gshim_rsa_verify_prehashed(rsa, digest, padding, salt,
+           hash.get<const uint8_t>(), hash.size(), params.signature.data<const uint8_t>(), params.signature.size());
+       *out = ByteSource::Allocated(result.release());
+     }
+     return true;
+   }
+   if (const auto* key = params.key.GetEd25519()) {
+     if (params.digest) {
+       errors->SetNodeErrorCode("ERR_CRYPTO_UNSUPPORTED_OPERATION");
+       return false;
+     }
+     if (params.mode == SignConfiguration::Mode::Sign) {
+       auto result = DataPointer::Alloc(64);
+       if (!gshim_ed25519_sign(key, params.data.data<const uint8_t>(), params.data.size(),
+                               result.get<uint8_t>())) return false;
+       *out = ByteSource::Allocated(result.release());
+     } else {
+       auto result = DataPointer::Alloc(1);
+       result.get<uint8_t>()[0] = gshim_ed25519_verify(
+           key, params.data.data<const uint8_t>(), params.data.size(),
+           params.signature.data<const uint8_t>(), params.signature.size());
+       *out = ByteSource::Allocated(result.release());
+     }
+     return true;
+   }
+   const auto& key = params.key.GetAsymmetricKey();
+ 
+   bool has_context = (params.flags & SignConfiguration::kHasContextString &&

@@ -50,13 +50,16 @@ Acceptance shorthand: **MT** is `make test`; **NB** is `make build verify TARGET
   and certificate used by `test-tls-reduced-SECLEVEL-in-cipher.js`; those are
   outside the provider range too. These are open compatibility gaps; no EVP
   fallback is allowed. Owned RSA PEM, DER and JWK imports, projection, signatures and
-  OAEP are routed through the candidate; restricted RSA-PSS key containers,
-  independently specified PSS MGF1 parameters, and raw or non-PKCS#1
-  signature-recovery paddings remain unsupported. Unsupported
+  OAEP are routed through the candidate. Restricted RSA-PSS containers retain
+  their hash, MGF1 and minimum salt constraints across import, projection and
+  export; constrained SHA-3 identifiers are rejected. WebCrypto rejects PSS
+  key containers as stock Node does. Raw or non-PKCS#1 signature-recovery
+  paddings remain unsupported. Unsupported
   encrypted key containers and STORE imports are rejected before any EVP key
   fallback; STORE rejection affects all key algorithms. Encrypted PKCS#8
-  currently supports the owned PBES2 subset, with PBE dependency review and
-  intermediate cleanup still open. The native mixed-object contract and
+  currently supports the owned PBES2 subset. Pinned patches clear known KDF
+  workspaces; independent review, x86 qualification and compiler-copy limits
+  remain open. The native mixed-object contract and
   bidirectional stock interoperability passed; a clean integrated build,
   deployment-floor and cross-architecture qualification remain open.
   RSA key generation remains on the existing path. Graviola exposes signing-key

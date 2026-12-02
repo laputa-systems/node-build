@@ -778,7 +778,7 @@ class VectorEvaluationTest(unittest.TestCase):
             "aes-128-gcm", "aes-256-gcm", "chacha20-poly1305",
             "aes-128-cbc", "aes-192-cbc", "aes-256-cbc", "argon2d", "argon2i", "argon2id", "rsa-oaep",
             "pbkdf2-sha256", "pbkdf2-sha384", "pbkdf2-sha512", "hkdf-sha256", "hkdf-sha512", "scrypt",
-            "rsa-key", "rsa-signature", "x509:new", "x509:spki",
+            "rsa-key", "rsa-signature", "x509:other",
         })
         self.assertIsInstance(self.expected["random-bytes"], crypto_vectors.ServedRandom)
         self.assertIsInstance(self.expected["aes-256-gcm-iv16-refused"], crypto_vectors.Refused)
