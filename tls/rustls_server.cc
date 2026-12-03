@@ -107,18 +107,24 @@ ServerContext::~ServerContext() { rustls_server_config_free(config_); }
 
 std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions& options,
                                                       Error* error) {
-  const rustls_certified_key* key = options.identity.get();
+  std::vector<const rustls_certified_key*> keys{options.identity.get()};
+  for (const auto* identity : options.additional_identities) keys.push_back(identity->get());
   rustls_result result;
-  const rustls_certified_key* stapled_key = nullptr;
+  std::vector<const rustls_certified_key*> stapled_keys;
   if (!options.ocsp_response.empty()) {
     rustls_slice_bytes response{reinterpret_cast<const uint8_t*>(options.ocsp_response.data()),
                                 options.ocsp_response.size()};
-    result = rustls_certified_key_clone_with_ocsp(key, &response, &stapled_key);
-    if (result != RUSTLS_RESULT_OK) {
-      if (error) *error = ErrorFromRustls(result);
-      return nullptr;
+    for (auto& key : keys) {
+      const rustls_certified_key* stapled_key = nullptr;
+      result = rustls_certified_key_clone_with_ocsp(key, &response, &stapled_key);
+      if (result != RUSTLS_RESULT_OK) {
+        for (const auto* stapled : stapled_keys) rustls_certified_key_free(stapled);
+        if (error) *error = ErrorFromRustls(result);
+        return nullptr;
+      }
+      key = stapled_key;
+      stapled_keys.push_back(stapled_key);
     }
-    key = stapled_key;
   }
   auto* builder = rustls_server_config_builder_new();
   if (options.protocol_versions != ProtocolVersions::kTls12And13 || options.cipher_suites) {
@@ -126,7 +132,7 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     const rustls_crypto_provider* provider = nullptr;
     uint32_t provider_result = ConfigureCryptoProvider(options.cipher_suites, &provider);
     if (provider_result != RUSTLS_RESULT_OK) {
-      rustls_certified_key_free(stapled_key);
+      for (const auto* stapled : stapled_keys) rustls_certified_key_free(stapled);
       if (error) *error = ErrorFromRustls(provider_result);
       return nullptr;
     }
@@ -135,7 +141,7 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     result = rustls_server_config_builder_new_custom(provider, versions.data(), versions.size(), &builder);
     rustls_crypto_provider_free(provider);
     if (result != RUSTLS_RESULT_OK) {
-      rustls_certified_key_free(stapled_key);
+      for (const auto* stapled : stapled_keys) rustls_certified_key_free(stapled);
       if (error) *error = ErrorFromRustls(result);
       return nullptr;
     }
@@ -143,8 +149,8 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
   result = rustls_server_config_builder_set_ignore_client_order(
       builder, options.prefer_server_cipher_order);
   if (result == RUSTLS_RESULT_OK)
-    result = rustls_server_config_builder_set_certified_keys(builder, &key, 1);
-  rustls_certified_key_free(stapled_key);
+    result = rustls_server_config_builder_set_certified_keys(builder, keys.data(), keys.size());
+  for (const auto* stapled : stapled_keys) rustls_certified_key_free(stapled);
   if (result == RUSTLS_RESULT_OK)
     result = options.session_timeout_seconds
         ? rustls_server_config_builder_set_ticket_timeout(builder, *options.session_timeout_seconds)
@@ -229,10 +235,12 @@ std::unique_ptr<ServerSession> ServerSession::Create(const ServerContext& contex
 }
 
 std::unique_ptr<ServerSession> ServerSession::CreateAccepted(
-    ServerAcceptor& acceptor, const ServerContext& context, Error* error) {
+    ServerAcceptor& acceptor, const ServerContext& context, Error* error,
+    bool (*callback)(void*, bool, const rustls_certified_key*, const rustls_server_config**, const rustls_certified_key**),
+    void* userdata) {
   auto session = std::unique_ptr<ServerSession>(new ServerSession(nullptr));
   rustls_accepted_alert* alert = nullptr;
-  auto result = session->AcceptServerConnection(acceptor.accepted_, context.config(), &alert);
+  auto result = session->AcceptServerConnection(acceptor.accepted_, context.config(), &alert, callback, userdata);
   if (result != RUSTLS_RESULT_OK) {
     bool captured = CaptureAcceptedAlert(alert, &acceptor.alert_);
     if (error) *error = ErrorFromRustls(captured ? result : RUSTLS_RESULT_IO);

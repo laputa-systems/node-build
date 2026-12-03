@@ -17,6 +17,7 @@ struct rustls_crypto_provider;
 struct rustls_accepted;
 struct rustls_accepted_alert;
 struct rustls_server_config;
+struct rustls_certified_key;
 struct rustls_str;
 
 namespace node_rustls {
@@ -166,7 +167,9 @@ class SessionCore {
   void DrainEncrypted();
   uint32_t AcceptServerConnection(rustls_accepted* accepted,
                                   const rustls_server_config* config,
-                                  rustls_accepted_alert** alert);
+                                  rustls_accepted_alert** alert,
+                                  bool (*callback)(void*, bool, const rustls_certified_key*, const rustls_server_config**, const rustls_certified_key**),
+                                  void* userdata);
   rustls_connection* connection_;
 
  private:

@@ -1,0 +1,253 @@
+--- a/src/server/server_conn.rs
++++ b/src/server/server_conn.rs
+@@ -128,6 +128,11 @@
+     /// Return `None` to abort the handshake.
+     fn resolve(&self, client_hello: ClientHello<'_>) -> Option<Arc<sign::CertifiedKey>>;
+ 
++    /// Return all available certificate chains and keys for cipher selection.
++    fn resolve_all(&self, client_hello: ClientHello<'_>) -> Vec<Arc<sign::CertifiedKey>> {
++        self.resolve(client_hello).into_iter().collect()
++    }
++
+     /// Return true when the server only supports raw public keys.
+     fn only_raw_public_keys(&self) -> bool {
+         false
+@@ -1069,8 +1074,18 @@
+     /// configuration-dependent validation of the received `ClientHello` message fails.
+     #[cfg(feature = "std")]
+     pub fn into_connection(
++        self,
++        config: Arc<ServerConfig>,
++    ) -> Result<ServerConnection, (Error, AcceptedAlert)> {
++        self.into_connection_with_tls12_callback(config, None)
++    }
++
++    /// Resume a connection while selecting the TLS 1.2 ALPN configuration after cipher selection.
++    #[cfg(feature = "std")]
++    pub fn into_connection_with_tls12_callback(
+         mut self,
+         config: Arc<ServerConfig>,
++        callback: Option<&mut dyn FnMut(bool, Arc<sign::CertifiedKey>) -> Result<(Arc<ServerConfig>, Arc<sign::CertifiedKey>), Error>>,
+     ) -> Result<ServerConnection, (Error, AcceptedAlert)> {
+         if let Err(err) = self
+             .connection
+@@ -1087,7 +1102,7 @@
+         let mut cx = hs::ServerContext::from(&mut self.connection);
+ 
+         let ch = Self::client_hello_payload(&self.message);
+-        let new = match state.with_certified_key(self.sig_schemes, ch, &self.message, &mut cx) {
++        let new = match state.with_certified_key(self.sig_schemes, ch, &self.message, &mut cx, callback) {
+             Ok(new) => new,
+             Err(err) => return Err((err, AcceptedAlert::from(self.connection))),
+         };
+--- a/src/server/hs.rs
++++ b/src/server/hs.rs
+@@ -348,7 +348,10 @@
+         client_hello: &ClientHelloPayload,
+         m: &Message<'_>,
+         cx: &mut ServerContext<'_>,
++        callback: Option<&mut dyn FnMut(bool, Arc<crate::sign::CertifiedKey>) -> Result<(Arc<ServerConfig>, Arc<crate::sign::CertifiedKey>), Error>>,
+     ) -> NextStateOrError<'static> {
++        #[cfg(not(feature = "tls12"))]
++        let _ = callback;
+         let tls13_enabled = self
+             .config
+             .supports_version(ProtocolVersion::TLSv1_3, cx.common.protocol);
+@@ -423,53 +426,64 @@
+                 .certificate_authority_names
+                 .as_deref(),
+         };
+-        // Choose a certificate.
+-        let certkey = {
+-            let client_hello = ClientHello {
+-                server_name: &cx.data.sni,
+-                signature_schemes: &sig_schemes,
+-                alpn: client_hello.protocols.as_ref(),
+-                client_cert_types: client_hello
+-                    .client_certificate_types
+-                    .as_deref(),
+-                server_cert_types: client_hello
+-                    .server_certificate_types
+-                    .as_deref(),
+-                cipher_suites: &client_hello.cipher_suites,
+-                certificate_authorities,
+-                named_groups: client_hello.named_groups.as_deref(),
+-            };
+-            trace!("Resolving server certificate: {client_hello:#?}");
+-
+-            let certkey = self
+-                .config
+-                .cert_resolver
+-                .resolve(client_hello);
+-
+-            certkey.ok_or_else(|| {
++        let hello = ClientHello {
++            server_name: &cx.data.sni,
++            signature_schemes: &sig_schemes,
++            alpn: client_hello.protocols.as_ref(),
++            client_cert_types: client_hello.client_certificate_types.as_deref(),
++            server_cert_types: client_hello.server_certificate_types.as_deref(),
++            cipher_suites: &client_hello.cipher_suites,
++            certificate_authorities,
++            named_groups: client_hello.named_groups.as_deref(),
++        };
++        let (certkey, suite, skxg) = if version == ProtocolVersion::TLSv1_2 && callback.is_some() {
++            let keys = self.config.cert_resolver.resolve_all(hello);
++            let mut selected = None;
++            for key in keys {
++                let choice = self.choose_suite_and_kx_group(
++                    version, key.key.algorithm(), cx.common.protocol,
++                    client_hello.named_groups.as_deref().unwrap_or_default(),
++                    &client_hello.cipher_suites,
++                );
++                if let Ok((suite, group)) = choice {
++                    #[cfg(feature = "tls12")]
++                    if let SupportedCipherSuite::Tls12(tls12_suite) = suite {
++                        if key.key.choose_scheme(&tls12_suite.resolve_sig_schemes(&sig_schemes)).is_none() {
++                            continue;
++                        }
++                    }
++                    let rank = if self.config.ignore_client_order {
++                        self.config.provider.cipher_suites.iter().position(|candidate| candidate.suite() == suite.suite())
++                    } else {
++                        client_hello.cipher_suites.iter().position(|candidate| *candidate == suite.suite())
++                    }.unwrap_or(usize::MAX);
++                    if selected.as_ref().is_none_or(|(best, _, _, _)| rank < *best) {
++                        selected = Some((rank, key, suite, group));
++                    }
++                }
++            }
++            selected.ok_or_else(|| {
++                cx.common.send_fatal_alert(
++                    AlertDescription::HandshakeFailure,
++                    PeerIncompatible::NoCipherSuitesInCommon,
++                )
++            }).map(|(_, key, suite, group)| (key, suite, group))?
++
++        } else {
++            let key = self.config.cert_resolver.resolve(hello).ok_or_else(|| {
+                 cx.common.send_fatal_alert(
+                     AlertDescription::AccessDenied,
+                     Error::General("no server certificate chain resolved".to_owned()),
+                 )
+-            })?
++            })?;
++            let (suite, group) = self.choose_suite_and_kx_group(
++                version, key.key.algorithm(), cx.common.protocol,
++                client_hello.named_groups.as_deref().unwrap_or_default(),
++                &client_hello.cipher_suites,
++            ).map_err(|incompat| cx.common.send_fatal_alert(AlertDescription::HandshakeFailure, incompat))?;
++            (key, suite, group)
+         };
+-        let certkey = ActiveCertifiedKey::from_certified_key(&certkey);
+-
+-        let (suite, skxg) = self
+-            .choose_suite_and_kx_group(
+-                version,
+-                certkey.get_key().algorithm(),
+-                cx.common.protocol,
+-                client_hello
+-                    .named_groups
+-                    .as_deref()
+-                    .unwrap_or_default(),
+-                &client_hello.cipher_suites,
+-            )
+-            .map_err(|incompat| {
+-                cx.common
+-                    .send_fatal_alert(AlertDescription::HandshakeFailure, incompat)
+-            })?;
++        let active_certkey = ActiveCertifiedKey::from_certified_key(&certkey);
+ 
+         // RFC 9846 section 4.2.4: the server must negotiate the same cipher suite it
+         // named in its HelloRetryRequest
+@@ -522,7 +536,7 @@
+                 send_tickets: self.send_tickets,
+                 extra_exts: self.extra_exts,
+             }
+-            .handle_client_hello(cx, certkey, m, client_hello, skxg, sig_schemes),
++            .handle_client_hello(cx, active_certkey, m, client_hello, skxg, sig_schemes),
+             #[cfg(feature = "tls12")]
+             SupportedCipherSuite::Tls12(suite) => tls12::CompleteClientHelloHandling {
+                 config: self.config,
+@@ -542,6 +556,7 @@
+                 skxg,
+                 sig_schemes,
+                 tls13_enabled,
++                callback,
+             ),
+         }
+     }
+@@ -691,7 +706,7 @@
+     {
+         let (client_hello, sig_schemes) =
+             process_client_hello(&m, self.previous_hello.is_some(), cx)?;
+-        self.with_certified_key(sig_schemes, client_hello, &m, cx)
++        self.with_certified_key(sig_schemes, client_hello, &m, cx, None)
+     }
+ 
+     fn into_owned(self: Box<Self>) -> NextState<'static> {
+--- a/src/server/tls12.rs
++++ b/src/server/tls12.rs
+@@ -64,13 +64,15 @@
+         pub(in crate::server) fn handle_client_hello(
+             mut self,
+             cx: &mut ServerContext<'_>,
+-            server_key: ActiveCertifiedKey<'_>,
++            original_key: Arc<sign::CertifiedKey>,
+             chm: &Message<'_>,
+             client_hello: &ClientHelloPayload,
+             selected_kxg: &'static dyn SupportedKxGroup,
+             sigschemes_ext: Vec<SignatureScheme>,
+             tls13_enabled: bool,
++            callback: Option<&mut dyn FnMut(bool, Arc<sign::CertifiedKey>) -> Result<(Arc<ServerConfig>, Arc<sign::CertifiedKey>), Error>>,
+         ) -> hs::NextStateOrError<'static> {
++            let server_key = ActiveCertifiedKey::from_certified_key(&original_key);
+             // -- TLS1.2 only from hereon in --
+             self.transcript.add_message(chm);
+ 
+@@ -156,14 +158,40 @@
+                     hs::can_resume(self.suite.into(), &cx.data.sni, self.using_ems, resumedata)
+                 });
+ 
++            let sigschemes = self.suite.resolve_sig_schemes(&sigschemes_ext);
++            let original_scheme = if resume_data.is_none() && callback.is_some() {
++                server_key.get_key().choose_scheme(&sigschemes).map(|signer| signer.scheme())
++            } else {
++                None
++            };
++            if resume_data.is_none() && callback.is_some() && original_scheme.is_none() {
++                return Err(cx.common.send_fatal_alert(
++                    AlertDescription::HandshakeFailure,
++                    PeerIncompatible::NoSignatureSchemesInCommon,
++                ));
++            }
++            let replacement_key = if let Some(callback) = callback {
++                let (replacement, key) = callback(resume_data.is_some(), original_key.clone()).map_err(|err| {
++                    cx.common.send_fatal_alert(AlertDescription::HandshakeFailure, err)
++                })?;
++                let mut config = (*replacement).clone();
++                config.session_storage = self.config.session_storage.clone();
++                config.ticketer = self.config.ticketer.clone();
++                self.config = Arc::new(config);
++                Some(key)
++            } else {
++                None
++            };
+             if let Some(data) = resume_data {
+                 return self.start_resumption(cx, client_hello, &client_hello.session_id, data);
+             }
+-
+-            // Now we have chosen a ciphersuite, we can make kx decisions.
+-            let sigschemes = self
+-                .suite
+-                .resolve_sig_schemes(&sigschemes_ext);
++            let server_key = replacement_key.as_ref()
++                .map(|key| ActiveCertifiedKey::from_certified_key(key))
++                .unwrap_or(server_key);
++            let sigschemes = match original_scheme {
++                Some(scheme) => vec![scheme],
++                None => sigschemes,
++            };
+ 
+             if sigschemes.is_empty() {
+                 return Err(cx.common.send_fatal_alert(

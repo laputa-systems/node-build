@@ -95,6 +95,12 @@ RUSTLS_FRAGMENT_FILE = "src/common_state.rs"
 RUSTLS_FRAGMENT_PATCH = Path("patches/rustls/0004-dynamic-fragment-size.patch")
 RUSTLS_FRAGMENT_ORIGINAL_SHA256 = "f47f795cd2f8b393971e9896dfbf69c38d78aef9610797cc4534d61b0c16491f"
 RUSTLS_FRAGMENT_PATCHED_SHA256 = "c2ea4bad7ffa8ffd56557d2ba9f61089593539006795250aa289046da3751eef"
+RUSTLS_ALPN_PATCH = Path("patches/rustls/0007-tls12-alpn-selection.patch")
+RUSTLS_ALPN_FILES = {
+    "src/server/server_conn.rs": (RUSTLS_PATCHED_SHA256, "17ec580b3073b64036de1b030ced385d8ab2559ee58b334c32c84b80dce23bef"),
+    "src/server/hs.rs": ("b1ed14e5e36ee46bfb843b86af58efda01cdaa71a7f25a2f647da21f52529f91", "d38caab4b9528ab0e65a874ef81c09bac379738c6c54e65453ed55dfcbc2542d"),
+    "src/server/tls12.rs": ("b7d083644d3be9bb6bf6cca4c654537cd22d3bc545f932ab2c9354503ebd7056", "2a931b6e67b846c6bb5f9903b8726ce80138fc7b44f28a38b7647c0ed55ca7cc"),
+}
 WEBPKI_CRATE = "rustls-webpki-0.103.17"
 WEBPKI_PATCH = Path("patches/webpki/0001-direct-trust-usage.patch")
 WEBPKI_CRL_PATCH = Path("patches/webpki/0002-crl-selection-and-time.patch")
@@ -285,6 +291,8 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                 continue
             if name == GRAVIOLA_CRATE and source in GRAVIOLA_RSA_FILES:
                 result = (GRAVIOLA_RSA_FILES | GRAVIOLA_RSA_KEYS_FILES)[source][1]
+            if name == RUSTLS_CRATE and source in RUSTLS_ALPN_FILES:
+                result = RUSTLS_ALPN_FILES[source][1]
             try:
                 actual = hashing.sha256_file(vendor / name / source)
             except OSError as error:
@@ -292,6 +300,15 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             files = record.get("files")
             if actual != result or not isinstance(files, dict) or files.get(source) != actual:
                 raise CryptoShimError(f"patched {label} source does not match its pinned checksum")
+        if name == RUSTLS_CRATE and patched:
+            files = record.get("files")
+            for source, (_, result) in RUSTLS_ALPN_FILES.items():
+                try:
+                    actual = hashing.sha256_file(vendor / name / source)
+                except OSError as error:
+                    raise CryptoShimError(f"patched rustls ALPN source unavailable: {error}") from error
+                if actual != result or not isinstance(files, dict) or files.get(source) != result:
+                    raise CryptoShimError(f"patched rustls ALPN source {source} does not match its pinned checksum")
         if name == WEBPKI_CRATE and patched:
             files = record.get("files")
             for source, (_, result) in (WEBPKI_FILES | WEBPKI_CRL_FILES | WEBPKI_DIRECT_CRL_FILES).items():
@@ -479,6 +496,30 @@ def patch_rustls(repo_root: Path, vendor: Path) -> None:
     patch_crate(repo_root, vendor, crate_name=RUSTLS_CRATE, source=RUSTLS_FRAGMENT_FILE,
                 patch=RUSTLS_FRAGMENT_PATCH, original=RUSTLS_FRAGMENT_ORIGINAL_SHA256,
                 result=RUSTLS_FRAGMENT_PATCHED_SHA256, label="rustls fragment size")
+
+
+def patch_rustls_alpn(repo_root: Path, vendor: Path) -> None:
+    crate = vendor / RUSTLS_CRATE
+    record_path = crate / ".cargo-checksum.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or not isinstance(record.get("files"), dict):
+            raise CryptoShimError("original rustls ALPN checksum record is invalid")
+        patch_path = repo_root / RUSTLS_ALPN_PATCH
+        targets = {item.path for item in node_patches.parse_patch(patch_path.read_text(encoding="utf-8"))}
+        if targets != set(RUSTLS_ALPN_FILES):
+            raise CryptoShimError("rustls ALPN patch targets differ from the pinned files")
+        for source, (original, _) in RUSTLS_ALPN_FILES.items():
+            if hashing.sha256_file(crate / source) != original or record["files"].get(source) != original:
+                raise CryptoShimError(f"original rustls ALPN source {source} does not match its pinned checksum")
+        node_patches.apply_patch(crate, patch_path)
+        for source, (_, result) in RUSTLS_ALPN_FILES.items():
+            if hashing.sha256_file(crate / source) != result:
+                raise CryptoShimError(f"patched rustls ALPN source {source} does not match its pinned checksum")
+            record["files"][source] = result
+        record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+    except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
+        raise CryptoShimError(f"cannot patch rustls ALPN: {error}") from error
 
 
 def patch_rustls_graviola(repo_root: Path, vendor: Path) -> None:
@@ -690,6 +731,7 @@ def fetch(repo_root: Path) -> Path:
         patch_webpki(repo_root, staging, WEBPKI_CRL_PATCH, WEBPKI_CRL_FILES)
         patch_webpki(repo_root, staging, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECT_CRL_FILES)
         patch_rustls(repo_root, staging)
+        patch_rustls_alpn(repo_root, staging)
         patch_rustls_graviola(repo_root, staging)
         patch_pkcs5(repo_root, staging)
         patch_pbe_secrets(repo_root, staging)
@@ -711,7 +753,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
                                   GRAVIOLA_RSA_KEYS_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH,
                                   PKCS5_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH,
-                                  RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH,
+                                  RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH, RUSTLS_ALPN_PATCH,
 
                                   *(entry[2] for entry in PBE_SECRET_PATCHES)))
     except OSError as error:
