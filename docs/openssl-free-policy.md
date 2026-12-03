@@ -242,7 +242,10 @@ for byte-identical DER with an SPKI that normalizes to Ed25519, a validated
 uncompressed P-256 or P-384 point, or a canonical positive RSA key use owned
 inspection. `toLegacyObject()` uses the same path for supported keys. Supported
 peer certificates, direct DER and single-certificate PEM inputs use owned
-handles. Operations that still require OpenSSL restore its object on demand.
+handles. The `X509Certificate.publicKey` getter creates owned public-only EC
+keys for validated uncompressed P-256 and P-384 SPKIs. Compressed EC points and
+other unsupported encodings retain the existing OpenSSL fallback. Operations
+that still require OpenSSL restore its object on demand.
 Admitted snapshots retain owned handles across structured cloning and worker transfer.
 Ambiguous PEM and unsupported inputs use eager conversion. `checkHost()` and
 `checkEmail()` use owned matching for decodable SANs and subject names, including
