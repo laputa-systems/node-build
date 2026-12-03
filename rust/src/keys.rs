@@ -15,7 +15,7 @@ pub(crate) enum SpkiImport {
     Invalid,
 }
 
-fn append_spki_bits(tag: u8, content: &[u8], depth: usize, output: &mut Vec<u8>) -> Option<()> {
+pub(crate) fn append_spki_bits(tag: u8, content: &[u8], depth: usize, output: &mut Vec<u8>) -> Option<()> {
     if depth >= 30 { return None; }
     match tag {
         0x03 => {
@@ -53,7 +53,7 @@ pub(crate) fn import_spki(der: &[u8]) -> SpkiImport {
     }
 }
 
-fn append_private_octets(tag: u8, mut content: &[u8], depth: usize, output: &mut Vec<u8>) -> Option<()> {
+pub(crate) fn append_private_octets(tag: u8, mut content: &[u8], depth: usize, output: &mut Vec<u8>) -> Option<()> {
     if depth >= 30 { return None; }
     match tag {
         0x04 if content.len() <= 34 - output.len() => output.extend_from_slice(content),
