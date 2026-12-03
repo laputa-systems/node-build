@@ -1,0 +1,163 @@
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -153,7 +153,7 @@
+                                   X509Pointer* cert,
+                                   X509Pointer* issuer_) {
+   CHECK(!*issuer_);
+-  CHECK(!*cert);
++  CHECK(!cert || !*cert);
+   X509* issuer = nullptr;
+ 
+   int ret = SSL_CTX_use_certificate(ctx, x.get());
+@@ -203,7 +203,7 @@
+     }
+   }
+ 
+-  if (ret && x != nullptr) {
++  if (ret && x != nullptr && cert) {
+     cert->reset(X509_dup(x.get()));
+     if (!*cert)
+       ret = 0;
+@@ -1868,6 +1868,7 @@
+   ctx_.reset();
+   cert_.reset();
+   issuer_.reset();
++  owned_cert_der_.reset();
+   has_own_ca_ = false;
+   own_cert_store_cache_ = nullptr;
+   rustls_trust_ = std::make_shared<node_rustls::ContextTrust>();
+@@ -2105,11 +2106,22 @@
+ 
+ static std::optional<std::string> OwnedCertificatePem(const uint8_t* input,
+                                                        size_t length,
+-                                                       bool identity) {
++                                                       bool identity,
++                                                       std::optional<std::string>* leaf_der = nullptr) {
+   ncrypto::DeleteFnPtr<gshim_x509, gshim_x509_free> certificate(
+       identity ? gshim_x509_new_input(input, length)
+                : gshim_x509_new_trust(input, length));
+   if (!certificate) return std::nullopt;
++  if (leaf_der) {
++    gshim_x509_value* raw_der = nullptr;
++    if (gshim_x509_get(certificate.get(), GSHIM_X509_RAW_DER, &raw_der) == GSHIM_X509_PRESENT) {
++      ncrypto::DeleteFnPtr<gshim_x509_value, gshim_x509_value_free> der(raw_der);
++      size_t der_length = 0;
++      const auto* der_data = gshim_x509_value_data(der.get(), &der_length);
++      if (der_data && der_length)
++        *leaf_der = std::string(reinterpret_cast<const char*>(der_data), der_length);
++    }
++  }
+   gshim_x509_value* raw = nullptr;
+   if (gshim_x509_get(certificate.get(), GSHIM_X509_PEM, &raw) != GSHIM_X509_PRESENT)
+     return std::nullopt;
+@@ -2126,7 +2138,8 @@
+ 
+ static std::optional<std::string> OwnedCertificateChain(std::string_view input,
+                                                         X509* issuer,
+-                                                        size_t* input_extra_count) {
++                                                        size_t* input_extra_count,
++                                                        std::optional<std::string>* leaf_der) {
+   constexpr std::string_view begin = "-----BEGIN CERTIFICATE-----";
+   constexpr std::string_view end = "-----END CERTIFICATE-----";
+   std::string chain;
+@@ -2138,7 +2151,7 @@
+     const size_t end_offset = input.find(end, begin.size());
+     if (end_offset == std::string_view::npos) return std::nullopt;
+     const size_t size = end_offset + end.size();
+-    auto pem = OwnedCertificatePem(reinterpret_cast<const uint8_t*>(input.data()), size, count == 0);
++    auto pem = OwnedCertificatePem(reinterpret_cast<const uint8_t*>(input.data()), size, count == 0, count == 0 ? leaf_der : nullptr);
+     if (!pem) return std::nullopt;
+     chain += *pem;
+     count++;
+@@ -2411,6 +2424,7 @@
+   rustls_identity_.reset();
+   cert_.reset();
+   issuer_.reset();
++  owned_cert_der_.reset();
+   char* input_data = nullptr;
+   const long input_length = BIO_get_mem_data(bio.get(), &input_data);
+   const std::string input = input_length > 0 && input_data
+@@ -2423,18 +2437,37 @@
+   // the method implemented elsewhere in this file. The naming is a bit
+   // confusing, unfortunately.
+   if (SSL_CTX_use_certificate_chain(
+-          ctx_.get(), std::move(bio), &cert_, &issuer_) == 0) {
++          ctx_.get(), std::move(bio), nullptr, &issuer_) == 0) {
+     ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_certificate_chain");
+     return Nothing<void>();
+   }
+   auto* cert = SSL_CTX_get0_certificate(ctx_.get());
+-  pending_ec_selected_ = false;
+   CertificateSlot* slot = nullptr;
+   if (IsEcCertificate(cert)) slot = &ec_certificate_;
+   if (IsRsaCertificate(cert)) slot = &rsa_certificate_;
++  size_t input_extra_count = 0;
++  std::optional<std::string> owned_chain;
++  std::optional<std::string> leaf_der;
++  if (slot)
++    owned_chain = OwnedCertificateChain(input, issuer_.get(), &input_extra_count, &leaf_der);
++  if (leaf_der) {
++    const int size = i2d_X509(cert, nullptr);
++    if (size > 0 && static_cast<size_t>(size) == leaf_der->size()) {
++      std::string native_der(size, '\0');
++      auto* cursor = reinterpret_cast<unsigned char*>(native_der.data());
++      if (i2d_X509(cert, &cursor) == size && native_der == *leaf_der)
++        owned_cert_der_ = std::move(leaf_der);
++    }
++  }
++  if (!owned_cert_der_) {
++    cert_.reset(X509_dup(cert));
++    if (!cert_) {
++      ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_certificate_chain");
++      return Nothing<void>();
++    }
++  }
++  pending_ec_selected_ = false;
+   if (slot) {
+-    size_t input_extra_count = 0;
+-    auto owned_chain = OwnedCertificateChain(input, issuer_.get(), &input_extra_count);
+     STACK_OF(X509)* selected_chain = nullptr;
+     SSL_CTX_get0_chain_certs(ctx_.get(), &selected_chain);
+     const int selected_count = sk_X509_num(selected_chain);
+@@ -2851,6 +2884,13 @@
+   ASSIGN_OR_RETURN_UNWRAP(&wrap, args.This());
+   Environment* env = wrap->env();
+   X509* cert;
++  if (primary && wrap->owned_cert_der_) {
++    const auto& der = *wrap->owned_cert_der_;
++    Local<Object> buff;
++    if (Buffer::Copy(env, der.data(), der.size()).ToLocal(&buff))
++      args.GetReturnValue().Set(buff);
++    return;
++  }
+ 
+   if (primary)
+     cert = wrap->cert_.get();
+@@ -2874,7 +2914,8 @@
+   if (rsa_key_) tracker->TrackField("rsa_key", &*rsa_key_);
+   if (owned_key_) tracker->TrackField("owned_key", &*owned_key_);
+   tracker->TrackFieldWithSize("ctx", ctx_ ? kSizeOf_SSL_CTX : 0);
+-  tracker->TrackFieldWithSize("cert", cert_ ? kSizeOf_X509 : 0);
++  tracker->TrackFieldWithSize("cert", owned_cert_der_ ? owned_cert_der_->size() :
++                                    cert_ ? kSizeOf_X509 : 0);
+   tracker->TrackFieldWithSize("issuer", issuer_ ? kSizeOf_X509 : 0);
+ }
+ 
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -91,7 +91,6 @@
+ 
+ 
+   inline const ncrypto::X509Pointer& issuer() const { return issuer_; }
+-  inline const ncrypto::X509Pointer& cert() const { return cert_; }
+ 
+   v8::Maybe<void> AddCert(Environment* env, ncrypto::BIOPointer&& bio);
+   v8::Maybe<void> SetCRL(Environment* env, const ncrypto::BIOPointer& bio);
+@@ -203,6 +202,7 @@
+   std::shared_ptr<const node_rustls::CertifiedIdentity> exposed_identity_ec_key_;
+   std::shared_ptr<const node_rustls::CertifiedIdentity> rsa_alternate_identity_;
+   std::optional<KeyObjectData> rsa_alternate_key_;
++  std::optional<std::string> owned_cert_der_;
+ };
+ 
+ }  // namespace crypto

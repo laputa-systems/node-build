@@ -10,6 +10,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class OwnedTlsChainTest(unittest.TestCase):
+    def test_certificate_getter_snapshot_against_stock(self):
+        binary = Path(os.environ.get('NODE_BUILD_TEST_BINARY', ROOT / 'build/src/node-v26.14.0/out/Release/node'))
+        reference = os.environ.get('NODE_REFERENCE')
+        if not binary.is_file() or not reference:
+            self.skipTest('native Node and stock Node are required')
+        fixture = ROOT / 'tests/fixtures/tls/context-certificate-snapshot.cjs'
+        for node in (reference, str(binary)):
+            with self.subTest(node=node):
+                subprocess.run([node, str(fixture)], check=True, timeout=30)
+
     def test_chain_and_fallback_against_stock(self):
         binary = Path(os.environ.get('NODE_BUILD_TEST_BINARY', ROOT / 'build/src/node-v26.14.0/out/Release/node'))
         reference = os.environ.get('NODE_REFERENCE')
@@ -69,3 +79,4 @@ class OwnedTlsChainTest(unittest.TestCase):
                                     str(ROOT / 'tests/fixtures/tls/ca.pem'), name], env=env, check=True, timeout=30)
                     rows = marker.read_text().splitlines() if marker.exists() else []
                     self.assertEqual(rows.count('x509:input'), expected)
+                    self.assertEqual(rows.count('x509:other'), expected)
