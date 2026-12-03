@@ -1,0 +1,35 @@
+diff --git a/src/crypto/crypto_x509.cc b/src/crypto/crypto_x509.cc
+index db74d7eae57..eba5362b908 100644
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -2552,13 +2552,17 @@ v8::MaybeLocal<v8::Value> X509Certificate::OwnedToObject(Environment* env,
+   if (!allow_pss && gshim_key_classify_der(GSHIM_RSA_PUBLIC_SPKI, spki_data, spki_length) == GSHIM_KEY_ALGORITHM_RSA_PSS) return {};
+   static constexpr uint8_t prefix[] = {0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
+   const bool ed25519 = spki_length == sizeof(prefix) + 32 && std::memcmp(spki_data, prefix, sizeof(prefix)) == 0;
++  gshim_x25519_key* raw_x25519 = nullptr;
++  const bool x25519 = allow_pss &&
++      gshim_x25519_public_spki(spki_data, spki_length, &raw_x25519) == 1;
++  std::unique_ptr<gshim_x25519_key, decltype(&gshim_x25519_free)> x25519_key(raw_x25519, gshim_x25519_free);
+   gshim_x509_value* raw_point = nullptr;
+-  const bool p256 = !ed25519 && gshim_x509_get(cert, GSHIM_X509_P256_PUBLIC_RAW, &raw_point) == GSHIM_X509_PRESENT;
+-  const bool p384 = !ed25519 && !p256 && gshim_x509_get(cert, GSHIM_X509_P384_PUBLIC_RAW, &raw_point) == GSHIM_X509_PRESENT;
++  const bool p256 = !ed25519 && !x25519 && gshim_x509_get(cert, GSHIM_X509_P256_PUBLIC_RAW, &raw_point) == GSHIM_X509_PRESENT;
++  const bool p384 = !ed25519 && !x25519 && !p256 && gshim_x509_get(cert, GSHIM_X509_P384_PUBLIC_RAW, &raw_point) == GSHIM_X509_PRESENT;
+   std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> point(raw_point, gshim_x509_value_free);
+   uint32_t rsa_bits = 0;
+-  const bool rsa = !ed25519 && !p256 && !p384 && gshim_x509_rsa_bits(cert, &rsa_bits) == GSHIM_X509_PRESENT;
+-  if (!ed25519 && !p256 && !p384 && !rsa) return {};
++  const bool rsa = !ed25519 && !x25519 && !p256 && !p384 && gshim_x509_rsa_bits(cert, &rsa_bits) == GSHIM_X509_PRESENT;
++  if (!ed25519 && !x25519 && !p256 && !p384 && !rsa) return {};
+   if (rsa_bits > static_cast<uint32_t>(std::numeric_limits<int>::max())) return {};
+   int ca = 0;
+   if (gshim_x509_ca(cert, &ca) != GSHIM_X509_PRESENT) return {};
+@@ -2607,7 +2611,7 @@ v8::MaybeLocal<v8::Value> X509Certificate::OwnedToObject(Environment* env,
+       Boolean::New(env->isolate(), ca != 0),
+       rsa ? field(GSHIM_X509_RSA_MODULUS) : MaybeLocal<Value>(Undefined(env->isolate())),
+       rsa ? field(GSHIM_X509_RSA_EXPONENT) : MaybeLocal<Value>(Undefined(env->isolate())), public_key,
+-      ed25519 ? MaybeLocal<Value>(Undefined(env->isolate())) : Integer::New(env->isolate(), p256 ? 256 : p384 ? 384 : static_cast<int>(rsa_bits)),
++      (ed25519 || x25519) ? MaybeLocal<Value>(Undefined(env->isolate())) : Integer::New(env->isolate(), p256 ? 256 : p384 ? 384 : static_cast<int>(rsa_bits)),
+       field(GSHIM_X509_VALID_FROM), field(GSHIM_X509_VALID_TO),
+       field(GSHIM_X509_FINGERPRINT_SHA1), field(GSHIM_X509_FINGERPRINT_SHA256),
+       field(GSHIM_X509_FINGERPRINT_SHA512), usages(), field(GSHIM_X509_SERIAL_NUMBER),
