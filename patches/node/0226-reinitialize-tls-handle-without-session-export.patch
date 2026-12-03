@@ -1,0 +1,17 @@
+--- a/lib/internal/tls/wrap.js
++++ b/lib/internal/tls/wrap.js
+@@ -788,5 +788,4 @@
+ TLSSocket.prototype[kReinitializeHandle] = function reinitializeHandle(handle) {
+   const originalServername = this.ssl ? this._handle.getServername() : null;
+-  const originalSession = this.ssl ? this._handle.getSession() : null;
+ 
+   this.handle = this._wrapHandle(null, handle, false);
+@@ -795,8 +794,4 @@
+   net.Socket.prototype[kReinitializeHandle].call(this, this.handle);
+   this._init();
+-
+-  if (originalSession) {
+-    this.setSession(originalSession);
+-  }
+ 
+   if (originalServername) {
