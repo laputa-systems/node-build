@@ -1,0 +1,118 @@
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -1031,18 +1031,20 @@
+   const bool sign = cipher == ncrypto::Cipher::sign && operation == PublicKeyCipher::kPrivate;
+   const bool recover = cipher == ncrypto::Cipher::recover && operation == PublicKeyCipher::kPublic;
+   if (!rsa && (padding == RSA_PKCS1_OAEP_PADDING ||
+                (padding == RSA_PKCS1_PADDING && (sign || recover)))) {
+     imported_rsa = data.ImportLegacyRsa();
+     rsa = imported_rsa.get();
+   }
+   if (rsa) {
++    const size_t width = gshim_rsa_modulus_len(rsa);
++    if (width == 0) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
+     if (padding == RSA_PKCS1_PADDING && (sign || recover)) {
+-      auto result = ncrypto::DataPointer::SecureAlloc(1024);
++      auto result = ncrypto::DataPointer::SecureAlloc(width);
+       if (!result) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
+       size_t length = 0;
+       if (!gshim_rsa_pkcs1_message(rsa, sign ? GSHIM_RSA_SIGN_MESSAGE : GSHIM_RSA_RECOVER_MESSAGE,
+           buf.data(), buf.size(), result.get<uint8_t>(), result.size(), &length)) {
+         // The owned recovery API currently collapses distinct public errors.
+         // Preserve their diagnostics for converted legacy keys until it can
+         // report the underlying failure precisely.
+         if (recover && imported_rsa) goto legacy_cipher;
+@@ -1055,17 +1057,17 @@
+       return;
+     }
+     const bool encrypt = cipher == ncrypto::Cipher::encrypt && operation == PublicKeyCipher::kPublic;
+     const bool decrypt = cipher == ncrypto::Cipher::decrypt && operation == PublicKeyCipher::kPrivate;
+     const int hash = OwnedOaepDigest(digest);
+     const int mgf = mgf1_digest.get() == nullptr ? hash : OwnedOaepDigest(mgf1_digest);
+     if (padding != RSA_PKCS1_OAEP_PADDING || (!encrypt && !decrypt) || !hash || !mgf)
+       return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+-    auto result = ncrypto::DataPointer::SecureAlloc(1024);
++    auto result = ncrypto::DataPointer::SecureAlloc(width);
+     if (!result) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
+     size_t length = 0;
+     if (!gshim_rsa_oaep_key(rsa, encrypt ? 1 : 0, hash, mgf,
+         oaep_label.data(), oaep_label.size(), buf.data(), buf.size(),
+         result.get<uint8_t>(), result.size(), &length)) {
+       ERR_raise(ERR_LIB_RSA, encrypt ? RSA_R_DATA_TOO_LARGE_FOR_KEY_SIZE : RSA_R_OAEP_DECODING_ERROR);
+       return ThrowCryptoError(env, ERR_get_error());
+     }
+--- a/src/crypto/crypto_rsa.cc
++++ b/src/crypto/crypto_rsa.cc
+@@ -239,17 +239,19 @@
+   OwnedRsaKey imported_rsa;
+   if (!rsa && params.padding == RSA_PKCS1_OAEP_PADDING) {
+     imported_rsa = key_data.ImportLegacyRsa();
+     rsa = imported_rsa.get();
+   }
+   const int hash = OwnedRsaOaepDigest(params.digest);
+   if (!rsa || !hash || params.padding != RSA_PKCS1_OAEP_PADDING)
+     return WebCryptoCipherStatus::FAILED;
+-  auto data = DataPointer::Alloc(1024);
++  const size_t width = gshim_rsa_modulus_len(rsa);
++  if (width == 0) return WebCryptoCipherStatus::FAILED;
++  auto data = DataPointer::Alloc(width);
+   if (!data) return WebCryptoCipherStatus::FAILED;
+   size_t length = 0;
+   if (!gshim_rsa_oaep_key(rsa, mode == kWebCryptoCipherEncrypt ? 1 : 0, hash, hash,
+       params.label.data<const uint8_t>(), params.label.size(), in.data<const uint8_t>(), in.size(),
+       data.get<uint8_t>(), data.size(), &length)) return WebCryptoCipherStatus::FAILED;
+   auto exact = DataPointer::Alloc(length);
+   if (!exact && length != 0) return WebCryptoCipherStatus::FAILED;
+   if (length != 0) memcpy(exact.get(), data.get(), length);
+--- a/src/crypto/crypto_sig.cc
++++ b/src/crypto/crypto_sig.cc
+@@ -537,23 +537,24 @@
+     const auto pss = GetOwnedRsaPssInfo(rsa);
+     if (pss.kind == 2 && padding == RSA_PKCS1_PSS_PADDING &&
+         !args[offset]->IsUndefined() && args[offset + 1]->IsUndefined()) {
+       ERR_raise(ERR_LIB_RSA, RSA_R_INVALID_SALT_LENGTH);
+       return ThrowCryptoError(env, ERR_get_error());
+     }
+     const int salt = GetSaltLenFromJS(args[offset + 1]).value_or(
+         pss.kind == 2 ? static_cast<int>(pss.minimum_salt) : -2);
+-    uint8_t signature[1024];
++    const size_t width = gshim_rsa_modulus_len(rsa);
++    auto signature = DataPointer::Alloc(width);
+     size_t length = 0;
+-    if (!digest || !hash || !gshim_rsa_sign_prehashed(rsa, digest, padding, salt,
+-        hash.get<const uint8_t>(), hash.size(), signature, sizeof(signature), &length))
++    if (!width || !signature || !digest || !hash || !gshim_rsa_sign_prehashed(rsa, digest, padding, salt,
++        hash.get<const uint8_t>(), hash.size(), signature.get<uint8_t>(), signature.size(), &length))
+       return crypto::CheckThrow(env, Error::PrivateKey);
+     Local<Value> result;
+-    if (Buffer::Copy(env, reinterpret_cast<const char*>(signature), length).ToLocal(&result))
++    if (Buffer::Copy(env, signature.get<const char>(), length).ToLocal(&result))
+       args.GetReturnValue().Set(result);
+     return;
+   }
+   const auto& key = data.GetAsymmetricKey();
+   if (!key) [[unlikely]]
+     return;
+ 
+   const auto* algorithm = key.getAlgorithm();
+@@ -948,17 +949,19 @@
+     const int padding = params.flags & SignConfiguration::kHasPadding ? params.padding :
+         (pss.kind == 0 ? RSA_PKCS1_PADDING : RSA_PKCS1_PSS_PADDING);
+     const int salt = params.flags & SignConfiguration::kHasSaltLength ? params.salt_length :
+         (pss.kind == 2 ? static_cast<int>(pss.minimum_salt) : -2);
+     if (params.mode == SignConfiguration::Mode::Sign && pss.kind == 2 &&
+         padding == RSA_PKCS1_PSS_PADDING && params.flags & SignConfiguration::kHasPadding &&
+         !(params.flags & SignConfiguration::kHasSaltLength)) return false;
+     if (params.mode == SignConfiguration::Mode::Sign) {
+-      auto result = DataPointer::Alloc(1024);
++      const size_t width = gshim_rsa_modulus_len(rsa);
++      if (width == 0) return false;
++      auto result = DataPointer::Alloc(width);
+       if (!result) return false;
+       size_t length = 0;
+       if (!gshim_rsa_sign_prehashed(rsa, digest, padding, salt, hash.get<const uint8_t>(),
+                                     hash.size(), result.get<uint8_t>(), result.size(), &length)) return false;
+       result = result.resize(length);
+       if (!result) return false;
+       *out = ByteSource::Allocated(result.release());
+     } else {

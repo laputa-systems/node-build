@@ -121,6 +121,19 @@ class NodeRsaOwnedNativeTest(unittest.TestCase):
                 subprocess.run([verifier, str(fixture), "verify"], input=data, env=env,
                                text=True, check=True, timeout=60)
 
+    def test_variable_modulus_width_operations(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixture = REPO_ROOT / "tests/fixtures/crypto/rsa-output-width.cjs"
+        for node in (reference, str(binary)):
+            result = subprocess.run([node, str(fixture)], capture_output=True, text=True,
+                                    timeout=120, check=True)
+            self.assertEqual(result.stdout, "RSA modulus-width operations passed\n")
+
     def test_pem_envelope_matches_reference(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")

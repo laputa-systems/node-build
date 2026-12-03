@@ -11,6 +11,15 @@ pub struct RsaKey {
     pub(crate) algorithm: crate::rsa_pss::RsaAlgorithm,
 }
 
+impl RsaKey {
+    fn modulus_len(&self) -> usize {
+        match &self.material {
+            RsaMaterial::Public(key) => key.modulus_len_bytes(),
+            RsaMaterial::Private(key) => key.modulus_len_bytes(),
+        }
+    }
+}
+
 /// # Safety
 /// `der` must be readable for `len` bytes and must not be modified during this call.
 #[unsafe(no_mangle)]
@@ -45,6 +54,17 @@ pub unsafe extern "C" fn gshim_rsa_public_only(key: *const RsaKey) -> *mut RsaKe
     Box::into_raw(Box::new(RsaKey { material: RsaMaterial::Public(public), algorithm: key.algorithm.clone() }))
 }
 
+/// Return the modulus width of a live RSA handle, or zero for a null handle.
+///
+/// # Safety
+/// `key` must be null or a live RSA handle retained for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_modulus_len(key: *const RsaKey) -> usize {
+    // SAFETY: the caller retains a live handle during the call.
+    let Some(key) = (unsafe { super::shared(key) }) else { return 0 };
+    key.modulus_len()
+}
+
 /// # Safety
 /// `key` must be null or an RSA handle released exactly once.
 #[unsafe(no_mangle)]
@@ -62,7 +82,7 @@ pub unsafe extern "C" fn gshim_rsa_oaep_key(
     label: *const u8, label_len: usize, data: *const u8, data_len: usize,
     out: *mut u8, out_cap: usize, out_len: *mut usize,
 ) -> i32 {
-    if out_len.is_null() || out.is_null() || out_cap > 1024 { return 0; }
+    if out_len.is_null() || out.is_null() { return 0; }
     // SAFETY: the caller provides a writable out_len pointer.
     unsafe { *out_len = 0; }
     // SAFETY: the caller retains a live key handle.
@@ -75,7 +95,9 @@ pub unsafe extern "C" fn gshim_rsa_oaep_key(
     // SAFETY: the caller provides a valid, disjoint data buffer.
     let Some(data) = (unsafe { super::input(data, data_len) }) else { return 0 };
     let params = graviola::public_key_encryption::rsa::OaepParameters { digest: hash, mgf1_digest: mgf1_hash };
-    let mut result = vec![0u8; out_cap];
+    let width = key.modulus_len();
+    if width == 0 { return 0; }
+    let mut result = vec![0u8; width];
     let length = match (&key.material, encrypt) {
         (RsaMaterial::Public(key), 1) => key.encrypt(data, label, params, &mut result).map(|v| v.len()),
         (RsaMaterial::Private(key), 1) => key.public_key().encrypt(data, label, params, &mut result).map(|v| v.len()),
@@ -84,7 +106,7 @@ pub unsafe extern "C" fn gshim_rsa_oaep_key(
     };
     use zeroize::Zeroize;
     match length {
-        Ok(length) => {
+        Ok(length) if length <= out_cap => {
             // SAFETY: the caller provides a disjoint, writable output buffer.
             unsafe { core::ptr::copy_nonoverlapping(result.as_ptr(), out, length); }
             // SAFETY: the caller provides a writable out_len pointer.
@@ -93,7 +115,7 @@ pub unsafe extern "C" fn gshim_rsa_oaep_key(
             super::record_service("rsa-oaep");
             1
         }
-        Err(_) => { result.zeroize(); 0 }
+        _ => { result.zeroize(); 0 }
     }
 }
 
@@ -227,13 +249,15 @@ pub unsafe extern "C" fn gshim_rsa_sign_prehashed(
     hash: *const u8, hash_len: usize, out: *mut u8, out_cap: usize, out_len: *mut usize,
 ) -> i32 {
     use graviola::signing::rsa::PssSignSalt;
-    if out.is_null() || out_len.is_null() || out_cap > 1024 { return 0; }
+    if out.is_null() || out_len.is_null() { return 0; }
     // SAFETY: out_len is writable.
     unsafe { *out_len = 0; }
     // SAFETY: key is live and input is readable.
     let (Some(key), Some(hash)) = (unsafe { super::shared(key) }, unsafe { super::input(hash, hash_len) }) else { return 0 };
     let (RsaMaterial::Private(private), Some(algorithm)) = (&key.material, signature_digest(digest)) else { return 0 };
-    let mut result = vec![0u8; out_cap];
+    let width = key.modulus_len();
+    if width == 0 { return 0; }
+    let mut result = vec![0u8; width];
     let signed = match (padding, salt_len) {
         (1, _) if matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) =>
             private.signing_key().sign_pkcs1_prehashed(algorithm, hash, &mut result),
@@ -254,7 +278,7 @@ pub unsafe extern "C" fn gshim_rsa_sign_prehashed(
         }
         _ => Err(graviola::Error::WrongLength),
     };
-    let length = signed.ok().map(|v| v.len());
+    let length = signed.ok().map(|v| v.len()).filter(|&length| length <= out_cap);
     if let Some(length) = length {
         // SAFETY: the output buffer is writable and disjoint.
         unsafe { core::ptr::copy_nonoverlapping(result.as_ptr(), out, length); }
@@ -552,20 +576,22 @@ pub unsafe extern "C" fn gshim_rsa_pkcs1_message(
     key: *const RsaKey, operation: i32, data: *const u8, data_len: usize,
     out: *mut u8, out_cap: usize, out_len: *mut usize,
 ) -> i32 {
-    if out.is_null() || out_len.is_null() || out_cap > 1024 { return 0; }
+    if out.is_null() || out_len.is_null() { return 0; }
     // SAFETY: out_len is writable and aligned.
     unsafe { *out_len = 0; }
     // SAFETY: the key is live and input buffer readable.
     let (Some(key), Some(data)) = (unsafe { super::shared(key) }, unsafe { super::input(data, data_len) }) else { return 0 };
     if !matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) { return 0; }
-    let mut result = vec![0u8; out_cap];
+    let width = key.modulus_len();
+    if width == 0 { return 0; }
+    let mut result = vec![0u8; width];
     let signed = match (&key.material, operation) {
         (RsaMaterial::Private(key), 1) => key.signing_key().sign_pkcs1_message(data, &mut result),
         (RsaMaterial::Public(key), 2) => key.verifying_key().recover_pkcs1_message(data, &mut result),
         (RsaMaterial::Private(key), 2) => key.public_key().verifying_key().recover_pkcs1_message(data, &mut result),
         _ => Err(graviola::Error::BadSignature),
     };
-    let length = signed.ok().map(|v| v.len());
+    let length = signed.ok().map(|v| v.len()).filter(|&length| length <= out_cap);
     if let Some(length) = length {
         // SAFETY: the output is writable and disjoint.
         unsafe { core::ptr::copy_nonoverlapping(result.as_ptr(), out, length); }

@@ -23,6 +23,10 @@ fn import_and_public_projection_own_independent_handles() {
     // SAFETY: the handle and disjoint output pointers are valid.
     assert_eq!(unsafe { crate::rsa_key::gshim_rsa_public_details(public, &mut bits, &mut exponent) }, 1);
     assert_eq!((bits, exponent), (2048, 65537));
+    // SAFETY: both handles are live; null is also accepted by the query.
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_modulus_len(private) }, 256);
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_modulus_len(public) }, 256);
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_modulus_len(core::ptr::null()) }, 0);
     // SAFETY: public is a live handle.
     assert!(matches!(unsafe { &*public }.material, RsaMaterial::Public(_)));
     // SAFETY: public is live and retained for the call.
@@ -30,9 +34,27 @@ fn import_and_public_projection_own_independent_handles() {
     assert!(!second_public.is_null());
     let mut ciphertext = [0u8; 256];
     let mut length = 0;
+    let mut wide_output = [0xa5u8; 1025];
+    // SAFETY: the output is writable and larger than the live key modulus.
+    assert_eq!(unsafe { gshim_rsa_oaep_key(public, 1, 2, 2, core::ptr::null(), 0,
+        b"owned key".as_ptr(), 9, wide_output.as_mut_ptr(), wide_output.len(), &mut length) }, 1);
+    assert_eq!(length, 256);
+    assert!(wide_output[256..].iter().all(|&byte| byte == 0xa5));
+    let mut too_short = [0xa5u8; 255];
+    // SAFETY: the short output is writable and disjoint from the inputs.
+    assert_eq!(unsafe { gshim_rsa_oaep_key(public, 1, 2, 2, core::ptr::null(), 0,
+        b"owned key".as_ptr(), 9, too_short.as_mut_ptr(), too_short.len(), &mut length) }, 0);
+    assert_eq!(too_short, [0xa5; 255]);
     // SAFETY: handles are live and all buffers are valid and disjoint.
     assert_eq!(unsafe { gshim_rsa_oaep_key(public, 1, 2, 2, core::ptr::null(), 0,
         b"owned key".as_ptr(), 9, ciphertext.as_mut_ptr(), ciphertext.len(), &mut length) }, 1);
+    let mut small_plaintext = [0xa5u8; 9];
+    let mut small_len = 0;
+    // SAFETY: the nine-byte output is writable and disjoint from the ciphertext.
+    assert_eq!(unsafe { gshim_rsa_oaep_key(private, 0, 2, 2, core::ptr::null(), 0,
+        ciphertext.as_ptr(), length, small_plaintext.as_mut_ptr(), small_plaintext.len(), &mut small_len) }, 1);
+    assert_eq!(&small_plaintext, b"owned key");
+    assert_eq!(small_len, 9);
     let mut out = [0xa5u8; 256];
     let mut out_len = 0;
     // SAFETY: handles are live and all buffers are valid and disjoint.
