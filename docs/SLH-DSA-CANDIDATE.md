@@ -26,7 +26,8 @@ sh bootstrap/buildlib-run -- -c 'from pathlib import Path; import subprocess; fr
 
 The archive build reported 98 dependencies. The test covers generation, raw
 and DER import and export, public-only copies, contextual signing, verification,
-rejection of changed signatures and inconsistent public keys, and a simulated handle-allocation failure. A separate
+rejection of changed signatures and inconsistent public keys, and simulated
+handle-allocation and entropy failures. A separate
 private prototype checked all twelve variants against the pinned Node 26.14.0
 reference for key encodings and contextual signatures in both directions. That
 prototype does not qualify the Node integration or replace a committed Node API

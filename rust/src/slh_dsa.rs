@@ -25,6 +25,8 @@ struct SystemRng;
 impl TryRng for SystemRng {
     type Error = EntropyError;
     fn try_fill_bytes(&mut self, bytes: &mut [u8]) -> Result<(), Self::Error> {
+        #[cfg(test)]
+        if FAIL_TEST_ENTROPY.with(core::cell::Cell::get) { return Err(EntropyError); }
         graviola::random::fill(bytes).map_err(|_| EntropyError)
     }
     fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
@@ -98,6 +100,7 @@ fn import(algorithm: u8, private: bool, raw: &[u8], explicit_public: Option<&[u8
 #[cfg(test)]
 std::thread_local! {
     static FAIL_TEST_ALLOCATION: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    static FAIL_TEST_ENTROPY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 fn allocate(key: SlhKey) -> *mut SlhKey {
@@ -186,6 +189,28 @@ pub extern "C" fn gshim_slh_signature_size(algorithm: u8) -> usize { lengths(alg
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn entropy_failure_reaches_the_abi() {
+        let key = gshim_slh_generate(0);
+        assert!(!key.is_null());
+        let mut signature = vec![0xa5u8; gshim_slh_signature_size(0)];
+        FAIL_TEST_ENTROPY.with(|failure| {
+            failure.set(true);
+            assert!(gshim_slh_generate(0).is_null());
+            unsafe {
+                assert_eq!(gshim_slh_sign(key, core::ptr::null(), 0, core::ptr::null(), 0,
+                                          signature.as_mut_ptr(), signature.len()), -1);
+            }
+            failure.set(false);
+        });
+        assert!(signature.iter().all(|byte| *byte == 0xa5));
+        unsafe {
+            assert_eq!(gshim_slh_sign(key, core::ptr::null(), 0, core::ptr::null(), 0,
+                                      signature.as_mut_ptr(), signature.len()), 1);
+            gshim_slh_free(key);
+        }
+    }
 
     #[test]
     fn der_import_reports_allocation_failure() {
