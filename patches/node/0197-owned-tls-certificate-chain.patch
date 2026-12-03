@@ -1,6 +1,6 @@
 --- a/src/crypto/crypto_context.cc
 +++ b/src/crypto/crypto_context.cc
-@@ -2077,6 +2077,60 @@
+@@ -2077,6 +2077,62 @@
    return std::string(buffer->data, buffer->length);
  }
  
@@ -26,7 +26,8 @@
 +}
 +
 +static std::optional<std::string> OwnedCertificateChain(std::string_view input,
-+                                                        X509* issuer) {
++                                                        X509* issuer,
++                                                        size_t* input_extra_count) {
 +  constexpr std::string_view begin = "-----BEGIN CERTIFICATE-----";
 +  constexpr std::string_view end = "-----END CERTIFICATE-----";
 +  std::string chain;
@@ -45,6 +46,7 @@
 +    input.remove_prefix(size);
 +  }
 +  if (count == 0) return std::nullopt;
++  *input_extra_count = count - 1;
 +  if (count == 1 && issuer) {
 +    const int size = i2d_X509(issuer, nullptr);
 +    if (size <= 0) return std::nullopt;
@@ -61,7 +63,7 @@
  static bool IsEcCertificate(X509* cert) {
    return cert && ncrypto::EVPKeyPointer::isA(X509_get0_pubkey(cert), KeyAlgorithm::EC);
  }
-@@ -2315,6 +2369,11 @@
+@@ -2315,6 +2371,11 @@
    rustls_identity_.reset();
    cert_.reset();
    issuer_.reset();
@@ -73,12 +75,18 @@
  
    // The SSL_CTX_use_certificate_chain call here is not from openssl, this is
    // the method implemented elsewhere in this file. The naming is a bit
-@@ -2330,7 +2389,8 @@
+@@ -2330,7 +2391,14 @@
    if (IsEcCertificate(cert)) slot = &ec_certificate_;
    if (IsRsaCertificate(cert)) slot = &rsa_certificate_;
    if (slot) {
 -    auto chain = EncodeRustlsCertificateChain();
-+    auto owned_chain = OwnedCertificateChain(input, issuer_.get());
++    size_t input_extra_count = 0;
++    auto owned_chain = OwnedCertificateChain(input, issuer_.get(), &input_extra_count);
++    STACK_OF(X509)* selected_chain = nullptr;
++    SSL_CTX_get0_chain_certs(ctx_.get(), &selected_chain);
++    const int selected_count = sk_X509_num(selected_chain);
++    if (selected_count > 0 && static_cast<size_t>(selected_count) != input_extra_count)
++      owned_chain.reset();
 +    auto chain = owned_chain ? std::move(*owned_chain) : EncodeRustlsCertificateChain();
      if (chain.empty() || X509_up_ref(cert) != 1) {
        *slot = {};

@@ -1,4 +1,6 @@
+import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -19,6 +21,31 @@ class OwnedTlsChainTest(unittest.TestCase):
         for command in ([reference, str(fixture), '--stock'], [str(binary), str(fixture)]):
             with self.subTest(node=command[0]):
                 subprocess.run(command, env=env, check=True, timeout=30)
+
+    def test_repeated_slot_updates_keep_the_existing_wire_chain(self):
+        binary = Path(os.environ.get('NODE_BUILD_TEST_BINARY', ROOT / 'build/src/node-v26.14.0/out/Release/node'))
+        reference = os.environ.get('NODE_REFERENCE')
+        openssl = shutil.which('openssl')
+        if not binary.is_file() or not reference or not openssl:
+            self.skipTest('native Node, stock Node and openssl s_client are required')
+        fixture = ROOT / 'tests/fixtures/tls/certificate-chain-replacement.cjs'
+        env = os.environ.copy()
+        env.pop('NODE_OPTIONS', None)
+        env.pop('OPENSSL_CONF', None)
+        expected = []
+        for kind in ('ec', 'rsa'):
+            expected.extend([
+                [kind, 'leaf', ['leaf', 'issuer'], 'ok', 'SELF_SIGNED_CERT_IN_CHAIN'],
+                [kind, 'other', ['leaf', 'issuer', 'other'], 'ok', 'SELF_SIGNED_CERT_IN_CHAIN'],
+                [kind, 'newleaf', ['leaf', 'issuer'], 'ok',
+                 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' if kind == 'ec' else 'SELF_SIGNED_CERT_IN_CHAIN'],
+            ])
+        product_expected = [row.copy() for row in expected]
+        product_expected[2][4] = 'SELF_SIGNED_CERT_IN_CHAIN'
+        for node, result in ((reference, expected), (str(binary), product_expected)):
+            with self.subTest(node=node):
+                actual = subprocess.check_output([node, str(fixture), openssl], env=env, text=True, timeout=30)
+                self.assertEqual(json.loads(actual), result)
 
     def test_strict_input_uses_owned_parser_and_other_input_falls_back(self):
         binary = Path(os.environ.get('NODE_BUILD_TEST_BINARY', ROOT / 'build/src/node-v26.14.0/out/Release/node'))
