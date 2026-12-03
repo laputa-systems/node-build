@@ -19,6 +19,10 @@
 extern "C" {
 #endif
 
+/* Clear a writable byte range with zeroize. A null pointer is permitted only
+ * when len is zero. The range must remain valid and exclusively writable. */
+void gshim_zeroize(uint8_t* data, size_t len);
+
 enum {
   GSHIM_SHA256 = 1,
   GSHIM_SHA384 = 2,
