@@ -1,0 +1,31 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -468,9 +468,7 @@
+     const node_rustls::ContextTrust& trust) {
+   if (chain.empty() || trust.allow_partial_chain()) return false;
+   const auto& last = chain.back();
+-  std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> peer(
+-      gshim_x509_new(last.data(), last.size()), gshim_x509_free);
+-  if (!peer) return false;
++  std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> peer(nullptr, gshim_x509_free);
+   for (auto pem : trust.certificates()) {
+     std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> candidate(
+         gshim_x509_new_trust(reinterpret_cast<const uint8_t*>(pem.data()), pem.size()),
+@@ -485,9 +483,14 @@
+     const uint8_t* bytes = gshim_x509_value_data(der.get(), &length);
+     const bool same = length == last.size() && std::equal(last.begin(), last.end(), bytes);
+     int is_ca = 0;
+-    if ((same && gshim_x509_ca(candidate.get(), &is_ca) == 1 && is_ca) ||
+-        (!same && gshim_x509_likely_issued_by(peer.get(), candidate.get()) == 1))
+-      return true;
++    if (same && gshim_x509_ca(candidate.get(), &is_ca) == 1 && is_ca) return true;
++    if (!same) {
++      if (!peer) {
++        peer.reset(gshim_x509_new(last.data(), last.size()));
++        if (!peer) return false;
++      }
++      if (gshim_x509_likely_issued_by(peer.get(), candidate.get()) == 1) return true;
++    }
+   }
+   return false;
+ }
