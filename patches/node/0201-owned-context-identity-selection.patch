@@ -1,0 +1,415 @@
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1850,6 +1850,9 @@
+ }
+ 
+ inline void SecureContext::Reset() {
++  selected_slot_ = SelectedSlot::kLegacy;
++  external_ctx_exposed_ = false;
++  ClearIdentitySnapshots();
+   pending_ec_selected_ = false;
+   pending_ec_key_.reset();
+   rsa_certificate_ = {};
+@@ -2037,17 +2040,38 @@
+   rustls_server_cache_ = std::move(context);
+ }
+ 
++void SecureContext::ClearIdentitySnapshots() {
++  exposed_identity_chain_.clear();
++  exposed_identity_owned_key_.reset();
++  exposed_identity_native_der_.reset();
++  exposed_identity_ec_key_.reset();
++  rsa_alternate_identity_.reset();
++  rsa_alternate_key_.reset();
++}
++
++X509* SecureContext::SelectedCertificate() const {
++  if (!external_ctx_exposed_) {
++    if (selected_slot_ == SelectedSlot::kRsa) return rsa_certificate_.leaf.get();
++    if (selected_slot_ == SelectedSlot::kEc) return ec_certificate_.leaf.get();
++  }
++  return SSL_CTX_get0_certificate(ctx_.get());
++}
++
+ bool SecureContext::HasSelectedCertificate() const {
+-  return !pending_ec_selected_ && SSL_CTX_get0_certificate(ctx_.get()) != nullptr;
++  return !pending_ec_selected_ && SelectedCertificate() != nullptr;
+ }
+ 
+ bool SecureContext::HasClientIdentity() const {
+-  const bool has_cert = SSL_CTX_get0_certificate(ctx_.get()) != nullptr;
++  const bool has_cert = SelectedCertificate() != nullptr;
++  if (has_cert && !pending_ec_selected_) return true;
+   const bool has_key = SSL_CTX_get0_privatekey(ctx_.get()) || rustls_owned_key();
+-  return pending_ec_selected_ ? has_cert && has_key : has_cert || has_key;
++  return pending_ec_selected_ ? has_cert && has_key : has_key;
+ }
+ 
+ std::string SecureContext::RustlsCertificateChain() const {
++  if (external_ctx_exposed_) return EncodeRustlsCertificateChain();
++  if (selected_slot_ == SelectedSlot::kRsa) return rsa_certificate_.chain;
++  if (selected_slot_ == SelectedSlot::kEc) return ec_certificate_.chain;
+   auto* leaf = SSL_CTX_get0_certificate(ctx_.get());
+   if (leaf && leaf == rsa_certificate_.leaf.get()) return rsa_certificate_.chain;
+   if (leaf && leaf == ec_certificate_.leaf.get()) return ec_certificate_.chain;
+@@ -2055,7 +2079,8 @@
+ }
+ 
+ bool SecureContext::SelectCertificate(Environment* env, X509* leaf) {
+-  if (!leaf || leaf == SSL_CTX_get0_certificate(ctx_.get())) return true;
++  if (!leaf || leaf == SelectedCertificate()) return true;
++  selected_slot_ = SelectedSlot::kLegacy;
+   if (SSL_CTX_use_certificate(ctx_.get(), leaf) == 1) return true;
+   ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_certificate");
+   return false;
+@@ -2071,7 +2096,8 @@
+   for (int i = 0; i < count; i++) {
+     if (PEM_write_bio_X509(pem.get(), sk_X509_value(chain, i)) != 1) return {};
+   }
+-  if (count <= 0 && issuer_ && PEM_write_bio_X509(pem.get(), issuer_.get()) != 1)
++  if (count <= 0 && issuer_ && !external_ctx_exposed_ &&
++      PEM_write_bio_X509(pem.get(), issuer_.get()) != 1)
+     return {};
+   const BUF_MEM* buffer = pem;
+   return std::string(buffer->data, buffer->length);
+@@ -2154,8 +2180,10 @@
+ 
+ const KeyObjectData* SecureContext::rustls_owned_key() const {
+   if (rsa_key_) {
+-    auto* cert = SSL_CTX_get0_certificate(ctx_.get());
+-    if (!cert || IsRsaCertificate(cert)) return &*rsa_key_;
++    auto* cert = SelectedCertificate();
++    if ((!cert || IsRsaCertificate(cert)) &&
++        (!external_ctx_exposed_ || !cert || RsaMatchesCertificate(cert, rsa_key_->GetRsa())))
++      return &*rsa_key_;
+   }
+   return owned_key_ ? &*owned_key_ : nullptr;
+ }
+@@ -2175,6 +2203,7 @@
+ }
+ 
+ Maybe<void> SecureContext::UseKey(Environment* env, const KeyObjectData& key) {
++  ClearIdentitySnapshots();
+   rustls_identity_.reset();
+   if (key.GetKeyType() != KeyType::kKeyTypePrivate) {
+     THROW_ERR_CRYPTO_INVALID_KEYTYPE(env);
+@@ -2200,9 +2229,11 @@
+       if (!SelectCertificate(env, ec_certificate_.leaf.get())) return Nothing<void>();
+       ec_identity_ = std::move(identity);
+       pending_ec_selected_ = false;
++      selected_slot_ = SelectedSlot::kEc;
+     } else {
+       pending_ec_key_ = std::move(signing_key);
+       pending_ec_selected_ = true;
++      selected_slot_ = SelectedSlot::kLegacy;
+     }
+     rustls_identity_.reset();
+     owned_key_.reset();
+@@ -2215,6 +2246,7 @@
+       return Nothing<void>();
+     }
+     pending_ec_selected_ = false;
++    selected_slot_ = SelectedSlot::kLegacy;
+     owned_key_ = key.addRef();
+     return JustVoid();
+   }
+@@ -2224,7 +2256,7 @@
+       return Nothing<void>();
+     }
+     auto* cert = rsa_certificate_.leaf.get();
+-    if (!cert) cert = SSL_CTX_get0_certificate(ctx_.get());
++    if (!cert) cert = SelectedCertificate();
+     if (cert && !RsaMatchesCertificate(cert, key.GetRsa())) {
+       ERR_raise(ERR_LIB_X509, X509_R_KEY_VALUES_MISMATCH);
+       ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_PrivateKey");
+@@ -2232,10 +2264,13 @@
+     }
+     if (!SelectCertificate(env, cert)) return Nothing<void>();
+     pending_ec_selected_ = false;
++    selected_slot_ = cert && cert == rsa_certificate_.leaf.get()
++                         ? SelectedSlot::kRsa : SelectedSlot::kLegacy;
+     rsa_key_ = key.addRef();
+     owned_key_.reset();
+     return JustVoid();
+   }
++  selected_slot_ = SelectedSlot::kLegacy;
+   if (!SSL_CTX_use_PrivateKey(ctx_.get(), key.GetAsymmetricKey().get())) {
+     ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_PrivateKey");
+     return Nothing<void>();
+@@ -2261,6 +2296,7 @@
+   BIOPointer bio(LoadBIO(env, args[0]));
+   if (!bio)
+     return;
++  sc->ClearIdentitySnapshots();
+ 
+   ByteSource passphrase;
+   if (args[1]->IsString())
+@@ -2274,7 +2310,7 @@
+     if (args[1]->IsString()) {
+       config.passphrase = ncrypto::DataPointer::Copy({passphrase.data(), passphrase.size()});
+     }
+-    auto* cert = SSL_CTX_get0_certificate(sc->ctx_.get());
++    auto* cert = sc->SelectedCertificate();
+     auto candidate = TryImportTlsPrivateKey(config,
+         {reinterpret_cast<const unsigned char*>(pem), static_cast<size_t>(length)});
+     if (auto* ec = std::get_if<node_rustls::OwnedSigningKey>(&candidate); ec && *ec) {
+@@ -2287,9 +2323,11 @@
+         if (!sc->SelectCertificate(env, sc->ec_certificate_.leaf.get())) return;
+         sc->ec_identity_ = std::move(identity);
+         sc->pending_ec_selected_ = false;
++        sc->selected_slot_ = SelectedSlot::kEc;
+       } else {
+         sc->pending_ec_key_ = std::move(*ec);
+         sc->pending_ec_selected_ = true;
++        sc->selected_slot_ = SelectedSlot::kLegacy;
+       }
+       sc->rustls_identity_.reset();
+       sc->owned_key_.reset();
+@@ -2314,6 +2352,7 @@
+     }
+   }
+   sc->rustls_identity_.reset();
++  sc->selected_slot_ = SelectedSlot::kLegacy;
+   switch (UsePrivateKey(sc->ctx_.get(), bio, &passphrase)) {
+     case PrivateKeyResult::kSuccess:
+       sc->pending_ec_selected_ = false;
+@@ -2368,6 +2407,7 @@
+   ClearErrorOnReturn clear_error_on_return;
+   // TODO(tniessen): this should be checked by the caller and not treated as ok
+   if (!bio) return JustVoid();
++  ClearIdentitySnapshots();
+   rustls_identity_.reset();
+   cert_.reset();
+   issuer_.reset();
+@@ -2376,6 +2416,8 @@
+   const std::string input = input_length > 0 && input_data
+                                 ? std::string(input_data, static_cast<size_t>(input_length))
+                                 : std::string();
++
++  selected_slot_ = SelectedSlot::kLegacy;
+ 
+   // The SSL_CTX_use_certificate_chain call here is not from openssl, this is
+   // the method implemented elsewhere in this file. The naming is a bit
+@@ -2413,6 +2455,8 @@
+         slot->chain != ec_identity_->certificate_chain())
+       ec_identity_ = ec_identity_->WithCertificateChain(slot->chain);
+   }
++  if (slot == &rsa_certificate_) selected_slot_ = SelectedSlot::kRsa;
++  if (slot == &ec_certificate_) selected_slot_ = SelectedSlot::kEc;
+   if (rsa_key_ && IsRsaCertificate(cert) && !RsaMatchesCertificate(cert, rsa_key_->GetRsa()))
+     rsa_key_.reset();
+   if (owned_key_ && owned_key_->GetEd25519() &&
+@@ -2797,7 +2841,7 @@
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, info.This());
+   Local<External> ext = External::New(
+-      info.GetIsolate(), sc->ctx_.get(), v8::kExternalPointerTypeTagDefault);
++      info.GetIsolate(), sc->ExposeSSLContext(), v8::kExternalPointerTypeTagDefault);
+   info.GetReturnValue().Set(ext);
+ }
+ 
+@@ -2861,7 +2905,7 @@
+   if (!SecureContext::HasInstance(env, value)) return nullptr;
+   SecureContext* sc = BaseObject::FromJSObject<SecureContext>(value);
+   if (sc == nullptr) return nullptr;
+-  return sc->ctx().get();
++  return sc->ExposeSSLContext();
+ }
+ 
+ }  // namespace crypto
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -56,6 +56,9 @@
+ 
+   const ncrypto::SSLCtxPointer& ctx() const { return ctx_; }
+   const KeyObjectData* rustls_owned_key() const;
++  X509* SelectedCertificate() const;
++  SSL_CTX* ExposeSSLContext() { external_ctx_exposed_ = true; return ctx_.get(); }
++  bool HasExposedSSLContext() const { return external_ctx_exposed_; }
+   bool HasSelectedCertificate() const;
+   bool HasClientIdentity() const;
+   std::string RustlsCertificateChain() const;
+@@ -155,6 +158,7 @@
+   void Reset();
+ 
+  private:
++  enum class SelectedSlot { kLegacy, kRsa, kEc };
+   struct CertificateSlot {
+     ncrypto::X509Pointer leaf;
+     std::string chain;
+@@ -165,6 +169,7 @@
+   CertificateSlot ec_certificate_;
+   std::string EncodeRustlsCertificateChain() const;
+   bool SelectCertificate(Environment* env, X509* leaf);
++  void ClearIdentitySnapshots();
+   std::optional<KeyObjectData> owned_key_;
+   std::optional<KeyObjectData> rsa_key_;
+   std::shared_ptr<const node_rustls::CertifiedIdentity> ec_identity_;
+@@ -190,6 +195,14 @@
+       std::make_shared<node_rustls::ContextTrust>();
+   std::optional<node_rustls::ServerContextCacheKey> rustls_server_cache_key_;
+   std::shared_ptr<node_rustls::ServerContext> rustls_server_cache_;
++  SelectedSlot selected_slot_ = SelectedSlot::kLegacy;
++  bool external_ctx_exposed_ = false;
++  std::string exposed_identity_chain_;
++  std::optional<KeyObjectData> exposed_identity_owned_key_;
++  ncrypto::DataPointer exposed_identity_native_der_;
++  std::shared_ptr<const node_rustls::CertifiedIdentity> exposed_identity_ec_key_;
++  std::shared_ptr<const node_rustls::CertifiedIdentity> rsa_alternate_identity_;
++  std::optional<KeyObjectData> rsa_alternate_key_;
+ };
+ 
+ }  // namespace crypto
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -200,16 +200,89 @@
+ }  // namespace
+ 
+ std::shared_ptr<const node_rustls::CertifiedIdentity> SecureContext::GetRustlsIdentity(node_rustls::Error* error) {
+-  if (ec_identity_) {
+-    auto* cert = SSL_CTX_get0_certificate(ctx_.get());
+-    if (cert && ncrypto::EVPKeyPointer::isA(X509_get0_pubkey(cert), ncrypto::KeyAlgorithm::EC))
++  auto* cert = SelectedCertificate();
++  if (!HasExposedSSLContext()) {
++    if (ec_identity_ && cert &&
++        ncrypto::EVPKeyPointer::isA(X509_get0_pubkey(cert), ncrypto::KeyAlgorithm::EC))
+       return ec_identity_;
+-  }
+-  if (!rustls_identity_) {
+-    auto encoded = EncodedTlsIdentity::Create(this);
++    if (!rustls_identity_) {
++      auto encoded = EncodedTlsIdentity::Create(this);
++      if (!encoded) return nullptr;
++      rustls_identity_ = node_rustls::CertifiedIdentity::Create(encoded->view(), error);
++    }
++    return rustls_identity_;
++  }
++
++  auto chain = RustlsCertificateChain();
++  if (chain.empty()) return nullptr;
++  if (ec_identity_ && cert == ec_certificate_.leaf.get() &&
++      !SSL_CTX_get0_privatekey(ctx_.get())) {
++    if (chain == ec_identity_->certificate_chain()) return ec_identity_;
++    if (rustls_identity_ && exposed_identity_ec_key_ == ec_identity_ && exposed_identity_chain_ == chain)
++      return rustls_identity_;
++    auto identity = ec_identity_->WithCertificateChain(chain);
++    if (!identity) return nullptr;
++    rustls_identity_ = std::move(identity);
++    exposed_identity_chain_ = std::move(chain);
++    exposed_identity_ec_key_ = ec_identity_;
++    exposed_identity_owned_key_.reset();
++    exposed_identity_native_der_.reset();
++    return rustls_identity_;
++  }
++
++  const KeyObjectData* owned = rustls_owned_key();
++  EVP_PKEY* native = SSL_CTX_get0_privatekey(ctx_.get());
++  if (native && owned) {
++    MarkPopErrorOnReturn errors;
++    if (!cert || EVP_PKEY_eq(native, X509_get0_pubkey(cert)) != 1) native = nullptr;
++  }
++  if (native) owned = nullptr;
++  if (!owned && !native) return nullptr;
++  bool same_key = false;
++  if (owned && exposed_identity_owned_key_) {
++    same_key = owned->GetRsa() == exposed_identity_owned_key_->GetRsa() &&
++               owned->GetEd25519() == exposed_identity_owned_key_->GetEd25519();
++  }
++  ncrypto::BIOPointer native_der;
++  const BUF_MEM* native_buffer = nullptr;
++  if (native) {
++    native_der = ncrypto::BIOPointer::NewSecMem();
++    if (!native_der || i2d_PKCS8PrivateKey_bio(native_der.get(), native, nullptr,
++                                                nullptr, 0, nullptr, nullptr) != 1)
++      return nullptr;
++    native_buffer = native_der;
++    same_key = exposed_identity_native_der_ &&
++               exposed_identity_native_der_.size() == native_buffer->length &&
++               gshim_constant_time_equal(exposed_identity_native_der_.get<const uint8_t>(),
++                   reinterpret_cast<const uint8_t*>(native_buffer->data), native_buffer->length) == 1;
++  }
++  if (rustls_identity_ && exposed_identity_chain_ == chain && same_key)
++    return rustls_identity_;
++  std::shared_ptr<const node_rustls::CertifiedIdentity> identity;
++  if (owned) {
++    auto encoded = EncodedTlsIdentity::Create(this, owned, chain);
+     if (!encoded) return nullptr;
+-    rustls_identity_ = node_rustls::CertifiedIdentity::Create(encoded->view(), error);
+-  }
++    identity = node_rustls::CertifiedIdentity::Create(encoded->view(), error);
++  } else {
++    node_rustls::EncodedIdentity encoded{
++        chain, std::string_view(native_buffer->data, native_buffer->length),
++        node_rustls::PrivateKeyEncoding::kPkcs8Der};
++    identity = node_rustls::CertifiedIdentity::Create(encoded, error);
++  }
++  if (!identity) return nullptr;
++  exposed_identity_owned_key_.reset();
++  exposed_identity_native_der_.reset();
++  exposed_identity_ec_key_.reset();
++  if (owned) exposed_identity_owned_key_ = owned->addRef();
++  if (native) {
++    auto snapshot = ncrypto::DataPointer::SecureAlloc(native_buffer->length);
++    if (snapshot) {
++      memcpy(snapshot.get<uint8_t>(), native_buffer->data, native_buffer->length);
++      exposed_identity_native_der_ = std::move(snapshot);
++    }
++  }
++  exposed_identity_chain_ = std::move(chain);
++  rustls_identity_ = std::move(identity);
+   return rustls_identity_;
+ }
+ 
+@@ -221,15 +294,26 @@
+     if (selected) identities.push_back(std::move(selected));
+     else if (error->code) return {};
+   }
+-  if (ec_identity_ && (identities.empty() || identities.front() != ec_identity_))
++  X509* exposed_cert = HasExposedSSLContext() ? SelectedCertificate() : nullptr;
++  const bool exposed_ec = exposed_cert &&
++      ncrypto::EVPKeyPointer::isA(X509_get0_pubkey(exposed_cert), ncrypto::KeyAlgorithm::EC);
++  const bool exposed_rsa = exposed_cert &&
++      ncrypto::EVPKeyPointer::isA(X509_get0_pubkey(exposed_cert), ncrypto::KeyAlgorithm::RSA);
++  if (ec_identity_ && (identities.empty() || identities.front() != ec_identity_) && !exposed_ec)
+     identities.push_back(ec_identity_);
+-  if (rsa_key_ && rsa_certificate_.leaf) {
+-    auto encoded = EncodedTlsIdentity::Create(this, &*rsa_key_, rsa_certificate_.chain);
+-    if (!encoded) return {};
+-    auto rsa = node_rustls::CertifiedIdentity::Create(encoded->view(), error);
+-    if (!rsa) return {};
+-    if (identities.empty() || identities.front()->certificate_chain() != rsa->certificate_chain())
+-      identities.push_back(std::move(rsa));
++  if (rsa_key_ && rsa_certificate_.leaf && !exposed_rsa &&
++      (identities.empty() || identities.front()->certificate_chain() != rsa_certificate_.chain)) {
++    if (!rsa_alternate_identity_ || !rsa_alternate_key_ ||
++        rsa_alternate_key_->GetRsa() != rsa_key_->GetRsa() ||
++        rsa_alternate_identity_->certificate_chain() != rsa_certificate_.chain) {
++      auto encoded = EncodedTlsIdentity::Create(this, &*rsa_key_, rsa_certificate_.chain);
++      if (!encoded) return {};
++      auto rsa = node_rustls::CertifiedIdentity::Create(encoded->view(), error);
++      if (!rsa) return {};
++      rsa_alternate_identity_ = std::move(rsa);
++      rsa_alternate_key_ = rsa_key_->addRef();
++    }
++    identities.push_back(rsa_alternate_identity_);
+   }
+   return identities;
+ }
+@@ -249,7 +333,7 @@
+       under_stream_ws == UnderlyingStreamWriteStatus::kHasActive;
+   MakeWeak();
+   CHECK(sc_);
+-  X509* certificate = SSL_CTX_get0_certificate(sc_->ctx().get());
++  X509* certificate = sc_->SelectedCertificate();
+   if (certificate) {
+     CHECK_EQ(X509_up_ref(certificate), 1);
+     fallback_local_cert_.reset(certificate);
+@@ -1482,7 +1566,7 @@
+       }
+       // A certificate-only replacement remains observable even when installing
+       // its missing private key fails.
+-      X509* certificate = SSL_CTX_get0_certificate(sc->ctx().get());
++      X509* certificate = sc->SelectedCertificate();
+       if (!certificate) return ThrowCryptoError(env, ERR_get_error(), "SetKeyCert");
+       CHECK_EQ(X509_up_ref(certificate), 1);
+       w->fallback_local_cert_.reset(certificate);
