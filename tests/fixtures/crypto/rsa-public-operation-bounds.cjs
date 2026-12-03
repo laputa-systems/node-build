@@ -33,8 +33,8 @@ function unrestrictedPss(key) {
 
 
 (async () => {
-  for (const size of ['3072-65', '3074-64', '3074-65']) {
-    const rejected = size === '3074-65';
+  for (const size of ['3072-65', '3073-65', '3074-64', '3074-65']) {
+    const rejected = size === '3073-65' || size === '3074-65';
     const key = crypto.createPrivateKey(read(`rsa-tls-${size}-key.pem`));
     const publicKey = crypto.createPublicKey(key);
     const certificate = new crypto.X509Certificate(read(`rsa-tls-${size}-cert.pem`));
