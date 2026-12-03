@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const { internalBinding } = require('internal/test/binding');
 const binding = internalBinding('crypto');
 assert.equal(binding.getFipsCrypto(), 0);
+assert.equal(binding.getFipsCryptoGeneration, undefined);
 assert.equal(binding.setFipsCrypto, undefined);
 assert.equal(binding.testFipsCrypto, undefined);
 assert.equal(binding.setupFipsIndicatorChannel, undefined);

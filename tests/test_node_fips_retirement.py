@@ -15,8 +15,10 @@ class FipsRetirementTest(unittest.TestCase):
         env.pop("NODE_OPTIONS", None)
         fixture = ROOT / "tests/fixtures/crypto/retired-fips-internals.cjs"
         subprocess.run([str(binary), "--expose-internals", str(fixture)], env=env, check=True, timeout=30)
+        cache_fixture = ROOT / "tests/fixtures/crypto/retired-fips-cache.cjs"
+        subprocess.run([str(binary), str(cache_fixture)], env=env, check=True, timeout=30)
         for flag in ("--enable-fips", "--force-fips", "--enable-fips-indicator-events"):
-            result = subprocess.run([str(binary), flag, "-e", "0"], env=env,
+            result = subprocess.run([str(binary), flag, "-e", "0"], check=False, env=env,
                                     capture_output=True, text=True, timeout=30)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("not supported", result.stderr)

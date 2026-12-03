@@ -6,7 +6,7 @@
 -#include <atomic>
  #include <climits>
  #include <cstring>
-@@ -589,63 +588,8 @@
+@@ -589,62 +588,6 @@
  
  // ============================================================================
 -namespace {
@@ -27,8 +27,7 @@
 -  ClearErrorOnReturn clear_error_on_return;
 -  return isFipsEnabledRaw();
 -}
-+bool isFipsEnabled() { return false; }
- 
+-
 -bool setFipsEnabled(bool enable, CryptoErrorList* errors) {
 -  const bool was_enabled = isFipsEnabled();
 -  if (was_enabled == enable) return true;
@@ -44,12 +43,12 @@
 -  }
 -  return success;
 -}
-+uint64_t getFipsStateGeneration() { return 0; }
- 
+-
 -uint64_t getFipsStateGeneration() {
 -  return fips_state_generation.load(std::memory_order_acquire);
 -}
--
++bool isFipsEnabled() { return false; }
+ 
 -bool testFipsEnabled() {
 -  ClearErrorOnReturn clear_error_on_return;
 -#if OPENSSL_VERSION_MAJOR >= 3
@@ -69,19 +68,281 @@
 -#endif  // OPENSSL_FIPS
 -#endif
 -}
--
+ 
  // ============================================================================
- // Bignum
+@@ -5255,14 +5198,11 @@
+ }
+ 
+-DigestCache::Result DigestCache::lookup(const char* name,
+-                                        uint64_t generation) const {
++DigestCache::Result DigestCache::lookup(const char* name) const {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (generation_ != generation) return {};
+   const auto it = aliases_.find(name);
+   if (it == aliases_.end()) return {};
+-  return lookup(it->second, generation);
++  return lookup(it->second);
+ #else
+   static_cast<void>(name);
+-  static_cast<void>(generation);
+   return {};
+ #endif
+@@ -5270,8 +5210,7 @@
+ 
+ DigestCache::Result DigestCache::insert(const char* name,
+-                                        const EVP_MD* digest,
+-                                        uint64_t generation) {
++                                        const EVP_MD* digest) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (generation_ != generation || name == nullptr || digest == nullptr) {
++  if (name == nullptr || digest == nullptr) {
+     return {};
+   }
+@@ -5287,5 +5226,5 @@
+     if (EVP_MD_get0_provider(cached) == provider && cached_name != nullptr &&
+         CaseInsensitiveNameEqual()(cached_name, canonical_name)) {
+-      const int32_t id = static_cast<int32_t>(first_id_ + index);
++      const int32_t id = static_cast<int32_t>(index);
+       aliases_.insert_or_assign(name, id);
+       return {cached, id};
+@@ -5311,5 +5250,4 @@
+   static_cast<void>(name);
+   static_cast<void>(digest);
+-  static_cast<void>(generation);
+   return {};
+ #endif
+@@ -5318,19 +5256,7 @@
+ DigestCache::~DigestCache() = default;
+ 
+-void DigestCache::reset(uint64_t generation) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (generation_ == generation) return;
+-  aliases_.clear();
+-  hmac_templates_.clear();
+-  digests_.clear();
+-  first_id_ = next_id_;
+-#endif
+-  generation_ = generation;
+-}
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-const HMACCtxPointer* DigestCache::getHmacTemplate(const EVP_MD* digest,
+-                                                   uint64_t generation) {
+-  if (generation_ != generation || digest == nullptr) return nullptr;
++const HMACCtxPointer* DigestCache::getHmacTemplate(const EVP_MD* digest) {
++  if (digest == nullptr) return nullptr;
+   for (size_t index = 0; index < digests_.size(); index++) {
+     if (digests_[index].get() != digest) continue;
+@@ -5358,12 +5284,6 @@
+ }
+ 
+-const EVP_CIPHER* CipherCache::lookup(const char* name, uint64_t generation) {
++const EVP_CIPHER* CipherCache::lookup(const char* name) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (generation_ != generation) {
+-    aliases_.clear();
+-    ciphers_.clear();
+-    generation_ = generation;
+-  }
+-
+   const auto it = aliases_.find(name);
+   if (it == aliases_.end()) return nullptr;
+@@ -5372,5 +5292,4 @@
+ #else
+   static_cast<void>(name);
+-  static_cast<void>(generation);
+   return nullptr;
+ #endif
+@@ -5380,7 +5299,6 @@
+ const EVP_CIPHER* CipherCache::insert(
+     const char* name,
+-    DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free>&& cipher,
+-    uint64_t generation) {
+-  if (generation_ != generation || cipher == nullptr) return nullptr;
++    DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free>&& cipher) {
++  if (cipher == nullptr) return nullptr;
+ 
+   const char* canonical_name = EVP_CIPHER_get0_name(cipher.get());
+@@ -5454,10 +5372,6 @@
+ 
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  // A resolution that overlaps a FIPS transition may use either property
+-  // state. The cache retains the generation observed here, so the first
+-  // resolution begun after the transition clears any stale entries.
+-  const uint64_t generation = getFipsStateGeneration();
+   if (cache != nullptr) {
+-    if (const EVP_CIPHER* cached = cache->lookup(name, generation)) {
++    if (const EVP_CIPHER* cached = cache->lookup(name)) {
+       return Cipher(cached);
+     }
+@@ -5469,7 +5383,7 @@
+   if (!IsSupportedFetchedCipher(fetched.get())) return Cipher();
+ 
+-  if (cache != nullptr && generation == getFipsStateGeneration()) {
++  if (cache != nullptr) {
+     if (const EVP_CIPHER* cached =
+-            cache->insert(name, std::move(fetched), generation)) {
++            cache->insert(name, std::move(fetched))) {
+       return Cipher(cached);
+     }
+@@ -8409,16 +8323,14 @@
+ }
+ 
+-MacCache::Result MacCache::lookup(const char* name, uint64_t generation) const {
+-  if (generation_ != generation || name == nullptr) return {};
++MacCache::Result MacCache::lookup(const char* name) const {
++  if (name == nullptr) return {};
+   const auto it = aliases_.find(name);
+   if (it == aliases_.end()) return {};
+-  return lookup(it->second, generation);
++  return lookup(it->second);
+ }
+ 
+ MacCache::Result MacCache::insert(const char* name,
+-                                  EVPMacPointer&& mac,
+-                                  uint64_t generation) {
+-  if (generation_ != generation || generation != getFipsStateGeneration() ||
+-      name == nullptr || mac == nullptr) {
++                                  EVPMacPointer&& mac) {
++  if (name == nullptr || mac == nullptr) {
+     return {};
+   }
+@@ -8434,6 +8346,5 @@
+     if (EVP_MAC_get0_provider(cached) == provider && cached_name != nullptr &&
+         CaseInsensitiveNameEqual()(cached_name, canonical_name)) {
+-      if (generation != getFipsStateGeneration()) return {};
+-      const int32_t id = static_cast<int32_t>(first_id_ + index);
++      const int32_t id = static_cast<int32_t>(index);
+       aliases_.insert_or_assign(name, id);
+       return {cached, id, macs_[index].kind};
+@@ -8450,5 +8361,4 @@
+     }
+   }
+-  if (generation != getFipsStateGeneration()) return {};
+ 
+   const MacKind kind = GetKind(mac.get());
+@@ -8463,12 +8373,4 @@
+ }
+ 
+-void MacCache::reset(uint64_t generation) {
+-  if (generation_ == generation) return;
+-  aliases_.clear();
+-  macs_.clear();
+-  first_id_ = next_id_;
+-  generation_ = generation;
+-}
+-
+ const MacCache::AliasMap& MacCache::aliases() const {
+   return aliases_;
 --- a/deps/ncrypto/ncrypto.h
 +++ b/deps/ncrypto/ncrypto.h
-@@ -2219,11 +2219,7 @@
- // it.
+@@ -431,37 +431,29 @@
+   NCRYPTO_DISALLOW_COPY_AND_MOVE(DigestCache)
+ 
+-  Result lookup(const char* name, uint64_t generation) const;
+-  inline Result lookup(int32_t id, uint64_t generation) const {
++  Result lookup(const char* name) const;
++  inline Result lookup(int32_t id) const {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-    if (generation_ != generation || id == -1) return {};
++    if (id == -1) return {};
+     const uint32_t unsigned_id = static_cast<uint32_t>(id);
+-    if (unsigned_id < first_id_) return {};
+-    const size_t index = unsigned_id - first_id_;
++    const size_t index = unsigned_id;
+     if (index >= digests_.size()) return {};
+     return {digests_[index].get(), id};
+ #else
+     static_cast<void>(id);
+-    static_cast<void>(generation);
+     return {};
+ #endif
+   }
+-  Result insert(const char* name, const EVP_MD* digest, uint64_t generation);
+-  void reset(uint64_t generation);
++  Result insert(const char* name, const EVP_MD* digest);
+   const AliasMap& aliases() const;
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   // Returns an HMAC context for the cached digest that has no key yet.
+   // Duplicating it avoids fetching HMAC and the digest for every context.
+-  const HMACCtxPointer* getHmacTemplate(const EVP_MD* digest,
+-                                        uint64_t generation);
++  const HMACCtxPointer* getHmacTemplate(const EVP_MD* digest);
+ #endif
+ 
+  private:
+-  uint64_t generation_ = 0;
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   using EVPMDPointer = DeleteFnPtr<EVP_MD, EVP_MD_free>;
+ 
+-  // IDs are not reused across generations because JavaScript caches them
+-  // independently in each Realm.
+-  uint32_t first_id_ = 0;
+   uint32_t next_id_ = 0;
+   std::vector<EVPMDPointer> digests_;
+@@ -484,9 +476,8 @@
+   NCRYPTO_DISALLOW_COPY_AND_MOVE(CipherCache)
+ 
+-  const EVP_CIPHER* lookup(const char* name, uint64_t generation);
++  const EVP_CIPHER* lookup(const char* name);
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   const EVP_CIPHER* insert(const char* name,
+-                           DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free>&& cipher,
+-                           uint64_t generation);
++                           DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free>&& cipher);
+ #endif
+ 
+@@ -495,5 +486,4 @@
+   using EVPCipherPointer = DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free>;
+ 
+-  uint64_t generation_ = 0;
+   std::vector<EVPCipherPointer> ciphers_;
+   std::unordered_map<std::string,
+@@ -2059,5 +2049,5 @@
+  public:
+   struct Result {
+-    // Borrowed from the cache and valid until the cache is reset. Creating an
++    // Borrowed from the cache and valid for the lifetime of the cache. Creating an
+     // EVP_MAC_CTX takes an independent reference to the method.
+     EVP_MAC* mac = nullptr;
+@@ -2074,15 +2064,13 @@
+   NCRYPTO_DISALLOW_COPY_AND_MOVE(MacCache)
+ 
+-  Result lookup(const char* name, uint64_t generation) const;
+-  inline Result lookup(int32_t id, uint64_t generation) const {
+-    if (generation_ != generation || id == -1) return {};
++  Result lookup(const char* name) const;
++  inline Result lookup(int32_t id) const {
++    if (id == -1) return {};
+     const uint32_t unsigned_id = static_cast<uint32_t>(id);
+-    if (unsigned_id < first_id_) return {};
+-    const size_t index = unsigned_id - first_id_;
++    const size_t index = unsigned_id;
+     if (index >= macs_.size()) return {};
+     return {macs_[index].mac.get(), id, macs_[index].kind};
+   }
+-  Result insert(const char* name, EVPMacPointer&& mac, uint64_t generation);
+-  void reset(uint64_t generation);
++  Result insert(const char* name, EVPMacPointer&& mac);
+   const AliasMap& aliases() const;
+   static MacKind GetKind(EVP_MAC* mac);
+@@ -2094,9 +2082,5 @@
+   };
+ 
+-  uint64_t generation_ = 0;
+ 
+-  // IDs are not reused across generations because JavaScript may cache them
+-  // independently in each Realm.
+-  uint32_t first_id_ = 0;
+   uint32_t next_id_ = 0;
+   std::vector<Entry> macs_;
+@@ -2220,10 +2204,5 @@
  void ConfigurePqcEncoding();
--
+ 
 -bool setFipsEnabled(bool enabled, CryptoErrorList* errors);
  
- uint64_t getFipsStateGeneration();
- 
+-uint64_t getFipsStateGeneration();
+-
 -bool testFipsEnabled();
 -
  // ============================================================================
@@ -119,9 +380,10 @@
 -using v8::DictionaryTemplate;
  using v8::EscapableHandleScope;
  using v8::Exception;
-@@ -214,256 +204,5 @@
+@@ -213,257 +203,6 @@
+ int NoPasswordCallback(char* buf, int size, int rwflag, void* u) {
    return 0;
- }
+-}
 -
 -#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(3, 4)
 -namespace {
@@ -194,7 +456,7 @@
 -        index, [this](bool active) { SetActive(active); });
 -    SetActive(channel->HasSubscribers());
 -  }
- 
+-
 - private:
 -  void SetActive(bool active) {
 -    subscription_generation_++;
@@ -353,8 +615,8 @@
 -#else
 -  USE(args);
 -#endif
--}
--
+ }
+ 
 -std::optional<std::string> ProcessFipsOptions() {
 -  const bool enable_fips = per_process::cli_options->enable_fips_crypto;
 -  const bool force_fips = per_process::cli_options->force_fips_crypto;
@@ -400,15 +662,14 @@
 -  InstallFipsIndicatorCallback();
  
    ncrypto::ConfigurePqcEncoding();
-@@ -549,35 +279,9 @@
+@@ -549,37 +279,7 @@
  
  void GetFipsCrypto(const FunctionCallbackInfo<Value>& args) {
 -  Mutex::ScopedLock lock(per_process::cli_options_mutex);
 -  args.GetReturnValue().Set(IsFipsEnabled() ? 1 : 0);
-+  args.GetReturnValue().Set(0);
- }
- 
- void GetFipsCryptoGeneration(const FunctionCallbackInfo<Value>& args) {
+-}
+-
+-void GetFipsCryptoGeneration(const FunctionCallbackInfo<Value>& args) {
 -  args.GetReturnValue().Set(BigInt::NewFromUnsigned(
 -      args.GetIsolate(), ncrypto::getFipsStateGeneration()));
 -}
@@ -429,27 +690,32 @@
 -      env->isolate()->ThrowException(exception);
 -    }
 -  }
--}
--
++  args.GetReturnValue().Set(0);
+ }
+ 
 -void TestFipsCrypto(const v8::FunctionCallbackInfo<v8::Value>& args) {
 -  Mutex::ScopedLock lock(per_process::cli_options_mutex);
 -  Mutex::ScopedLock fips_lock(fips_mutex);
 -  args.GetReturnValue().Set(ncrypto::testFipsEnabled() ? 1 : 0);
-+  args.GetReturnValue().Set(BigInt::NewFromUnsigned(args.GetIsolate(), 0));
- }
+-}
+-
+ void GetOpenSSLSecLevelCrypto(const FunctionCallbackInfo<Value>& args) {
+   ncrypto::ClearErrorOnReturn clear_error_on_return;
+@@ -1194,10 +894,4 @@
  
-@@ -1196,8 +900,4 @@
-   SetMethodNoSideEffect(
-       context, target, "getFipsCryptoGeneration", GetFipsCryptoGeneration);
+   SetMethodNoSideEffect(context, target, "getFipsCrypto", GetFipsCrypto);
+-  SetMethodNoSideEffect(
+-      context, target, "getFipsCryptoGeneration", GetFipsCryptoGeneration);
 -  SetMethod(
 -      context, target, "setupFipsIndicatorChannel", SetupFipsIndicatorChannel);
 -  SetMethod(context, target, "setFipsCrypto", SetFipsCrypto);
 -  SetMethodNoSideEffect(context, target, "testFipsCrypto", TestFipsCrypto);
  
    NODE_DEFINE_CONSTANT(target, kCryptoJobAsync);
-@@ -1218,7 +918,4 @@
+@@ -1217,8 +911,4 @@
+ 
    registry->Register(GetFipsCrypto);
-   registry->Register(GetFipsCryptoGeneration);
+-  registry->Register(GetFipsCryptoGeneration);
 -  registry->Register(SetupFipsIndicatorChannel);
 -  registry->Register(SetFipsCrypto);
 -  registry->Register(TestFipsCrypto);
@@ -488,3 +754,457 @@
 -
      unsigned char entropy_probe;
      CHECK(ncrypto::CSPRNG(&entropy_probe, sizeof(entropy_probe)));
+--- a/src/env.h
++++ b/src/env.h
+@@ -1220,9 +1220,7 @@
+ 
+ #if HAVE_OPENSSL
+-  uint64_t hash_cache_generation = 0;
+   std::unique_ptr<ncrypto::DigestCache> provider_digest_cache;
+   std::unique_ptr<ncrypto::CipherCache> provider_cipher_cache;
+   std::vector<std::string> supported_hash_algorithms;
+-  uint64_t mac_cache_generation = 0;
+   std::unique_ptr<ncrypto::MacCache> provider_mac_cache;
+   std::vector<std::string> supported_mac_algorithms;
+--- a/src/env_properties.h
++++ b/src/env_properties.h
+@@ -421,5 +421,4 @@
+   V(ffi_uncacheable_placeholder_template, v8::ObjectTemplate)                  \
+   V(filehandlereadwrap_template, v8::ObjectTemplate)                           \
+-  V(fips_indicator_event_template, v8::DictionaryTemplate)                     \
+   V(free_list_statistics_template, v8::DictionaryTemplate)                     \
+   V(fsreqpromise_constructor_template, v8::ObjectTemplate)                     \
+--- a/src/crypto/crypto_ec.cc
++++ b/src/crypto/crypto_ec.cc
+@@ -138,10 +138,9 @@
+   ASSIGN_OR_RETURN_UNWRAP(&ecdh, args.This());
+ 
+-  const uint64_t generation = ncrypto::getFipsStateGeneration();
+   ecdh->has_valid_key_pair_ = false;
+   if (!ecdh->key_.generate()) {
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to generate key");
+   }
+-  ecdh->MaybeCacheValidKeyPair(generation);
++  ecdh->has_valid_key_pair_ = true;
+ }
+ 
+@@ -353,21 +352,10 @@
+          private_key < order;
+ }
+-
+-void ECDH::MaybeCacheValidKeyPair(uint64_t generation) {
+-  has_valid_key_pair_ = generation == ncrypto::getFipsStateGeneration();
+-  if (has_valid_key_pair_) valid_key_pair_generation_ = generation;
+-}
+-
+-bool ECDH::IsKeyPairValid() {
+-  const uint64_t generation = ncrypto::getFipsStateGeneration();
+-  if (has_valid_key_pair_ && valid_key_pair_generation_ == generation) {
+-    return true;
+-  }
+-  has_valid_key_pair_ = false;
+ 
++bool ECDH::IsKeyPairValid() {
++  if (has_valid_key_pair_) return true;
+   MarkPopErrorOnReturn mark_pop_error_on_return;
+-  const bool is_valid = key_.checkKey();
+-  if (is_valid) MaybeCacheValidKeyPair(generation);
+-  return is_valid;
++  has_valid_key_pair_ = key_.checkKey();
++  return has_valid_key_pair_;
+ }
+ 
+--- a/src/crypto/crypto_ec.h
++++ b/src/crypto/crypto_ec.h
+@@ -51,5 +51,4 @@
+   static void SetPublicKey(const v8::FunctionCallbackInfo<v8::Value>& args);
+ 
+-  void MaybeCacheValidKeyPair(uint64_t generation);
+   bool IsKeyPairValid();
+   bool IsKeyValidForCurve(const ncrypto::BignumPointer& private_key);
+@@ -58,5 +57,4 @@
+   const EC_GROUP* group_;
+   bool has_valid_key_pair_ = false;
+-  uint64_t valid_key_pair_generation_ = 0;
+ };
+ 
+--- a/src/crypto/crypto_hash.cc
++++ b/src/crypto/crypto_hash.cc
+@@ -74,47 +74,12 @@
+ #endif
+ 
+-void ResetHashCache(Environment* env,
+-                    uint64_t generation,
+-                    Local<Object> algorithm_cache = Local<Object>()) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  ncrypto::DigestCache* cache = env->provider_digest_cache.get();
+-  CHECK_NOT_NULL(cache);
+-  if (!algorithm_cache.IsEmpty()) {
+-    Isolate* isolate = env->isolate();
+-    Local<Context> context = isolate->GetCurrentContext();
+-    for (const auto& entry : cache->aliases()) {
+-      if (algorithm_cache
+-              ->Set(context,
+-                    OneByteString(isolate, entry.first),
+-                    Int32::New(isolate, -1))
+-              .IsNothing()) {
+-        return;
+-      }
+-    }
+-  }
+-  cache->reset(generation);
+-#endif
+-  env->supported_hash_algorithms.clear();
+-  env->hash_cache_generation = generation;
+-}
+-
+-bool SynchronizeHashCache(Environment* env,
+-                          Local<Object> algorithm_cache = Local<Object>()) {
+-  const uint64_t generation = ncrypto::getFipsStateGeneration();
+-  if (env->hash_cache_generation == generation) return false;
+-
+-  ResetHashCache(env, generation, algorithm_cache);
+-  return true;
+-}
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+ const EVP_MD* GetCachedMDByID(Environment* env,
+                               int32_t id,
+                               Local<Object> algorithm_cache = Local<Object>()) {
+-  if (SynchronizeHashCache(env, algorithm_cache) ||
+-      env->provider_digest_cache == nullptr) {
++  if (env->provider_digest_cache == nullptr) {
+     return nullptr;
+   }
+-  return env->provider_digest_cache->lookup(id, env->hash_cache_generation)
++  return env->provider_digest_cache->lookup(id)
+       .digest;
+ }
+@@ -131,12 +96,10 @@
+     Local<Object> algorithm_cache = Local<Object>(),
+     const char* fetch_name = nullptr) {
+-  SynchronizeHashCache(env, algorithm_cache);
+   if (env->isolate()->HasPendingException()) return {};
+   ncrypto::DigestCache* cache = env->provider_digest_cache.get();
+   CHECK_NOT_NULL(cache);
+-  const uint64_t generation = env->hash_cache_generation;
+   const EVP_MD* legacy = nullptr;
+ 
+-  if (auto cached = cache->lookup(search_name, generation);
++  if (auto cached = cache->lookup(search_name);
+       cached.digest != nullptr) {
+     return {cached.digest, cached.digest, cached.id};
+@@ -160,6 +123,6 @@
+   }
+ 
+-  if (generation == ncrypto::getFipsStateGeneration()) {
+-    auto cached = cache->insert(search_name, digest.get(), generation);
++  {
++    auto cached = cache->insert(search_name, digest.get());
+     if (cached.digest != nullptr) {
+       return {cached.digest, cached.digest, cached.id};
+@@ -239,35 +202,27 @@
+ 
+ const std::vector<std::string>& GetSupportedHashAlgorithms(Environment* env) {
+-  while (true) {
+-    SynchronizeHashCache(env);
+-    const uint64_t generation = env->hash_cache_generation;
+-    if (env->supported_hash_algorithms.empty()) {
+-      MarkPopErrorOnReturn mark_pop_error_on_return;
++  if (env->supported_hash_algorithms.empty()) {
++    MarkPopErrorOnReturn mark_pop_error_on_return;
+ #if NCRYPTO_USE_BORINGSSL_EVP_DO_ALL_FALLBACK
+-      for (const auto& digest : kBoringSSLDigests) {
+-        static_cast<void>(digest.get);
+-        env->supported_hash_algorithms.emplace_back(digest.name);
+-      }
++    for (const auto& digest : kBoringSSLDigests) {
++      static_cast<void>(digest.get);
++      env->supported_hash_algorithms.emplace_back(digest.name);
++    }
+ #elif NCRYPTO_USE_OPENSSL3_PROVIDER
+-      // Since we'll fetch the EVP_MD*, cache them along the way to speed up
+-      // later lookups instead of throwing them away immediately.
+-      EVP_MD_do_all_sorted(SaveSupportedHashAlgorithmsAndCacheMD, env);
+-      EVP_MD_do_all_provided(nullptr, SaveSupportedProviderHashAlgorithms, env);
++    // Since we'll fetch the EVP_MD*, cache them along the way to speed up
++    // later lookups instead of throwing them away immediately.
++    EVP_MD_do_all_sorted(SaveSupportedHashAlgorithmsAndCacheMD, env);
++    EVP_MD_do_all_provided(nullptr, SaveSupportedProviderHashAlgorithms, env);
+ #else
+-      EVP_MD_do_all_sorted(SaveSupportedHashAlgorithms, env);
++    EVP_MD_do_all_sorted(SaveSupportedHashAlgorithms, env);
+ #endif
+ #if NCRYPTO_USE_BORINGSSL
+-      // SHA-3 descriptors are not included in BoringSSL's name registry.
+-      for (const char* name : {"sha3-256", "sha3-384", "sha3-512"}) {
+-        env->supported_hash_algorithms.emplace_back(name);
+-      }
+-#endif
++    // SHA-3 descriptors are not included in BoringSSL's name registry.
++    for (const char* name : {"sha3-256", "sha3-384", "sha3-512"}) {
++      env->supported_hash_algorithms.emplace_back(name);
+     }
+-    const uint64_t current_generation = ncrypto::getFipsStateGeneration();
+-    if (generation == current_generation) {
+-      return env->supported_hash_algorithms;
+-    }
+-    ResetHashCache(env, current_generation);
++#endif
+   }
++  return env->supported_hash_algorithms;
+ }
+ 
+@@ -287,5 +242,4 @@
+   Local<Context> context = args.GetIsolate()->GetCurrentContext();
+   Environment* env = Environment::GetCurrent(context);
+-  SynchronizeHashCache(env);
+   size_t size = 0;
+   LocalVector<Name> names(isolate);
+@@ -380,7 +334,6 @@
+                                        const ncrypto::Digest& md) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  SynchronizeHashCache(env);
+-  if (const auto* hmac_template = env->provider_digest_cache->getHmacTemplate(
+-          md, env->hash_cache_generation)) {
++  if (const auto* hmac_template = env->provider_digest_cache->getHmacTemplate(
++          md)) {
+     if (auto ctx = hmac_template->clone()) return ctx;
+   }
+--- a/src/crypto/crypto_mac.cc
++++ b/src/crypto/crypto_mac.cc
+@@ -74,45 +74,12 @@
+ }
+ 
+-void ResetMacCache(Environment* env,
+-                   uint64_t generation,
+-                   Local<Object> algorithm_cache = Local<Object>()) {
+-  ncrypto::MacCache* cache = env->provider_mac_cache.get();
+-  CHECK_NOT_NULL(cache);
+-  if (!algorithm_cache.IsEmpty()) {
+-    Isolate* isolate = env->isolate();
+-    Local<Context> context = env->context();
+-    for (const auto& entry : cache->aliases()) {
+-      if (algorithm_cache
+-              ->Set(context,
+-                    OneByteString(isolate, entry.first),
+-                    Int32::New(isolate, -1))
+-              .IsNothing()) {
+-        return;
+-      }
+-    }
+-  }
+-  cache->reset(generation);
+-  env->supported_mac_algorithms.clear();
+-  env->supported_mac_algorithms_initialized = false;
+-  env->mac_cache_generation = generation;
+-}
+-
+-bool SynchronizeMacCache(Environment* env,
+-                         Local<Object> algorithm_cache = Local<Object>()) {
+-  const uint64_t generation = ncrypto::getFipsStateGeneration();
+-  if (env->mac_cache_generation == generation) return false;
+-  ResetMacCache(env, generation, algorithm_cache);
+-  return true;
+-}
+-
+ ncrypto::MacCache::Result GetCachedMacByID(
+     Environment* env,
+     int32_t id,
+     Local<Object> algorithm_cache = Local<Object>()) {
+-  if (SynchronizeMacCache(env, algorithm_cache) ||
+-      env->provider_mac_cache == nullptr) {
++  if (env->provider_mac_cache == nullptr) {
+     return {};
+   }
+-  return env->provider_mac_cache->lookup(id, env->mac_cache_generation);
++  return env->provider_mac_cache->lookup(id);
+ }
+ 
+@@ -121,11 +88,9 @@
+     const char* name,
+     Local<Object> algorithm_cache = Local<Object>()) {
+-  SynchronizeMacCache(env, algorithm_cache);
+   if (env->isolate()->HasPendingException()) return {};
+   ncrypto::MacCache* cache = env->provider_mac_cache.get();
+   CHECK_NOT_NULL(cache);
+-  const uint64_t generation = env->mac_cache_generation;
+ 
+-  if (auto cached = cache->lookup(name, generation); cached.mac != nullptr) {
++  if (auto cached = cache->lookup(name); cached.mac != nullptr) {
+     return {cached.mac, {}, cached.id, cached.kind};
+   }
+@@ -138,6 +103,6 @@
+   if (!mac) return {};
+ 
+-  if (generation == ncrypto::getFipsStateGeneration()) {
+-    auto cached = cache->insert(name, std::move(mac), generation);
++  {
++    auto cached = cache->insert(name, std::move(mac));
+     if (cached.mac != nullptr) {
+       return {cached.mac, {}, cached.id, cached.kind};
+@@ -484,25 +449,17 @@
+ 
+ const std::vector<std::string>& GetSupportedMacAlgorithms(Environment* env) {
+-  while (true) {
+-    SynchronizeMacCache(env);
+-    const uint64_t generation = env->mac_cache_generation;
+-    if (!env->supported_mac_algorithms_initialized) {
+-      ncrypto::MarkPopErrorOnReturn mark_pop_error_on_return;
+-      EVP_MAC_do_all_provided(nullptr, SaveSupportedProviderMac, env);
+-      std::sort(env->supported_mac_algorithms.begin(),
+-                env->supported_mac_algorithms.end());
+-      env->supported_mac_algorithms.erase(
+-          std::unique(env->supported_mac_algorithms.begin(),
+-                      env->supported_mac_algorithms.end()),
+-          env->supported_mac_algorithms.end());
+-      env->supported_mac_algorithms_initialized = true;
+-    }
+-
+-    const uint64_t current_generation = ncrypto::getFipsStateGeneration();
+-    if (generation == current_generation) {
+-      return env->supported_mac_algorithms;
+-    }
+-    ResetMacCache(env, current_generation);
++  if (!env->supported_mac_algorithms_initialized) {
++    ncrypto::MarkPopErrorOnReturn mark_pop_error_on_return;
++    EVP_MAC_do_all_provided(nullptr, SaveSupportedProviderMac, env);
++    std::sort(env->supported_mac_algorithms.begin(),
++              env->supported_mac_algorithms.end());
++    env->supported_mac_algorithms.erase(
++        std::unique(env->supported_mac_algorithms.begin(),
++                    env->supported_mac_algorithms.end()),
++        env->supported_mac_algorithms.end());
++    env->supported_mac_algorithms_initialized = true;
+   }
++
++  return env->supported_mac_algorithms;
+ }
+ 
+@@ -651,5 +608,4 @@
+ #if OPENSSL_WITH_EVP_MAC
+   Environment* env = Environment::GetCurrent(args);
+-  SynchronizeMacCache(env);
+   const auto& aliases = env->provider_mac_cache->aliases();
+   names.reserve(aliases.size());
+--- a/lib/internal/crypto/util.js
++++ b/lib/internal/crypto/util.js
+@@ -47,5 +47,4 @@
+   Argon2Job,
+   getFipsCrypto,
+-  getFipsCryptoGeneration,
+   isKeyAlgorithmAvailable,
+ } = internalBinding('crypto');
+@@ -53,13 +52,6 @@
+ const { openssl_is_boringssl: isBoringSSL } = process.features;
+ 
+-let fips;
+-let fipsGeneration;
+ function isFips() {
+-  const generation = getFipsCryptoGeneration();
+-  if (fipsGeneration !== generation) {
+-    fips = getFipsCrypto() === 1;
+-    fipsGeneration = generation;
+-  }
+-  return fips;
++  return getFipsCrypto() === 1;
+ }
+ 
+@@ -121,7 +113,5 @@
+ if (isBuildingSnapshot()) {
+   addSerializeCallback(() => {
+-    fips = undefined;
+-    fipsGeneration = undefined;
+-    supportedAlgorithmsGeneration = undefined;
++    supportedAlgorithms = undefined;
+     _hashCache = undefined;
+     _macCache = undefined;
+@@ -130,45 +120,24 @@
+ 
+ function getHashCache() {
+-  while (_hashCache === undefined) {
+-    const generation = getFipsCryptoGeneration();
+-    const cache = getCachedAliases();
+-    if (generation !== getFipsCryptoGeneration()) continue;
+-    _hashCache = cache;
+-  }
++  if (_hashCache === undefined) _hashCache = getCachedAliases();
+   return _hashCache;
+ }
+ 
+ function getMacCache() {
+-  while (_macCache === undefined) {
+-    const generation = getFipsCryptoGeneration();
+-    const cache = getCachedMacAliases();
+-    if (generation !== getFipsCryptoGeneration()) continue;
+-    _macCache = cache;
+-  }
++  if (_macCache === undefined) _macCache = getCachedMacAliases();
+   return _macCache;
+ }
+ 
+-function cachedArrayByFipsGeneration(fn, onRefresh) {
++function cachedArray(fn, onRefresh) {
+   let result;
+-  let generation;
+   if (isBuildingSnapshot()) {
+-    addSerializeCallback(() => {
+-      result = undefined;
+-      generation = undefined;
+-    });
++    addSerializeCallback(() => { result = undefined; });
+   }
+-
+   return () => {
+-    while (true) {
+-      const current = getFipsCryptoGeneration();
+-      if (result === undefined || generation !== current) {
+-        const next = fn();
+-        if (current !== getFipsCryptoGeneration()) continue;
+-        result = next;
+-        generation = current;
+-        if (onRefresh !== undefined) onRefresh();
+-      }
+-      return ArrayPrototypeSlice(result);
++    if (result === undefined) {
++      result = fn();
++      if (onRefresh !== undefined) onRefresh();
+     }
++    return ArrayPrototypeSlice(result);
+   };
+ }
+@@ -184,12 +153,12 @@
+ }
+ 
+-const getCiphers = cachedArrayByFipsGeneration(
++const getCiphers = cachedArray(
+   () => filterDuplicateStrings(_getCiphers()));
+-const getHashes = cachedArrayByFipsGeneration(
++const getHashes = cachedArray(
+   () => filterDuplicateStrings(_getHashes()),
+   () => {
+     _hashCache = undefined;
+   });
+-const getMacs = cachedArrayByFipsGeneration(
++const getMacs = cachedArray(
+   () => filterDuplicateStrings(_getMacs(), true),
+   () => {
+@@ -197,5 +166,5 @@
+   });
+ 
+-const getCurves = cachedArrayByFipsGeneration(
++const getCurves = cachedArray(
+   () => filterDuplicateStrings(_getCurves()));
+ 
+@@ -625,10 +594,7 @@
+ 
+ let supportedAlgorithms;
+-let supportedAlgorithmsGeneration;
+ function getSupportedAlgorithms() {
+-  const generation = getFipsCryptoGeneration();
+-  if (supportedAlgorithmsGeneration !== generation) {
++  if (supportedAlgorithms === undefined) {
+     supportedAlgorithms = createSupportedAlgorithms(kAlgorithmDefinitions);
+-    supportedAlgorithmsGeneration = generation;
+   }
+   return supportedAlgorithms;
