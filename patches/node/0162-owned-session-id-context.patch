@@ -1,0 +1,37 @@
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -2589,29 +2589,13 @@
+   CHECK(args[0]->IsString());
+ 
+   const Utf8Value sessionIdContext(env->isolate(), args[0]);
+-  const unsigned char* sid_ctx =
+-      reinterpret_cast<const unsigned char*>(*sessionIdContext);
+-  unsigned int sid_ctx_len = sessionIdContext.length();
+-
+-  int ok = SSL_CTX_set_session_id_context(sc->ctx_.get(), sid_ctx, sid_ctx_len);
+-  if (ok == 1) {
+-    sc->session_id_context_.assign(*sessionIdContext, sid_ctx_len);
++  constexpr size_t kMaxSessionIdContextLength = 32;
++  if (sessionIdContext.length() > kMaxSessionIdContextLength) {
++    env->isolate()->ThrowException(Exception::TypeError(
++        FIXED_ONE_BYTE_STRING(env->isolate(), "ssl session id context too long")));
+     return;
+   }
+-
+-  Local<String> message;
+-
+-  auto bio = BIOPointer::NewMem();
+-  if (!bio) {
+-    message = FIXED_ONE_BYTE_STRING(env->isolate(),
+-                                    "SSL_CTX_set_session_id_context error");
+-  } else {
+-    ERR_print_errors(bio.get());
+-    BUF_MEM* mem = bio;
+-    message = OneByteString(env->isolate(), mem->data, mem->length);
+-  }
+-
+-  env->isolate()->ThrowException(Exception::TypeError(message));
++  sc->session_id_context_.assign(*sessionIdContext, sessionIdContext.length());
+ }
+ 
+ void SecureContext::SetSessionTimeout(const FunctionCallbackInfo<Value>& args) {

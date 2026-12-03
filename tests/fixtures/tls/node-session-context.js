@@ -19,3 +19,13 @@ const named = tls.createServer({ sessionIdContext: 'explicit' });
 assert.equal(named.sessionIdContext, 'explicit');
 assert.equal(algorithms.length, count);
 named.close();
+
+for (const value of ['a'.repeat(32), 'é'.repeat(16), 'a\0b']) {
+  assert.doesNotThrow(() => tls.createSecureContext({ sessionIdContext: value }));
+}
+for (const value of ['a'.repeat(33), 'é'.repeat(17)]) {
+  assert.throws(() => tls.createSecureContext({ sessionIdContext: value }), {
+    name: 'TypeError',
+    message: /ssl session id context too long/,
+  });
+}
