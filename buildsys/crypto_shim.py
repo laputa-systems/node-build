@@ -187,6 +187,8 @@ RUSTLS_KX_FILE = "src/server/hs.rs"
 RUSTLS_KX_SHA256 = "ca5aa09d7a20cc2685d2d0a7afc464a5408ceb90dd4be148a9a20004b84ed5f3"
 RUSTLS_LEGACY_VERSION_PATCH = Path("patches/rustls/0016-legacy-protocol-version-alert.patch")
 RUSTLS_LEGACY_VERSION_SHA256 = "a3a514d66943ffe499ddd14a964a3e846616245a23c9eccdfc1017ded7a3cf7a"
+RUSTLS_IDENTITY_ALERT_PATCH = Path("patches/rustls/0017-server-identity-alert.patch")
+RUSTLS_IDENTITY_ALERT_SHA256 = "9d9ab91480a1bb4c92bf9f2fcb8cf6e23c2f04428bef1157cd902854897a2835"
 RUSTLS_SIGALG_FILES = {
     'src/client/builder.rs': ('aa2df5ce333599e3acd9cbf6f7758eb5444f6d9cf4b66c0a84130fc7e6a55f4b', 'b1286d6c10b052403a9c99d134252c093f451a8dd53eede6d6f04eaf3238d2a1'),
     'src/client/client_conn.rs': ('7cf3803f3b95e078743d687ab08b8c1d183c0c27a502a2a3d4403a512874b92d', 'b5a6bda454a7ba201971ce3807c31915d223c00f176f67454650bf4c3485ccfd'),
@@ -409,7 +411,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             if name == RUSTLS_CRATE and source in RUSTLS_SIGALG_FILES:
                 result = RUSTLS_SIGALG_FILES[source][1]
             if name == RUSTLS_CRATE and source == RUSTLS_KX_FILE:
-                result = RUSTLS_LEGACY_VERSION_SHA256
+                result = RUSTLS_IDENTITY_ALERT_SHA256
             if name == RUSTLS_CRATE and source == RUSTLS_TLS12_ALERT_FILE:
                 result = RUSTLS_TLS12_ALERT_SHA256
             try:
@@ -427,7 +429,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                 if source in RUSTLS_SIGALG_FILES:
                     result = RUSTLS_SIGALG_FILES[source][1]
                 if source == RUSTLS_KX_FILE:
-                    result = RUSTLS_LEGACY_VERSION_SHA256
+                    result = RUSTLS_IDENTITY_ALERT_SHA256
                 if source == RUSTLS_TLS12_ALERT_FILE:
                     result = RUSTLS_TLS12_ALERT_SHA256
                 try:
@@ -440,7 +442,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             files = record.get("files")
             for source, (_, result) in RUSTLS_SIGALG_FILES.items():
                 if source == RUSTLS_KX_FILE:
-                    result = RUSTLS_LEGACY_VERSION_SHA256
+                    result = RUSTLS_IDENTITY_ALERT_SHA256
                 if source == RUSTLS_TLS12_ALERT_FILE:
                     result = RUSTLS_TLS12_ALERT_SHA256
                 try:
@@ -975,6 +977,9 @@ def fetch(repo_root: Path) -> Path:
         patch_crate(repo_root, staging, crate_name=RUSTLS_CRATE, source=RUSTLS_KX_FILE,
                     patch=RUSTLS_LEGACY_VERSION_PATCH, original=RUSTLS_KX_SHA256,
                     result=RUSTLS_LEGACY_VERSION_SHA256, label="rustls legacy protocol alert")
+        patch_crate(repo_root, staging, crate_name=RUSTLS_CRATE, source=RUSTLS_KX_FILE,
+                    patch=RUSTLS_IDENTITY_ALERT_PATCH, original=RUSTLS_LEGACY_VERSION_SHA256,
+                    result=RUSTLS_IDENTITY_ALERT_SHA256, label="rustls server identity alert")
         patch_crate(repo_root, staging, crate_name=RUSTLS_CRATE, source=RUSTLS_TLS12_ALERT_FILE,
                     patch=RUSTLS_TLS12_ALERT_PATCH, original=RUSTLS_SIGALG_FILES[RUSTLS_TLS12_ALERT_FILE][1],
                     result=RUSTLS_TLS12_ALERT_SHA256, label="rustls TLS 1.2 client alert")
@@ -1006,7 +1011,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                                   *(item[0] for item in RUSTLS_CERT_FILES.values()),
                                   *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
                                   PKCS5_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH,
-                                  RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH, RUSTLS_ALPN_PATCH, RUSTLS_ALPN_FRAGMENT_PATCH, RUSTLS_SIGALG_PATCH, RUSTLS_KX_PATCH, RUSTLS_LEGACY_VERSION_PATCH, RUSTLS_TLS12_ALERT_PATCH,
+                                  RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH, RUSTLS_ALPN_PATCH, RUSTLS_ALPN_FRAGMENT_PATCH, RUSTLS_SIGALG_PATCH, RUSTLS_KX_PATCH, RUSTLS_LEGACY_VERSION_PATCH, RUSTLS_IDENTITY_ALERT_PATCH, RUSTLS_TLS12_ALERT_PATCH,
 
                                   *(entry[2] for entry in PBE_SECRET_PATCHES)))
     except OSError as error:

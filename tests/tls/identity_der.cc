@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
       certificate, key, node_rustls::PrivateKeyEncoding::kPkcs8Der};
   auto identity = node_rustls::CertifiedIdentity::Create(material, &error);
   assert(identity);
-  node_rustls::ServerContextOptions options{*identity, {},
+  node_rustls::ServerContextOptions options{identity.get(), {},
       node_rustls::ProtocolVersions::kTls12And13, std::nullopt};
   assert(node_rustls::ServerContext::Create(options, &error));
   const auto chain = certificate + certificate;
@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
                                          &unchanged) != RUSTLS_RESULT_OK);
   assert(unchanged == identity->get());
   identity.reset();
-  node_rustls::ServerContextOptions rebound{*replacement, {},
+  node_rustls::ServerContextOptions rebound{replacement.get(), {},
       node_rustls::ProtocolVersions::kTls12And13, std::nullopt};
   assert(node_rustls::ServerContext::Create(rebound, &error));
   auto wrong = key;
