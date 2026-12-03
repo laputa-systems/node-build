@@ -322,7 +322,7 @@ _TLS_ENGINE_TESTS = {
     "parallel/test-tls-keyengine-unsupported": ("22318503a670ac919843cdbc5b676e66b1e5c2dbed119fe207163def0330cc40", "25:11"),
     "parallel/test-tls-clientcertengine-unsupported": ("79ea81926e5d6d3ba542080d9a57be38b2b31b606ebdb74a5f3d225e072d49d8", "24:17"),
 }
-_TLS_ENGINE_PROOF_SHA256 = "3f3689eb1e3d1a303bfb6af8ca243d37916714756032ee243317c0e0816fdf26"
+_TLS_ENGINE_PROOF_SHA256 = "2adacd1317ee945716ae0b6ee0c5f200d2894b9af186aa3c9cdb211f3a2e9c63"
 _TLS_ENGINE_PROOF = "reviewed-retirement:tls-engines\n"
 
 
