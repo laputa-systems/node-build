@@ -236,8 +236,18 @@ limit; record compression remains disabled. A client with no explicit list
 can compress its own certificate when the server requests it, matching stock
 Node, but does not advertise decompression for a server certificate.
 
-The client TLSWrap uses rustls for handshakes and records. During the transition,
-SecureContext supplies its captured CA state to rustls. Legacy peer details
+The client TLSWrap uses rustls for handshakes and records. Supported RSA and EC
+certificate selection is retained in SecureContext. Certificate installation,
+chain updates and certificate selection still write to SSL_CTX so native addons
+can use `node::crypto::GetSSLCtx` and the `_external` pointer. After either
+pointer is exposed, new connections read the selected native certificate, chain
+and key; existing connections retain their identity. An addon mutation of an
+inactive slot is not yet reconciled: a TLS 1.2 ALPN connection can select the
+previously captured alternate identity. Exposed contexts send the selected
+native chain without adding SecureContext's stored issuer. Ordinary unexposed
+contexts retain automatic issuer handling.
+
+During the transition, SecureContext supplies its captured CA state to rustls. Legacy peer details
 for byte-identical DER with an SPKI that normalizes to Ed25519, a validated
 uncompressed P-256 or P-384 point, or a canonical positive RSA key use owned
 inspection. `toLegacyObject()` uses the same path for supported keys. Supported
