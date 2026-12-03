@@ -1,3 +1,4 @@
+mod constant_time;
 mod keys;
 mod pbe;
 mod cbc;
