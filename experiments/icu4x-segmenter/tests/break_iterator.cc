@@ -6,12 +6,13 @@
 #include "unicode/unistr.h"
 #include "unicode/utext.h"
 
-int main() {
+int main(int argc, char** argv) {
+  assert(argc == 2);
   UErrorCode status = U_ZERO_ERROR;
   std::unique_ptr<icu::BreakIterator> original(
       icu::BreakIterator::createCharacterInstance(icu::Locale::getEnglish(), status));
   assert(U_SUCCESS(status) && original);
-  auto boundaries = v8::internal::LoadIcu4xBoundaries();
+  auto boundaries = v8::internal::LoadIcu4xBoundaries(argv[1]);
   assert(boundaries);
   v8::internal::Icu4xGraphemeIterator iterator(std::move(original), boundaries);
   const char16_t text[] = {u'a', 0xd83d, 0xde00, 0xd800};

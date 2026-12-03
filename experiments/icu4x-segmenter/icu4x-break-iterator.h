@@ -136,8 +136,7 @@ class Icu4xGraphemeIterator final : public icu::BreakIterator {
 
 class ProcessLifetimeIcu4xLibrary final {
  public:
-  ProcessLifetimeIcu4xLibrary() {
-    const char* path = std::getenv("NODE_EXPERIMENTAL_ICU4X_SEGMENTER");
+  explicit ProcessLifetimeIcu4xLibrary(const char* path) {
     if (!path || !*path) return;
     handle_ = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!handle_) return;
@@ -154,8 +153,8 @@ class ProcessLifetimeIcu4xLibrary final {
   Icu4xGraphemeIterator::Boundaries boundaries_ = nullptr;
 };
 
-inline Icu4xGraphemeIterator::Boundaries LoadIcu4xBoundaries() {
-  static const ProcessLifetimeIcu4xLibrary library;
+inline Icu4xGraphemeIterator::Boundaries LoadIcu4xBoundaries(const char* path) {
+  static const ProcessLifetimeIcu4xLibrary library(path);
   return library.boundaries();
 }
 
