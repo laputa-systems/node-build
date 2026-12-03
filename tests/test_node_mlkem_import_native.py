@@ -65,6 +65,12 @@ class NodeMlkemImportNativeTest(unittest.TestCase):
             result = subprocess.run([str(binary), str(fixture), "consume"], input=cases, env=env,
                                     capture_output=True, text=True, check=True, timeout=60)
             self.assertEqual(result.stdout, "legacy-encrypted ML-KEM import passed\n")
+            diagnostics = []
+            for node in (reference, str(binary)):
+                result = subprocess.run([node, str(fixture), "diagnostics"], input=cases, env=env,
+                                        capture_output=True, text=True, check=True, timeout=60)
+                diagnostics.append(result.stdout)
+            self.assertEqual(diagnostics[1], diagnostics[0])
             self.assertGreaterEqual(marker.read_text().splitlines().count("mlkem-import-private"), 4)
             retired = subprocess.run([reference, str(fixture), "produce-retired"], env=env,
                                      capture_output=True, text=True, check=True, timeout=60).stdout
