@@ -1,0 +1,28 @@
+--- a/src/server/hs.rs
++++ b/src/server/hs.rs
+@@ -682,14 +682,21 @@
+ 
+         // Finally, choose a key exchange group that is compatible with the selected cipher
+         // suite.
+-        let maybe_skxg = supported_groups
+-            .iter()
+-            .find_map(|maybe_skxg| match maybe_skxg {
++        let maybe_skxg = if selected_version == ProtocolVersion::TLSv1_2 {
++            // Node/OpenSSL selects the first mutually supported server group.
++            self.config.provider.kx_groups.iter().find(|skxg| {
++                client_groups.contains(&skxg.name())
++                    && skxg.usable_for_version(selected_version)
++                    && suite.usable_for_kx_algorithm(skxg.name().key_exchange_algorithm())
++            })
++        } else {
++            supported_groups.iter().find_map(|maybe_skxg| match maybe_skxg {
+                 Some(skxg) => suite
+                     .usable_for_kx_algorithm(skxg.name().key_exchange_algorithm())
+                     .then_some(*skxg),
+                 None => None,
+-            });
++            })
++        };
+ 
+         if selected_version == ProtocolVersion::TLSv1_3 {
+             // This unwrap is structurally guaranteed by the early return for `!ffdhe_possible && !ecdhe_possible`

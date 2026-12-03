@@ -111,9 +111,13 @@ WEBPKI_DIRECTORY_FILES = {
     "src/end_entity.rs": ("21fc3313634f6ef49847a22f15df0d14dd0d8604ef526fa0e3c0fd220791b89f", "14a67e292987eb8df2e207effdfaac0fe9b56162bdd84868ed05eb4a4170eeec"),
     "src/lib.rs": ("15886ab5354f3dfc5a2298b442e588f718af989cfd13e3ec7e55b0cb5fdd87da", "297d38fb9312ef29b22e4b93d747bd76b44e43a46a99e9e734d822a797113558"),
 }
+RUSTLS_FFI_KX_PATCH = Path("patches/rustls-ffi/0024-kx-groups.patch")
 RUSTLS_FFI_SIGALG_PATCH = Path("patches/rustls-ffi/0023-signature-schemes.patch")
 RUSTLS_FFI_ALPN_PATCH = Path("patches/rustls-ffi/0021-tls12-alpn-selection.patch")
 RUSTLS_SIGALG_PATCH = Path("patches/rustls/0010-signature-schemes.patch")
+RUSTLS_KX_PATCH = Path("patches/rustls/0011-server-kx-preference.patch")
+RUSTLS_KX_FILE = "src/server/hs.rs"
+RUSTLS_KX_SHA256 = "ca5aa09d7a20cc2685d2d0a7afc464a5408ceb90dd4be148a9a20004b84ed5f3"
 RUSTLS_SIGALG_FILES = {
     'src/client/builder.rs': ('aa2df5ce333599e3acd9cbf6f7758eb5444f6d9cf4b66c0a84130fc7e6a55f4b', 'b1286d6c10b052403a9c99d134252c093f451a8dd53eede6d6f04eaf3238d2a1'),
     'src/client/client_conn.rs': ('7cf3803f3b95e078743d687ab08b8c1d183c0c27a502a2a3d4403a512874b92d', 'b5a6bda454a7ba201971ce3807c31915d223c00f176f67454650bf4c3485ccfd'),
@@ -334,6 +338,8 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                 result = RUSTLS_ALPN_FILES[source][1]
             if name == RUSTLS_CRATE and source in RUSTLS_SIGALG_FILES:
                 result = RUSTLS_SIGALG_FILES[source][1]
+            if name == RUSTLS_CRATE and source == RUSTLS_KX_FILE:
+                result = RUSTLS_KX_SHA256
             try:
                 actual = hashing.sha256_file(vendor / name / source)
             except OSError as error:
@@ -348,6 +354,8 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                     result = RUSTLS_ALPN_FRAGMENT_SHA256
                 if source in RUSTLS_SIGALG_FILES:
                     result = RUSTLS_SIGALG_FILES[source][1]
+                if source == RUSTLS_KX_FILE:
+                    result = RUSTLS_KX_SHA256
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -357,6 +365,8 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
         if name == RUSTLS_CRATE and patched:
             files = record.get("files")
             for source, (_, result) in RUSTLS_SIGALG_FILES.items():
+                if source == RUSTLS_KX_FILE:
+                    result = RUSTLS_KX_SHA256
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -828,6 +838,9 @@ def fetch(repo_root: Path) -> Path:
         patch_rustls_alpn(repo_root, staging)
         patch_rustls_alpn_fragment(repo_root, staging)
         patch_rustls_sigalgs(repo_root, staging)
+        patch_crate(repo_root, staging, crate_name=RUSTLS_CRATE, source=RUSTLS_KX_FILE,
+                    patch=RUSTLS_KX_PATCH, original=RUSTLS_SIGALG_FILES[RUSTLS_KX_FILE][1],
+                    result=RUSTLS_KX_SHA256, label="rustls key exchange preference")
         patch_rustls_graviola(repo_root, staging)
         patch_pkcs5(repo_root, staging)
         patch_pbe_secrets(repo_root, staging)
@@ -848,11 +861,11 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
 
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
                                   GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH,
-                                  RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH, RUSTLS_FFI_SIGALG_PATCH,
+                                  RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH, RUSTLS_FFI_SIGALG_PATCH, RUSTLS_FFI_KX_PATCH,
                                   *(item[0] for item in RUSTLS_CRL_FILES.values()),
                                   *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
                                   PKCS5_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH,
-                                  RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH, RUSTLS_ALPN_PATCH, RUSTLS_ALPN_FRAGMENT_PATCH, RUSTLS_SIGALG_PATCH,
+                                  RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH, RUSTLS_ALPN_PATCH, RUSTLS_ALPN_FRAGMENT_PATCH, RUSTLS_SIGALG_PATCH, RUSTLS_KX_PATCH,
 
                                   *(entry[2] for entry in PBE_SECRET_PATCHES)))
     except OSError as error:

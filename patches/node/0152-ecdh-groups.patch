@@ -1,0 +1,149 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -71,16 +71,17 @@
+                                 std::shared_ptr<node_rustls::ServerContext> context);
+   const std::string& session_id_context() const { return session_id_context_; }
+   uint32_t session_timeout_seconds() const { return session_timeout_seconds_; }
+   int rustls_min_version() const { return rustls_min_version_; }
+   int rustls_max_version() const { return rustls_max_version_; }
+   uint64_t rustls_disabled_versions() const { return rustls_disabled_versions_; }
+   const node_rustls::CipherConfig& rustls_ciphers() const { return rustls_ciphers_; }
+   const std::optional<std::vector<uint16_t>>& rustls_signature_schemes() const { return rustls_signature_schemes_; }
++  const std::optional<std::vector<uint16_t>>& rustls_kx_groups() const { return rustls_kx_groups_; }
+   bool prefer_server_cipher_order() const { return prefer_server_cipher_order_; }
+ 
+   // Non-const ctx() that allows for non-default initialization of
+   // the SecureContext.
+   ncrypto::SSLCtxPointer& ctx() { return ctx_; }
+ 
+ #ifdef NODE_OPENSSL_HAS_CERT_COMP
+   bool HasCertCompression() const {
+@@ -196,16 +197,17 @@
+   bool has_own_ca_ = false;
+   std::string session_id_context_;
+   uint32_t session_timeout_seconds_ = node_rustls::kDefaultServerSessionTimeoutSeconds;
+   int rustls_min_version_ = 0;
+   int rustls_max_version_ = 0;
+   uint64_t rustls_disabled_versions_ = 0;
+   node_rustls::CipherConfig rustls_ciphers_;
+   std::optional<std::vector<uint16_t>> rustls_signature_schemes_;
++  std::optional<std::vector<uint16_t>> rustls_kx_groups_;
+   bool prefer_server_cipher_order_ = false;
+ 
+ #ifdef NODE_OPENSSL_HAS_CERT_COMP
+   int cert_comp_prefs_[TLSEXT_comp_cert_limit] = {};
+   size_t cert_comp_prefs_len_ = 0;
+   std::vector<CompressedCertData> compressed_certs_;
+ #endif
+   std::shared_ptr<node_rustls::ContextTrust> rustls_trust_ =
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1865,16 +1865,17 @@
+   rustls_trust_ = std::make_shared<node_rustls::ContextTrust>();
+   session_timeout_seconds_ = node_rustls::kDefaultServerSessionTimeoutSeconds;
+   rustls_min_version_ = 0;
+   rustls_max_version_ = 0;
+   rustls_disabled_versions_ = 0;
+   prefer_server_cipher_order_ = false;
+   rustls_ciphers_ = {};
+   rustls_signature_schemes_.reset();
++  rustls_kx_groups_.reset();
+   rustls_server_cache_key_.reset();
+   rustls_server_cache_.reset();
+ }
+ 
+ SecureContext::~SecureContext() {
+   Reset();
+ }
+ 
+@@ -2474,19 +2475,40 @@
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+   Environment* env = sc->env();
+ 
+   CHECK_GE(args.Length(), 1);  // ECDH curve name argument is mandatory
+   CHECK(args[0]->IsString());
+ 
+   Utf8Value curve(env->isolate(), args[0]);
+ 
+-  if (curve != "auto" && !SSL_CTX_set1_curves_list(sc->ctx_.get(), *curve)) {
+-    return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to set ECDH curve");
++  std::string_view value(*curve, curve.length());
++  if (value == "auto") {
++    sc->rustls_kx_groups_.reset();
++    return;
++  }
++  std::vector<uint16_t> groups;
++  while (!value.empty()) {
++    size_t end = value.find(':');
++    std::string name(value.substr(0, end));
++    std::transform(name.begin(), name.end(), name.begin(),
++                   [](unsigned char c) { return std::tolower(c); });
++    uint16_t id = 0;
++    if (name == "x25519") id = 0x001d;
++    else if (name == "p-256" || name == "prime256v1" || name == "secp256r1") id = 0x0017;
++    else if (name == "p-384" || name == "secp384r1") id = 0x0018;
++    else if (name == "x25519mlkem768") id = 0x11ec;
++    else return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to set ECDH curve");
++    if (std::find(groups.begin(), groups.end(), id) == groups.end()) groups.push_back(id);
++    if (end == std::string_view::npos) break;
++    value.remove_prefix(end + 1);
++    if (value.empty()) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to set ECDH curve");
+   }
++  if (groups.empty()) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to set ECDH curve");
++  sc->rustls_kx_groups_ = std::move(groups);
+ }
+ 
+ void SecureContext::SetDHParam(const FunctionCallbackInfo<Value>& args) {
+   THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(Environment::GetCurrent(args),
+                                          "TLS DH parameters are not supported");
+ }
+ 
+ void SecureContext::SetMinProto(const FunctionCallbackInfo<Value>& args) {
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -449,16 +449,17 @@
+                              : node_rustls::KeyLogging::kDisabled,
+       rustls_ocsp_request_enabled_};
+   const auto& crls = sc_->rustls_trust().crls();
+   context_options.crls.assign(crls.begin(), crls.end());
+   if (!crls.empty())
+     context_options.crl_directory = sc_->rustls_trust().crl_directory().get();
+   context_options.max_send_fragment = rustls_max_send_fragment_;
+   context_options.signature_schemes = sc_->rustls_signature_schemes();
++  context_options.kx_groups = sc_->rustls_kx_groups();
+   rustls_context_ = node_rustls::ClientContext::Create(context_options, &error);
+   if (!rustls_context_) {
+     RustlsError(error);
+     return false;
+   }
+   node_rustls::ClientSessionOptions options;
+   options.server_name = servername_.empty() ? "localhost" : servername_;
+   options.alpn_protocols = rustls_alpn_;
+@@ -543,24 +544,25 @@
+     certificate_key.append(candidate->certificate_chain());
+     additional_identities.push_back(candidate.get());
+   }
+   node_rustls::ServerContextCacheKey cache_key{
+       std::move(certificate_key), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+       rustls_request_cert_, rustls_reject_unauthorized_, session_timeout,
+       identity_owner->prefer_server_cipher_order(), std::move(client_crls),
+-      std::move(crl_directory), identity_owner->rustls_signature_schemes()};
++      std::move(crl_directory), identity_owner->rustls_signature_schemes(),
++      identity_owner->rustls_kx_groups()};
+   rustls_server_context_ = cache ? sc_->FindRustlsServerContext(cache_key) : nullptr;
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+         {*identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
+          client_auth, keylog, session_timeout, ocsp_response,
+          identity_owner->prefer_server_cipher_order(), additional_identities,
+-         identity_owner->rustls_signature_schemes()}, &error);
++         identity_owner->rustls_signature_schemes(), identity_owner->rustls_kx_groups()}, &error);
+     if (!rustls_server_context_) {
+       RustlsError(error);
+       return false;
+     }
+     if (cache) sc_->CacheRustlsServerContext(std::move(cache_key), rustls_server_context_);
+   }
+   return true;
+ }

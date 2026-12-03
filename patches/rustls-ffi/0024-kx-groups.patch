@@ -1,0 +1,86 @@
+--- a/src/crypto_provider.rs
++++ b/src/crypto_provider.rs
+@@ -36,6 +36,7 @@
+ pub struct CryptoProviderBuilder {
+     base: Arc<CryptoProvider>,
+     cipher_suites: Vec<SupportedCipherSuite>,
++    kx_groups: Option<Vec<&'static dyn rustls::crypto::SupportedKxGroup>>,
+ }
+ 
+ impl CryptoProviderBuilder {
+@@ -51,7 +52,7 @@
+         // TODO(#450): once MSRV is 1.76+, use `Arc::unwrap_or_clone`.
+         CryptoProvider {
+             cipher_suites,
+-            kx_groups: self.base.kx_groups.clone(),
++            kx_groups: self.kx_groups.unwrap_or_else(|| self.base.kx_groups.clone()),
+             signature_verification_algorithms: self.base.signature_verification_algorithms,
+             secure_random: self.base.secure_random,
+             key_provider: self.base.key_provider,
+@@ -104,6 +105,7 @@
+             Some(CryptoProviderBuilder {
+                 base,
+                 cipher_suites: Vec::default(),
++                kx_groups: None,
+             }),
+         );
+ 
+@@ -143,6 +145,7 @@
+         to_boxed_mut_ptr(Some(CryptoProviderBuilder {
+             base: try_clone_arc!(base),
+             cipher_suites: Vec::default(),
++                kx_groups: None,
+         }))
+     }
+ }
+@@ -173,6 +176,37 @@
+         }
+ 
+         builder.cipher_suites = supported_cipher_suites;
++        rustls_result::Ok
++    }
++}
++
++/// Restricts and orders the provider's existing key exchange groups by IANA ID.
++/// An empty list, an unknown group, or a duplicate returns an error.
++#[no_mangle]
++pub extern "C" fn rustls_crypto_provider_builder_set_kx_groups(
++    builder: *mut rustls_crypto_provider_builder,
++    groups: *const u16,
++    groups_len: size_t,
++) -> rustls_result {
++    ffi_panic_boundary! {
++        let builder = try_mut_from_ptr!(builder);
++        let builder = match builder {
++            Some(builder) => builder,
++            None => return rustls_result::AlreadyUsed,
++        };
++        let groups = try_slice!(groups, groups_len);
++        if groups.is_empty() { return rustls_result::InvalidParameter; }
++        let mut selected = Vec::with_capacity(groups.len());
++        for id in groups {
++            if selected.iter().any(|g: &&dyn rustls::crypto::SupportedKxGroup| u16::from(g.name()) == *id) {
++                return rustls_result::InvalidParameter;
++            }
++            let Some(group) = builder.base.kx_groups.iter().find(|g| u16::from(g.name()) == *id) else {
++                return rustls_result::InvalidParameter;
++            };
++            selected.push(*group);
++        }
++        builder.kx_groups = Some(selected);
+         rustls_result::Ok
+     }
+ }
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -2384,6 +2384,10 @@
+ rustls_result rustls_crypto_provider_builder_set_cipher_suites(struct rustls_crypto_provider_builder *builder,
+                                                                const struct rustls_supported_ciphersuite *const *cipher_suites,
+                                                                size_t cipher_suites_len);
++
++/** Restricts and orders the provider's supported key exchange groups by IANA ID. */
++rustls_result rustls_crypto_provider_builder_set_kx_groups(
++    struct rustls_crypto_provider_builder *builder, const uint16_t *groups, size_t groups_len);
+ 
+ /**
+  * Builds a `rustls_crypto_provider` from the builder and returns it. Returns an error if the

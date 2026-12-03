@@ -220,7 +220,11 @@ accepts Node's default expression, the supported suite names, `HIGH`, `ALL`,
 `AES256`, `CHACHA20`,
 `aRSA`, `aECDSA`, intersections and the `!`, `-` and `+` operators. It rejects
 other expressions, including `@STRENGTH` and `@SECLEVEL`, instead of widening
-the configured suites. A certificate-bearing SNI context supplies its own
+the configured suites. The `ecdhCurve` option accepts `auto` or
+an ordered colon-separated list of X25519, P-256 (including prime256v1 and
+secp256r1), P-384 (including secp384r1), and X25519MLKEM768. Other groups,
+including P-521 and finite-field groups, are rejected. Names are case-insensitive.
+A certificate-bearing SNI context supplies its own
 cipher and protocol restrictions; this differs from stock Node when the selected
 context conflicts with the original server context. `tls.getCiphers()` reports
 the configured suite names available from the rustls provider, lowercased and

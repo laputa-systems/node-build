@@ -52,6 +52,7 @@ void RecordRustlsKeyLog(rustls_str label, const uint8_t* client_random,
                         size_t client_random_len, const uint8_t* secret, size_t secret_len);
 
 uint32_t ConfigureCryptoProvider(const std::optional<std::vector<uint16_t>>& ciphers,
+                                 const std::optional<std::vector<uint16_t>>& groups,
                                  const rustls_crypto_provider** provider);
 std::vector<uint16_t> ProtocolVersionList(ProtocolVersions versions);
 
@@ -76,6 +77,7 @@ struct ClientContextOptions {
   uint32_t max_send_fragment = 16384;
   const rustls_crl_directory* crl_directory = nullptr;
   std::optional<std::vector<uint16_t>> signature_schemes = std::nullopt;
+  std::optional<std::vector<uint16_t>> kx_groups = std::nullopt;
 };
 
 class ClientContext {
