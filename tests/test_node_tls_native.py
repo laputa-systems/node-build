@@ -306,6 +306,25 @@ class NodeTlsNativeTest(unittest.TestCase):
             "version": "TLSv1.2",
         })
 
+    def test_cipher_expression_validation_matches_pinned_stock(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        script = REPO_ROOT / "tests/fixtures/tls/node-cipher-validation.cjs"
+        stock = json.loads(subprocess.check_output([reference, str(script)], text=True, timeout=30))
+        product = json.loads(subprocess.check_output([str(binary), str(script)], text=True, timeout=30))
+        self.assertEqual(stock["expressions"], product["expressions"])
+        for expression, expected, actual in zip(stock["expressions"], stock["result"], product["result"]):
+            with self.subTest(expression=expression):
+                self.assertEqual(actual, expected)
+        subprocess.run([str(binary), "-e", ("const assert=require('assert');const tls=require('tls');"
+                        "assert.throws(()=>tls.createSecureContext().context.setCiphers('HIGH:NOTREAL'),"
+                        "{code:'ERR_CRYPTO_OPERATION_FAILED'})")], check=True, timeout=10)
+
     def test_owned_cipher_and_version_options_remain_transactional(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
