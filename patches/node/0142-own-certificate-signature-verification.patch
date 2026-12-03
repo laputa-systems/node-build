@@ -1,5 +1,5 @@
---- a/src/crypto/crypto_x509.cc	2026-12-03 08:52:07
-+++ b/src/crypto/crypto_x509.cc	2026-12-03 08:56:08
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
 @@ -1573,6 +1573,34 @@
      return;
    }
