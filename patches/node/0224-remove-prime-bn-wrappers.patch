@@ -1,0 +1,83 @@
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -40,7 +40,6 @@
+ namespace ncrypto {
+ namespace {
+ using BignumCtxPointer = DeleteFnPtr<BN_CTX, BN_CTX_free>;
+-using BignumGenCallbackPointer = DeleteFnPtr<BN_GENCB, BN_GENCB_free>;
+ 
+ struct ASN1SequenceDeleter final {
+   void operator()(ASN1_SEQUENCE_ANY* sequence) const {
+@@ -560,51 +559,6 @@
+ BignumPointer BignumPointer::clone() {
+   if (!bn_) return {};
+   return BignumPointer(BN_dup(bn_.get()));
+-}
+-
+-int BignumPointer::isPrime(int nchecks,
+-                           BignumPointer::PrimeCheckCallback innerCb) const {
+-  BignumCtxPointer ctx(BN_CTX_new());
+-  if (!ctx) [[unlikely]]
+-    return -1;
+-  BignumGenCallbackPointer cb(nullptr);
+-  if (innerCb != nullptr) {
+-    cb = BignumGenCallbackPointer(BN_GENCB_new());
+-    if (!cb) [[unlikely]]
+-      return -1;
+-    BN_GENCB_set(
+-        cb.get(),
+-        // TODO(@jasnell): This could be refactored to allow inlining.
+-        // Not too important right now tho.
+-        [](int a, int b, BN_GENCB* ctx) mutable -> int {
+-          PrimeCheckCallback& ptr =
+-              *static_cast<PrimeCheckCallback*>(BN_GENCB_get_arg(ctx));
+-          return ptr(a, b) ? 1 : 0;
+-        },
+-        &innerCb);
+-  }
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  const int minimum_checks = GetBitCount(get()) > 2048 ? 128 : 64;
+-  const int repetitions =
+-      nchecks > minimum_checks ? 1 + (nchecks - 1) / minimum_checks : 1;
+-  for (int i = 0; i < repetitions; i++) {
+-    // BN_check_prime() may return without invoking the callback (e.g. small
+-    // primes resolved by trial division), so check cancellation here too.
+-    if (i > 0 && innerCb != nullptr && !innerCb(1, -1)) return -1;
+-    const int result = BN_check_prime(get(), ctx.get(), cb.get());
+-    if (result != 1) return result;
+-  }
+-  return 1;
+-#elif NCRYPTO_USE_BORINGSSL
+-  int is_probably_prime = 0;
+-  if (BN_primality_test(
+-          &is_probably_prime, get(), nchecks, ctx.get(), 0, cb.get()) != 1) {
+-    return -1;
+-  }
+-  return is_probably_prime;
+-#else
+-  return BN_is_prime_ex(get(), nchecks, ctx.get(), cb.get());
+-#endif
+ }
+ 
+ BignumPointer BignumPointer::NewSub(const BignumPointer& a,
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -888,9 +888,6 @@
+   size_t encodeInto(unsigned char* out) const;
+   size_t encodePaddedInto(unsigned char* out, size_t size) const;
+ 
+-  using PrimeCheckCallback = std::function<bool(int, int)>;
+-  int isPrime(int checks,
+-              PrimeCheckCallback cb = defaultPrimeCheckCallback) const;
+   static BignumPointer New();
+   static BignumPointer NewSecure();
+   static BignumPointer NewSub(const BignumPointer& a, const BignumPointer& b);
+@@ -911,8 +908,6 @@
+ 
+  private:
+   DeleteFnPtr<BIGNUM, BN_clear_free> bn_;
+-
+-  static bool defaultPrimeCheckCallback(int, int) { return 1; }
+ };
+ 
+ class CipherCtxPointer final {
