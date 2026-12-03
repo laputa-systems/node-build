@@ -403,3 +403,26 @@ fn tls_constructors_accept_wide_exponents_within_public_operation_bounds() {
     // SAFETY: handles are separately owned and released once.
     unsafe { gshim_rsa_free(private); gshim_rsa_free(public); }
 }
+
+#[test]
+fn pss_digest_salt_verifier_rejects_other_valid_salt_lengths() {
+    use crate::rsa_key::{gshim_rsa_sign_prehashed, gshim_rsa_verify_prehashed};
+    let der = include_bytes!("../../tests/fixtures/oaep-rsa-private.der");
+    // SAFETY: fixture bytes are readable for the call.
+    let private = unsafe { gshim_rsa_import_pkcs1(1, der.as_ptr(), der.len()) };
+    assert!(!private.is_null());
+    let hash = [0x42u8; 32];
+    let mut signature = [0u8; 256];
+    let mut length = 0;
+    // SAFETY: handle and disjoint input/output buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_sign_prehashed(private, 1, 6, 0, hash.as_ptr(), hash.len(),
+        signature.as_mut_ptr(), signature.len(), &mut length) }, 1);
+    // SAFETY: handle and input buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_verify_prehashed(private, 1, 6, 0, hash.as_ptr(), hash.len(),
+        signature.as_ptr(), length) }, 1);
+    // SAFETY: handle and input buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_verify_prehashed(private, 1, 6, -1, hash.as_ptr(), hash.len(),
+        signature.as_ptr(), length) }, 0);
+    // SAFETY: the handle is released once.
+    unsafe { gshim_rsa_free(private); }
+}

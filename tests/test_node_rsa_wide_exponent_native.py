@@ -78,7 +78,8 @@ const wrongExponent={...k,e:'AQAAAAM'};assert.throws(()=>c.createPrivateKey({key
             self.assertIn(error, result.stdout)
             self.assertNotIn("CLIENT_ACCEPT", result.stdout)
         for label in ("wide", "3074-64"):
-            for sigalgs in ("rsa_pkcs1_sha256", "rsa_pss_rsae_sha256"):
+            for sigalgs in ("rsa_pkcs1_sha256", "rsa_pkcs1_sha384", "rsa_pkcs1_sha512",
+                            "rsa_pss_rsae_sha256", "rsa_pss_rsae_sha384", "rsa_pss_rsae_sha512"):
                 for client, server in ((reference, str(binary)), (str(binary), reference)):
                     test_env = env | {"TLS_SERVER_NODE": server, "TLS_VERSION": "TLSv1.2", "TLS_SIGALGS": sigalgs}
                     if label != "wide":
