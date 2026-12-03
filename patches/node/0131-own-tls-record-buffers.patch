@@ -1,0 +1,191 @@
+--- a/src/crypto/crypto_bio.h
++++ b/src/crypto/crypto_bio.h
+@@ -34,13 +34,9 @@
+ class Environment;
+ 
+ namespace crypto {
+-// This class represents buffers for OpenSSL I/O, implemented as a singly-linked
+-// list of chunks. It can be used either for writing data from Node to OpenSSL,
+-// or for reading data back, but not both.
+-// The structure is only accessed, and owned by, the OpenSSL BIOPointer
+-// (a.k.a. std::unique_ptr<BIO>).
+ class NodeBIO : public MemoryRetainer {
+  public:
++  explicit NodeBIO(Environment* env = nullptr) : env_(env) {}
+   ~NodeBIO() override;
+ 
+   static ncrypto::BIOPointer New(Environment* env = nullptr);
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -40,6 +40,8 @@
+ 
+ namespace node {
+ namespace crypto {
++
++class NodeBIO;
+ 
+ class TLSWrap : public AsyncWrap,
+                 public StreamBase,
+@@ -247,8 +249,8 @@
+   std::string servername_;
+ 
+   // BIO buffers hold encrypted data.
+-  BIO* enc_in_ = nullptr;
+-  BIO* enc_out_ = nullptr;
++  std::unique_ptr<NodeBIO> enc_in_;
++  std::unique_ptr<NodeBIO> enc_out_;
+   std::unique_ptr<v8::BackingStore> pending_cleartext_input_;
+   size_t write_size_ = 0;
+   BaseObjectPtr<AsyncWrap> current_write_;
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -288,23 +288,14 @@
+ }
+ 
+ void TLSWrap::InitSSL() {
+-  // Initialize SSL – OpenSSL takes ownership of these.
+-  enc_in_ = NodeBIO::New(env()).release();
+-  enc_out_ = NodeBIO::New(env()).release();
+-
+-  SSL_set_bio(ssl_.get(), enc_in_, enc_out_);
+-
+-#ifdef SSL_MODE_RELEASE_BUFFERS
+-  SSL_set_mode(ssl_.get(), SSL_MODE_RELEASE_BUFFERS);
+-#endif  // SSL_MODE_RELEASE_BUFFERS
+-
+-  SSL_set_app_data(ssl_.get(), this);
++  enc_in_ = std::make_unique<NodeBIO>(env());
++  enc_out_ = std::make_unique<NodeBIO>(env());
+ 
+   if (is_server()) {
+     SSL_set_accept_state(ssl_.get());
+   } else if (is_client()) {
+     // Enough space for server response (hello, cert)
+-    NodeBIO::FromBIO(enc_in_)->set_initial(kInitialClientBufferLength);
++    enc_in_->set_initial(kInitialClientBufferLength);
+     SSL_set_connect_state(ssl_.get());
+   } else {
+     // Unexpected
+@@ -576,7 +567,7 @@
+     return;
+   }
+   rustls_pending_error_ = error;
+-  NodeBIO::FromBIO(enc_out_)->Write(reinterpret_cast<const char*>(alert.data()), alert.size());
++  enc_out_->Write(reinterpret_cast<const char*>(alert.data()), alert.size());
+   EncOut();
+ }
+ 
+@@ -627,7 +618,7 @@
+     CHECK_NE(count, 0);
+     size_t consumed = 0;
+     for (size_t i = 0; i < count; i++) {
+-      NodeBIO::FromBIO(enc_out_)->Write(
++      enc_out_->Write(
+           reinterpret_cast<const char*>(views[i].data()), views[i].size());
+       consumed += views[i].size();
+     }
+@@ -788,7 +779,7 @@
+   }
+ 
+   // No encrypted output ready to write to the underlying stream.
+-  if (BIO_pending(enc_out_) == 0) {
++  if (enc_out_->Length() == 0) {
+     Debug(this, "No pending encrypted output");
+     if (!pending_cleartext_input_ ||
+         pending_cleartext_input_->ByteLength() == 0) {
+@@ -809,7 +800,7 @@
+   char* data[kSimultaneousBufferCount];
+   size_t size[arraysize(data)];
+   size_t count = arraysize(data);
+-  write_size_ = NodeBIO::FromBIO(enc_out_)->PeekMultiple(data, size, &count);
++  write_size_ = enc_out_->PeekMultiple(data, size, &count);
+   CHECK(write_size_ != 0 && count != 0);
+ 
+   uv_buf_t buf[arraysize(data)];
+@@ -871,8 +862,8 @@
+   }
+ 
+   // Commit
+-  NodeBIO::FromBIO(enc_out_)->Read(nullptr, write_size_);
+-  if (rustls_pending_error_ && BIO_pending(enc_out_) == 0) {
++  enc_out_->Read(nullptr, write_size_);
++  if (rustls_pending_error_ && enc_out_->Length() == 0) {
+     auto error = std::move(*rustls_pending_error_);
+     rustls_pending_error_.reset();
+     write_size_ = 0;
+@@ -977,7 +968,7 @@
+   CHECK_NOT_NULL(ssl_);
+ 
+   size_t size = suggested_size;
+-  char* base = NodeBIO::FromBIO(enc_in_)->PeekWritable(&size);
++  char* base = enc_in_->PeekWritable(&size);
+   return uv_buf_init(base, size);
+ }
+ 
+@@ -1011,19 +1002,19 @@
+   // calls anymore.
+   CHECK(ssl_);
+ 
+-  NodeBIO::FromBIO(enc_in_)->Commit(nread);
++  enc_in_->Commit(nread);
+   if (rustls_acceptor_ && rustls_acceptor_->ready() && flags_.cert_cb_running) return;
+   if (is_server() && !rustls_session_ &&
+       (flags_.alpn_callback_enabled || rustls_sni_callback_enabled_ || rustls_acceptor_)) {
+     if (!rustls_acceptor_) rustls_acceptor_ = std::make_unique<node_rustls::ServerAcceptor>();
+     size_t available = 0;
+-    char* data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
++    char* data = enc_in_->Peek(&available);
+     if (available != 0) {
+       size_t consumed = 0;
+       node_rustls::Error error;
+       bool ok = rustls_acceptor_->Receive(
+           {reinterpret_cast<const uint8_t*>(data), available}, &consumed, &error);
+-      NodeBIO::FromBIO(enc_in_)->Read(nullptr, consumed);
++      enc_in_->Read(nullptr, consumed);
+       if (!ok) {
+         ReportRustlsAcceptorError(error);
+         return;
+@@ -1056,11 +1047,11 @@
+   }
+   if (is_server() && !rustls_session_ && !StartRustlsServer()) return;
+   size_t available = 0;
+-  char* data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
++  char* data = enc_in_->Peek(&available);
+   while (available != 0 && rustls_session_) {
+     bool ok = rustls_session_->ReceiveEncrypted(
+         reinterpret_cast<const uint8_t*>(data), available);
+-    NodeBIO::FromBIO(enc_in_)->Read(nullptr, available);
++    enc_in_->Read(nullptr, available);
+     std::optional<node_rustls::Error> error;
+     if (!ok) error = *rustls_session_->error();
+     DrainRustls();
+@@ -1071,7 +1062,7 @@
+       RustlsError(*error);
+       return;
+     }
+-    data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
++    data = enc_in_->Peek(&available);
+   }
+   Cycle();
+ }
+@@ -1269,7 +1260,7 @@
+   if (!wrap->ssl_)
+     return info.GetReturnValue().Set(0);
+ 
+-  uint32_t write_queue_size = BIO_pending(wrap->enc_out_);
++  uint32_t write_queue_size = wrap->enc_out_->Length();
+   info.GetReturnValue().Set(write_queue_size);
+ }
+ 
+@@ -1282,9 +1273,9 @@
+   if (pending_cleartext_input_)
+     tracker->TrackField("pending_cleartext_input", pending_cleartext_input_);
+   if (enc_in_ != nullptr)
+-    tracker->TrackField("enc_in", NodeBIO::FromBIO(enc_in_));
++    tracker->TrackField("enc_in", enc_in_.get());
+   if (enc_out_ != nullptr)
+-    tracker->TrackField("enc_out", NodeBIO::FromBIO(enc_out_));
++    tracker->TrackField("enc_out", enc_out_.get());
+ }
+ 
+ void TLSWrap::CertCbDone(const FunctionCallbackInfo<Value>& args) {
