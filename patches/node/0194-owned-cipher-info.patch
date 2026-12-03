@@ -1,0 +1,84 @@
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -540,10 +540,12 @@
+   bool isStreamMode() const;
+   bool isChaCha20Poly1305() const;
+ 
+   bool isSupportedAuthenticatedMode() const;
+ 
++  static const Cipher FromOwnedName(const char* name);
++  static const Cipher FromOwnedNid(int nid);
+   static const Cipher FromName(const char* name, CipherCache* cache = nullptr);
+   static const Cipher FromNameForKeyEncoding(const char* name);
+   static const Cipher FromNid(int nid, CipherCache* cache = nullptr);
+   static const Cipher FromCtx(const CipherCtxPointer& ctx);
+   static void ForEachOwned(const std::function<void(const char*)>& callback);
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -3997,14 +3997,27 @@
+ 
+ void Cipher::ForEachOwned(const std::function<void(const char*)>& callback) {
+   for (const auto& entry : kOwnedCipherNames) if (entry.listed) callback(entry.name);
+ }
+ 
+-const Cipher Cipher::FromName(const char* name, CipherCache* cache) {
++const Cipher Cipher::FromOwnedName(const char* name) {
+   for (const auto& entry : kOwnedCipherNames) {
+     if (CaseInsensitiveNameEqual()(name, entry.name)) return Cipher(entry.nid);
+   }
++  return Cipher();
++}
++
++const Cipher Cipher::FromOwnedNid(int nid) {
++  for (const auto& entry : kOwnedCipherNames) {
++    if (nid == entry.nid) return Cipher(nid);
++  }
++  return Cipher();
++}
++
++const Cipher Cipher::FromName(const char* name, CipherCache* cache) {
++  const Cipher owned = FromOwnedName(name);
++  if (owned) return owned;
+   const EVP_CIPHER* cipher = EVP_get_cipherbyname(name);
+   if (cipher != nullptr) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+     if (!IsSupportedLegacyCipher(cipher)) return Cipher();
+ #endif
+@@ -4049,16 +4062,12 @@
+   // Preserve serializer errors for known ciphers that cannot be fetched.
+   return Cipher(EVP_get_cipherbyname(name));
+ }
+ 
+ const Cipher Cipher::FromNid(int nid, CipherCache* cache) {
+-  switch (nid) {
+-    case NID_aes_128_cbc: case NID_aes_192_cbc: case NID_aes_256_cbc:
+-    case NID_aes_128_gcm: case NID_aes_256_gcm: case NID_chacha20_poly1305:
+-      return Cipher(nid);
+-    default: break;
+-  }
++  const Cipher owned = FromOwnedNid(nid);
++  if (owned) return owned;
+   const EVP_CIPHER* cipher = EVP_get_cipherbynid(nid);
+   if (cipher != nullptr) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+     if (!IsSupportedLegacyCipher(cipher)) return Cipher();
+ #endif
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -86,14 +86,14 @@
+   CHECK(args[0]->IsString() || args[0]->IsInt32());
+ 
+   const auto cipher = ([&] {
+     if (args[0]->IsString()) {
+       Utf8Value name(env->isolate(), args[0]);
+-      return Cipher::FromName(*name, env->provider_cipher_cache.get());
++      return Cipher::FromOwnedName(*name);
+     } else {
+       int nid = args[0].As<Int32>()->Value();
+-      return Cipher::FromNid(nid, env->provider_cipher_cache.get());
++      return Cipher::FromOwnedNid(nid);
+     }
+   })();
+ 
+   if (!cipher || !cipher.isOwnedNodeCipher()) return;
+ 
