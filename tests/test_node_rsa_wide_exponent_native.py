@@ -36,7 +36,7 @@ const wrongExponent={...k,e:'AQAAAAM'};assert.throws(()=>c.createPrivateKey({key
 """
             subprocess.run([str(binary), "-e", invalid], cwd=ROOT, env=env, check=True, timeout=30)
 
-    def test_tls_keeps_strict_wide_exponent_boundary(self):
+    def test_tls_accepts_wide_exponents_within_stock_public_operation_bounds(self):
         binary = Path(os.environ.get("NODE_BUILD_TEST_BINARY", ROOT / "build/src/node-v26.14.0/out/Release/node"))
         reference = os.environ.get("NODE_REFERENCE")
         if not binary.is_file() or not reference:
@@ -60,13 +60,52 @@ const wrongExponent={...k,e:'AQAAAAM'};assert.throws(()=>c.createPrivateKey({key
                     test_env["TLS_INSECURE"] = "1"
                 result = subprocess.run([str(binary), str(fixture)], capture_output=True, text=True,
                                         check=True, env=test_env, timeout=30)
-                self.assertIn("invalid peer certificate: BadSignature", result.stdout)
-                self.assertNotIn("CLIENT_ACCEPT", result.stdout)
+                self.assertIn("CLIENT_ACCEPT true", result.stdout)
+                self.assertIn("SERVER_SECURE", result.stderr)
             services = marker.read_text().splitlines()
             self.assertIn("rsa-key", services)
             self.assertGreaterEqual(services.count("x509:verify-rsa"), 4)
         env["TLS_SERVER_NODE"] = str(binary)
         result = subprocess.run([reference, str(fixture)], capture_output=True, text=True,
                                 check=True, env=env, timeout=30)
-        self.assertIn("CLIENT_REJECT ECONNRESET", result.stdout)
-        self.assertIn("SERVER_ERROR", result.stderr)
+        self.assertIn("CLIENT_ACCEPT true", result.stdout)
+        self.assertIn("SERVER_SECURE", result.stderr)
+        for setting, error in (("TLS_UNTRUSTED", "DEPTH_ZERO_SELF_SIGNED_CERT"),
+                               ("TLS_WRONG_HOST", "ERR_TLS_CERT_ALTNAME_INVALID")):
+            test_env = env | {"TLS_SERVER_NODE": reference, setting: "1"}
+            result = subprocess.run([str(binary), str(fixture)], capture_output=True, text=True,
+                                    check=True, env=test_env, timeout=30)
+            self.assertIn(error, result.stdout)
+            self.assertNotIn("CLIENT_ACCEPT", result.stdout)
+        for label in ("wide", "3074-64"):
+            for sigalgs in ("rsa_pkcs1_sha256", "rsa_pss_rsae_sha256"):
+                for client, server in ((reference, str(binary)), (str(binary), reference)):
+                    test_env = env | {"TLS_SERVER_NODE": server, "TLS_VERSION": "TLSv1.2", "TLS_SIGALGS": sigalgs}
+                    if label != "wide":
+                        test_env.update({"TLS_IDENTITY": label, "TLS_SKIP_X509": "1"})
+                    result = subprocess.run([client, str(fixture)], capture_output=True, text=True,
+                                            check=True, env=test_env, timeout=30)
+                    self.assertIn("CLIENT_ACCEPT true", result.stdout)
+                    self.assertIn("SERVER_SECURE", result.stderr)
+        for client, server in ((reference, str(binary)), (str(binary), reference)):
+            test_env = env | {"TLS_IDENTITY": "chain", "TLS_SERVER_NODE": server,
+                              "TLS_SKIP_X509": "1"}
+            result = subprocess.run([client, str(fixture)], capture_output=True, text=True,
+                                    check=True, env=test_env, timeout=30)
+            self.assertIn("CLIENT_ACCEPT true", result.stdout)
+            self.assertIn("SERVER_SECURE", result.stderr)
+        for label in ("2048-full", "3072-65", "3074-64", "3074-65"):
+            for client, server in ((reference, str(binary)), (str(binary), reference)):
+                test_env = env | {"TLS_IDENTITY": label, "TLS_SERVER_NODE": server,
+                                  "TLS_SKIP_X509": "1"}
+                result = subprocess.run([client, str(fixture)], capture_output=True, text=True,
+                                        check=True, env=test_env, timeout=30)
+                if label == "3074-65":
+                    if client == reference:
+                        self.assertIn("ERR_SSL_BAD_E_VALUE", result.stdout)
+                    else:
+                        self.assertIn("BadSignature", result.stdout)
+                    self.assertNotIn("CLIENT_ACCEPT", result.stdout)
+                else:
+                    self.assertIn("CLIENT_ACCEPT true", result.stdout)
+                    self.assertIn("SERVER_SECURE", result.stderr)

@@ -1,0 +1,113 @@
+--- a/src/sign.rs
++++ b/src/sign.rs
+@@ -1,9 +1,10 @@
+ use core::fmt;
+ use std::sync::Arc;
+ 
+ use graviola::hashing;
++use graviola::hashing::Hash;
+ use graviola::signing::{ecdsa, eddsa, rsa};
+ use rustls::pki_types::SubjectPublicKeyInfoDer;
+ use rustls::{SignatureScheme, pki_types, sign};
+ use zeroize::Zeroizing;
+ 
+@@ -119,11 +120,11 @@
+     fn algorithm(&self) -> rustls::SignatureAlgorithm {
+         rustls::SignatureAlgorithm::RSA
+     }
+ 
+     fn public_key(&self) -> Option<SubjectPublicKeyInfoDer<'static>> {
+-        let size = self.0.modulus_len_bytes() + 64;
++        let size = self.0.modulus_len_bytes() * 2 + 64;
+         let mut buffer = vec![0u8; size];
+ 
+         let pk = self.0.public_key();
+         let used = pk.to_spki_der(&mut buffer).ok()?.len();
+ 
+@@ -144,20 +145,24 @@
+ }
+ 
+ impl sign::Signer for RsaSigner {
+     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
+         let mut sig = vec![0u8; self.key.modulus_len_bytes()];
+-        match self.scheme {
+-            SignatureScheme::RSA_PKCS1_SHA256 => self.key.sign_pkcs1_sha256(&mut sig, message),
+-            SignatureScheme::RSA_PKCS1_SHA384 => self.key.sign_pkcs1_sha384(&mut sig, message),
+-            SignatureScheme::RSA_PKCS1_SHA512 => self.key.sign_pkcs1_sha512(&mut sig, message),
+-            SignatureScheme::RSA_PSS_SHA256 => self.key.sign_pss_sha256(&mut sig, message),
+-            SignatureScheme::RSA_PSS_SHA384 => self.key.sign_pss_sha384(&mut sig, message),
+-            SignatureScheme::RSA_PSS_SHA512 => self.key.sign_pss_sha512(&mut sig, message),
++        let (digest, hash, pss) = match self.scheme {
++            SignatureScheme::RSA_PKCS1_SHA256 => (rsa::SignatureDigest::Sha256, hashing::Sha256::hash(message), false),
++            SignatureScheme::RSA_PKCS1_SHA384 => (rsa::SignatureDigest::Sha384, hashing::Sha384::hash(message), false),
++            SignatureScheme::RSA_PKCS1_SHA512 => (rsa::SignatureDigest::Sha512, hashing::Sha512::hash(message), false),
++            SignatureScheme::RSA_PSS_SHA256 => (rsa::SignatureDigest::Sha256, hashing::Sha256::hash(message), true),
++            SignatureScheme::RSA_PSS_SHA384 => (rsa::SignatureDigest::Sha384, hashing::Sha384::hash(message), true),
++            SignatureScheme::RSA_PSS_SHA512 => (rsa::SignatureDigest::Sha512, hashing::Sha512::hash(message), true),
+             _ => unreachable!(),
+-        }
+-        .map_err(|err| rustls::Error::General(format!("signing failed: {err:?}")))?;
++        };
++        if pss {
++            self.key.sign_pss_prehashed(digest, hash.as_ref(), rsa::PssSignSalt::Digest, &mut sig)
++        } else {
++            self.key.sign_pkcs1_prehashed(digest, hash.as_ref(), &mut sig)
++        }.map_err(|err| rustls::Error::General(format!("signing failed: {err:?}")))?;
+ 
+         Ok(sig)
+     }
+ 
+     fn scheme(&self) -> SignatureScheme {
+--- a/src/verify.rs
++++ b/src/verify.rs
+@@ -1,6 +1,7 @@
+ use graviola::hashing;
++use graviola::hashing::Hash;
+ use graviola::signing::{ecdsa, eddsa, rsa};
+ use rustls::SignatureScheme;
+ use rustls::crypto::WebPkiSupportedAlgorithms;
+ use rustls::pki_types::{
+     AlgorithmIdentifier, InvalidSignature, SignatureVerificationAlgorithm, alg_id,
+@@ -73,36 +74,36 @@
+ 
+ static ED25519: &dyn SignatureVerificationAlgorithm = &Ed25519Verify;
+ 
+ static RSA_PSS_SHA256: &dyn SignatureVerificationAlgorithm = &RsaVerify {
+     signature_alg_id: alg_id::RSA_PSS_SHA256,
+-    verify: |key, signature, message| key.verify_pss_sha256(signature, message),
++    verify: |key, signature, message| key.verify_pss_prehashed(rsa::SignatureDigest::Sha256, hashing::Sha256::hash(message).as_ref(), signature, rsa::PssVerifySalt::Digest),
+ };
+ 
+ static RSA_PSS_SHA384: &dyn SignatureVerificationAlgorithm = &RsaVerify {
+     signature_alg_id: alg_id::RSA_PSS_SHA384,
+-    verify: |key, signature, message| key.verify_pss_sha384(signature, message),
++    verify: |key, signature, message| key.verify_pss_prehashed(rsa::SignatureDigest::Sha384, hashing::Sha384::hash(message).as_ref(), signature, rsa::PssVerifySalt::Digest),
+ };
+ 
+ static RSA_PSS_SHA512: &dyn SignatureVerificationAlgorithm = &RsaVerify {
+     signature_alg_id: alg_id::RSA_PSS_SHA512,
+-    verify: |key, signature, message| key.verify_pss_sha512(signature, message),
++    verify: |key, signature, message| key.verify_pss_prehashed(rsa::SignatureDigest::Sha512, hashing::Sha512::hash(message).as_ref(), signature, rsa::PssVerifySalt::Digest),
+ };
+ 
+ static RSA_PKCS1_SHA256: &dyn SignatureVerificationAlgorithm = &RsaVerify {
+     signature_alg_id: alg_id::RSA_PKCS1_SHA256,
+-    verify: |key, signature, message| key.verify_pkcs1_sha256(signature, message),
++    verify: |key, signature, message| key.verify_pkcs1_prehashed(rsa::SignatureDigest::Sha256, hashing::Sha256::hash(message).as_ref(), signature),
+ };
+ 
+ static RSA_PKCS1_SHA384: &dyn SignatureVerificationAlgorithm = &RsaVerify {
+     signature_alg_id: alg_id::RSA_PKCS1_SHA384,
+-    verify: |key, signature, message| key.verify_pkcs1_sha384(signature, message),
++    verify: |key, signature, message| key.verify_pkcs1_prehashed(rsa::SignatureDigest::Sha384, hashing::Sha384::hash(message).as_ref(), signature),
+ };
+ 
+ static RSA_PKCS1_SHA512: &dyn SignatureVerificationAlgorithm = &RsaVerify {
+     signature_alg_id: alg_id::RSA_PKCS1_SHA512,
+-    verify: |key, signature, message| key.verify_pkcs1_sha512(signature, message),
++    verify: |key, signature, message| key.verify_pkcs1_prehashed(rsa::SignatureDigest::Sha512, hashing::Sha512::hash(message).as_ref(), signature),
+ };
+ 
+ #[derive(Debug)]
+ struct RsaVerify {
+     signature_alg_id: AlgorithmIdentifier,

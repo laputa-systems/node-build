@@ -1,0 +1,47 @@
+--- a/src/mid/rsa_pub.rs
++++ b/src/mid/rsa_pub.rs
+@@ -23,11 +23,11 @@
+         let minimum = if legacy { 1 } else { MIN_PUBLIC_MODULUS_BYTES };
+         let n_len = n.len_bytes();
+         if n.is_even() || n.len_bits() < 2
+             || !(minimum..=MAX_PUBLIC_MODULUS_BYTES).contains(&n_len)
+             || e.is_even() || e.less_than(&RsaPosInt::word(3))
+-            || !e.less_than(&n) || (!legacy && e.len_bits() > 32)
++            || !e.less_than(&n)
+         {
+             return Err(Error::OutOfRange);
+         }
+ 
+         // determine M^2 mod n
+--- a/src/mid/rsa_priv.rs
++++ b/src/mid/rsa_priv.rs
+@@ -104,12 +104,11 @@
+     ) -> Result<Self, Error> {
+         let minimum = if legacy { 2 } else { MIN_PRIVATE_MODULUS_BYTES };
+         if p.is_even() || q.is_even() || p.equals(&q)
+             || !(minimum..=MAX_PRIVATE_MODULUS_BYTES).contains(&p.len_bytes())
+             || !(minimum..=MAX_PRIVATE_MODULUS_BYTES).contains(&q.len_bytes())
+-            || e.is_even() || e.less_than(&RsaPosIntModN::word(3)) || !e.less_than(&n)
+-            || (!legacy && e.len_bits() > 32) {
++            || e.is_even() || e.less_than(&RsaPosIntModN::word(3)) || !e.less_than(&n) {
+             return Err(Error::OutOfRange);
+         }
+         let product: RsaPosIntModN = low::PosInt::mul(&p, &q);
+         if !product.equals(&n) || !d.less_than(&n) { return Err(Error::OutOfRange); }
+         let one = RsaPosIntModP::one();
+--- a/src/high/rsa.rs
++++ b/src/high/rsa.rs
+@@ -40,10 +40,13 @@
+         }
+ 
+         let n = PosInt::from_bytes(decoded.modulus.as_ref())?;
+         if decoded.publicExponent.is_negative() { return Err(Error::OutOfRange); }
+         let e = PosInt::from_bytes(decoded.publicExponent.as_ref())?;
++        if !legacy && n.len_bits() > 3072 && e.len_bits() > 64 {
++            return Err(Error::OutOfRange);
++        }
+ 
+         let pub_key = rsa_pub::RsaPublicKey::new_import(n, e, legacy)?;
+ 
+         Ok(Self(pub_key))
+     }

@@ -382,13 +382,17 @@ fn full_exponent_details_are_exact_and_tls_constructor_stays_strict() {
 }
 
 #[test]
-fn wide_exponent_tls_constructor_boundary_at_supported_modulus_size() {
+fn tls_constructors_accept_wide_exponents_within_public_operation_bounds() {
     use crate::rsa_key::gshim_rsa_import_der;
     use graviola::signing::rsa::{SigningKey, VerifyingKey};
     let private = include_bytes!("../../tests/fixtures/crypto/rsa-wide-exponent-tls.pkcs8.der");
     let public = include_bytes!("../../tests/fixtures/crypto/rsa-wide-exponent-tls.spki.der");
-    assert!(SigningKey::from_pkcs8_der(private).is_err());
-    assert!(VerifyingKey::from_spki_der(public).is_err());
+    assert!(SigningKey::from_pkcs8_der(private).is_ok());
+    assert!(VerifyingKey::from_spki_der(public).is_ok());
+    assert!(VerifyingKey::from_spki_der(include_bytes!("../../tests/fixtures/crypto/rsa-tls-3072-65.spki.der")).is_ok());
+    assert!(VerifyingKey::from_spki_der(include_bytes!("../../tests/fixtures/crypto/rsa-tls-3074-64.spki.der")).is_ok());
+    assert!(VerifyingKey::from_spki_der(include_bytes!("../../tests/fixtures/crypto/rsa-tls-3074-65.spki.der")).is_err());
+    assert!(SigningKey::from_pkcs8_der(include_bytes!("../../tests/fixtures/crypto/rsa-tls-3074-65.pkcs8.der")).is_ok());
     assert!(SigningKey::from_pkcs1_der(include_bytes!("../../tests/fixtures/oaep-rsa-private.der")).is_ok());
     assert!(VerifyingKey::from_pkcs1_der(include_bytes!("../../tests/fixtures/oaep-rsa-public.der")).is_ok());
     // SAFETY: both fixture buffers are readable during these calls.
