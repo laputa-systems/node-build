@@ -90,8 +90,10 @@ class Icu4xGraphemeIterator final : public icu::BreakIterator {
     return *it == offset;
   }
   int32_t next(int32_t count) override {
-    while (count > 0) { if (next() == DONE) return DONE; --count; }
-    while (count < 0) { if (previous() == DONE) return DONE; ++count; }
+    const int64_t target = static_cast<int64_t>(position_) + count;
+    if (target < 0) { first(); return DONE; }
+    if (static_cast<uint64_t>(target) >= offsets_.size()) { last(); return DONE; }
+    position_ = static_cast<size_t>(target);
     return current();
   }
 #ifndef U_FORCE_HIDE_DEPRECATED_API

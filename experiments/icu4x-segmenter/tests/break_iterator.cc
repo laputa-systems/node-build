@@ -1,4 +1,5 @@
 #include <cassert>
+#include <climits>
 #include <memory>
 
 #include "src/objects/icu4x-break-iterator.h"
@@ -30,6 +31,10 @@ int main(int argc, char** argv) {
   assert(iterator.next() == icu::BreakIterator::DONE);
   assert(copy->next() == 4);
   assert(copy->next() == icu::BreakIterator::DONE);
+  assert(iterator.next(INT_MIN) == icu::BreakIterator::DONE);
+  assert(iterator.current() == 0);
+  assert(iterator.next(INT_MAX) == icu::BreakIterator::DONE);
+  assert(iterator.current() == 4);
   iterator.setText(icu::UnicodeString());
   assert(iterator.first() == 0);
   assert(iterator.last() == 0);
