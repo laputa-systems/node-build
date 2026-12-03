@@ -1,0 +1,196 @@
+--- a/src/crypto/crypto_keygen.h
++++ b/src/crypto/crypto_keygen.h
+@@ -239,18 +239,21 @@
+     }
+ 
+     if (mode == kCryptoJobWebCrypto) return v8::JustVoid();
+ 
+     OwnedPbeCipher* owned_cipher = nullptr;
+     bool allow_legacy_cipher = false;
+     if constexpr (std::is_same_v<KeyPairAlgorithmTraits, NamedKeyPairGenTraits>) {
+       if (params->params.algorithm == &ncrypto::KeyAlgorithm::ED25519 ||
+-          params->params.algorithm == &ncrypto::KeyAlgorithm::X25519)
++          params->params.algorithm == &ncrypto::KeyAlgorithm::X25519 ||
++          params->params.algorithm == &ncrypto::KeyAlgorithm::ML_KEM_768) {
+         owned_cipher = &params->owned_pbe_cipher;
++        allow_legacy_cipher = params->params.algorithm == &ncrypto::KeyAlgorithm::ML_KEM_768;
++      }
+     }
+     if constexpr (std::is_same_v<KeyPairAlgorithmTraits, EcKeyGenTraits>) {
+       if (params->params.owned_curve != 0) {
+         owned_cipher = &params->owned_pbe_cipher;
+         allow_legacy_cipher = true;
+       }
+     }
+     if (!KeyObjectData::GetPublicKeyEncodingFromJs(
+@@ -264,16 +267,25 @@
+ 
+     return v8::JustVoid();
+   }
+ 
+   static KeyGenJobStatus DoKeyGen(
+       Environment* env,
+       AdditionalParameters* params) {
+     if constexpr (std::is_same_v<KeyPairAlgorithmTraits, NamedKeyPairGenTraits>) {
++      if (params->params.algorithm == &ncrypto::KeyAlgorithm::ML_KEM_768) {
++        auto seed = ncrypto::DataPointer::SecureAlloc(64);
++        if (!seed || !ncrypto::CSPRNG(seed.get(), seed.size()))
++          return KeyGenJobStatus::FAILED;
++        OwnedMlkemKey key(gshim_mlkem_import_raw(true, seed.get<const uint8_t>(), seed.size()));
++        if (!key) return KeyGenJobStatus::FAILED;
++        params->key = KeyObjectData::CreateMlkem(KeyType::kKeyTypePrivate, std::move(key));
++        return KeyGenJobStatus::OK;
++      }
+       if (params->params.algorithm == &ncrypto::KeyAlgorithm::X25519) {
+         OwnedX25519Key key(gshim_x25519_generate());
+         if (!key) return KeyGenJobStatus::FAILED;
+         params->key = KeyObjectData::CreateX25519(KeyType::kKeyTypePrivate,
+                                                  std::move(key));
+         return KeyGenJobStatus::OK;
+       }
+       if (params->params.algorithm == &ncrypto::KeyAlgorithm::ED25519) {
+--- a/src/crypto/crypto_keygen.cc
++++ b/src/crypto/crypto_keygen.cc
+@@ -55,17 +55,18 @@
+         Environment::GetCurrent(args), "key algorithm is not supported by this Node.js build");
+     return Nothing<void>();
+   }
+   // Traditional key generation accepts lowercase key types; Web Crypto passes
+   // normalized algorithm names and checks availability during normalization.
+   if (algorithm == nullptr || (!algorithm->isOkp() && !algorithm->isPqc()) ||
+       (mode != kCryptoJobWebCrypto &&
+        (std::string_view(*name, name.length()) != algorithm->keyTypeName() ||
+-        (algorithm != &ncrypto::KeyAlgorithm::ED25519 && !algorithm->isAvailable())))) {
++        (algorithm != &ncrypto::KeyAlgorithm::ED25519 &&
++         algorithm != &ncrypto::KeyAlgorithm::ML_KEM_768 && !algorithm->isAvailable())))) {
+     THROW_ERR_INVALID_ARG_VALUE(
+         Environment::GetCurrent(args),
+         "The argument 'type' must be a supported key type. Received '%s'",
+         *name);
+     return Nothing<void>();
+   }
+   params->params.algorithm = algorithm;
+ 
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -588,26 +588,38 @@
+ MaybeLocal<Value> ExportEncryptedMlkem(
+     Environment* env,
+     const KeyObjectData& key,
+     const EVPKeyPointer::PrivateKeyEncodingConfig& config,
+     OwnedPbeCipher cipher) {
+   if (config.type != EVPKeyPointer::PKEncodingType::PKCS8 ||
+       (config.format != EVPKeyPointer::PKFormatType::DER &&
+        config.format != EVPKeyPointer::PKFormatType::PEM) ||
+-      cipher == OwnedPbeCipher::None || !config.passphrase.has_value()) {
++      (cipher == OwnedPbeCipher::None && !config.cipher) || !config.passphrase.has_value()) {
+     THROW_ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(env);
+     return {};
+   }
+   const auto& passphrase = *config.passphrase;
+   const size_t plain_length = gshim_mlkem_export(key.GetMlkem(), true, nullptr, 0);
+-  auto plaintext = ncrypto::DataPointer::Alloc(plain_length);
+-  if (plain_length == 0 || gshim_mlkem_export(key.GetMlkem(), true, plaintext.get<uint8_t>(), plain_length) != plain_length) {
++  auto plaintext = ncrypto::DataPointer::SecureAlloc(plain_length);
++  if (!plaintext || plain_length == 0 || gshim_mlkem_export(key.GetMlkem(), true, plaintext.get<uint8_t>(), plain_length) != plain_length) {
+     THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to encode ML-KEM key");
+     return {};
++  }
++  if (config.cipher) {
++    // Retain legacy PKCS#8 ciphers through a temporary provider key.
++    EVPKeyPointer::PrivateKeyEncodingConfig input;
++    input.format = EVPKeyPointer::PKFormatType::DER;
++    input.type = EVPKeyPointer::PKEncodingType::PKCS8;
++    auto parsed = EVPKeyPointer::TryParsePrivateKey(input, {plaintext.get<const uint8_t>(), plain_length});
++    if (!parsed) {
++      THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to encode ML-KEM key");
++      return {};
++    }
++    return WritePrivateKey(env, parsed.value, config);
+   }
+   std::unique_ptr<gshim_pbe_encrypted_key, decltype(&gshim_pbe_encrypted_free)> encoded(
+       gshim_pbe_encrypt_pkcs8(plaintext.get<const uint8_t>(), plain_length, static_cast<int>(cipher),
+                                passphrase.get<const uint8_t>(), passphrase.size()),
+       gshim_pbe_encrypted_free);
+   if (!encoded) {
+     THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to encode ML-KEM key");
+     return {};
+@@ -1707,17 +1719,17 @@
+     return Buffer::Copy(
+                env, raw_data.value.get<const char>(), raw_data.value.size())
+         .ToLocal(out);
+   }
+ 
+   if (GetEc()) return ExportEc(env, *this, config, true, owned_cipher, &config).ToLocal(out);
+   if (GetRsa()) return ExportRsa(env, *this, config, true, owned_cipher, &config).ToLocal(out);
+   if (GetMlkem()) {
+-    if (owned_cipher != OwnedPbeCipher::None)
++    if (owned_cipher != OwnedPbeCipher::None || config.cipher)
+       return ExportEncryptedMlkem(env, *this, config, owned_cipher).ToLocal(out);
+     return ExportMlkem(env, *this, config, true).ToLocal(out);
+   }
+   if (GetX25519()) {
+     if (owned_cipher != OwnedPbeCipher::None)
+       return ExportEncryptedX25519(env, *this, config, owned_cipher).ToLocal(out);
+     return ExportX25519(env, *this, config, true).ToLocal(out);
+   }
+@@ -2901,17 +2913,18 @@
+     return;
+   }
+ 
+   CHECK_EQ(type, kKeyTypePrivate);
+   EVPKeyPointer::PrivateKeyEncodingConfig config;
+   OwnedPbeCipher owned_cipher = OwnedPbeCipher::None;
+   OwnedPbeCipher* owned_cipher_out = (key->Data().GetEd25519() || key->Data().GetX25519() || key->Data().GetRsa() || key->Data().GetMlkem() || key->Data().GetEc()) ? &owned_cipher : nullptr;
+   if (!KeyObjectData::GetPrivateKeyEncodingFromJs(
+-           args, &offset, kKeyContextExport, owned_cipher_out, key->Data().GetEc() != nullptr)
++           args, &offset, kKeyContextExport, owned_cipher_out,
++           key->Data().GetEc() != nullptr || key->Data().GetMlkem() != nullptr)
+            .To(&config)) {
+     return;
+   }
+   CHECK_EQ(offset, static_cast<unsigned int>(args.Length()));
+   if (key->ExportPrivateKey(config, owned_cipher).ToLocal(&result)) [[likely]] {
+     args.GetReturnValue().Set(result);
+   }
+ }
+@@ -2933,17 +2946,17 @@
+ }
+ 
+ MaybeLocal<Value> KeyObjectHandle::ExportPrivateKey(
+     const EVPKeyPointer::PrivateKeyEncodingConfig& config,
+     OwnedPbeCipher owned_cipher) const {
+   if (data_.GetEc()) return ExportEc(env(), data_, config, true, owned_cipher, &config);
+   if (data_.GetRsa()) return ExportRsa(env(), data_, config, true, owned_cipher, &config);
+   if (data_.GetMlkem()) {
+-    if (owned_cipher != OwnedPbeCipher::None)
++    if (owned_cipher != OwnedPbeCipher::None || config.cipher)
+       return ExportEncryptedMlkem(env(), data_, config, owned_cipher);
+     return ExportMlkem(env(), data_, config, true);
+   }
+   if (data_.GetX25519()) {
+     if (owned_cipher != OwnedPbeCipher::None)
+       return ExportEncryptedX25519(env(), data_, config, owned_cipher);
+     return ExportX25519(env(), data_, config, true);
+   }
+--- a/lib/internal/crypto/util.js
++++ b/lib/internal/crypto/util.js
+@@ -449,17 +449,17 @@
+ };
+ 
+ function has(algorithms, name) {
+   return ArrayPrototypeIncludes(algorithms, name);
+ }
+ 
+ // Re-evaluated when the active FIPS state changes.
+ function getConditionalAlgorithms() {
+-  const mlKem768 = isKeyAlgorithmAvailable('ML-KEM-768');
++  const mlKem768 = true;
+   const ciphers = getCiphers();
+   const hashes = getHashes();
+ 
+   const fips = isFips();
+ 
+   return {
+     'AES-CTR': false,
+     'AES-KW': false,
