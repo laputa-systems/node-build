@@ -1,6 +1,21 @@
 --- a/src/crypto/crypto_rsa.cc
 +++ b/src/crypto/crypto_rsa.cc
-@@ -455,23 +455,22 @@
+@@ -374,11 +374,13 @@
+       return false;
+     Local<String> names[] = {env->jwk_n_string(), env->jwk_e_string(), env->jwk_d_string(),
+                              env->jwk_p_string(), env->jwk_q_string(), env->jwk_dp_string(),
+                              env->jwk_dq_string(), env->jwk_qi_string()};
+     const size_t count = key.GetKeyType() == kKeyTypePrivate ? 8 : 2;
+-    auto bytes = DataPointer::SecureAlloc(1025);
++    const size_t width = gshim_rsa_modulus_len(owned);
++    if (width == 0 || width == SIZE_MAX) return false;
++    auto bytes = DataPointer::SecureAlloc(width + 1);
+     if (!bytes) return false;
+     for (size_t i = 0; i < count; ++i) {
+       size_t length = 0;
+       if (!gshim_rsa_export_component(owned, i, bytes.get<uint8_t>(), bytes.size(), &length)) return false;
+       Local<Value> encoded;
+@@ -493,23 +495,22 @@
  
  bool GetRsaKeyDetail(Environment* env,
                       const KeyObjectData& key,
