@@ -362,12 +362,12 @@ pub(crate) fn verify_certificate_signature(
     Some(result.is_ok())
 }
 
-fn public_parameters(key: &RsaKey) -> Option<(u32, u32)> {
+fn public_parameters(key: &RsaKey) -> Option<(u32, Vec<u8>)> {
     let public = match &key.material {
         RsaMaterial::Public(key) => Arc::clone(key),
         RsaMaterial::Private(key) => Arc::new(key.public_key()),
     };
-    let mut der = [0u8; 1100];
+    let mut der = [0u8; 2200];
     let der = public.to_pkcs1_der(&mut der).ok()?;
     let (0x30, sequence, []) = crate::x509::tlv(der)? else { return None };
     let (0x02, modulus, rest) = crate::x509::tlv(sequence)? else { return None };
@@ -375,11 +375,8 @@ fn public_parameters(key: &RsaKey) -> Option<(u32, u32)> {
     let first_nonzero = modulus.iter().position(|&byte| byte != 0)?;
     let modulus = &modulus[first_nonzero..];
     let bit_length = modulus.len() * 8 - modulus[0].leading_zeros() as usize;
-    let mut value = 0u32;
-    for &byte in public_exponent.iter().skip_while(|&&byte| byte == 0) {
-        value = value.checked_mul(256)?.checked_add(u32::from(byte))?;
-    }
-    Some((u32::try_from(bit_length).ok()?, value))
+    let start = public_exponent.iter().position(|&byte| byte != 0)?;
+    Some((u32::try_from(bit_length).ok()?, public_exponent[start..].to_vec()))
 }
 
 /// # Safety
@@ -392,11 +389,35 @@ pub unsafe extern "C" fn gshim_rsa_public_details(
     if bits.is_null() || exponent.is_null() { return 0; }
     // SAFETY: the caller retains a live key handle.
     let Some(key) = (unsafe { super::shared(key) }) else { return 0 };
-    let Some((bit_length, value)) = public_parameters(key) else { return 0 };
+    let Some((bit_length, bytes)) = public_parameters(key) else { return 0 };
+    let mut value = 0u32;
+    for byte in bytes { let Some(next) = value.checked_mul(256).and_then(|v| v.checked_add(u32::from(byte))) else { return 0 }; value = next; }
     // SAFETY: the caller provides aligned, writable, disjoint output pointers.
     unsafe { *bits = bit_length; }
     // SAFETY: the caller provides aligned, writable, disjoint output pointers.
     unsafe { *exponent = value; }
+    1
+}
+
+/// # Safety
+/// The key must be live. `bits` and `length` must be aligned and writable;
+/// `exponent` must be writable for `cap` bytes. All outputs must be disjoint
+/// from each other and the key for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_public_details_full(
+    key: *const RsaKey, bits: *mut u32, exponent: *mut u8, cap: usize, length: *mut usize,
+) -> i32 {
+    if bits.is_null() || exponent.is_null() || length.is_null() { return 0; }
+    // SAFETY: the caller retains a live key handle.
+    let Some(key) = (unsafe { super::shared(key) }) else { return 0 };
+    let Some((bit_length, bytes)) = public_parameters(key) else { return 0 };
+    if bytes.len() > cap { return 0; }
+    // SAFETY: bits is writable and disjoint.
+    unsafe { *bits = bit_length; }
+    // SAFETY: length is writable and disjoint.
+    unsafe { *length = bytes.len(); }
+    // SAFETY: exponent has capacity for the bytes and is disjoint.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), exponent, bytes.len()); }
     1
 }
 

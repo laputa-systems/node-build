@@ -349,3 +349,34 @@ fn legacy_import_is_explicit_and_short_signature_inputs_fail_cleanly() {
         unsafe { gshim_rsa_free(public); gshim_rsa_free(private); }
     }
 }
+
+#[test]
+fn full_exponent_details_are_exact_and_tls_constructor_stays_strict() {
+    use crate::rsa_key::{gshim_rsa_import_der, gshim_rsa_public_details_full};
+    use graviola::signing::rsa::{SigningKey, VerifyingKey};
+    let public_der = include_bytes!("../../tests/fixtures/crypto/rsa-wide-exponent.spki.der");
+    let private_der = include_bytes!("../../tests/fixtures/crypto/rsa-wide-exponent.pkcs8.der");
+    assert!(VerifyingKey::from_spki_der(public_der).is_err());
+    assert!(SigningKey::from_pkcs8_der(private_der).is_err());
+    // SAFETY: fixture bytes are readable for each call.
+    let public = unsafe { gshim_rsa_import_der(1, public_der.as_ptr(), public_der.len()) };
+    let private = unsafe { gshim_rsa_import_der(3, private_der.as_ptr(), private_der.len()) };
+    assert!(!public.is_null() && !private.is_null());
+    let mut bits = 0;
+    let mut exponent = [0u8; 1024];
+    let mut length = 0;
+    // SAFETY: the live handle and disjoint output buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_public_details_full(public, &mut bits, exponent.as_mut_ptr(), exponent.len(), &mut length) }, 1);
+    assert_eq!(bits, 768);
+    assert_eq!(length, 96);
+    let mut short = [0xa5u8; 1];
+    // SAFETY: the live handle and disjoint output buffers are valid.
+    assert_eq!(unsafe { gshim_rsa_public_details_full(public, &mut bits, short.as_mut_ptr(), short.len(), &mut length) }, 0);
+    assert_eq!(short, [0xa5]);
+    // SAFETY: a null key is accepted and other outputs remain valid.
+    assert_eq!(unsafe { gshim_rsa_public_details_full(core::ptr::null(), &mut bits, exponent.as_mut_ptr(), exponent.len(), &mut length) }, 0);
+    // SAFETY: a null output is accepted and other arguments remain valid.
+    assert_eq!(unsafe { gshim_rsa_public_details_full(public, &mut bits, core::ptr::null_mut(), 0, &mut length) }, 0);
+    // SAFETY: both handles are distinct and freed once.
+    unsafe { gshim_rsa_free(public); gshim_rsa_free(private); }
+}

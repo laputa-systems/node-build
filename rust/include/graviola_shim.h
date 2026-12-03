@@ -390,6 +390,8 @@ int gshim_rsa_pss_details(const gshim_rsa_key* key, int* hash, int* mgf1_hash, s
 int gshim_rsa_public_equals(const gshim_rsa_key* left, const gshim_rsa_key* right);
 /* Returns public modulus bit length and exponent for either key type. */
 int gshim_rsa_public_details(const gshim_rsa_key* key, uint32_t* bits, uint32_t* exponent);
+int gshim_rsa_public_details_full(const gshim_rsa_key* key, uint32_t* bits, uint8_t* exponent,
+                                  size_t capacity, size_t* length);
 /* Returns a separately owned public-only handle. */
 gshim_rsa_key* gshim_rsa_public_only(const gshim_rsa_key* key);
 /* Returns the modulus width in bytes, or zero for a null key. */
