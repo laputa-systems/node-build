@@ -27,6 +27,17 @@ function run() {
   for (const name of aliases) {
     result[name] = crypto.createHash(name).update('abc').digest('hex');
     assert.equal(crypto.hash(name, 'abc'), result[name]);
+    const length = result[name].length / 2;
+    assert.equal(crypto.hash(name.toUpperCase(), 'abc', { outputLength: length }), result[name]);
+    const partial = crypto.createHash(name, { outputLength: length }).update('a');
+    assert.equal(partial.copy().update('bc').digest('hex'), result[name]);
+    assert.throws(() => partial.copy({ outputLength: length + 1 }),
+                  { code: 'ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH' });
+    assert.equal(partial.update('bc').digest('hex'), result[name]);
+    assert.throws(() => crypto.createHash(name, { outputLength: length + 1 }),
+                  { code: 'ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH' });
+    assert.throws(() => crypto.hash(name, 'abc', { outputLength: length + 1 }),
+                  { message: `Output length ${length + 1} is invalid for ${name}, which does not support XOF` });
   }
   assert.equal(result.md5, '900150983cd24fb0d6963f7d28e17f72');
   assert.equal(result.sha1, 'a9993e364706816aba3e25717850c26c9cd0d89d');
@@ -36,6 +47,12 @@ function run() {
                '9c196e32dc0175f86f4b1cb89289d6619de6bee699e4c378e68309ed97a1a6ab');
   assert.equal(crypto.pbkdf2Sync('password', 'salt', 1, 32, 'sha256').toString('hex'),
                '120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b');
+  for (const [oid, canonical] of [['2.16.840.1.101.3.4.2.1', 'sha256'],
+                                    ['1.3.14.3.2.26', 'sha1'],
+                                    ['1.2.840.113549.2.5', 'md5']]) {
+    assert.equal(crypto.createHash(oid).update('abc').digest('hex'), result[canonical]);
+    assert.equal(crypto.hash(oid, 'abc'), result[canonical]);
+  }
   const hash = crypto.createHash('sha256').update('a');
   assert.equal(hash.copy().update('bc').digest('hex'), result.sha256);
   if (!reference) {

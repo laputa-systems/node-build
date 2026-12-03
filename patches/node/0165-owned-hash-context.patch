@@ -1,0 +1,229 @@
+--- a/src/crypto/crypto_hash.h
++++ b/src/crypto/crypto_hash.h
+@@ -58,6 +58,8 @@
+ 
+  private:
+   ncrypto::EVPMDCtxPointer mdctx_{};
++  ncrypto::DeleteFnPtr<gshim_digest, gshim_digest_free> owned_{};
++  int owned_algorithm_ = 0;
+   unsigned int md_len_ = 0;
+   ByteSource digest_;
+ };
+--- a/src/crypto/crypto_hash.cc
++++ b/src/crypto/crypto_hash.cc
+@@ -109,44 +109,63 @@
+ 
+ #endif  // NCRYPTO_USE_OPENSSL3_PROVIDER
+ 
++struct OwnedDigestName {
++  const char* name;
++  int algorithm;
++  unsigned int size;
++};
++
++static constexpr OwnedDigestName kOwnedDigests[] = {
++    {"RSA-MD5", GSHIM_MD5, 16},
++    {"RSA-SHA1", GSHIM_SHA1, 20},
++    {"RSA-SHA1-2", GSHIM_SHA1, 20},
++    {"RSA-SHA256", GSHIM_SHA256, 32},
++    {"RSA-SHA3-256", GSHIM_SHA3_256, 32},
++    {"RSA-SHA3-384", GSHIM_SHA3_384, 48},
++    {"RSA-SHA3-512", GSHIM_SHA3_512, 64},
++    {"RSA-SHA384", GSHIM_SHA384, 48},
++    {"RSA-SHA512", GSHIM_SHA512, 64},
++    {"id-rsassa-pkcs1-v1_5-with-sha3-256", GSHIM_SHA3_256, 32},
++    {"id-rsassa-pkcs1-v1_5-with-sha3-384", GSHIM_SHA3_384, 48},
++    {"id-rsassa-pkcs1-v1_5-with-sha3-512", GSHIM_SHA3_512, 64},
++    {"md5", GSHIM_MD5, 16},
++    {"md5WithRSAEncryption", GSHIM_MD5, 16},
++    {"sha-1", GSHIM_SHA1, 20},
++    {"sha-256", GSHIM_SHA256, 32},
++    {"sha-384", GSHIM_SHA384, 48},
++    {"sha-512", GSHIM_SHA512, 64},
++    {"sha1", GSHIM_SHA1, 20},
++    {"sha1WithRSAEncryption", GSHIM_SHA1, 20},
++    {"sha2-256", GSHIM_SHA256, 32},
++    {"sha2-384", GSHIM_SHA384, 48},
++    {"sha2-512", GSHIM_SHA512, 64},
++    {"sha256", GSHIM_SHA256, 32},
++    {"sha256WithRSAEncryption", GSHIM_SHA256, 32},
++    {"sha3-256", GSHIM_SHA3_256, 32},
++    {"sha3-384", GSHIM_SHA3_384, 48},
++    {"sha3-512", GSHIM_SHA3_512, 64},
++    {"sha384", GSHIM_SHA384, 48},
++    {"sha384WithRSAEncryption", GSHIM_SHA384, 48},
++    {"sha512", GSHIM_SHA512, 64},
++    {"sha512WithRSAEncryption", GSHIM_SHA512, 64},
++    {"ssl3-md5", GSHIM_MD5, 16},
++    {"ssl3-sha1", GSHIM_SHA1, 20},
++};
++
++const OwnedDigestName* FindOwnedDigest(const char* name) {
++  if (name == nullptr) return nullptr;
++  ncrypto::CaseInsensitiveNameEqual equal;
++  for (const auto& digest : kOwnedDigests) {
++    if (equal(name, digest.name)) return &digest;
++  }
++  return nullptr;
++}
++
+ const std::vector<std::string>& GetSupportedHashAlgorithms(Environment* env) {
+   if (env->supported_hash_algorithms.empty()) {
+-    env->supported_hash_algorithms = {
+-        "RSA-MD5",
+-        "RSA-SHA1",
+-        "RSA-SHA1-2",
+-        "RSA-SHA256",
+-        "RSA-SHA3-256",
+-        "RSA-SHA3-384",
+-        "RSA-SHA3-512",
+-        "RSA-SHA384",
+-        "RSA-SHA512",
+-        "id-rsassa-pkcs1-v1_5-with-sha3-256",
+-        "id-rsassa-pkcs1-v1_5-with-sha3-384",
+-        "id-rsassa-pkcs1-v1_5-with-sha3-512",
+-        "md5",
+-        "md5WithRSAEncryption",
+-        "sha-1",
+-        "sha-256",
+-        "sha-384",
+-        "sha-512",
+-        "sha1",
+-        "sha1WithRSAEncryption",
+-        "sha2-256",
+-        "sha2-384",
+-        "sha2-512",
+-        "sha256",
+-        "sha256WithRSAEncryption",
+-        "sha3-256",
+-        "sha3-384",
+-        "sha3-512",
+-        "sha384",
+-        "sha384WithRSAEncryption",
+-        "sha512",
+-        "sha512WithRSAEncryption",
+-        "ssl3-md5",
+-        "ssl3-sha1",
+-    };
++    for (const auto& digest : kOwnedDigests) {
++      env->supported_hash_algorithms.emplace_back(digest.name);
++    }
+   }
+   return env->supported_hash_algorithms;
+ }
+@@ -413,6 +432,38 @@
+ 
+ // crypto.digest(algorithm, algorithmId, algorithmCache, input, outputEncoding,
+ //               outputEncodingId, outputLength[, functionName, customization])
++void OneShotOwnedDigest(Environment* env,
++                        const FunctionCallbackInfo<Value>& args,
++                        const OwnedDigestName& digest) {
++  Isolate* isolate = env->isolate();
++  if (!args[6]->IsUndefined() && args[6].As<Uint32>()->Value() != digest.size) {
++    Utf8Value method(isolate, args[0]);
++    std::string message = "Output length " +
++        std::to_string(args[6].As<Uint32>()->Value()) + " is invalid for ";
++    message += method.ToString() + ", which does not support XOF";
++    return ThrowCryptoError(env, ERR_get_error(), message.c_str());
++  }
++  unsigned char output[64];
++  const bool ok = [&]() {
++    if (args[3]->IsString()) {
++      Utf8Value input(isolate, args[3]);
++      return gshim_digest_oneshot(digest.algorithm,
++          reinterpret_cast<const uint8_t*>(input.out()), input.length(),
++          output, digest.size) == 1;
++    }
++    ArrayBufferViewContents<unsigned char> input(args[3]);
++    return gshim_digest_oneshot(digest.algorithm, input.data(), input.length(),
++                                output, digest.size) == 1;
++  }();
++  if (!ok) return ThrowCryptoError(env, ERR_get_error());
++  enum encoding output_enc = ParseEncoding(isolate, args[4], args[5], HEX);
++  Local<Value> ret;
++  if (StringBytes::Encode(isolate, reinterpret_cast<const char*>(output),
++                          digest.size, output_enc).ToLocal(&ret)) {
++    args.GetReturnValue().Set(ret);
++  }
++}
++
+ void Hash::OneShotDigest(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   CHECK(args.Length() == 7 || args.Length() == 9);
+@@ -425,6 +476,10 @@
+   CHECK(args[6]->IsUint32() || args[6]->IsUndefined());  // outputLength
+ 
+   if (args.Length() == 7) {
++    Utf8Value name(env->isolate(), args[0]);
++    if (const auto* digest = FindOwnedDigest(*name)) {
++      return OneShotOwnedDigest(env, args, *digest);
++    }
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+     const int32_t cache_id = args[1].As<Int32>()->Value();
+     if (cache_id != -1) {
+@@ -499,6 +554,43 @@
+   if (!args[1]->IsUndefined()) {
+     CHECK(args[1]->IsUint32());
+     xof_md_len = Just<unsigned int>(args[1].As<Uint32>()->Value());
++  }
++
++  if (args.Length() == 4) {
++    const Hash* original = nullptr;
++    int algorithm = 0;
++    unsigned int length = 0;
++    if (args[0]->IsString()) {
++      Utf8Value name(env->isolate(), args[0]);
++      if (const auto* digest = FindOwnedDigest(*name)) {
++        algorithm = digest->algorithm;
++        length = digest->size;
++      }
++    } else if (args[0]->IsObject()) {
++      ASSIGN_OR_RETURN_UNWRAP(&original, args[0].As<Object>());
++      if (original->owned_) {
++        algorithm = original->owned_algorithm_;
++        length = original->md_len_;
++      }
++    }
++    if (algorithm != 0) {
++      if (xof_md_len.IsJust() && xof_md_len.FromJust() != length) {
++        MarkInvalidXofLength();
++        return ThrowCryptoError(env, ERR_get_error(), "Digest method not supported");
++      }
++      Hash* hash = new Hash(env, args.This());
++      hash->owned_.reset(gshim_digest_new(algorithm));
++      if (!hash->owned_) {
++        return ThrowCryptoError(env, ERR_get_error(), "Digest method not supported");
++      }
++      hash->owned_algorithm_ = algorithm;
++      hash->md_len_ = length;
++      if (original != nullptr &&
++          gshim_digest_copy(hash->owned_.get(), original->owned_.get()) != 1) {
++        return ThrowCryptoError(env, ERR_get_error(), "Digest copy error");
++      }
++      return;
++    }
+   }
+ 
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+@@ -616,6 +708,8 @@
+ }
+ 
+ bool Hash::HashUpdate(const char* data, size_t len) {
++  if (owned_) return gshim_digest_update(owned_.get(),
++      reinterpret_cast<const uint8_t*>(data), len) == 1;
+   if (!mdctx_) return false;
+   return mdctx_.digestUpdate(ncrypto::Buffer<const void>{
+       .data = data,
+@@ -661,7 +755,11 @@
+     // and Hash.digest can both be used to retrieve the digest,
+     // so we need to cache it.
+     // See https://github.com/nodejs/node/issues/28245.
+-    auto data = hash->mdctx_.digestFinal(len);
++    auto data = hash->owned_ ? DataPointer::Alloc(len) : hash->mdctx_.digestFinal(len);
++    if (hash->owned_ && data &&
++        gshim_digest_final(hash->owned_.get(), static_cast<uint8_t*>(data.get()), len) != 1) {
++      return ThrowCryptoError(env, ERR_get_error());
++    }
+     if (!data) [[unlikely]] {
+       return ThrowCryptoError(env, ERR_get_error());
+     }
