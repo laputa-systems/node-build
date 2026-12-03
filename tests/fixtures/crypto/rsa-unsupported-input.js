@@ -30,7 +30,23 @@ if (process.argv[2] === 'produce-pbe') {
   const at = der.indexOf(oid);
   assert(at >= 0);
   der[at + oid.length - 1] = 8;
+  const key = crypto.createPublicKey({ key: der, format: 'der', type: 'spki' });
+  assert.equal(key.asymmetricKeyDetails.hashAlgorithm, 'sha1');
+  assert.equal(key.asymmetricKeyDetails.mgf1HashAlgorithm, 'sha384');
+  for (const hash of ['sha3-256', 'sha256', 'sha1']) {
+    assert.throws(() => crypto.verify(hash, Buffer.from('message'), key, Buffer.alloc(256)),
+                  { code: 'ERR_OSSL_INVALID_DIGEST' });
+  }
   process.stdout.write(der.toString('base64'));
+} else if (process.argv[2] === 'accept-pss-sha3') {
+  const der = Buffer.from(fs.readFileSync(0, 'utf8'), 'base64');
+  const key = crypto.createPublicKey({ key: der, format: 'der', type: 'spki' });
+  assert.equal(key.asymmetricKeyDetails.hashAlgorithm, 'sha3-256');
+  assert.equal(key.asymmetricKeyDetails.mgf1HashAlgorithm, 'sha384');
+  assert.equal(key.asymmetricKeyDetails.saltLength, 32);
+  assert.equal(crypto.verify('sha3-256', Buffer.from('message'), key, Buffer.alloc(256)), false);
+  assert.throws(() => crypto.verify('sha256', Buffer.from('message'), key, Buffer.alloc(256)),
+                { code: 'ERR_OSSL_DIGEST_NOT_ALLOWED' });
 } else if (process.argv[2] === 'reject-pss-sha3') {
   const der = Buffer.from(fs.readFileSync(0, 'utf8'), 'base64');
   assert.throws(() => crypto.createPublicKey({ key: der, format: 'der', type: 'spki' }));

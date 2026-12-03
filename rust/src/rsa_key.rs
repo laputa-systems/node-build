@@ -690,6 +690,69 @@ pub unsafe extern "C" fn gshim_rsa_pkcs1_message(
     i32::from(length.is_some())
 }
 
+fn raw_input_in_range(key: &RsaKey, input: &[u8]) -> Option<bool> {
+    use subtle::{Choice, ConstantTimeEq, ConstantTimeLess};
+    let public = public_key(key)?;
+    let width = key.modulus_len();
+    let mut der = rsa_output_buffer(width.checked_add(64)?)?;
+    let der = public.to_pkcs1_der(&mut der).ok()?;
+    let (0x30, sequence, []) = crate::x509::tlv(der)? else { return None };
+    let (0x02, modulus, _) = crate::x509::tlv(sequence)? else { return None };
+    let modulus = modulus.strip_prefix(&[0]).unwrap_or(modulus);
+    if modulus.len() != width || input.len() > width { return None; }
+    let offset = width - input.len();
+    let mut equal = Choice::from(1);
+    let mut less = Choice::from(0);
+    for (i, &right) in modulus.iter().enumerate() {
+        let left = if i < offset { 0 } else { input[i - offset] };
+        less |= equal & left.ct_lt(&right);
+        equal &= left.ct_eq(&right);
+    }
+    Some(bool::from(less))
+}
+
+/// Apply unpadded RSA using the experimental owned provider. Returns 2 for an
+/// input at or above the modulus, 1 on success, and 0 for other failures.
+/// # Safety
+/// The key and disjoint input/output buffers must be valid for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_raw(
+    key: *const RsaKey, private: i32, data: *const u8, data_len: usize,
+    out: *mut u8, out_cap: usize, out_len: *mut usize,
+) -> i32 {
+    if out.is_null() || out_len.is_null() { return 0; }
+    // SAFETY: out_len is writable and aligned.
+    unsafe { *out_len = 0; }
+    // SAFETY: the key and input are valid for the call.
+    let (Some(key), Some(data)) = (unsafe { super::shared(key) }, unsafe { super::input(data, data_len) }) else { return 0 };
+    if !matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) { return 0; }
+    let width = key.modulus_len();
+    if data.len() > width || out_cap < width || (private == 0 && width > 2048) { return 0; }
+    match raw_input_in_range(key, data) {
+        Some(true) => {},
+        Some(false) => return 2,
+        None => return 0,
+    }
+    let Some(mut result) = rsa_output_buffer(width) else { return 0 };
+    let value = match (&key.material, private) {
+        (RsaMaterial::Private(key), 1) => key.raw_private(data, &mut result).map(|v| v.len()),
+        (RsaMaterial::Wide(key), 1) => key.raw_private(data, &mut result).map(|v| v.len()),
+        (_, 0) => public_key(key).ok_or(graviola::Error::WrongLength)
+            .and_then(|public| public.raw_public(data, &mut result).map(|v| v.len())),
+        _ => Err(graviola::Error::WrongLength),
+    };
+    match value {
+        Ok(length) => {
+            // SAFETY: the output is writable and disjoint from the source.
+            unsafe { core::ptr::copy_nonoverlapping(result.as_ptr(), out, length); }
+            // SAFETY: out_len is writable and disjoint from the output.
+            unsafe { *out_len = length; }
+            1
+        }
+        Err(_) => 0,
+    }
+}
+
 /// # Safety
 /// `left` and `right` are live handles retained for the call.
 #[unsafe(no_mangle)]

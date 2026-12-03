@@ -1,0 +1,114 @@
+--- a/src/high/oaep.rs
++++ b/src/high/oaep.rs
+@@ -154,20 +154,41 @@
+     /// Encode the public key as SubjectPublicKeyInfo DER.
+     pub fn to_spki_der<'a>(&self, out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         self.0.to_spki_der(out)
+     }
+ 
+     /// Borrow the key for RSA signature verification.
+     pub fn verifying_key(&self) -> &VerifyingKey { &self.0 }
+ 
+     /// The ciphertext size in bytes.
+     pub fn modulus_len_bytes(&self) -> usize { self.0.modulus_len_bytes() }
++
++    /// Apply the experimental unpadded RSA public operation.
++    #[cfg(feature = "experimental-wide-rsa")]
++    pub fn raw_public<'a>(&self, input: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
++        let _entry = Entry::new_public();
++        let k = self.modulus_len_bytes();
++        if input.len() > k || out.len() < k { return Err(Error::WrongLength); }
++        if let PublicKey::Wide(key) = &self.0.0 {
++            let mut result = SecretVec(wide_bytes(k)?);
++            key.public_op(input, &mut result.0)?;
++            out[..k].copy_from_slice(&result.0);
++        } else {
++            let key = self.0.standard()?;
++            let value = PosInt::from_bytes(input)?;
++            let result = key.public_op(value)?;
++            let mut encoded = SecretBytes([0u8; MAX_PUBLIC_MODULUS_BYTES]);
++            let bytes = result.to_bytes(&mut encoded.0)?;
++            out[..k].copy_from_slice(&bytes[bytes.len() - k..]);
++        }
++        Ok(&out[..k])
++    }
+ 
+     /// Encrypt one message with a fresh random OAEP seed into `out`.
+     ///
+     /// Returns `WrongLength` if the message or output buffer does not fit.
+     /// Returns `RngFailed` if the system random source fails.
+     pub fn encrypt<'a>(&self, message: &[u8], label: &[u8], params: OaepParameters,
+                        out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
+         #[cfg(any(test, feature = "experimental-wide-rsa"))]
+         if let PublicKey::Wide(key) = &self.0.0 {
+@@ -252,20 +273,35 @@
+     }
+ 
+     /// Borrow the key for RSA signing.
+     pub fn signing_key(&self) -> &SigningKey { &self.0 }
+ 
+     /// Return the corresponding public encryption key.
+     pub fn public_key(&self) -> OaepPublicKey { OaepPublicKey(self.0.public_key()) }
+ 
+     /// The ciphertext size in bytes.
+     pub fn modulus_len_bytes(&self) -> usize { self.0.modulus_len_bytes() }
++
++    /// Apply the experimental blinded unpadded RSA private operation.
++    #[cfg(feature = "experimental-wide-rsa")]
++    pub fn raw_private<'a>(&self, input: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
++        let _entry = Entry::new_secret();
++        let k = self.modulus_len_bytes();
++        if input.len() > k || out.len() < k { return Err(Error::WrongLength); }
++        let value = PosInt::from_bytes(input)?;
++        if !value.less_than(&self.0.public_key().standard()?.n) { return Err(Error::OutOfRange); }
++        let result = self.0.0.blinded_private_op(&value)?;
++        let mut encoded = SecretBytes([0u8; MAX_PUBLIC_MODULUS_BYTES]);
++        let bytes = result.to_bytes(&mut encoded.0)?;
++        out[..k].copy_from_slice(&bytes[bytes.len() - k..]);
++        Ok(&out[..k])
++    }
+ 
+     /// Decrypt one message. Invalid ciphertext, label, or padding returns `DecryptFailed`.
+     /// The plaintext is written only after validation succeeds.
+     pub fn decrypt<'a>(&self, ciphertext: &[u8], label: &[u8], params: OaepParameters,
+                        out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
+         let k = self.modulus_len_bytes();
+         let h = params.digest.size();
+         if ciphertext.len() != k || k < 2 * h + 2 { return Err(Error::DecryptFailed); }
+         let value = PosInt::from_bytes(ciphertext).map_err(|_| Error::DecryptFailed)?;
+--- a/src/high/rsa.rs
++++ b/src/high/rsa.rs
+@@ -1048,20 +1048,31 @@
+         let k = self.0.public.modulus_bytes;
+         if signature.len() < k { return Err(Error::WrongLength); }
+         let mut encoded = WideSecretBytes(wide_bytes(k)?);
+         let digest = hash::Sha256::hash(message);
+         pkcs1::encode_pkcs1_sig(&mut encoded.0, pkcs1::DIGESTINFO_SHA256, digest.as_ref());
+         self.0.blinded_private_op_unqualified(&encoded.0, &mut signature[..k], &mut SystemRandom)?;
+         Ok(&signature[..k])
+     }
+ 
+     /// Sign a precomputed digest using RSASSA-PKCS1-v1_5.
++    /// Apply the experimental blinded unpadded private operation.
++    pub fn raw_private<'a>(&self, input: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
++        let _entry = Entry::new_secret();
++        let k = self.modulus_len_bytes();
++        if input.len() > k || out.len() < k { return Err(Error::WrongLength); }
++        let mut result = WideSecretBytes(wide_bytes(k)?);
++        self.0.blinded_private_op_unqualified(input, &mut result.0, &mut SystemRandom)?;
++        out[..k].copy_from_slice(&result.0);
++        Ok(&out[..k])
++    }
++
+     pub fn sign_pkcs1_prehashed<'a>(
+         &self, digest: super::rsa_prehashed::SignatureDigest, hash: &[u8], signature: &'a mut [u8],
+     ) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
+         super::rsa_prehashed::validate_hash(digest, hash)?;
+         let k = self.modulus_len_bytes();
+         if signature.len() < k { return Err(Error::WrongLength); }
+         let mut encoded = WideSecretBytes(wide_bytes(k)?);
+         pkcs1::encode_pkcs1_sig(&mut encoded.0, digest.digest_info(), hash);
+         self.0.blinded_private_op_unqualified(&encoded.0, &mut signature[..k], &mut SystemRandom)?;

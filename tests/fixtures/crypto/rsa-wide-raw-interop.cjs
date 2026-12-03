@@ -1,0 +1,17 @@
+'use strict';
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const der = fs.readFileSync(path.join(__dirname, 'rsa8256.stock.pkcs1.der'));
+const privateKey = crypto.createPrivateKey({ key: der, format: 'der', type: 'pkcs1' });
+const publicKey = crypto.createPublicKey(privateKey);
+assert.equal(privateKey.asymmetricKeyDetails.modulusLength, 8256);
+const input = Buffer.alloc(1032);
+input[input.length - 1] = 42;
+const padding = crypto.constants.RSA_NO_PADDING;
+const signature = crypto.privateEncrypt({ key: privateKey, padding }, input);
+assert.deepEqual(crypto.publicDecrypt({ key: publicKey, padding }, signature), input);
+const ciphertext = crypto.publicEncrypt({ key: publicKey, padding }, input);
+assert.deepEqual(crypto.privateDecrypt({ key: privateKey, padding }, ciphertext), input);
+console.log(JSON.stringify([signature.toString('base64'), ciphertext.toString('base64')]));

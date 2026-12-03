@@ -60,6 +60,33 @@ fn experimental_wide_key_matches_stock_signature_and_oaep() {
 }
 
 #[test]
+fn experimental_raw_rsa_keeps_outputs_on_failure() {
+    let der = include_bytes!("../../tests/fixtures/oaep-rsa-private.der");
+    // SAFETY: fixture bytes remain readable.
+    let key = unsafe { gshim_rsa_import_pkcs1(1, der.as_ptr(), der.len()) };
+    assert!(!key.is_null());
+    // SAFETY: the key remains live for the call.
+    let width = unsafe { crate::rsa_key::gshim_rsa_modulus_len(key) };
+    let mut input = vec![0u8; width];
+    input[width - 1] = 42;
+    let mut output = vec![0xa5; width];
+    let mut length = 99;
+    // SAFETY: all buffers and outputs are valid and disjoint.
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_raw(key, 1, input.as_ptr(), width,
+        output.as_mut_ptr(), width - 1, &mut length) }, 0);
+    assert_eq!(length, 0);
+    assert!(output.iter().all(|&b| b == 0xa5));
+    input.fill(0xff);
+    // SAFETY: all buffers and outputs are valid and disjoint.
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_raw(key, 1, input.as_ptr(), width,
+        output.as_mut_ptr(), width, &mut length) }, 2);
+    assert_eq!(length, 0);
+    assert!(output.iter().all(|&b| b == 0xa5));
+    // SAFETY: the key is released exactly once.
+    unsafe { gshim_rsa_free(key); }
+}
+
+#[test]
 fn experimental_public_operations_preserve_stock_16384_bit_boundary() {
     for bits in [16384usize, 16385] {
         let width = bits.div_ceil(8);

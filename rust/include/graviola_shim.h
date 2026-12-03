@@ -408,6 +408,9 @@ int gshim_rsa_verify_prehashed(const gshim_rsa_key* key, int digest, int padding
                               const uint8_t* hash, size_t hash_len,
                               const uint8_t* signature, size_t signature_len);
 enum { GSHIM_RSA_SIGN_MESSAGE = 1, GSHIM_RSA_RECOVER_MESSAGE = 2 };
+/* 1: success, 2: input >= modulus, 0: failure. */
+int gshim_rsa_raw(const gshim_rsa_key* key, int private_op, const uint8_t* data,
+                  size_t data_len, uint8_t* out, size_t out_cap, size_t* out_len);
 /* PKCS#1 v1.5 type-1 signature data; output remains untouched on failure. */
 int gshim_rsa_pkcs1_message(const gshim_rsa_key* key, int operation,
                            const uint8_t* data, size_t data_len,

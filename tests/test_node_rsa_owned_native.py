@@ -53,7 +53,8 @@ class NodeRsaOwnedNativeTest(unittest.TestCase):
             for kind in ("pbe", "trailing", "pss-trailing", "pss-sha3", "pss-sha1"):
                 data = subprocess.run([reference, str(unsupported), f"produce-{kind}"],
                                       capture_output=True, text=True, env=env, timeout=60, check=True).stdout
-                subprocess.run([str(binary), str(unsupported), f"reject-{kind}"], input=data,
+                mode = "accept" if kind == "pss-sha3" and env.get("NODE_EXPERIMENTAL_WIDE_RSA") == "1" else "reject"
+                subprocess.run([str(binary), str(unsupported), f"{mode}-{kind}"], input=data,
                                capture_output=True, text=True, env=env, timeout=60, check=True)
             subprocess.run([str(binary), str(unsupported), "encrypted-envelope"],
                            capture_output=True, text=True, env=env, timeout=60, check=True)
