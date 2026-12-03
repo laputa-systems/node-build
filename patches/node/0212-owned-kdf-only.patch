@@ -1,3 +1,82 @@
+--- a/src/crypto/crypto_util.h
++++ b/src/crypto/crypto_util.h
+@@ -149,25 +149,31 @@
+   template <typename... Args>
+   void Insert(const NodeCryptoError error, Args&&... args);
+ 
+   v8::MaybeLocal<v8::Value> ToException(
+       Environment* env,
+       v8::Local<v8::String> exception_string = v8::Local<v8::String>()) const;
+ 
+   void SetNodeErrorCode(const char* code) { node_error_code_ = code; }
++  void SetKdfUnsupported() {
++    errors_.emplace_back("error:0308010C:digital envelope routines::unsupported");
++    node_error_code_ = "ERR_OSSL_EVP_UNSUPPORTED";
++    kdf_unsupported_ = true;
++  }
+ 
+   SET_NO_MEMORY_INFO()
+   SET_MEMORY_INFO_NAME(CryptoErrorStore)
+   SET_SELF_SIZE(CryptoErrorStore)
+ 
+  private:
+   std::vector<std::string> errors_;
+   unsigned long primary_openssl_error_ = 0;  // NOLINT(runtime/int)
+   const char* node_error_code_ = nullptr;
++  bool kdf_unsupported_ = false;
+ };
+ 
+ template <typename... Args>
+ void CryptoErrorStore::Insert(const NodeCryptoError error, Args&&... args) {
+   const char* error_string = nullptr;
+   switch (error) {
+ #define V(CODE, DESCRIPTION) \
+     case NodeCryptoError::CODE: error_string = DESCRIPTION; break;
+--- a/src/crypto/crypto_util.cc
++++ b/src/crypto/crypto_util.cc
+@@ -224,16 +224,17 @@
+ }
+ 
+ void GetOpenSSLSecLevelCrypto(const FunctionCallbackInfo<Value>& args) {
+   args.GetReturnValue().Set(OPENSSL_TLS_SECURITY_LEVEL);
+ }
+ 
+ void CryptoErrorStore::Capture() {
+   errors_.clear();
++  kdf_unsupported_ = false;
+   primary_openssl_error_ = 0;
+   while (const uint32_t err = ERR_get_error()) {
+     if (primary_openssl_error_ == 0) primary_openssl_error_ = err;
+     char buf[256];
+     ERR_error_string_n(err, buf, sizeof(buf));
+     errors_.emplace_back(buf);
+   }
+   std::ranges::reverse(errors_);
+@@ -335,16 +336,24 @@
+     Local<Value> stack;
+     if (!ToV8Value(env->context(), errors_).ToLocal(&stack) ||
+         exception->Set(env->context(), env->openssl_error_stack(), stack)
+             .IsNothing()) {
+       return MaybeLocal<Value>();
+     }
+   }
+ 
++  if (kdf_unsupported_) {
++    if (exception->Set(env->context(), OneByteString(env->isolate(), "library"),
++                       OneByteString(env->isolate(), "digital envelope routines")).IsNothing() ||
++        exception->Set(env->context(), OneByteString(env->isolate(), "reason"),
++                       OneByteString(env->isolate(), "unsupported")).IsNothing()) {
++      return MaybeLocal<Value>();
++    }
++  }
+   if (primary_openssl_error_ != 0) {
+     if (error::Decorate(env, exception, primary_openssl_error_).IsNothing()) {
+       return MaybeLocal<Value>();
+     }
+   } else if (node_error_code_ != nullptr) {
+     if (exception
+             ->Set(env->context(),
+                   env->code_string(),
 --- a/src/crypto/crypto_hkdf.cc
 +++ b/src/crypto/crypto_hkdf.cc
 @@ -14,20 +14,99 @@
@@ -188,7 +267,7 @@
 -  if (!dp) {
 -    errors->Capture();
 +  if (!params.digest.owned) {
-+    if (params.digest.unsupported) errors->SetNodeErrorCode("ERR_OSSL_EVP_UNSUPPORTED");
++    if (params.digest.unsupported) errors->SetKdfUnsupported();
      errors->Insert(NodeCryptoError::HKDF_FAILED);
      return false;
    }
@@ -323,7 +402,7 @@
 -  if (!dp) {
 -    errors->Capture();
 +  if (!params.digest.owned) {
-+    if (params.digest.unsupported) errors->SetNodeErrorCode("ERR_OSSL_EVP_UNSUPPORTED");
++    if (params.digest.unsupported) errors->SetKdfUnsupported();
      errors->Insert(NodeCryptoError::PBKDF2_FAILED);
      return false;
    }
