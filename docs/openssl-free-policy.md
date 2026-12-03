@@ -337,6 +337,14 @@ paths. A client using an unsupported v1 certificate may still fail the TLS
 handshake before a recorded server-side verdict reaches JavaScript; it is not
 accepted on that path.
 
+For required client certificates, the server reports a missing certificate and
+an unknown client issuer using Node's corresponding error codes. A TLS 1.3
+client reports a received `certificate_required` alert with Node's code. In
+TLS 1.2 rustls sends `certificate_required` for a missing client certificate,
+where stock Node sends `handshake_failure`; the received alert remains visible.
+Owned v1 leaf admission is separately required to classify an untrusted v1
+client issuer as unknown.
+
 Both TLS roles check configured CRLs against peer certificates using webpki.
 With `--use-openssl-ca`, the context snapshots the default CA file when it
 acquires its root store. Adding an explicit CRL activates the file's lists

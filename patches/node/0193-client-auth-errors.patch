@@ -1,0 +1,20 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -735,8 +735,17 @@
+   HandleScope handle_scope(env()->isolate());
+   Context::Scope context_scope(env()->context());
+   Local<Value> err = Exception::Error(OneByteString(env()->isolate(), error.message));
+   const char* code = nullptr;
++  if (!is_client() && error.code == RUSTLS_RESULT_NO_CERTIFICATES_PRESENTED)
++    code = "ERR_SSL_PEER_DID_NOT_RETURN_A_CERTIFICATE";
++  if (!is_client() && rustls_request_cert_ && rustls_reject_unauthorized_ &&
++      error.code == RUSTLS_RESULT_CERT_UNKNOWN_ISSUER)
++    code = "ECONNRESET";
++  if (is_client() && rustls_session_ &&
++      rustls_session_->ProtocolVersion() == 0x0304 &&
++      error.code == RUSTLS_RESULT_ALERT_CERTIFICATE_REQUIRED)
++    code = "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED";
+   if (error.code == RUSTLS_RESULT_CERT_REVOKED) code = "CERT_REVOKED";
+   if (error.code == RUSTLS_RESULT_NO_APPLICATION_PROTOCOL)
+     code = "ERR_SSL_NO_APPLICATION_PROTOCOL";
+   if (error.code == RUSTLS_RESULT_ALERT_NO_APPLICATION_PROTOCOL)
