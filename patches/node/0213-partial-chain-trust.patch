@@ -1,0 +1,142 @@
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -2490,12 +2490,15 @@
+ 
+ void SecureContext::SetAllowPartialTrustChain(
+     const FunctionCallbackInfo<Value>& args) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+   sc->SetX509StoreFlag(X509_V_FLAG_PARTIAL_CHAIN);
++  sc->rustls_trust_->AllowPartialChain();
++  sc->rustls_server_cache_key_.reset();
++  sc->rustls_server_cache_.reset();
+ }
+ 
+ void SecureContext::SetCACert(const BIOPointer& bio) {
+   ClearErrorOnReturn clear_error_on_return;
+   AddCACertificates(env(), ctx_.get(), bio, &own_cert_store_cache_, &rustls_trust_);
+   has_own_ca_ = true;
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -17,12 +17,13 @@
+ // NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+ // DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+ // OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ // USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 
+ #include "crypto/crypto_tls.h"
++#include "graviola_shim.h"
+ #include "crypto/crypto_x509.h"
+ #include "crypto/crypto_tls_certificates.h"
+ #include "crypto/rustls/trust_store.h"
+ #include "crypto/rustls/rustls_identity.h"
+ #include "crypto/rustls/node_peer_certificate.h"
+ #include "crypto/rustls/rustls_ffi.h"
+@@ -459,12 +460,41 @@
+ 
+     data += copy;
+     len -= copy;
+   }
+ }
+ 
++static bool HasConfiguredIntermediateIssuer(
++    const std::vector<std::span<const uint8_t>>& chain,
++    const node_rustls::ContextTrust& trust) {
++  if (chain.empty() || trust.allow_partial_chain()) return false;
++  const auto& last = chain.back();
++  std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> peer(
++      gshim_x509_new(last.data(), last.size()), gshim_x509_free);
++  if (!peer) return false;
++  for (auto pem : trust.certificates()) {
++    std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> candidate(
++        gshim_x509_new_trust(reinterpret_cast<const uint8_t*>(pem.data()), pem.size()),
++        gshim_x509_free);
++    if (!candidate || gshim_x509_likely_issued_by(candidate.get(), candidate.get()) != 0)
++      continue;
++    gshim_x509_value* raw = nullptr;
++    if (gshim_x509_get(candidate.get(), GSHIM_X509_RAW_DER, &raw) != GSHIM_X509_PRESENT)
++      continue;
++    std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> der(raw, gshim_x509_value_free);
++    size_t length = 0;
++    const uint8_t* bytes = gshim_x509_value_data(der.get(), &length);
++    const bool same = length == last.size() && std::equal(last.begin(), last.end(), bytes);
++    int is_ca = 0;
++    if ((same && gshim_x509_ca(candidate.get(), &is_ca) == 1 && is_ca) ||
++        (!same && gshim_x509_likely_issued_by(peer.get(), candidate.get()) == 1))
++      return true;
++  }
++  return false;
++}
++
+ std::unique_ptr<node_rustls::TrustStore> TLSWrap::BuildRustlsRoots(
+     std::string* pem_out, SecureContext* selected) {
+   SecureContext* owner = selected ? selected : sc_.get();
+   node_rustls::ContextTrust trust = owner->rustls_trust();
+   if (trust.openssl_directories()) {
+     std::vector<CertificateWithTrust> certs;
+@@ -492,13 +522,32 @@
+   auto certificates = trust.certificates();
+   if (pem_out) {
+     pem_out->clear();
+     for (auto pem : certificates) pem_out->append(pem);
+   }
+   node_rustls::TrustSources sources;
+-  sources.context_ca = certificates;
++  sources.allow_partial_chain = trust.allow_partial_chain();
++  std::vector<std::string_view> anchors;
++  for (auto pem : certificates) {
++    if (trust.allow_partial_chain()) {
++      anchors.push_back(pem);
++      continue;
++    }
++    std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> cert(
++        gshim_x509_new_trust(reinterpret_cast<const uint8_t*>(pem.data()), pem.size()),
++        gshim_x509_free);
++    if (!cert) {
++      RustlsError({RUSTLS_RESULT_INVALID_PARAMETER, "Cannot parse CA certificate", false});
++      return nullptr;
++    }
++    if (gshim_x509_likely_issued_by(cert.get(), cert.get()) == 1)
++      anchors.push_back(pem);
++    else
++      sources.intermediates.push_back(pem);
++  }
++  sources.context_ca = std::move(anchors);
+   node_rustls::Error error;
+   auto store = node_rustls::TrustStore::Build(sources, &error);
+   if (!store) RustlsError(error);
+   return store;
+ }
+ 
+@@ -629,13 +678,14 @@
+   node_rustls::ServerContextCacheKey cache_key{
+       std::move(certificate_key), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+       rustls_request_cert_, rustls_reject_unauthorized_, session_timeout,
+       identity_owner->prefer_server_cipher_order(), std::move(client_crls),
+       std::move(crl_directory), identity_owner->rustls_signature_schemes(),
+-      identity_owner->rustls_kx_groups(), identity_owner->rustls_cert_compression()};
++      identity_owner->rustls_kx_groups(), identity_owner->rustls_cert_compression(),
++      trust_owner->rustls_trust().allow_partial_chain()};
+   rustls_server_context_ = cache ? sc_->FindRustlsServerContext(cache_key) : nullptr;
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+         {*identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
+          client_auth, keylog, session_timeout, ocsp_response,
+          identity_owner->prefer_server_cipher_order(), additional_identities,
+@@ -1760,12 +1810,15 @@
+           case RUSTLS_RESULT_CERT_BAD_SIGNATURE: x509_verify_error = X509_V_ERR_CERT_SIGNATURE_FAILURE; break;
+           case RUSTLS_RESULT_CERT_SELF_SIGNED_IN_CHAIN:
+             x509_verify_error = X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN;
+             break;
+           case RUSTLS_RESULT_CERT_UNKNOWN_ISSUER:
+             x509_verify_error = RustlsUnknownIssuerError(w->rustls_session_->PeerCertificates());
++            if (w->is_client() && HasConfiguredIntermediateIssuer(
++                    w->rustls_session_->PeerCertificates(), w->sc_->rustls_trust()))
++              x509_verify_error = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT;
+             break;
+           case RUSTLS_RESULT_CERT_INVALID_PURPOSE: x509_verify_error = X509_V_ERR_INVALID_PURPOSE; break;
+           default: x509_verify_error = X509_V_ERR_APPLICATION_VERIFICATION; break;
+         }
+       }
+     }

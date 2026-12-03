@@ -47,6 +47,7 @@ struct ServerContextCacheKey {
   std::optional<std::vector<uint16_t>> signature_schemes = std::nullopt;
   std::optional<std::vector<uint16_t>> kx_groups = std::nullopt;
   std::vector<uint16_t> cert_compression = {};
+  bool allow_partial_chain = false;
   bool operator==(const ServerContextCacheKey&) const = default;
 };
 
