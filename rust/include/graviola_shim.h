@@ -389,6 +389,7 @@ int gshim_rsa_pss_details(const gshim_rsa_key* key, int* hash, int* mgf1_hash, s
 /* Compare public values and RSA versus RSA-PSS type, independent of restrictions. */
 int gshim_rsa_public_equals(const gshim_rsa_key* left, const gshim_rsa_key* right);
 /* Returns public modulus bit length and exponent for either key type. */
+int gshim_rsa_public_operation_guard(const gshim_rsa_key* key);
 int gshim_rsa_public_details(const gshim_rsa_key* key, uint32_t* bits, uint32_t* exponent);
 int gshim_rsa_public_details_full(const gshim_rsa_key* key, uint32_t* bits, uint8_t* exponent,
                                   size_t capacity, size_t* length);
