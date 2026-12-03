@@ -1,0 +1,198 @@
+--- a/src/crypto/crypto_tls_certificates.h
++++ b/src/crypto/crypto_tls_certificates.h
+@@ -28,5 +28,8 @@
+ // Add every PEM certificate in |bio| to the context's certificate store and
+ // acceptable-client-CA list. Returns the number of certificates read.
+-void RecordCACertificate(node_rustls::ContextTrust* trust, X509* certificate);
++std::optional<node_rustls::CertificateTrust> ReadCertificateTrust(BIO* bio);
++void RecordCACertificate(node_rustls::ContextTrust* trust, X509* certificate,
++                         node_rustls::CertificateTrust restriction =
++                             node_rustls::CertificateTrust::kUnrestricted);
+ 
+ size_t AddCACertificates(Environment* env,
+--- a/src/crypto/crypto_tls_certificates.cc
++++ b/src/crypto/crypto_tls_certificates.cc
+@@ -36,9 +36,20 @@
+ }
+ 
+-void RecordCACertificate(node_rustls::ContextTrust* trust, X509* certificate) {
+-  const auto restriction = sk_ASN1_OBJECT_num(X509_get0_trust_objects(certificate)) > 0 ||
+-                           sk_ASN1_OBJECT_num(X509_get0_reject_objects(certificate)) > 0
+-      ? node_rustls::CertificateTrust::kAuxiliaryRestrictions
+-      : node_rustls::CertificateTrust::kUnrestricted;
++std::optional<node_rustls::CertificateTrust> ReadCertificateTrust(BIO* bio) {
++  unsigned char* der = nullptr;
++  long length = 0;
++  if (!bio || !PEM_bytes_read_bio(&der, &length, nullptr, PEM_STRING_X509_TRUSTED,
++                                   bio, NoPasswordCallback, nullptr)) return std::nullopt;
++  ncrypto::DataPointer owned(der, length);
++  if (length <= 0) return std::nullopt;
++  switch (gshim_x509_aux_restricted(der, static_cast<size_t>(length))) {
++    case 0: return node_rustls::CertificateTrust::kUnrestricted;
++    case 1: return node_rustls::CertificateTrust::kAuxiliaryRestrictions;
++    default: return std::nullopt;
++  }
++}
++
++void RecordCACertificate(node_rustls::ContextTrust* trust, X509* certificate,
++                         node_rustls::CertificateTrust restriction) {
+   ncrypto::BIOPointer pem(BIO_new(BIO_s_mem()));
+   if (!pem || PEM_write_bio_X509(pem.get(), certificate) != 1) {
+@@ -62,4 +73,14 @@
+   if (!bio) return 0;
+ 
++  std::string snapshot;
++  ncrypto::BIOPointer metadata;
++  if (trust) {
++    char* data = nullptr;
++    long length = BIO_get_mem_data(bio.get(), &data);
++    if (length > 0 && data != nullptr) {
++      snapshot.assign(data, static_cast<size_t>(length));
++      metadata = ncrypto::BIOPointer::New(snapshot.data(), snapshot.size());
++    }
++  }
+   size_t count = 0;
+   while (X509Pointer x509 = X509Pointer(PEM_read_bio_X509_AUX(
+@@ -68,5 +89,9 @@
+     CHECK_EQ(1, X509_STORE_add_cert(store, x509.get()));
+     CHECK_EQ(1, SSL_CTX_add_client_CA(ctx, x509.get()));
+-    if (trust) RecordCACertificate(trust->get(), x509.get());
++    if (trust) {
++      auto restriction = metadata ? ReadCertificateTrust(metadata.get()) : std::nullopt;
++      if (restriction) RecordCACertificate(trust->get(), x509.get(), *restriction);
++      else (*trust)->FailEncoding();
++    }
+     count++;
+   }
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -30,4 +30,7 @@
+ X509_STORE* GetOrCreateRootCertStore(Environment* env);
+ node_rustls::ContextTrust CaptureRootTrust(Environment* env);
++using CertificateWithTrust = std::pair<ncrypto::X509Pointer, node_rustls::CertificateTrust>;
++void GetOpenSSLHashedCertificates(std::vector<CertificateWithTrust>* certs,
++                                  const std::string& dirs, bool* failed);
+ void GetOpenSSLHashedCertificates(std::vector<ncrypto::X509Pointer>* certs,
+                                   const std::string& dirs);
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -856,15 +856,24 @@
+ }
+ 
+-static void LoadOpenSSLCertFile(std::vector<X509Pointer>* certs, const char* file) {
++static void LoadOpenSSLCertFile(std::vector<CertificateWithTrust>* certs, const char* file,
++                                bool* failed) {
+   ClearErrorOnReturn clear_error_on_return;
+-  BIOPointer bio(BIO_new_file(file, "r"));
+-  if (!bio) return;
++  std::string snapshot;
++  if (ReadFileSync(file, &snapshot) != 0 || snapshot.empty()) return;
++  if (snapshot.size() > INT_MAX) { *failed = true; return; }
++  auto bio = BIOPointer::New(snapshot.data(), snapshot.size());
++  auto metadata = BIOPointer::New(snapshot.data(), snapshot.size());
++  if (!bio || !metadata) { *failed = true; return; }
+   while (X509* cert = PEM_read_bio_X509_AUX(
+-             bio.get(), nullptr, NoPasswordCallback, nullptr))
+-    certs->emplace_back(cert);
++             bio.get(), nullptr, NoPasswordCallback, nullptr)) {
++    X509Pointer owned(cert);
++    auto restriction = ReadCertificateTrust(metadata.get());
++    if (!restriction) { *failed = true; return; }
++    certs->emplace_back(std::move(owned), *restriction);
++  }
+ }
+ 
+-static void LoadHashedOpenSSLCerts(std::vector<X509Pointer>* certs,
+-                                   const std::string& directory) {
++static void LoadHashedOpenSSLCerts(std::vector<CertificateWithTrust>* certs,
++                                   const std::string& directory, bool* failed) {
+   uv_fs_t request;
+   int result = uv_fs_scandir(nullptr, &request, directory.c_str(), 0, nullptr);
+@@ -904,26 +913,35 @@
+     }
+     if (!valid) continue;
+-    std::vector<X509Pointer> parsed;
+-    LoadOpenSSLCertFile(&parsed, (directory + "/" + name).c_str());
+-    for (auto& cert : parsed) {
++    std::vector<CertificateWithTrust> parsed;
++    LoadOpenSSLCertFile(&parsed, (directory + "/" + name).c_str(), failed);
++    for (auto& [cert, restriction] : parsed) {
+       const unsigned char* name_der = nullptr;
+       size_t length = 0;
+       if (X509_NAME_get0_der(X509_get_subject_name(cert.get()), &name_der, &length) == 1 &&
+           gshim_x509_directory_name_hash(name_der, length) == hash)
+-        certs->emplace_back(std::move(cert));
++        certs->emplace_back(std::move(cert), restriction);
+     }
+   }
+ }
+ 
+-void GetOpenSSLHashedCertificates(std::vector<X509Pointer>* certs,
+-                                  const std::string& dirs) {
++void GetOpenSSLHashedCertificates(std::vector<CertificateWithTrust>* certs,
++                                  const std::string& dirs, bool* failed) {
+   size_t start = 0;
+   while (start < dirs.size()) {
+     size_t end = dirs.find(':', start);
+     std::string dir = dirs.substr(start, end - start);
+-    if (!dir.empty()) LoadHashedOpenSSLCerts(certs, dir);
++    if (!dir.empty()) LoadHashedOpenSSLCerts(certs, dir, failed);
+     if (end == std::string::npos) break;
+     start = end + 1;
+   }
++}
++
++void GetOpenSSLHashedCertificates(std::vector<X509Pointer>* certs,
++                                  const std::string& dirs) {
++  std::vector<CertificateWithTrust> parsed;
++  bool failed = false;
++  GetOpenSSLHashedCertificates(&parsed, dirs, &failed);
++  for (auto& [certificate, restriction] : parsed)
++    certs->push_back(std::move(certificate));
+ }
+ 
+@@ -1230,5 +1248,5 @@
+     if (!credentials::SafeGetenv(X509_get_default_cert_file_env(), &file))
+       file = X509_get_default_cert_file();
+-    std::vector<X509Pointer> certs;
++    std::vector<CertificateWithTrust> certs;
+     std::string bundle;
+     if (!file.empty() && ReadFileSync(file.c_str(), &bundle) == 0 && !bundle.empty()) {
+@@ -1239,11 +1257,18 @@
+       } else {
+         ClearErrorOnReturn clear_error_on_return;
++        auto metadata = BIOPointer::New(bundle.data(), bundle.size());
++        if (!metadata) trust.FailEncoding();
+         while (X509* cert = PEM_read_bio_X509_AUX(
+-                   bio.get(), nullptr, NoPasswordCallback, nullptr))
+-          certs.emplace_back(cert);
++                   bio.get(), nullptr, NoPasswordCallback, nullptr)) {
++          X509Pointer owned(cert);
++          auto restriction = metadata ? ReadCertificateTrust(metadata.get()) : std::nullopt;
++          if (!restriction) { trust.FailEncoding(); break; }
++          certs.emplace_back(std::move(owned), *restriction);
++        }
+         trust.SetDefaultCrls(ReadCrls(bundle));
+       }
+     }
+-    for (const auto& cert : certs) RecordCACertificate(&trust, cert.get());
++    for (const auto& [cert, restriction] : certs)
++      RecordCACertificate(&trust, cert.get(), restriction);
+   } else {
+     for (const auto& cert : GetBundledRootCertificates()) RecordCACertificate(&trust, cert.get());
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -372,7 +372,10 @@
+   node_rustls::ContextTrust trust = owner->rustls_trust();
+   if (trust.openssl_directories()) {
+-    std::vector<X509Pointer> certs;
+-    GetOpenSSLHashedCertificates(&certs, *trust.openssl_directories());
+-    for (const auto& cert : certs) RecordCACertificate(&trust, cert.get());
++    std::vector<CertificateWithTrust> certs;
++    bool failed = false;
++    GetOpenSSLHashedCertificates(&certs, *trust.openssl_directories(), &failed);
++    if (failed) trust.FailEncoding();
++    for (const auto& [cert, restriction] : certs)
++      RecordCACertificate(&trust, cert.get(), restriction);
+   }
+   if (trust.openssl_directories() && !trust.openssl_directories()->empty() &&

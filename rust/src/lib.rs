@@ -19,6 +19,7 @@ mod digest_tests;
 #[cfg(test)]
 mod argon2_tests;
 mod x509;
+mod x509_aux;
 #[cfg(test)]
 mod crl_directory;
 #[cfg(test)]
