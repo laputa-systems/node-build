@@ -1,7 +1,7 @@
 # Performance methodology
 
 Compare against the trustworthy contemporary reference on the same native
-machine: the official `node-v26.12.1-darwin-arm64` binary, same Node
+machine: the official `node-v26.14.0-darwin-arm64` binary, same Node
 version, workload, environment, and warmup. Control CPU baseline and
 report the machine. On a busy host, interleave sides (A/B/A/B) and say so.
 
@@ -53,11 +53,11 @@ builds that take an estimated two hours per target. Use the locked environment
 and select a smaller tier for iteration:
 
 ```sh
-PATH="$PWD/.venv/bin:$PATH" make bench-list
-PATH="$PWD/.venv/bin:$PATH" make bench-check
-PATH="$PWD/.venv/bin:$PATH" make bench BENCH_ARGS='--tier edit --dry-run'
-PATH="$PWD/.venv/bin:$PATH" make bench BENCH_ARGS='--tier edit'
-PATH="$PWD/.venv/bin:$PATH" make bench-check BENCH_ARGS='--tier change --area size'
+make bench-list
+make bench-check
+make bench BENCH_ARGS='--tier edit --dry-run'
+make bench BENCH_ARGS='--tier edit'
+make bench-check BENCH_ARGS='--tier change --area size'
 ```
 
 `--tier` is a ceiling: `edit`, `change`, `scenario`, or `full`. Repeat
@@ -70,7 +70,7 @@ to Edit; `bench` defaults to Full. Dry runs do not preflight or write files.
 | --- | --- | --- | --- | --- |
 | `harness-tests` | Edit, harness | Comparison and budget correctness, seconds | Locked Python environment | Run log |
 | `size-darwin`, `size-musl`, `size-musl-arm64` | Change, size | Compressed and installed size, seconds | Target archive in `dist/` | Run log and size verdict |
-| `compare-darwin`, `compare-musl`, `compare-musl-arm64` | Scenario, runtime | Five interleaved startup and JSON pairs, minutes | Native candidate and reference Node 26.12.1, `perf-gate-ready` | Run log and comparison record |
+| `compare-darwin`, `compare-musl`, `compare-musl-arm64` | Scenario, runtime | Five interleaved startup and JSON pairs, minutes | Native candidate and reference Node 26.14.0, `perf-gate-ready` | Run log and comparison record |
 | `build-darwin`, `build-musl`, `build-musl-arm64` | Full, build | Native build and packaging elapsed time, two hours | Locked native toolchain, cached inputs, disk space, `perf-gate-ready` | Run log and build outputs |
 
 `make bench-list` prints each exact command. A run writes logs and `summary.json`
