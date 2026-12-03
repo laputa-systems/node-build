@@ -95,7 +95,14 @@ fn import(algorithm: u8, private: bool, raw: &[u8], explicit_public: Option<&[u8
     bytes[..size].copy_from_slice(raw);
     Some(SlhKey { algorithm, private, bytes })
 }
+#[cfg(test)]
+std::thread_local! {
+    static FAIL_TEST_ALLOCATION: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
 fn allocate(key: SlhKey) -> *mut SlhKey {
+    #[cfg(test)]
+    if FAIL_TEST_ALLOCATION.with(core::cell::Cell::get) { return core::ptr::null_mut(); }
     let layout = Layout::new::<SlhKey>();
     // SAFETY: allocation is checked before initializing a uniquely owned slot.
     let pointer = unsafe { std::alloc::alloc(layout).cast::<SlhKey>() };
@@ -179,6 +186,25 @@ pub extern "C" fn gshim_slh_signature_size(algorithm: u8) -> usize { lengths(alg
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn der_import_reports_allocation_failure() {
+        let raw = [0u8; 32];
+        let key = unsafe { gshim_slh_import(0, false, raw.as_ptr(), raw.len(), core::ptr::null(), 0) };
+        assert!(!key.is_null());
+        let mut der = [0u8; 50];
+        unsafe {
+            assert_eq!(gshim_slh_export_der(key, false, der.as_mut_ptr(), der.len()), der.len());
+            let mut output = core::ptr::dangling_mut();
+            FAIL_TEST_ALLOCATION.with(|failure| {
+                failure.set(true);
+                assert_eq!(gshim_slh_import_der(false, der.as_ptr(), der.len(), &mut output), -2);
+                failure.set(false);
+            });
+            assert!(output.is_null());
+            gshim_slh_free(key);
+        }
+    }
 
     #[test]
     fn all_variants_generate_import_sign_and_verify() {

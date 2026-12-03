@@ -21,12 +21,12 @@ private archive and test all twelve variants against the sealed vendor source:
 
 ```sh
 sh bootstrap/buildlib-run -- -c 'from pathlib import Path; from buildsys.crypto_shim import build_archive; p, c = build_archive(Path.cwd(), "aarch64-apple-darwin"); print(p, len(c))'
-sh bootstrap/buildlib-run -- -c 'from pathlib import Path; import subprocess; from buildsys.crypto_shim import _cargo_env, _source_replacement, patch_rustflags, vendor_dir; p=Path.cwd(); env=_cargo_env(p); env["CARGO_NET_OFFLINE"]="true"; env["CARGO_ENCODED_RUSTFLAGS"]="\x1f".join(patch_rustflags(p)); subprocess.run(["cargo", "test", "--manifest-path", str(p/"rust/Cargo.toml"), "--offline", "--frozen", *_source_replacement(vendor_dir(p)), "--release", "slh_dsa::tests::all_variants_generate_import_sign_and_verify"], env=env, check=True)'
+sh bootstrap/buildlib-run -- -c 'from pathlib import Path; import subprocess; from buildsys.crypto_shim import _cargo_env, _source_replacement, patch_rustflags, vendor_dir; p=Path.cwd(); env=_cargo_env(p); env["CARGO_NET_OFFLINE"]="true"; env["CARGO_ENCODED_RUSTFLAGS"]="\x1f".join(patch_rustflags(p)); subprocess.run(["cargo", "test", "--manifest-path", str(p/"rust/Cargo.toml"), "--offline", "--frozen", *_source_replacement(vendor_dir(p)), "--release", "slh_dsa::tests"], env=env, check=True)'
 ```
 
 The archive build reported 98 dependencies. The test covers generation, raw
 and DER import and export, public-only copies, contextual signing, verification,
-and rejection of changed signatures and inconsistent public keys. A separate
+rejection of changed signatures and inconsistent public keys, and a simulated handle-allocation failure. A separate
 private prototype checked all twelve variants against the pinned Node 26.14.0
 reference for key encodings and contextual signatures in both directions. That
 prototype does not qualify the Node integration or replace a committed Node API
