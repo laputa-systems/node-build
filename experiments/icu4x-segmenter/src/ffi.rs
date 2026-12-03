@@ -42,10 +42,10 @@ pub unsafe extern "C" fn node_icu4x_grapheme_boundaries(
             return -1;
         }
         // SAFETY: the caller guarantees a separate writable buffer of capacity elements.
-        let offsets = unsafe { slice::from_raw_parts_mut(output, count) };
-        offsets[0] = 0;
-        for (slot, part) in offsets[1..].iter_mut().zip(segments.iter()) {
-            *slot = part.end as u32;
+        unsafe { output.write(0) };
+        for (index, part) in segments.iter().enumerate() {
+            // SAFETY: count was checked against capacity, and the caller owns the output.
+            unsafe { output.wrapping_add(index + 1).write(part.end as u32) };
         }
         count as isize
     }))
@@ -103,5 +103,19 @@ mod tests {
             node_icu4x_grapheme_boundaries(output.as_ptr().cast(), i32::MAX as usize + 1, output.as_mut_ptr(), 1)
         };
         assert_eq!(oversized, -1);
+    }
+
+    #[test]
+    fn ffi_writes_uninitialized_output_storage() {
+        let input = [b'a' as u16, b'b' as u16];
+        let mut output = [std::mem::MaybeUninit::<u32>::uninit(); 3];
+        // SAFETY: input and output are valid, aligned, and disjoint arrays.
+        let count = unsafe {
+            node_icu4x_grapheme_boundaries(input.as_ptr(), input.len(), output.as_mut_ptr().cast(), output.len())
+        };
+        assert_eq!(count, 3);
+        // SAFETY: a successful call initialized all three output slots.
+        let values = output.map(|value| unsafe { value.assume_init() });
+        assert_eq!(values, [0, 1, 2]);
     }
 }
