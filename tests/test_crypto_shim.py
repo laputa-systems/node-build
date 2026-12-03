@@ -1,3 +1,4 @@
+import ast
 import hashlib
 import json
 import os
@@ -916,6 +917,36 @@ class NodePatchTest(unittest.TestCase):
             source = root / f"node-v{entry.version}"
             self.assertTrue(node_patches._apply_series(REPO_ROOT, source).endswith(": applied"))
             self.assertTrue(node_patches._apply_series(REPO_ROOT, source).endswith(": already applied"))
+            def conditions(value):
+                if isinstance(value, dict):
+                    for child in value.values():
+                        yield from conditions(child)
+                elif isinstance(value, list):
+                    if len(value) > 1 and isinstance(value[0], str) and isinstance(value[1], dict):
+                        yield value
+                    for child in value:
+                        yield from conditions(child)
+
+            def gyp_file(name):
+                return ast.literal_eval(ast.parse((source / name).read_text(encoding="utf-8")).body[0].value)
+
+            node_gyp = gyp_file("node.gyp")
+            ncrypto_gyp = gyp_file("deps/ncrypto/ncrypto.gyp")
+            node_conditions = [item for item in conditions(node_gyp)
+                               if "src/crypto/crypto_client_hello.cc" in item[1].get("sources", [])]
+            ncrypto_conditions = [item for item in conditions(ncrypto_gyp)
+                                  if "NCRYPTO_OMIT_SSL_CONNECTION_HELPERS=1" in item[1].get("defines", [])]
+            self.assertEqual(len(node_conditions), 1)
+            self.assertEqual(len(ncrypto_conditions), 1)
+            self.assertEqual((source / "node.gyp").read_text(encoding="utf-8").count(
+                "'src/crypto/crypto_client_hello.cc'"), 1)
+            for quic in ("false", "true"):
+                for dtls in ("false", "true"):
+                    variables = {"node_use_quic": quic, "node_use_dtls": dtls}
+                    enabled = quic == "true" or dtls == "true"
+                    with self.subTest(quic=quic, dtls=dtls):
+                        self.assertEqual(eval(node_conditions[0][0], {"__builtins__": {}}, variables), enabled)
+                        self.assertEqual(eval(ncrypto_conditions[0][0], {"__builtins__": {}}, variables), not enabled)
             ncrypto = (source / "deps/ncrypto/ncrypto.cc").read_text(encoding="utf-8")
             self.assertIn("gshim_aead_final", ncrypto)
             self.assertIn("gshim_cbc_update", ncrypto)
