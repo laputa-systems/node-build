@@ -143,6 +143,10 @@ own decision. Nothing deferred ships as "openssl-free".
 | Argon2 | Evaluate | Confirm exposure and consumers before verdict |
 | EVP_BytesToKey / `createCipher` password path | Retire | Deprecated password-based cipher derivation |
 
+HKDF and PBKDF2 construct the historical `ERR_OSSL_EVP_UNSUPPORTED` error
+fields in Node for recognized digests outside the owned KDF set. These fields
+are compatibility diagnostics; the jobs do not query an OpenSSL error stack.
+
 ### Asymmetric (`generateKeyPair`, `sign`, `verify`, `diffieHellman`)
 
 | Primitive | Verdict | Provider / note |
