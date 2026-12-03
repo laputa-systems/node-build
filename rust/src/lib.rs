@@ -21,6 +21,8 @@ mod rsa_key_tests;
 #[cfg(test)]
 mod digest_tests;
 #[cfg(test)]
+mod scrypt_tests;
+#[cfg(test)]
 mod argon2_tests;
 mod x509;
 mod x509_aux;
@@ -799,40 +801,57 @@ pub unsafe extern "C" fn gshim_hkdf(
     status(ok)
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ScryptParamError {
+    Invalid,
+    MemoryLimit,
+}
+
 /// OpenSSL's scrypt parameter rules (`scrypt_alg` and the SCRYPT KDF
 /// provider setters) plus ncrypto's 32-bit bound on `r` and `p`.
-fn scrypt_params(n: u64, r: u64, p: u64, maxmem: u64) -> Option<scrypt::Params> {
+fn validate_scrypt_params(n: u64, r: u64, p: u64, maxmem: u64) -> Result<scrypt::Params, ScryptParamError> {
+    use ScryptParamError::{Invalid, MemoryLimit};
     const SCRYPT_PR_MAX: u64 = (1 << 30) - 1;
     const DEFAULT_MAXMEM: u64 = 32 * 1024 * 1024;
     let maxmem = if maxmem == 0 { DEFAULT_MAXMEM } else { maxmem };
-    let r32 = u32::try_from(r).ok()?;
-    let p32 = u32::try_from(p).ok()?;
+    let r32 = u32::try_from(r).map_err(|_| Invalid)?;
+    let p32 = u32::try_from(p).map_err(|_| Invalid)?;
     if r == 0 || p == 0 || n < 2 || !n.is_power_of_two() {
-        return None;
+        return Err(Invalid);
     }
-    if p > SCRYPT_PR_MAX / r {
-        return None;
-    }
-    if 16 * r <= 63 && n >= 1u64 << (16 * r) {
-        return None;
+    if p > SCRYPT_PR_MAX / r || (16 * r <= 63 && n >= 1u64 << (16 * r)) {
+        return Err(MemoryLimit);
     }
     let blen = p * 128 * r;
-    if blen > i32::MAX as u64 {
-        return None;
-    }
-    if n + 2 > (u64::MAX / 128) / r {
-        return None;
+    if blen > i32::MAX as u64 || n + 2 > (u64::MAX / 128) / r {
+        return Err(MemoryLimit);
     }
     let vlen = 128 * r * (n + 2);
-    if blen > u64::MAX - vlen {
-        return None;
+    if blen > u64::MAX - vlen || blen + vlen > maxmem.min(usize::MAX as u64) {
+        return Err(MemoryLimit);
     }
-    let ceiling = maxmem.min(usize::MAX as u64);
-    if blen + vlen > ceiling {
-        return None;
+    let log_n = u8::try_from(n.trailing_zeros()).map_err(|_| Invalid)?;
+    scrypt::Params::new(log_n, r32, p32).map_err(|_| MemoryLimit)
+}
+
+fn scrypt_params(n: u64, r: u64, p: u64, maxmem: u64) -> Option<scrypt::Params> {
+    validate_scrypt_params(n, r, p, maxmem).ok()
+}
+
+#[repr(C)]
+pub enum ScryptValidation {
+    Invalid = 0,
+    Valid = 1,
+    MemoryLimit = 2,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gshim_scrypt_validate(n: u64, r: u64, p: u64, maxmem: u64) -> ScryptValidation {
+    match validate_scrypt_params(n, r, p, maxmem) {
+        Ok(_) => ScryptValidation::Valid,
+        Err(ScryptParamError::Invalid) => ScryptValidation::Invalid,
+        Err(ScryptParamError::MemoryLimit) => ScryptValidation::MemoryLimit,
     }
-    let log_n = u8::try_from(n.trailing_zeros()).ok()?;
-    scrypt::Params::new(log_n, r32, p32).ok()
 }
 
 #[unsafe(no_mangle)]

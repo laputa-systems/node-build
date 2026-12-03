@@ -448,6 +448,14 @@ int gshim_hkdf(int alg,
                size_t out_len);
 /* Accepts exactly the parameters OpenSSL's scrypt accepts; maxmem 0 means
  * 32 MiB. */
+enum gshim_scrypt_validation {
+  GSHIM_SCRYPT_INVALID = 0,
+  GSHIM_SCRYPT_VALID = 1,
+  GSHIM_SCRYPT_MEMORY_LIMIT = 2,
+};
+enum gshim_scrypt_validation gshim_scrypt_validate(
+    uint64_t n, uint64_t r, uint64_t p, uint64_t maxmem);
+/* Boolean compatibility check: one if valid, zero otherwise. */
 int gshim_scrypt_check(uint64_t n, uint64_t r, uint64_t p, uint64_t maxmem);
 int gshim_scrypt(const uint8_t* pass,
                  size_t pass_len,

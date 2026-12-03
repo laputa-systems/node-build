@@ -1,0 +1,54 @@
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -1939,7 +1939,8 @@
+                  const Buffer<const unsigned char>& salt,
+                  size_t length);
+ 
+-bool checkScryptParams(uint64_t N, uint64_t r, uint64_t p, uint64_t maxmem);
++enum class ScryptParamsResult { kInvalid, kValid, kMemoryLimit };
++ScryptParamsResult checkScryptParams(uint64_t N, uint64_t r, uint64_t p, uint64_t maxmem);
+ 
+ DataPointer scrypt(const Buffer<const char>& pass,
+                    const Buffer<const unsigned char>& salt,
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -1925,8 +1925,12 @@
+   return out;
+ }
+ 
+-bool checkScryptParams(uint64_t N, uint64_t r, uint64_t p, uint64_t maxmem) {
+-  return gshim_scrypt_check(N, r, p, maxmem) == 1;
++ScryptParamsResult checkScryptParams(uint64_t N, uint64_t r, uint64_t p, uint64_t maxmem) {
++  switch (gshim_scrypt_validate(N, r, p, maxmem)) {
++    case GSHIM_SCRYPT_VALID: return ScryptParamsResult::kValid;
++    case GSHIM_SCRYPT_MEMORY_LIMIT: return ScryptParamsResult::kMemoryLimit;
++    default: return ScryptParamsResult::kInvalid;
++  }
+ }
+ 
+ DataPointer scrypt(const Buffer<const char>& pass,
+--- a/src/crypto/crypto_scrypt.cc
++++ b/src/crypto/crypto_scrypt.cc
+@@ -85,17 +85,12 @@
+   params->length = args[offset + 6].As<Int32>()->Value();
+   CHECK_GE(params->length, 0);
+ 
+-  ncrypto::MarkPopErrorOnReturn mark_pop_error_on_return;
+-  if (!ncrypto::checkScryptParams(
+-          params->N, params->r, params->p, params->maxmem)) {
+-    // Do not use CryptoErrorStore or ThrowCryptoError here in order to maintain
+-    // backward compatibility with ERR_CRYPTO_INVALID_SCRYPT_PARAMS.
+-    uint32_t err = ERR_peek_last_error();
+-    if (err != 0) {
+-      char buf[256];
+-      ERR_error_string_n(err, buf, sizeof(buf));
++  const auto result = ncrypto::checkScryptParams(
++      params->N, params->r, params->p, params->maxmem);
++  if (result != ncrypto::ScryptParamsResult::kValid) {
++    if (result == ncrypto::ScryptParamsResult::kMemoryLimit) {
+       THROW_ERR_CRYPTO_INVALID_SCRYPT_PARAMS(
+-          env, "Invalid scrypt params: %s", buf);
++          env, "Invalid scrypt params: error:030000AC:digital envelope routines::memory limit exceeded");
+     } else {
+       THROW_ERR_CRYPTO_INVALID_SCRYPT_PARAMS(env);
+     }
