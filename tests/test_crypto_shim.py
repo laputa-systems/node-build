@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tarfile
@@ -1104,6 +1105,43 @@ if __name__ == "__main__":
 
 
 class ToolchainFindingTest(unittest.TestCase):
+    def test_direct_rustc_must_match_the_requested_manifest_and_version(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as directory:
+            root = Path(directory)
+            binary = root / 'bin'
+            binary.mkdir()
+            sysroot = root / 'sysroot'
+            rustlib = sysroot / 'lib/rustlib'
+            tools = rustlib / 'x86_64-unknown-linux-musl/bin'
+            tools.mkdir(parents=True)
+            for name in ('llvm-nm', 'llvm-ar', 'llvm-objcopy'):
+                (tools / name).touch()
+            manifest = rustlib / 'multirust-channel-manifest.toml'
+            date = crypto_shim.TOOLCHAIN.removeprefix('nightly-')
+            manifest.write_text(f'date = "{date}"\n[pkg.rustc]\nversion = "1.102.0-nightly (5b7b37aef 2026-11-08)"\n')
+            rustc = binary / 'rustc'
+            rustc.write_text('#!/bin/sh\ncase "$1" in\n'
+                             f"  --print) printf '%s\\n' {shlex.quote(str(sysroot))} ;;\n"
+                             "  -vV) printf '%s\\n' 'rustc 1.102.0-nightly (5b7b37aef 2026-11-08)' "
+                             "'host: x86_64-unknown-linux-musl' ;;\n"
+                             'esac\n')
+            rustc.chmod(0o755)
+            with patch.dict(os.environ, {'PATH': str(binary)}):
+                self.assertTrue(crypto_shim.toolchain_finding().ok)
+                self.assertFalse(crypto_shim.toolchain_finding('node-build-unlinked-toolchain').ok)
+                manifest.write_text('date = "0001-01-01"\n[pkg.rustc]\nversion = "1.102.0-nightly (5b7b37aef 2026-11-08)"\n')
+                self.assertFalse(crypto_shim.toolchain_finding().ok)
+                manifest.write_text(f'date = "{date}"\n[pkg.rustc]\nversion = "1.102.0-nightly (different 2026-11-08)"\n')
+                self.assertFalse(crypto_shim.toolchain_finding().ok)
+                manifest.write_text('invalid = [')
+                self.assertFalse(crypto_shim.toolchain_finding().ok)
+                manifest.unlink()
+                self.assertFalse(crypto_shim.toolchain_finding().ok)
+                manifest.write_text(f'date = "{date}"\n[pkg.rustc]\nversion = "1.102.0-nightly (5b7b37aef 2026-11-08)"\n')
+                (tools / 'llvm-ar').unlink()
+                self.assertFalse(crypto_shim.toolchain_finding().ok)
+
     def test_unknown_toolchain_is_reported_unusable(self):
         finding = crypto_shim.toolchain_finding("node-build-unlinked-toolchain")
         self.assertEqual(finding.name, "rust")

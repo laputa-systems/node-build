@@ -849,10 +849,30 @@ def _llvm_tool(env: dict[str, str], name: str) -> Path:
     return tool
 
 
+def _check_toolchain_identity(env: dict[str, str], toolchain: str) -> None:
+    sysroot = _run(["rustc", "--print", "sysroot"], Path.cwd(), env, "rustc --print sysroot").strip()
+    version = _run(["rustc", "-vV"], Path.cwd(), env, "rustc -vV")
+    manifest_path = Path(sysroot) / "lib" / "rustlib" / "multirust-channel-manifest.toml"
+    try:
+        with manifest_path.open("rb") as file:
+            manifest = tomllib.load(file)
+        date = manifest["date"]
+        compiler = manifest["pkg"]["rustc"]["version"]
+        if not isinstance(date, str) or not isinstance(compiler, str):
+            raise TypeError("invalid date or compiler version")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise CryptoShimError(f"cannot read Rust channel manifest {manifest_path}: {error}") from error
+    if f"nightly-{date}" != toolchain or "-nightly " not in compiler:
+        raise CryptoShimError(f"Rust channel manifest does not match {toolchain}: {date}, {compiler}")
+    if not version.splitlines() or version.splitlines()[0] != f"rustc {compiler}":
+        raise CryptoShimError(f"rustc version does not match channel manifest: {compiler}")
+
+
 def toolchain_finding(toolchain: str = TOOLCHAIN) -> DoctorFinding:
     env = dict(os.environ)
     env["RUSTUP_TOOLCHAIN"] = toolchain
     try:
+        _check_toolchain_identity(env, toolchain)
         tools = [_llvm_tool(env, name) for name in ("llvm-nm", "llvm-ar", "llvm-objcopy")]
     except CryptoShimError as error:
         detail = " ".join(str(error).split())
