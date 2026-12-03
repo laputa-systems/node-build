@@ -58,3 +58,15 @@
 -  static std::optional<const std::string_view> GetServerName(const SSL* ssl);
  
   private:
+--- a/src/quic/tlscontext.cc
++++ b/src/quic/tlscontext.cc
+@@ -1048,7 +1048,8 @@
+   // handshake is paused. A client just reports what it asked for.
+   if (context_->side() == Side::SERVER) return servername_;
+   SSLPointerRef ssl(ossl_context_);
+-  return ssl->getServerName().value_or(std::string_view());
++  const char* name = SSL_get_servername(ssl->get(), TLSEXT_NAMETYPE_host_name);
++  return name == nullptr ? std::string_view() : std::string_view(name);
+ }
+ 
+ const std::string TLSSession::protocol() const {
