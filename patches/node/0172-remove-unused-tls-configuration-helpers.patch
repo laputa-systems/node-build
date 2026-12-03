@@ -1,0 +1,143 @@
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -1591,12 +1591,6 @@
+   return X509View(SSL_get_certificate(ssl.get()));
+ }
+ 
+-X509View X509View::From(const SSLCtxPointer& ctx) {
+-  ClearErrorOnReturn clear_error_on_return;
+-  if (!ctx) return {};
+-  return X509View(SSL_CTX_get0_certificate(ctx.get()));
+-}
+-
+ std::optional<std::string> X509View::getFingerprint(
+     const Digest& method) const {
+   unsigned int md_size;
+@@ -3787,30 +3781,6 @@
+   return SSLPointer(SSL_new(ctx.get()));
+ }
+ 
+-bool SSLPointer::setSession(const SSLSessionPointer& session) {
+-  if (!session || !ssl_) return false;
+-  return SSL_set_session(get(), session.get()) == 1;
+-}
+-
+-bool SSLPointer::setSniContext(const SSLCtxPointer& ctx) const {
+-  if (!ctx) return false;
+-  auto x509 = ncrypto::X509View::From(ctx);
+-  if (!x509) return false;
+-  EVP_PKEY* pkey = SSL_CTX_get0_privatekey(ctx.get());
+-  STACK_OF(X509) * chain;
+-  int err = SSL_CTX_get0_chain_certs(ctx.get(), &chain);
+-  if (err == 1) {
+-    // SSL_use_certificate replaces only the certificate matching the key
+-    // type. Clear all existing certificates so credentials from the default
+-    // context cannot be selected for a different key type.
+-    SSL_certs_clear(get());
+-    err = SSL_use_certificate(get(), x509);
+-  }
+-  if (err == 1) err = SSL_use_PrivateKey(get(), pkey);
+-  if (err == 1 && chain != nullptr) err = SSL_set1_chain(get(), chain);
+-  return err == 1;
+-}
+-
+ std::optional<uint32_t> SSLPointer::verifyPeerCertificate() const {
+   if (!ssl_) return std::nullopt;
+   if (X509Pointer::PeerFrom(*this)) {
+@@ -3914,65 +3884,6 @@
+ 
+ SSLCtxPointer SSLCtxPointer::New(const SSL_METHOD* method) {
+   return SSLCtxPointer(SSL_CTX_new(method));
+-}
+-
+-bool SSLCtxPointer::setGroups(const char* groups) {
+-  return SSL_CTX_set1_groups_list(get(), groups) == 1;
+-}
+-
+-bool SSLCtxPointer::setCipherSuites(const char* ciphers) {
+-  if (!ctx_) return false;
+-#ifndef OPENSSL_IS_BORINGSSL
+-  return SSL_CTX_set_ciphersuites(ctx_.get(), ciphers);
+-#else
+-  constexpr std::array<uint16_t, 3> supported = {
+-      SSL_CIPHER_AES_128_GCM_SHA256,
+-      SSL_CIPHER_AES_256_GCM_SHA384,
+-      SSL_CIPHER_CHACHA20_POLY1305_SHA256,
+-  };
+-  std::vector<uint16_t> cipher_ids;
+-  std::string_view remaining(ciphers);
+-  while (!remaining.empty()) {
+-    const size_t end = remaining.find(':');
+-    std::string_view name = remaining.substr(0, end);
+-    const size_t first = name.find_first_not_of(" \t\n\r\f\v");
+-    if (first != std::string_view::npos) {
+-      name = name.substr(first);
+-      name = name.substr(0, name.find_last_not_of(" \t\n\r\f\v") + 1);
+-      for (const auto id : supported) {
+-        const SSL_CIPHER* cipher = SSL_get_cipher_by_value(id);
+-        if (name == SSL_CIPHER_standard_name(cipher)) {
+-          // OpenSSL ignores unknown names and accepts duplicates, while
+-          // BoringSSL requires unique protocol IDs.
+-          if (std::find(cipher_ids.begin(), cipher_ids.end(), id) ==
+-              cipher_ids.end()) {
+-            cipher_ids.push_back(id);
+-          }
+-          break;
+-        }
+-      }
+-    }
+-    if (end == std::string_view::npos) break;
+-    remaining.remove_prefix(end + 1);
+-  }
+-  if (*ciphers != '\0' && cipher_ids.empty()) {
+-    OPENSSL_PUT_ERROR(SSL, SSL_R_NO_CIPHER_MATCH);
+-    return false;
+-  }
+-  std::vector<uint32_t> flags(cipher_ids.size());
+-  if (!flags.empty() &&
+-      (SSL_CTX_get_options(get()) & SSL_OP_CIPHER_SERVER_PREFERENCE) == 0) {
+-    // TLS 1.3 otherwise always uses server preference in BoringSSL. An
+-    // equal-preference group lets the client choose from the configured list.
+-    std::fill(flags.begin(),
+-              flags.end() - 1,
+-              SSL_CIPHER_FLAG_EQUAL_PREFERENCE_WITH_NEXT);
+-  }
+-  // An empty input resets BoringSSL's built-in preference order. The public
+-  // TLS API expands empty cipher strings to Node's defaults before this call.
+-  return SSL_CTX_set1_tls13_ciphers(
+-             get(), cipher_ids.data(), flags.data(), cipher_ids.size()) == 1;
+-#endif
+ }
+ 
+ // ============================================================================
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -1360,10 +1360,6 @@
+   void reset(const SSL_METHOD* method);
+   SSL_CTX* release();
+ 
+-  bool setGroups(const char* groups);
+-
+-  bool setCipherSuites(const char* ciphers);
+-
+   static SSLCtxPointer NewServer();
+   static SSLCtxPointer NewClient();
+   static SSLCtxPointer New(const SSL_METHOD* method = TLS_method());
+@@ -1387,9 +1383,6 @@
+   inline operator SSL*() const { return ssl_.get(); }
+   void reset(SSL* ssl = nullptr);
+   SSL* release();
+-
+-  bool setSession(const SSLSessionPointer& session);
+-  bool setSniContext(const SSLCtxPointer& ctx) const;
+ 
+   X509View getCertificate() const;
+   EVPKeyPointer getPeerTempKey() const;
+@@ -1468,7 +1461,6 @@
+ class X509View final {
+  public:
+   static X509View From(const SSLPointer& ssl);
+-  static X509View From(const SSLCtxPointer& ctx);
+ 
+   X509View() = default;
+   inline explicit X509View(const X509* cert) : cert_(cert) {}
