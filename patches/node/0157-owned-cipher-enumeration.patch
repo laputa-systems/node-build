@@ -1,0 +1,241 @@
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -95,7 +95,7 @@
+     }
+   })();
+ 
+-  if (!cipher) return;
++  if (!cipher || !cipher.isOwnedNodeCipher()) return;
+ 
+   size_t iv_length = cipher.getIvLength();
+   size_t key_length = cipher.getKeyLength();
+@@ -137,7 +137,7 @@
+       if (cipher.isCcmMode()) {
+         if (check_len < 7 || check_len > 13) return;
+       } else if (cipher.isGcmMode()) {
+-        // Nothing to do.
++        if (check_len != iv_length) return;
+       } else if (cipher.isOcbMode()) {
+         if (!ctx.setIvLength(check_len)) return;
+       } else if (cipher.isSivMode() || cipher.isGcmSivMode()) {
+@@ -214,12 +214,19 @@
+ 
+ void CipherBase::GetCiphers(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+-  std::vector<std::string> cipher_names;
+-  Cipher::ForEach(
+-      [&](std::string_view name) { cipher_names.emplace_back(name); });
+-  std::sort(cipher_names.begin(), cipher_names.end());
+-  cipher_names.erase(std::unique(cipher_names.begin(), cipher_names.end()),
+-                     cipher_names.end());
++  static const std::vector<std::string> cipher_names = {
++      "aes-128-cbc",
++      "aes-128-gcm",
++      "aes-192-cbc",
++      "aes-256-cbc",
++      "aes-256-gcm",
++      "aes128",
++      "aes192",
++      "aes256",
++      "chacha20-poly1305",
++      "id-aes128-gcm",
++      "id-aes256-gcm",
++  };
+ 
+   LocalVector<Value> ciphers(env->isolate());
+   bool errored = false;
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -522,6 +522,7 @@
+   inline operator bool() const { return cipher_ != nullptr; }
+ 
+   int getNid() const;
++  bool isOwnedNodeCipher() const;
+   int getMode() const;
+   int getIvLength() const;
+   int getKeyLength() const;
+@@ -551,12 +552,6 @@
+   static const Cipher FromNameForKeyEncoding(const char* name);
+   static const Cipher FromNid(int nid, CipherCache* cache = nullptr);
+   static const Cipher FromCtx(const CipherCtxPointer& ctx);
+-
+-  using CipherNameCallback = std::function<void(const char* name)>;
+-
+-  // Iterates the known ciphers if the underlying implementation
+-  // is able to do so.
+-  static void ForEach(CipherNameCallback callback);
+ 
+   // Lazily resolves common ciphers. If the underlying implementation does not
+   // support the requested cipher, the returned Cipher will be empty.
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -369,27 +369,6 @@
+ }
+ #endif
+ 
+-#if NCRYPTO_USE_BORINGSSL_EVP_DO_ALL_FALLBACK
+-struct BoringSSLCipher {
+-  const EVP_CIPHER* (*get)();
+-  const char* name;
+-};
+-
+-constexpr BoringSSLCipher kBoringSSLCiphers[] = {
+-    {EVP_aes_128_cbc, "aes-128-cbc"},   {EVP_aes_128_ctr, "aes-128-ctr"},
+-    {EVP_aes_128_ecb, "aes-128-ecb"},   {EVP_aes_128_gcm, "aes-128-gcm"},
+-    {EVP_aes_128_ofb, "aes-128-ofb"},   {EVP_aes_192_cbc, "aes-192-cbc"},
+-    {EVP_aes_192_ctr, "aes-192-ctr"},   {EVP_aes_192_ecb, "aes-192-ecb"},
+-    {EVP_aes_192_gcm, "aes-192-gcm"},   {EVP_aes_192_ofb, "aes-192-ofb"},
+-    {EVP_aes_256_cbc, "aes-256-cbc"},   {EVP_aes_256_ctr, "aes-256-ctr"},
+-    {EVP_aes_256_ecb, "aes-256-ecb"},   {EVP_aes_256_gcm, "aes-256-gcm"},
+-    {EVP_aes_256_ofb, "aes-256-ofb"},   {EVP_des_cbc, "des-cbc"},
+-    {EVP_des_ecb, "des-ecb"},           {EVP_des_ede, "des-ede"},
+-    {EVP_des_ede3_cbc, "des-ede3-cbc"}, {EVP_des_ede_cbc, "des-ede-cbc"},
+-    {EVP_rc2_cbc, "rc2-cbc"},           {EVP_rc4, "rc4"},
+-};
+-
+-#endif
+ }  // namespace
+ 
+ // ============================================================================
+@@ -5392,6 +5371,20 @@
+   return EVP_CIPHER_nid(cipher_);
+ }
+ 
++bool Cipher::isOwnedNodeCipher() const {
++  switch (getNid()) {
++    case NID_aes_128_cbc:
++    case NID_aes_192_cbc:
++    case NID_aes_256_cbc:
++    case NID_aes_128_gcm:
++    case NID_aes_256_gcm:
++    case NID_chacha20_poly1305:
++      return true;
++    default:
++      return false;
++  }
++}
++
+ std::string_view Cipher::getModeLabel() const {
+   if (!cipher_) return {};
+   switch (getMode()) {
+@@ -7243,120 +7236,6 @@
+       key, params, in);
+ }
+ 
+-namespace {
+-struct CipherCallbackContext {
+-  Cipher::CipherNameCallback cb;
+-  void operator()(const char* name) { cb(name); }
+-};
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-template <class TypeName,
+-          TypeName* fetch_type(OSSL_LIB_CTX*, const char*, const char*),
+-          void free_type(TypeName*),
+-          const TypeName* getbyname(const char*),
+-          const char* getname(const TypeName*)>
+-void array_push_back(const TypeName* evp_ref,
+-                     const char* from,
+-                     const char* to,
+-                     void* arg) {
+-  if (from == nullptr) return;
+-
+-  const TypeName* real_instance = getbyname(from);
+-  if (!real_instance) return;
+-
+-  const char* real_name = getname(real_instance);
+-  if (!real_name) return;
+-
+-  // EVP_*_fetch() does not support alias names, so we need to pass it the
+-  // real/original algorithm name.
+-  // We use EVP_*_fetch() as a filter here because it will only return an
+-  // instance if the algorithm is supported by the public OpenSSL APIs (some
+-  // algorithms are used internally by OpenSSL and are also passed to this
+-  // callback).
+-  DeleteFnPtr<TypeName, free_type> fetched(
+-      fetch_type(nullptr, real_name, nullptr));
+-  if (!IsSupportedFetchedCipher(fetched.get())) return;
+-
+-  auto& cb = *(static_cast<CipherCallbackContext*>(arg));
+-  cb(from);
+-}
+-
+-void array_push_back_provider_name(const char* name, void* arg) {
+-  if (name == nullptr) return;
+-
+-  const std::string_view name_view(name);
+-  const bool is_dotted_decimal =
+-      name_view.find('.') != std::string_view::npos &&
+-      std::all_of(name_view.begin(), name_view.end(), [](unsigned char c) {
+-        return (c >= '0' && c <= '9') || c == '.';
+-      });
+-  if (is_dotted_decimal) return;
+-
+-  std::string normalized_name(name_view);
+-  std::transform(normalized_name.begin(),
+-                 normalized_name.end(),
+-                 normalized_name.begin(),
+-                 [](unsigned char c) {
+-                   if (c >= 'A' && c <= 'Z') {
+-                     return static_cast<char>(c + ('a' - 'A'));
+-                   }
+-                   return static_cast<char>(c);
+-                 });
+-  auto& cb = *(static_cast<CipherCallbackContext*>(arg));
+-  cb(normalized_name.c_str());
+-}
+-
+-void array_push_back_provider(EVP_CIPHER* cipher, void* arg) {
+-  const char* name = EVP_CIPHER_get0_name(cipher);
+-  if (name == nullptr) return;
+-
+-  DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free> fetched(
+-      EVP_CIPHER_fetch(nullptr, name, nullptr));
+-  if (!IsSupportedFetchedCipher(fetched.get())) return;
+-
+-  EVP_CIPHER_names_do_all(fetched.get(), array_push_back_provider_name, arg);
+-}
+-#else
+-template <class TypeName>
+-void array_push_back(const TypeName* evp_ref,
+-                     const char* from,
+-                     const char* to,
+-                     void* arg) {
+-  if (!from) return;
+-  auto& cb = *(static_cast<CipherCallbackContext*>(arg));
+-  cb(from);
+-}
+-#endif
+-}  // namespace
+-
+-void Cipher::ForEach(Cipher::CipherNameCallback callback) {
+-  ClearErrorOnReturn clearErrorOnReturn;
+-  CipherCallbackContext context;
+-  context.cb = std::move(callback);
+-
+-#if NCRYPTO_USE_BORINGSSL_EVP_DO_ALL_FALLBACK
+-  for (const auto& cipher : kBoringSSLCiphers) {
+-    static_cast<void>(cipher.get);
+-    context.cb(cipher.name);
+-  }
+-#else
+-  EVP_CIPHER_do_all_sorted(
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-      array_push_back<EVP_CIPHER,
+-                      EVP_CIPHER_fetch,
+-                      EVP_CIPHER_free,
+-                      EVP_get_cipherbyname,
+-                      EVP_CIPHER_get0_name>,
+-#else
+-      array_push_back<EVP_CIPHER>,
+-#endif
+-      &context);
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  EVP_CIPHER_do_all_provided(nullptr, array_push_back_provider, &context);
+-#endif
+-#endif
+-}
+-
+ // ============================================================================
+ 
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
