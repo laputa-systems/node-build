@@ -7,7 +7,9 @@ enum Version { V1, V2 }
 // Decode the octal escapes used by /proc mountinfo. Reject malformed paths;
 // interpreting an unrecognized mount as unconstrained would bypass admission.
 fn mount_path(input: &str) -> Option<PathBuf> {
-    let mut out = Vec::with_capacity(input.len());
+    if input.len() > 4096 { return None; }
+    let mut out = Vec::new();
+    out.try_reserve_exact(input.len()).ok()?;
     let mut bytes = input.bytes();
     while let Some(byte) = bytes.next() {
         if byte == b'\\' {
@@ -25,7 +27,7 @@ fn mount_path(input: &str) -> Option<PathBuf> {
 }
 
 fn location(membership: &str, mounts: &str) -> Option<(Version, PathBuf, PathBuf)> {
-    let mut candidates = Vec::new();
+    let mut best: Option<(usize, Version, PathBuf, PathBuf)> = None;
     for line in membership.lines() {
         let mut fields = line.splitn(3, ':');
         let _id = fields.next()?;
@@ -36,23 +38,29 @@ fn location(membership: &str, mounts: &str) -> Option<(Version, PathBuf, PathBuf
             else { continue };
         for mount in mounts.lines() {
             let (before, after) = mount.split_once(" - ")?;
-            let pre: Vec<_> = before.split_whitespace().collect();
-            let post: Vec<_> = after.split_whitespace().collect();
-            if pre.len() < 6 || post.len() < 3 { return None; }
+            let mut pre = before.split_whitespace();
+            let root = mount_path(pre.nth(3)?)?;
+            let mountpoint = mount_path(pre.next()?)?;
+            let mut post = after.split_whitespace();
+            let fs = post.next()?;
+            let _source = post.next()?;
+            let options = post.next()?;
             let matches = match version {
-                Version::V2 => post[0] == "cgroup2",
-                Version::V1 => post[0] == "cgroup" && post[2].split(',').any(|c| c == "memory"),
+                Version::V2 => fs == "cgroup2",
+                Version::V1 => fs == "cgroup" && options.split(',').any(|c| c == "memory"),
             };
             if !matches { continue; }
-            let root = mount_path(pre[3])?;
-            let mountpoint = mount_path(pre[4])?;
             if let Ok(relative) = group.strip_prefix(&root) {
-                let leaf = mountpoint.join(relative);
-                candidates.push((root.components().count(), version, mountpoint, leaf));
+                if mountpoint.as_os_str().len().checked_add(relative.as_os_str().len())? > 4096 { return None; }
+                let depth = root.components().count();
+                if best.as_ref().is_none_or(|entry| depth > entry.0) {
+                    let leaf = mountpoint.join(relative);
+                    best = Some((depth, version, mountpoint, leaf));
+                }
             }
         }
     }
-    candidates.into_iter().max_by_key(|c| c.0).map(|(_, v, root, leaf)| (v, root, leaf))
+    best.map(|(_, v, root, leaf)| (v, root, leaf))
 }
 
 fn limit(value: &str) -> Option<Option<u64>> {

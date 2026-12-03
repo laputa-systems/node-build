@@ -3,10 +3,20 @@ use std::io::Read;
 use std::path::Path;
 
 fn read_bounded(path: &Path, max: u64) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
-    let mut contents = String::new();
-    file.take(max.checked_add(1)?).read_to_string(&mut contents).ok()?;
-    (contents.len() as u64 <= max).then_some(contents)
+    let mut file = std::fs::File::open(path).ok()?;
+    let size = usize::try_from(max.checked_add(1)?).ok()?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size).ok()?;
+    bytes.resize(size, 0);
+    let mut used = 0;
+    loop {
+        let n = file.read(&mut bytes[used..]).ok()?;
+        if n == 0 { break; }
+        used += n;
+        if used == size { return None; }
+    }
+    bytes.truncate(used);
+    String::from_utf8(bytes).ok()
 }
 
 fn rlimit(resource: libc::c_int) -> Option<u64> {
@@ -83,4 +93,15 @@ pub(crate) fn available() -> Option<u64> {
         result = result.min(cgroup);
     }
     (result != 0).then_some(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bounded_read_rejects_overlong_input() {
+        assert_eq!(read_bounded(Path::new("/dev/null"), 16).as_deref(), Some(""));
+        assert_eq!(read_bounded(Path::new("/dev/zero"), 16), None);
+        assert_eq!(read_bounded(Path::new("/no-such-rsa-pressure-input"), 16), None);
+    }
 }
