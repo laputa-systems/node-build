@@ -301,6 +301,17 @@ class NodeTlsNativeTest(unittest.TestCase):
             "version": "TLSv1.2",
         })
 
+    def test_owned_cipher_and_version_options_remain_transactional(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        if not binary.is_file():
+            self.skipTest("native Node artifact not built")
+        fixtures = REPO_ROOT / "tests/fixtures/tls"
+        subprocess.run([str(binary), str(fixtures / "node-owned-tls-options.cjs"), str(fixtures)],
+                       check=True, timeout=30)
+
     def test_retired_context_options_are_transactional(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
