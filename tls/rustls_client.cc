@@ -290,6 +290,19 @@ std::unique_ptr<ClientContext> ClientContext::Create(
     }
     config = restricted;
   }
+  {
+    const rustls_client_config* restricted = nullptr;
+    const uint16_t default_id = 0;
+    const uint16_t* ids = options.cert_compression.empty() ? &default_id : options.cert_compression.data();
+    result = rustls_client_config_clone_with_cert_compression(
+        config, ids, options.cert_compression.size(), &restricted);
+    rustls_client_config_free(config);
+    if (result != RUSTLS_RESULT_OK) {
+      SetError(error, result);
+      return nullptr;
+    }
+    config = restricted;
+  }
   return std::unique_ptr<ClientContext>(
       new ClientContext(config, options.server_verification, options.protocol_versions));
 }

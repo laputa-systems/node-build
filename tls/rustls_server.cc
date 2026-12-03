@@ -236,6 +236,17 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     }
     config = restricted;
   }
+  if (!options.cert_compression.empty()) {
+    const rustls_server_config* restricted = nullptr;
+    result = rustls_server_config_clone_with_cert_compression(
+        config, options.cert_compression.data(), options.cert_compression.size(), &restricted);
+    rustls_server_config_free(config);
+    if (result != RUSTLS_RESULT_OK) {
+      if (error) *error = ErrorFromRustls(result);
+      return nullptr;
+    }
+    config = restricted;
+  }
   return std::unique_ptr<ServerContext>(new ServerContext(config));
 }
 

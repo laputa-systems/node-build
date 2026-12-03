@@ -1,0 +1,194 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -30,16 +30,17 @@
+ pub mod server;
+ pub mod session;
+ mod ticket_expiry;
+ mod userdata;
+ mod crl_directory;
+ mod crl_name;
+ mod owned_crl_lookup;
+ mod verdict;
++mod node_cert_compression;
+ pub mod verifier;
+ pub mod version;
+ 
+ pub use error::rustls_result;
+ pub use error::*;
+ pub use version::rustls_version;
+ 
+ #[macro_use]
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -957,16 +957,47 @@
+     }
+ 
+     fn has_certs(&self) -> bool {
+         !self.keys.is_empty()
+     }
+ }
+ 
+ impl rustls_client_config {
++    /// Clone a configuration with the requested Node certificate compression codecs.
++    #[no_mangle]
++    pub extern "C" fn rustls_client_config_clone_with_cert_compression(
++        config: *const rustls_client_config,
++        algorithms: *const u16,
++        algorithms_len: usize,
++        config_out: *mut *const rustls_client_config,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let algorithms = try_slice!(algorithms, algorithms_len);
++            // Stock Node clients can compress a requested client certificate by
++            // default, but advertise no decompression algorithms unless opted in.
++            let selected = if algorithms.is_empty() { &[1, 2, 3][..] } else { algorithms };
++            let Some((compressors, mut decompressors)) = crate::node_cert_compression::codecs(selected) else {
++                if algorithms.is_empty() {
++                    let cloned = try_ref_from_ptr!(config).clone();
++                    let config_out = try_ref_from_ptr_ptr!(config_out);
++                    set_arc_mut_ptr(config_out, cloned);
++                    return rustls_result::Ok;
++                }
++                return rustls_result::InvalidParameter;
++            };
++            if algorithms.is_empty() { decompressors.clear(); }
++            let mut cloned = try_ref_from_ptr!(config).clone();
++            let config_out = try_ref_from_ptr_ptr!(config_out);
++            cloned.cert_compressors = compressors;
++            cloned.cert_decompressors = decompressors;
++            set_arc_mut_ptr(config_out, cloned);
++            rustls_result::Ok
++        }
++    }
+     /// Clone a configuration with the given ordered handshake signature schemes.
+     #[no_mangle]
+     pub extern "C" fn rustls_client_config_clone_with_signature_schemes(
+         config: *const rustls_client_config,
+         schemes: *const u16,
+         schemes_len: usize,
+         config_out: *mut *const rustls_client_config,
+     ) -> rustls_result {
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -614,16 +614,37 @@
+ 
+             set_arc_mut_ptr(config_out, config);
+             rustls_result::Ok
+         }
+     }
+ }
+ 
+ impl rustls_server_config {
++    /// Clone a configuration with the requested Node certificate compression codecs.
++    #[no_mangle]
++    pub extern "C" fn rustls_server_config_clone_with_cert_compression(
++        config: *const rustls_server_config,
++        algorithms: *const u16,
++        algorithms_len: usize,
++        config_out: *mut *const rustls_server_config,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let algorithms = try_slice!(algorithms, algorithms_len);
++            let Some((compressors, decompressors)) = crate::node_cert_compression::codecs(algorithms) else {
++                return rustls_result::InvalidParameter;
++            };
++            let mut cloned = try_ref_from_ptr!(config).clone();
++            let config_out = try_ref_from_ptr_ptr!(config_out);
++            cloned.cert_compressors = compressors;
++            cloned.cert_decompressors = decompressors;
++            set_arc_mut_ptr(config_out, cloned);
++            rustls_result::Ok
++        }
++    }
+     /// Clone a configuration with the given ordered handshake signature schemes.
+     #[no_mangle]
+     pub extern "C" fn rustls_server_config_clone_with_signature_schemes(
+         config: *const rustls_server_config,
+         schemes: *const u16,
+         schemes_len: usize,
+         config_out: *mut *const rustls_server_config,
+     ) -> rustls_result {
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -1018,16 +1018,25 @@
+ typedef bool (*rustls_tls12_alpn_callback)(void *userdata, bool resumed,
+     const struct rustls_certified_key *original_key, const struct rustls_server_config **config, const struct rustls_certified_key **key);
+ rustls_result rustls_accepted_into_connection_with_tls12_callback(
+     struct rustls_accepted *accepted, const struct rustls_server_config *config,
+     rustls_tls12_alpn_callback callback, void *userdata,
+     struct rustls_connection **out_conn, struct rustls_accepted_alert **out_alert);
+ 
+ /** Clone a client configuration with ordered allowed handshake signature schemes. */
++void rustls_node_cert_compression_register(
++    size_t (*bound)(uint16_t, size_t),
++    size_t (*compress)(uint16_t, const uint8_t*, size_t, uint8_t*, size_t),
++    bool (*decompress)(uint16_t, const uint8_t*, size_t, uint8_t*, size_t));
++rustls_result rustls_client_config_clone_with_cert_compression(
++    const struct rustls_client_config*, const uint16_t*, size_t, const struct rustls_client_config**);
++rustls_result rustls_server_config_clone_with_cert_compression(
++    const struct rustls_server_config*, const uint16_t*, size_t, const struct rustls_server_config**);
++
+ rustls_result rustls_client_config_clone_with_signature_schemes(
+     const struct rustls_client_config *config, const uint16_t *schemes, size_t len,
+     const struct rustls_client_config **out);
+ /** Clone a server configuration with ordered allowed handshake signature schemes. */
+ rustls_result rustls_server_config_clone_with_signature_schemes(
+     const struct rustls_server_config *config, const uint16_t *schemes, size_t len,
+     const struct rustls_server_config **out);
+ /** Return one shared server signature scheme, or zero when the index is out of range. */
+--- /dev/null
++++ b/src/node_cert_compression.rs
+@@ -0,0 +1,53 @@
++use std::sync::OnceLock;
++use rustls::compress::{CertCompressor, CertDecompressor, CompressionFailed, DecompressionFailed, CompressionLevel};
++use rustls::CertificateCompressionAlgorithm;
++
++type Bound = extern "C" fn(u16, usize) -> usize;
++type Compress = extern "C" fn(u16, *const u8, usize, *mut u8, usize) -> usize;
++type Decompress = extern "C" fn(u16, *const u8, usize, *mut u8, usize) -> bool;
++static CALLBACKS: OnceLock<(Bound, Compress, Decompress)> = OnceLock::new();
++
++#[no_mangle]
++pub extern "C" fn rustls_node_cert_compression_register(bound: Bound, compress: Compress, decompress: Decompress) {
++    CALLBACKS.get_or_init(|| (bound, compress, decompress));
++}
++
++#[derive(Debug)]
++struct Codec(u16);
++static ZLIB: Codec = Codec(1);
++static BROTLI: Codec = Codec(2);
++static ZSTD: Codec = Codec(3);
++
++impl CertCompressor for Codec {
++    fn compress(&self, input: Vec<u8>, _: CompressionLevel) -> Result<Vec<u8>, CompressionFailed> {
++        let (bound, compress, _) = CALLBACKS.get().ok_or(CompressionFailed)?;
++        let cap = bound(self.0, input.len());
++        if cap == 0 || cap > 0x1000000 { return Err(CompressionFailed); }
++        let mut out = vec![0; cap];
++        let len = compress(self.0, input.as_ptr(), input.len(), out.as_mut_ptr(), cap);
++        if len == 0 || len > cap { return Err(CompressionFailed); }
++        out.truncate(len);
++        Ok(out)
++    }
++    fn algorithm(&self) -> CertificateCompressionAlgorithm { CertificateCompressionAlgorithm::from(self.0) }
++}
++impl CertDecompressor for Codec {
++    fn decompress(&self, input: &[u8], output: &mut [u8]) -> Result<(), DecompressionFailed> {
++        let (_, _, decompress) = CALLBACKS.get().ok_or(DecompressionFailed)?;
++        if decompress(self.0, input.as_ptr(), input.len(), output.as_mut_ptr(), output.len()) { Ok(()) }
++        else { Err(DecompressionFailed) }
++    }
++    fn algorithm(&self) -> CertificateCompressionAlgorithm { CertificateCompressionAlgorithm::from(self.0) }
++}
++pub(crate) fn codecs(ids: &[u16]) -> Option<(Vec<&'static dyn CertCompressor>, Vec<&'static dyn CertDecompressor>)> {
++    if ids.is_empty() || CALLBACKS.get().is_none() { return None; }
++    let mut compressors: Vec<&'static dyn CertCompressor> = Vec::new();
++    let mut decompressors: Vec<&'static dyn CertDecompressor> = Vec::new();
++    for (i, id) in ids.iter().enumerate() {
++        if ids[..i].contains(id) { return None; }
++        let codec = match id { 1 => &ZLIB, 2 => &BROTLI, 3 => &ZSTD, _ => return None };
++        compressors.push(codec);
++        decompressors.push(codec);
++    }
++    Some((compressors, decompressors))
++}

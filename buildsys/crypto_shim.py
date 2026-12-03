@@ -111,6 +111,12 @@ WEBPKI_DIRECTORY_FILES = {
     "src/end_entity.rs": ("21fc3313634f6ef49847a22f15df0d14dd0d8604ef526fa0e3c0fd220791b89f", "14a67e292987eb8df2e207effdfaac0fe9b56162bdd84868ed05eb4a4170eeec"),
     "src/lib.rs": ("15886ab5354f3dfc5a2298b442e588f718af989cfd13e3ec7e55b0cb5fdd87da", "297d38fb9312ef29b22e4b93d747bd76b44e43a46a99e9e734d822a797113558"),
 }
+RUSTLS_CERT_FILES = {
+    "src/msgs/handshake.rs": (Path("patches/rustls/0012-certificate-size.patch"), "9f9d9d4686e4a3f4433edf5fcc17c224155fa3eef747363bfa53802fd67dda7d", "0f4af06a646584ac048bf3ab68f1f1ea066f627a1933b67bb16a6789ffeeb947"),
+    "src/msgs/deframer/handshake.rs": (Path("patches/rustls/0013-certificate-handshake-size.patch"), "8b72e2864ef0de161b47c23c1c7bd50d4d39c2354813be920af66f13139b638d", "1990a128326f84bff45f91ceed2c0428dec14e4eba912765b7b36892354ca593"),
+    "src/msgs/deframer/buffers.rs": (Path("patches/rustls/0014-certificate-buffer-size.patch"), "48bb18eff4e5859ec56aba8910488a791457afabc79feba0b09375e11bcca459", "bab5c0818ff6638c031144ba74ed65e0bf542dcf7193780cbf07dd8f5b84aa4f"),
+}
+RUSTLS_FFI_CERT_COMP_PATCH = Path("patches/rustls-ffi/0025-cert-compression.patch")
 RUSTLS_FFI_KX_PATCH = Path("patches/rustls-ffi/0024-kx-groups.patch")
 RUSTLS_FFI_SIGALG_PATCH = Path("patches/rustls-ffi/0023-signature-schemes.patch")
 RUSTLS_FFI_ALPN_PATCH = Path("patches/rustls-ffi/0021-tls12-alpn-selection.patch")
@@ -324,6 +330,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             (RUSTLS_CRATE, RUSTLS_VERIFY_FILE, RUSTLS_VERIFY_PATCHED_SHA256, "rustls verifier"),
             (RUSTLS_CRATE, RUSTLS_FRAGMENT_FILE, RUSTLS_FRAGMENT_PATCHED_SHA256, "rustls fragment size"),
             *((RUSTLS_CRATE, source, result, "rustls CRL lookup") for source, (_, _, result) in RUSTLS_CRL_FILES.items()),
+            *((RUSTLS_CRATE, source, result, "rustls certificate size") for source, (_, _, result) in RUSTLS_CERT_FILES.items()),
             (PKCS5_CRATE, PKCS5_FILE, PKCS5_PATCHED_SHA256, "PKCS5"),
 
             *((RUSTLS_GRAVIOLA_CRATE, source, result, "rustls-graviola") for source, (_, result) in RUSTLS_GRAVIOLA_FILES.items()),
@@ -841,6 +848,9 @@ def fetch(repo_root: Path) -> Path:
         patch_crate(repo_root, staging, crate_name=RUSTLS_CRATE, source=RUSTLS_KX_FILE,
                     patch=RUSTLS_KX_PATCH, original=RUSTLS_SIGALG_FILES[RUSTLS_KX_FILE][1],
                     result=RUSTLS_KX_SHA256, label="rustls key exchange preference")
+        for source, (patch, original, result) in RUSTLS_CERT_FILES.items():
+            patch_crate(repo_root, staging, crate_name=RUSTLS_CRATE, source=source,
+                        patch=patch, original=original, result=result, label="rustls certificate size")
         patch_rustls_graviola(repo_root, staging)
         patch_pkcs5(repo_root, staging)
         patch_pbe_secrets(repo_root, staging)
@@ -861,8 +871,9 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
 
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
                                   GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH,
-                                  RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH, RUSTLS_FFI_SIGALG_PATCH, RUSTLS_FFI_KX_PATCH,
+                                  RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH, RUSTLS_FFI_SIGALG_PATCH, RUSTLS_FFI_KX_PATCH, RUSTLS_FFI_CERT_COMP_PATCH,
                                   *(item[0] for item in RUSTLS_CRL_FILES.values()),
+                                  *(item[0] for item in RUSTLS_CERT_FILES.values()),
                                   *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
                                   PKCS5_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH,
                                   RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH, RUSTLS_ALPN_PATCH, RUSTLS_ALPN_FRAGMENT_PATCH, RUSTLS_SIGALG_PATCH, RUSTLS_KX_PATCH,
