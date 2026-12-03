@@ -1,0 +1,58 @@
+diff --git a/deps/v8/src/objects/js-segmenter.cc b/deps/v8/src/objects/js-segmenter.cc
+index 63517f55843..1bb9d62b593 100644
+--- a/deps/v8/src/objects/js-segmenter.cc
++++ b/deps/v8/src/objects/js-segmenter.cc
+@@ -7,7 +7,12 @@
+ #endif  // V8_INTL_SUPPORT
+ 
+ #include "src/objects/js-segmenter.h"
++#if defined(V8_OS_LINUX)
++#include "src/objects/icu4x-break-iterator.h"
++#endif
+ 
++#include <cstdlib>
++#include <cstring>
+ #include <map>
+ #include <memory>
+ #include <string>
+@@ -23,6 +28,18 @@
+ 
+ namespace v8 {
+ namespace internal {
++namespace {
++const char* SnapshotProcessLifetimeIcu4xLibraryPath() {
++  const char* path = std::getenv("NODE_EXPERIMENTAL_ICU4X_SEGMENTER");
++  if (!path) return nullptr;
++  size_t size = std::strlen(path) + 1;
++  char* copy = static_cast<char*>(std::malloc(size));
++  if (!copy) std::abort();
++  std::memcpy(copy, path, size);
++  return copy;
++}
++const char* const kIcu4xLibraryPath = SnapshotProcessLifetimeIcu4xLibraryPath();
++}
+ 
+ MaybeDirectHandle<JSSegmenter> JSSegmenter::New(
+     Isolate* isolate, DirectHandle<Map> map, DirectHandle<Object> locales,
+@@ -95,6 +112,21 @@ MaybeDirectHandle<JSSegmenter> JSSegmenter::New(
+       break;
+   }
+ 
++#if defined(V8_OS_LINUX)
++  if (granularity_enum == Granularity::GRAPHEME && kIcu4xLibraryPath) {
++    auto boundaries = LoadIcu4xBoundaries(kIcu4xLibraryPath);
++    if (!boundaries || U_FAILURE(status) || !icu_break_iterator) {
++      THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
++    }
++    icu_break_iterator = std::make_unique<Icu4xGraphemeIterator>(
++        std::move(icu_break_iterator), boundaries);
++  }
++#else
++  if (kIcu4xLibraryPath) {
++    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
++  }
++#endif
++
+   DCHECK(U_SUCCESS(status));
+   DCHECK_NOT_NULL(icu_break_iterator.get());
+ 
