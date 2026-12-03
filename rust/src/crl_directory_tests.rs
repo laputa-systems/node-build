@@ -84,6 +84,16 @@ mod tests {
     }
 
     #[test]
+    fn follows_hashed_symlinks_to_regular_crls() {
+        use std::os::unix::fs::symlink;
+        let f = Fixture::new();
+        let dir = f.dir("one");
+        symlink(f.data.join("revoked-crl.pem"), dir.join("6b8544ea.r0")).unwrap();
+        let store = CrlDirectory::new(vec![dir]);
+        assert_eq!(store.lookup(&f.issuer, false).unwrap().len(), 1);
+    }
+
+    #[test]
     fn refuses_non_regular_hash_paths() {
         let f = Fixture::new();
         let dir = f.dir("one");

@@ -26,8 +26,10 @@ impl webpki::CrlLookup for CrlDirectory {
     }
 }
 
+/// Create a directory lookup, returning null for a null input or a panic.
+///
 /// # Safety
-/// `data` must point to `len` readable bytes when `len` is nonzero.
+/// A non-null `data` must point to `len` readable bytes and `len` must not exceed `isize::MAX`.
 #[no_mangle]
 pub unsafe extern "C" fn rustls_crl_directory_new(data: *const u8, len: usize) -> *const rustls_crl_directory {
     ffi_panic_boundary! {
@@ -38,6 +40,8 @@ pub unsafe extern "C" fn rustls_crl_directory_new(data: *const u8, len: usize) -
     }
 }
 
+/// Release an owned directory handle; a null handle is accepted.
+///
 /// # Safety
 /// `directory` must be null or an owned live handle returned by `rustls_crl_directory_new`.
 #[no_mangle]

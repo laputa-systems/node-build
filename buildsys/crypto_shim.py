@@ -99,6 +99,7 @@ RUSTLS_CRL_FILES = {
     "src/webpki/client_verifier.rs": (Path("patches/rustls/0005-client-crl-directory.patch"), "c6051e79858a70ce746fb55208751a429c691c1bb76bcaca238be310ae11d652", "6e65bfd2f94f7cc69a83d3406c32f32f54b0c7b8080c3820e065b87147db014e"),
     "src/webpki/server_verifier.rs": (Path("patches/rustls/0006-server-crl-directory.patch"), "1678d02f7fa352b990915de691959e1d90309ba631b714992afd1e98600cb301", "8228764666e0b946c0b06d1d2934fbe2f614a0d3e80409357323e34031d60b95"),
 }
+RUSTLS_FFI_DIRECTORY_PATCH = Path("patches/rustls-ffi/0020-crl-directory.patch")
 WEBPKI_DIRECTORY_PATCH = Path("patches/webpki/0004-crl-directory.patch")
 WEBPKI_DIRECTORY_FILES = {
     "src/crl/mod.rs": ("331d683dc7921c03b38be95cf98d9ad3af3c78e3eae42ca5e4e8d434b2c1aa2b", "d070a48652856b17e8b906ed61b99484663ac9e2144fbdb4b5827a4d4de41a7b"),
@@ -730,6 +731,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
 
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
                                   GRAVIOLA_RSA_KEYS_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH,
+                                  RUSTLS_FFI_DIRECTORY_PATCH,
                                   *(item[0] for item in RUSTLS_CRL_FILES.values()),
                                   *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
                                   PKCS5_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH,
