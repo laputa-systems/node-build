@@ -1,0 +1,51 @@
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -883,9 +883,6 @@
+   size_t encodePaddedInto(unsigned char* out, size_t size) const;
+ 
+   static BignumPointer New();
+-  static BignumPointer NewSecure();
+-  static BignumPointer NewSub(const BignumPointer& a, const BignumPointer& b);
+-  static BignumPointer NewLShift(size_t length);
+ 
+   static DataPointer Encode(const BIGNUM* bn);
+   static DataPointer EncodePadded(const BIGNUM* bn, size_t size);
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -437,10 +437,6 @@
+   return BignumPointer(BN_new());
+ }
+ 
+-BignumPointer BignumPointer::NewSecure() {
+-  return BignumPointer(BN_secure_new());
+-}
+-
+ BignumPointer& BignumPointer::operator=(BignumPointer&& other) noexcept {
+   if (this == &other) return *this;
+   this->~BignumPointer();
+@@ -566,25 +562,6 @@
+ BignumPointer BignumPointer::clone() {
+   if (!bn_) return {};
+   return BignumPointer(BN_dup(bn_.get()));
+-}
+-
+-BignumPointer BignumPointer::NewSub(const BignumPointer& a,
+-                                    const BignumPointer& b) {
+-  BignumPointer res = New();
+-  if (!res) return {};
+-  if (!BN_sub(res.get(), a.get(), b.get())) {
+-    return {};
+-  }
+-  return res;
+-}
+-
+-BignumPointer BignumPointer::NewLShift(size_t length) {
+-  BignumPointer res = New();
+-  if (!res) return {};
+-  if (!BN_lshift(res.get(), One(), length)) {
+-    return {};
+-  }
+-  return res;
+ }
+ 
+ // ============================================================================
