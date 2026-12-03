@@ -8,7 +8,7 @@ mod pbe;
 mod cbc;
 mod rsa_oaep;
 mod rsa_key;
-mod rsa_box;
+mod fallible_box;
 mod rsa_admission;
 mod rsa_pressure;
 #[cfg(target_os = "linux")]
@@ -1415,8 +1415,9 @@ pub unsafe extern "C" fn gshim_pbe_encrypt_pkcs8(
         return core::ptr::null_mut();
     };
     let Some(encoded) = pbe::encrypt_der(der, cipher, password) else { return core::ptr::null_mut() };
+    let Some(encoded) = crate::fallible_box::try_box(encoded) else { return core::ptr::null_mut() };
     record_service("pbe-encrypt-pkcs8");
-    Box::into_raw(Box::new(encoded))
+    Box::into_raw(encoded)
 }
 
 /// # Safety

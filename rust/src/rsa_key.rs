@@ -135,18 +135,18 @@ pub extern "C" fn gshim_rsa_generate(bits: u32, exponent: u32, pss: i32,
     };
     let material = if bits > 8192 {
         WideSigningKey::generate_with_parameters(bits as usize, exponent).ok()
-            .and_then(crate::rsa_box::try_box).map(RsaMaterial::Wide)
+            .and_then(crate::fallible_box::try_box).map(RsaMaterial::Wide)
     } else {
         let Ok(key) = graviola::signing::rsa::SigningKey::generate_with_parameters(bits as usize, exponent) else { return core::ptr::null_mut() };
         let Some(cap) = (bits as usize).div_ceil(8).checked_mul(8).and_then(|value| value.checked_add(256)) else { return core::ptr::null_mut() };
         let Some(mut der) = rsa_output_buffer(cap) else { return core::ptr::null_mut() };
         let Ok(der) = key.to_pkcs1_der(&mut der) else { return core::ptr::null_mut() };
         OaepPrivateKey::from_pkcs1_der(der).ok()
-            .and_then(crate::rsa_box::try_box).map(RsaMaterial::Private)
+            .and_then(crate::fallible_box::try_box).map(RsaMaterial::Private)
     };
     let Some(material) = material else { return core::ptr::null_mut() };
     super::record_service("rsa-keygen");
-    crate::rsa_box::try_box(RsaKey { material, algorithm, generation_charge: Some(Mutex::new(charge)) })
+    crate::fallible_box::try_box(RsaKey { material, algorithm, generation_charge: Some(Mutex::new(charge)) })
         .map_or(core::ptr::null_mut(), Box::into_raw)
 }
 
@@ -212,11 +212,11 @@ pub unsafe extern "C" fn gshim_rsa_public_only(key: *const RsaKey) -> *mut RsaKe
                     public
                 }
             };
-            let Some(public) = crate::rsa_box::try_box(public) else { return core::ptr::null_mut() };
+            let Some(public) = crate::fallible_box::try_box(public) else { return core::ptr::null_mut() };
             RsaMaterial::Projected(public)
         }
     };
-    let Some(mut result) = crate::rsa_box::try_box(RsaKey { material, algorithm, generation_charge: None }) else { return core::ptr::null_mut() };
+    let Some(mut result) = crate::fallible_box::try_box(RsaKey { material, algorithm, generation_charge: None }) else { return core::ptr::null_mut() };
     if let Some(charge) = charge_guard.as_mut() {
         let reservation = if let Some(extra) = extra { extra } else {
             let public_bytes = charge.public_bytes;

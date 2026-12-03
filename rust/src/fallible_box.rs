@@ -1,4 +1,4 @@
-//! Fallible ownership for RSA handles created on the generation path.
+//! Fallible ownership for handles created on the generation path.
 use std::alloc::{self, Layout};
 
 pub(crate) fn try_box<T>(value: T) -> Option<Box<T>> {

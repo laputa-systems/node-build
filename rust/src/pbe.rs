@@ -86,14 +86,22 @@ pub(crate) fn encrypt_der(plaintext: &[u8], cipher: i32, password: &[u8]) -> Opt
         _ => return None,
     };
     let params = pbes2::Parameters { kdf, encryption };
-    let mut buffer = Zeroizing::new(vec![0u8; plaintext.len().checked_add(16)?]);
+    let mut buffer = Zeroizing::new(Vec::new());
+    let capacity = plaintext.len().checked_add(16)?;
+    buffer.try_reserve_exact(capacity).ok()?;
+    buffer.resize(capacity, 0);
     buffer[..plaintext.len()].copy_from_slice(plaintext);
     let ciphertext = params.encrypt_in_place(password, &mut buffer, plaintext.len()).ok()?;
     let info = pkcs8::EncryptedPrivateKeyInfo {
         encryption_algorithm: params.into(),
         encrypted_data: OctetStringRef::new(ciphertext).ok()?,
     };
-    Some(EncryptedPrivateKey(info.to_der().ok()?))
+    let length = usize::try_from(info.encoded_len().ok()?).ok()?;
+    let mut encoded = Vec::new();
+    encoded.try_reserve_exact(length).ok()?;
+    encoded.resize(length, 0);
+    info.encode_to_slice(&mut encoded).ok()?;
+    Some(EncryptedPrivateKey(encoded))
 }
 
 /// Encrypt SEC1 DER using the traditional OpenSSL PEM format. The returned
