@@ -29,7 +29,15 @@ impl Ledger {
     }
 }
 
-impl Reservation<'_> {
+impl<'a> Reservation<'a> {
+    /// Move part of an existing charge to another owner without changing the
+    /// global total. Both tokens release their own portion when destroyed.
+    pub(crate) fn split(&mut self, amount: u64) -> Option<Reservation<'a>> {
+        if amount == 0 || amount > self.amount { return None; }
+        self.amount -= amount;
+        Some(Reservation { ledger: self.ledger, amount })
+    }
+
     /// Transfer the surviving allocation charge to the key and release the
     /// generation-only portion after every temporary has been destroyed.
     pub(crate) fn retain(&mut self, amount: u64) -> bool {
@@ -75,6 +83,21 @@ mod tests {
         drop(key);
         assert!(ledger.try_reserve(20, Some(100)).is_some());
         drop(second);
+        assert!(ledger.try_reserve(100, Some(100)).is_some());
+    }
+
+    #[test]
+    fn split_transfers_ownership_without_releasing_pressure() {
+        let ledger = Ledger::default();
+        let mut private = ledger.try_reserve(100, Some(100)).unwrap();
+        assert!(private.split(101).is_none());
+        let public = private.split(25).unwrap();
+        assert!(ledger.try_reserve(1, Some(100)).is_none());
+        drop(private);
+        assert!(ledger.try_reserve(76, Some(100)).is_none());
+        let spare = ledger.try_reserve(75, Some(100)).unwrap();
+        drop(public);
+        drop(spare);
         assert!(ledger.try_reserve(100, Some(100)).is_some());
     }
 
