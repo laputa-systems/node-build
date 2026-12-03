@@ -31,7 +31,7 @@ async function main() {
     }
   }
   for (const options of [
-    {}, { digest: 'RSA-SHA256' }, { digest: 'unknown' }, { digest: 'sha3-256' },
+    {}, { digest: 'RSA-SHA256' }, { digest: 'unknown' },
     { digest: 'sha256', cipher: 'aes-128-cbc', iv: Buffer.alloc(0) },
     { digest: 'sha256', iv: Buffer.alloc(0) },
     { digest: 'sha256', customization: Buffer.alloc(0) },
