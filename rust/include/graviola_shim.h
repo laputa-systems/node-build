@@ -140,6 +140,9 @@ typedef struct gshim_cbc gshim_cbc;
 typedef struct gshim_x509 gshim_x509;
 typedef struct gshim_x509_value gshim_x509_value;
 
+/* Payload size of one gshim_digest allocation, excluding allocator metadata. */
+size_t gshim_digest_memory_size(void);
+
 enum {
   GSHIM_X509_SUBJECT = 1,
   GSHIM_X509_ISSUER = 2,

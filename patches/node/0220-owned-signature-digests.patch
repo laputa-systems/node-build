@@ -83,6 +83,11 @@
  SignBase::SignBase(Environment* env, Local<Object> wrap)
      : BaseObject(env, wrap) {
    MakeWeak();
+@@ -405,3 +435,4 @@
+ void SignBase::MemoryInfo(MemoryTracker* tracker) const {
+   tracker->TrackFieldWithSize("mdctx", mdctx_ ? kSizeOf_EVP_MD_CTX : 0);
++  tracker->TrackFieldWithSize("owned_digest", owned_ ? gshim_digest_memory_size() : 0);
+ }
 @@ -474,14 +512,24 @@
                                   int padding,
                                   std::optional<int> salt_len,

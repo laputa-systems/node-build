@@ -1,4 +1,12 @@
-use super::{gshim_digest_copy, gshim_digest_final, gshim_digest_free, gshim_digest_new, gshim_digest_update};
+use super::{
+    DigestHandle, gshim_digest_copy, gshim_digest_final, gshim_digest_free,
+    gshim_digest_memory_size, gshim_digest_new, gshim_digest_update,
+};
+
+#[test]
+fn reported_digest_memory_size_matches_the_box_payload_type() {
+    assert_eq!(gshim_digest_memory_size(), core::mem::size_of::<DigestHandle>());
+}
 
 #[test]
 fn sha3_copy_branches_without_consuming_the_source() {
