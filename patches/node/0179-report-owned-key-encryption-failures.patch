@@ -1,0 +1,32 @@
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -693,9 +693,11 @@
+     if (kind == 0) {
+       encrypted.reset(gshim_pbe_encrypt_pkcs8(bytes, size, static_cast<int>(cipher),
+                                               password.get<const uint8_t>(), password.size()));
+-      if (!encrypted) return {};
+-      bytes = gshim_pbe_encrypted_data(encrypted.get(), &size);
+-      if (!bytes) return {};
++      bytes = encrypted ? gshim_pbe_encrypted_data(encrypted.get(), &size) : nullptr;
++      if (bytes == nullptr || size == 0) {
++        THROW_ERR_CRYPTO_OPERATION_FAILED(env, "PKCS#8 encryption failed");
++        return {};
++      }
+       label = "ENCRYPTED PRIVATE KEY";
+     } else if (kind == 1 && config.format == EVPKeyPointer::PKFormatType::PEM) {
+       encrypted.reset(gshim_pbe_encrypt_traditional(bytes, size, static_cast<int>(cipher),
+@@ -883,9 +885,11 @@
+     const auto& password = *private_config->passphrase;
+     encrypted.reset(gshim_pbe_encrypt_pkcs8(bytes, size, static_cast<int>(cipher),
+                                              password.get<const uint8_t>(), password.size()));
+-    if (!encrypted) return {};
+-    bytes = gshim_pbe_encrypted_data(encrypted.get(), &size);
+-    if (!bytes) return {};
++    bytes = encrypted ? gshim_pbe_encrypted_data(encrypted.get(), &size) : nullptr;
++    if (bytes == nullptr || size == 0) {
++      THROW_ERR_CRYPTO_OPERATION_FAILED(env, "PKCS#8 encryption failed");
++      return {};
++    }
+     label = "ENCRYPTED PRIVATE KEY";
+   } else if (private_config && private_config->cipher) {
+     THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
