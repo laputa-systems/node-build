@@ -1813,7 +1813,6 @@ fn ca_status(extensions: &[CertificateExtension]) -> Option<bool> {
 }
 
 fn rsa_public(spki: &[u8]) -> Option<RsaPublic> {
-    use std::fmt::Write;
     let mut sequence = content(spki, 0x30)?;
     const RSA_ALGORITHM: &[u8] = b"\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00";
     if take(&mut sequence, 0x30)? != RSA_ALGORITHM { return None; }
@@ -1823,6 +1822,7 @@ fn rsa_public(spki: &[u8]) -> Option<RsaPublic> {
 }
 
 fn rsa_integers(pkcs1: &[u8]) -> Option<RsaPublic> {
+    use std::fmt::Write;
     let mut integers = content(pkcs1, 0x30)?;
     let modulus = content(take(&mut integers, 0x02)?, 0x02)?;
     let exponent = content(take(&mut integers, 0x02)?, 0x02)?;
