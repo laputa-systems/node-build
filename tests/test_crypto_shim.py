@@ -189,6 +189,7 @@ class VendorTest(unittest.TestCase):
                  patch.object(crypto_shim, "GRAVIOLA_MLKEM_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_ECDSA_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_RSA_LEGACY_FILES", {}), \
+                 patch.object(crypto_shim, "GRAVIOLA_WIDE_EXPONENT_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_ED25519_FILES", {}):
                 crypto_shim.patch_graviola(root, vendor)
                 self.assertEqual(source.read_bytes(), changed)
@@ -230,6 +231,7 @@ class VendorTest(unittest.TestCase):
                  patch.object(crypto_shim, "GRAVIOLA_MLKEM_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_ECDSA_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_RSA_LEGACY_FILES", {}), \
+                 patch.object(crypto_shim, "GRAVIOLA_WIDE_EXPONENT_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_ED25519_FILES", {}):
                 crypto_shim.patch_graviola_streaming(root, vendor)
                 self.assertEqual(source.read_bytes(), changed)
@@ -587,7 +589,7 @@ class VendorTest(unittest.TestCase):
             patch_inputs = (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH,
                          crypto_shim.GRAVIOLA_RSA_PATCH, crypto_shim.GRAVIOLA_RSA_OVERLAY,
                          crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.GRAVIOLA_RSA_KEYS_PATCH,
-                         crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY, crypto_shim.GRAVIOLA_MLKEM_PATCH, crypto_shim.GRAVIOLA_ECDSA_PATCH, crypto_shim.GRAVIOLA_RSA_LEGACY_PATCH, crypto_shim.ARGON2_PATCH,
+                         crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY, crypto_shim.GRAVIOLA_MLKEM_PATCH, crypto_shim.GRAVIOLA_ECDSA_PATCH, crypto_shim.GRAVIOLA_RSA_LEGACY_PATCH, crypto_shim.GRAVIOLA_WIDE_EXPONENT_PATCH, crypto_shim.ARGON2_PATCH,
                          crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.WEBPKI_DIRECT_CRL_PATCH, crypto_shim.WEBPKI_DIRECTORY_PATCH, crypto_shim.WEBPKI_BLOCKLIST_PATCH, crypto_shim.WEBPKI_V1_END_ENTITY_PATCH, crypto_shim.WEBPKI_V1_WILDCARD_PATCH, crypto_shim.PKCS5_PATCH,
                          crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH,
                          crypto_shim.RUSTLS_VERIFY_PATCH, crypto_shim.RUSTLS_GRAVIOLA_PATCH, crypto_shim.RUSTLS_FRAGMENT_PATCH,
@@ -703,7 +705,7 @@ class SymbolTest(unittest.TestCase):
         exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
         self.assertEqual(sorted(exported), self.declared)
 
-        self.assertEqual(len(self.declared), 130)
+        self.assertEqual(len(self.declared), 131)
 
 
     def nm(self, names, extra: str = "") -> str:

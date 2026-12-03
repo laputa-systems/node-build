@@ -1,0 +1,288 @@
+--- a/src/mid/rsa_pub.rs
++++ b/src/mid/rsa_pub.rs
+@@ -5,33 +5,29 @@
+ use crate::low;
+ 
+ #[derive(Clone, Debug)]
+ pub(crate) struct RsaPublicKey {
+     pub(crate) n: RsaPosInt,
+-    pub(crate) e: u32,
++    pub(crate) e: RsaPosInt,
+ 
+     montifier: RsaPosInt,
+     one: RsaPosInt,
+     n0: u64,
+ }
+ 
+ impl RsaPublicKey {
+     pub(crate) fn new(n: RsaPosInt, e: u32) -> Result<Self, Error> {
+-        Self::new_with_minimum(n, e, MIN_PUBLIC_MODULUS_BYTES)
++        Self::new_import(n, RsaPosInt::word(e.into()), false)
+     }
+ 
+-    pub(crate) fn new_legacy(n: RsaPosInt, e: u32) -> Result<Self, Error> {
+-        Self::new_with_minimum(n, e, 1)
+-    }
+-
+-    fn new_with_minimum(n: RsaPosInt, e: u32, minimum: usize) -> Result<Self, Error> {
++    pub(crate) fn new_import(n: RsaPosInt, e: RsaPosInt, legacy: bool) -> Result<Self, Error> {
++        let minimum = if legacy { 1 } else { MIN_PUBLIC_MODULUS_BYTES };
+         let n_len = n.len_bytes();
+         if n.is_even() || n.len_bits() < 2
+             || !(minimum..=MAX_PUBLIC_MODULUS_BYTES).contains(&n_len)
+-            || e < 3
+-            || e & 1 == 0
+-            || !RsaPosInt::word(u64::from(e)).less_than(&n)
++            || e.is_even() || e.less_than(&RsaPosInt::word(3))
++            || !e.less_than(&n) || (!legacy && e.len_bits() > 32)
+         {
+             return Err(Error::OutOfRange);
+         }
+ 
+         // determine M^2 mod n
+@@ -79,25 +75,21 @@
+         let c_mont: SecretRsaPosInt = c.to_montgomery(&self.montifier, &self.n).into();
+ 
+         // accumulator is 1 * 1 in montgomery domain, ie, just M
+         let mut accum: SecretRsaPosInt = self.one.clone().into();
+ 
++        let mut encoded = [0u8; MAX_PUBLIC_MODULUS_BYTES];
++        let bytes = self.e.to_bytes(&mut encoded).expect("validated exponent width");
+         let mut first = true;
+-        for bit in (0..self.e.ilog2() + 1).rev() {
+-            let tmp = if first {
+-                // avoid pointless squaring of multiplicative identity
+-                first = false;
+-                accum
+-            } else {
+-                accum.mont_sqr(&self.n, self.n0).into()
+-            };
+-
+-            let mask = 1 << bit;
+-            if self.e & mask == mask {
+-                accum = tmp.mont_mul(&c_mont, &self.n, self.n0).into();
+-            } else {
+-                accum = tmp;
++        for byte in bytes {
++            for bit in (0..8).rev() {
++                let set = byte & (1 << bit) != 0;
++                if first && !set { continue; }
++                let tmp = if first { first = false; accum } else {
++                    accum.mont_sqr(&self.n, self.n0).into()
++                };
++                accum = if set { tmp.mont_mul(&c_mont, &self.n, self.n0).into() } else { tmp };
+             }
+         }
+ 
+         // drop accumulator out of montgomery domain
+         accum.from_montgomery(&self.n)
+--- a/src/mid/rsa_priv.rs
++++ b/src/mid/rsa_priv.rs
+@@ -41,28 +41,28 @@
+         dq: RsaPosIntModP,
+         iqmp: RsaPosIntModP,
+         n: RsaPosIntModN,
+         e: u32,
+     ) -> Result<Self, Error> {
+-        Self::new_with_legacy(p, q, d, dp, dq, iqmp, n, e, false)
++        Self::new_with_legacy(p, q, d, dp, dq, iqmp, n, RsaPosIntModN::word(e.into()), false)
+     }
+ 
+     fn new_with_legacy(
+         p: RsaPosIntModP, q: RsaPosIntModP, d: RsaPosIntD,
+         dp: RsaPosIntModP, dq: RsaPosIntModP, iqmp: RsaPosIntModP,
+-        n: RsaPosIntModN, e: u32, legacy: bool,
++        n: RsaPosIntModN, e: RsaPosIntModN, legacy: bool,
+     ) -> Result<Self, Error> {
+         let p_len = p.len_bytes();
+         let minimum = if legacy { 2 } else { MIN_PRIVATE_MODULUS_BYTES };
+         if p.is_even()
+             || q.is_even()
+             || !(minimum..=MAX_PRIVATE_MODULUS_BYTES).contains(&p_len)
+         {
+             return Err(Error::OutOfRange);
+         }
+ 
+-        let public = if legacy { RsaPublicKey::new_legacy(n, e)? } else { RsaPublicKey::new(n, e)? };
++        let public = RsaPublicKey::new_import(n, e, legacy)?;
+         let p_montifier: SecretRsaPosIntModP = p.montifier().into();
+         let q_montifier = q.montifier().into();
+         let iqmp_mont = iqmp.to_montgomery(&p_montifier, &p).into();
+         let p0 = p.mont_neg_inverse();
+         let q0 = q.mont_neg_inverse();
+@@ -97,18 +97,19 @@
+         d: RsaPosIntD,
+         mut dp: RsaPosIntModP,
+         mut dq: RsaPosIntModP,
+         mut iqmp: RsaPosIntModP,
+         n: RsaPosIntModN,
+-        e: u32,
++        e: RsaPosIntModN,
+         legacy: bool,
+     ) -> Result<Self, Error> {
+         let minimum = if legacy { 2 } else { MIN_PRIVATE_MODULUS_BYTES };
+         if p.is_even() || q.is_even() || p.equals(&q)
+             || !(minimum..=MAX_PRIVATE_MODULUS_BYTES).contains(&p.len_bytes())
+             || !(minimum..=MAX_PRIVATE_MODULUS_BYTES).contains(&q.len_bytes())
+-            || e < 3 || e & 1 == 0 {
++            || e.is_even() || e.less_than(&RsaPosIntModN::word(3)) || !e.less_than(&n)
++            || (!legacy && e.len_bits() > 32) {
+             return Err(Error::OutOfRange);
+         }
+         let product: RsaPosIntModN = low::PosInt::mul(&p, &q);
+         if !product.equals(&n) || !d.less_than(&n) { return Err(Error::OutOfRange); }
+         let one = RsaPosIntModP::one();
+@@ -116,13 +117,12 @@
+         let qm1 = q.sub(&one);
+         if !dp.less_than(&pm1) || !dq.less_than(&qm1) || !iqmp.less_than(&p)
+             || !d.reduce_even(&pm1).equals(&dp) || !d.reduce_even(&qm1).equals(&dq) {
+             return Err(Error::OutOfRange);
+         }
+-        let exponent = RsaPosIntModP::word(e.into());
+-        let ep: RsaPosIntD = low::PosInt::mul(&dp, &exponent);
+-        let eq: RsaPosIntD = low::PosInt::mul(&dq, &exponent);
++        let ep: RsaPosIntD = low::PosInt::mul(&dp, &e.reduce_even(&pm1));
++        let eq: RsaPosIntD = low::PosInt::mul(&dq, &e.reduce_even(&qm1));
+         let inverse_check: RsaPosIntD = low::PosInt::mul(&q, &iqmp);
+         // The supplied q can have more limbs than p before normalization.
+         // General reduction handles the full inverse-check product in that case.
+         if !ep.reduce_even(&pm1).equals(&one) || !eq.reduce_even(&qm1).equals(&one)
+             || !inverse_check.reduce_even(&p).equals(&one) {
+@@ -165,20 +165,20 @@
+     pub(crate) fn encode_components<'a>(
+         &self,
+         buffer: &'a mut RsaComponentsBuffer,
+     ) -> Result<RsaComponents<'a>, Error> {
+         let (public_modulus, buffer) = buffer.0.split_at_mut(MAX_PUBLIC_MODULUS_BYTES + 1);
+-        let (public_exponent, buffer) = buffer.split_at_mut(4);
++        let (public_exponent, buffer) = buffer.split_at_mut(MAX_PUBLIC_MODULUS_BYTES + 1);
+         let (p, buffer) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+         let (q, buffer) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+         let (d, buffer) = buffer.split_at_mut(MAX_PUBLIC_MODULUS_BYTES + 1);
+         let (dp, buffer) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+         let (dq, buffer) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+         let (iqmp, _) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+ 
+         let public_modulus = self.public.n.to_bytes_asn1(public_modulus)?;
+-        public_exponent.copy_from_slice(&self.public.e.to_be_bytes());
++        let public_exponent = self.public.e.to_bytes_asn1(public_exponent)?;
+ 
+         let (key_p, key_q, key_dp, key_dq, key_iqmp) = match &self.input_order {
+             InputOrder::Canonical => (&self.p, &self.q, &self.dp, &self.dq, &self.iqmp),
+             InputOrder::Swapped(original) => (&self.q, &self.p, &self.dq, &self.dp, original.as_ref()),
+         };
+@@ -329,11 +329,11 @@
+ impl RsaComponentsBuffer {
+     pub(crate) const LEN: usize =
+         // public modulus and private exponent
+         (MAX_PUBLIC_MODULUS_BYTES + 1) * 2 +
+             // public exponent
+-            4 +
++            (MAX_PUBLIC_MODULUS_BYTES + 1) +
+             // private moduli and crt components
+             (MAX_PRIVATE_MODULUS_BYTES + 1) * 5;
+ }
+ 
+ impl Drop for RsaComponentsBuffer {
+@@ -342,11 +342,11 @@
+     }
+ }
+ 
+ impl Default for RsaComponentsBuffer {
+     fn default() -> Self {
+-        Self([0u8; 4619])
++        Self([0u8; Self::LEN])
+     }
+ }
+ 
+ const MAX_PRIVATE_MODULUS_BITS: usize = 4096;
+ const MAX_PRIVATE_MODULUS_WORDS: usize = MAX_PRIVATE_MODULUS_BITS / 64;
+--- a/src/high/rsa.rs
++++ b/src/high/rsa.rs
+@@ -38,18 +38,14 @@
+         if decoded.modulus.is_negative() {
+             return Err(Error::OutOfRange);
+         }
+ 
+         let n = PosInt::from_bytes(decoded.modulus.as_ref())?;
+-        let e = decoded
+-            .publicExponent
+-            .as_usize()
+-            .map_err(Error::Asn1Error)?;
+-        let e = e.try_into().map_err(|_| Error::OutOfRange)?;
++        if decoded.publicExponent.is_negative() { return Err(Error::OutOfRange); }
++        let e = PosInt::from_bytes(decoded.publicExponent.as_ref())?;
+ 
+-        let pub_key = if legacy { rsa_pub::RsaPublicKey::new_legacy(n, e)? }
+-                      else { rsa_pub::RsaPublicKey::new(n, e)? };
++        let pub_key = rsa_pub::RsaPublicKey::new_import(n, e, legacy)?;
+ 
+         Ok(Self(pub_key))
+     }
+ 
+     /// Decode an RSA `SubjectPublicKeyInfo` DER value.
+@@ -76,11 +72,11 @@
+     /// the supplied buffer.  Otherwise, on success, the range containing the
+     /// encoding is returned.
+     pub fn to_spki_der<'a>(&self, output: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_public();
+ 
+-        let mut pub_key_buffer = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES + 64];
++        let mut pub_key_buffer = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES * 2 + 64];
+         let pub_key_buffer = self.to_pkcs1_der(&mut pub_key_buffer)?;
+ 
+         let spki = pkix::SubjectPublicKeyInfo {
+             algorithm: pkix::AlgorithmIdentifier {
+                 algorithm: asn1::oid::rsaEncryption.clone(),
+@@ -104,15 +100,16 @@
+     pub fn to_pkcs1_der<'a>(&self, output: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_public();
+ 
+         let mut buffer = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES + 1];
+         let public_modulus = self.0.n.to_bytes_asn1(&mut buffer)?;
+-        let public_exponent = self.0.e.to_be_bytes();
++        let mut exponent_buffer = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES + 1];
++        let public_exponent = self.0.e.to_bytes_asn1(&mut exponent_buffer)?;
+ 
+         let pub_key = pkix::RSAPublicKey {
+             modulus: asn1::Integer::new(public_modulus),
+-            publicExponent: asn1::Integer::new(&public_exponent),
++            publicExponent: asn1::Integer::new(public_exponent),
+         };
+         let used = pub_key
+             .encode(&mut asn1::Encoder::new(output))
+             .map_err(Error::Asn1Error)?;
+         Ok(&output[..used])
+@@ -315,15 +312,12 @@
+             .iter().any(|integer| integer.is_negative()) {
+             return Err(Error::OutOfRange);
+         }
+ 
+         let n = PosInt::from_bytes(decoded.modulus.as_ref())?;
+-        let e = decoded
+-            .publicExponent
+-            .as_usize()
+-            .map_err(Error::Asn1Error)?;
+-        let e = e.try_into().map_err(|_| Error::OutOfRange)?;
++        if decoded.publicExponent.is_negative() { return Err(Error::OutOfRange); }
++        let e = PosInt::from_bytes(decoded.publicExponent.as_ref())?;
+ 
+         let p = PosInt::from_bytes(decoded.prime1.as_ref())?;
+         let q = PosInt::from_bytes(decoded.prime2.as_ref())?;
+         let d = PosInt::from_bytes(decoded.privateExponent.as_ref())?;
+         let dp = PosInt::from_bytes(decoded.exponent1.as_ref())?;
+--- a/src/low/posint.rs
++++ b/src/low/posint.rs
+@@ -752,11 +752,11 @@
+         let mut addend = r.clone();
+ 
+         // First, observe that any value of M-1 words cannot change
+         // when reduced by m (M := |m|).  So we can copy these top words
+         // in directly.
+-        let limit = r.used.saturating_sub(1);
++        let limit = r.used.saturating_sub(1).min(self.used);
+         let i = self.used.saturating_sub(limit);
+         r.words[..limit].copy_from_slice(&self.words[i..self.used]);
+ 
+         // For the remaining bits, we double-and-add them.
+         for j in (0..i).rev() {
