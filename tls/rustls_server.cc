@@ -218,6 +218,17 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     if (error) *error = ErrorFromRustls(result);
     return nullptr;
   }
+  if (options.signature_schemes) {
+    const rustls_server_config* restricted = nullptr;
+    result = rustls_server_config_clone_with_signature_schemes(
+        config, options.signature_schemes->data(), options.signature_schemes->size(), &restricted);
+    rustls_server_config_free(config);
+    if (result != RUSTLS_RESULT_OK) {
+      if (error) *error = ErrorFromRustls(result);
+      return nullptr;
+    }
+    config = restricted;
+  }
   return std::unique_ptr<ServerContext>(new ServerContext(config));
 }
 

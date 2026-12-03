@@ -129,7 +129,7 @@ NODE_HEADER = Path("deps/ncrypto/graviola_shim.h")
 NODE_PATCH = Path("patches/node/0001-graviola-crypto-divert.patch")
 TLS_SOURCES = ("node_peer_certificate.cc", "node_peer_certificate.h", "rustls_identity.cc", "rustls_identity.h", "rustls_client.cc",
                "rustls_client.h", "rustls_server.cc", "rustls_server.h", "rustls_ffi.h",
-               "trust_store.cc", "trust_store.h", "trust_state.h", "cipher_config.h")
+               "trust_store.cc", "trust_store.h", "trust_state.h", "cipher_config.h", "signature_schemes.h")
 LINK_STAMP = ".graviola-shim.sha256"
 LOCKED_CRATES = frozenset({
     "aes", "argon2", "cbc", "graviola", "hkdf", "hmac", "md-5", "pbkdf2", "pkcs8", "scrypt", "sha1", "sha2", "subtle", "time", "x509-parser", "zeroize",

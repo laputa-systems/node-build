@@ -261,6 +261,17 @@ std::unique_ptr<ClientContext> ClientContext::Create(
     SetError(error, result);
     return nullptr;
   }
+  if (options.signature_schemes) {
+    const rustls_client_config* restricted = nullptr;
+    result = rustls_client_config_clone_with_signature_schemes(
+        config, options.signature_schemes->data(), options.signature_schemes->size(), &restricted);
+    rustls_client_config_free(config);
+    if (result != RUSTLS_RESULT_OK) {
+      SetError(error, result);
+      return nullptr;
+    }
+    config = restricted;
+  }
   return std::unique_ptr<ClientContext>(
       new ClientContext(config, options.server_verification, options.protocol_versions));
 }
@@ -534,6 +545,15 @@ bool SessionCore::TakeHandshakeDone() {
 
 uint16_t SessionCore::ProtocolVersion() const {
   return rustls_connection_get_protocol_version(connection_);
+}
+
+std::vector<uint16_t> SessionCore::SharedSignatureSchemes() const {
+  std::vector<uint16_t> schemes;
+  for (size_t i = 0;; i++) {
+    uint16_t scheme = rustls_connection_get_shared_signature_scheme(connection_, i);
+    if (scheme == 0) return schemes;
+    schemes.push_back(scheme);
+  }
 }
 
 uint16_t SessionCore::CipherSuite() const {
