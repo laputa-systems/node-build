@@ -408,7 +408,8 @@ class VendorTest(unittest.TestCase):
                  patch.object(crypto_shim, "RUSTLS_FRAGMENT_ORIGINAL_SHA256", old_hash), \
                  patch.object(crypto_shim, "RUSTLS_FRAGMENT_PATCHED_SHA256", new_hash), \
                  patch.object(crypto_shim, "RUSTLS_CRL_FILES", {}), \
-                 patch.object(crypto_shim, "RUSTLS_ALPN_FILES", {}):
+                 patch.object(crypto_shim, "RUSTLS_ALPN_FILES", {}), \
+                 patch.object(crypto_shim, "RUSTLS_SIGALG_FILES", {}):
                 crypto_shim.patch_rustls(root, vendor)
                 crypto_shim.check_vendor(vendor, cargo)
                 source.write_bytes(b"tampered\n")
@@ -581,7 +582,7 @@ class VendorTest(unittest.TestCase):
                          crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.WEBPKI_DIRECT_CRL_PATCH, crypto_shim.WEBPKI_DIRECTORY_PATCH, crypto_shim.PKCS5_PATCH,
                          crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH,
                          crypto_shim.RUSTLS_VERIFY_PATCH, crypto_shim.RUSTLS_GRAVIOLA_PATCH, crypto_shim.RUSTLS_FRAGMENT_PATCH,
-                         crypto_shim.RUSTLS_FFI_DIRECTORY_PATCH, crypto_shim.RUSTLS_FFI_ALPN_PATCH, crypto_shim.RUSTLS_ALPN_PATCH, crypto_shim.RUSTLS_ALPN_FRAGMENT_PATCH,
+                         crypto_shim.RUSTLS_FFI_DIRECTORY_PATCH, crypto_shim.RUSTLS_FFI_ALPN_PATCH, crypto_shim.RUSTLS_FFI_SIGALG_PATCH, crypto_shim.RUSTLS_ALPN_PATCH, crypto_shim.RUSTLS_ALPN_FRAGMENT_PATCH, crypto_shim.RUSTLS_SIGALG_PATCH,
                          *(item[0] for item in crypto_shim.RUSTLS_CRL_FILES.values()),
                          *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
                          *(entry[2] for entry in crypto_shim.PBE_SECRET_PATCHES))

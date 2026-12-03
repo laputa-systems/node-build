@@ -75,6 +75,7 @@ struct ClientContextOptions {
   std::vector<std::string_view> crls = {};
   uint32_t max_send_fragment = 16384;
   const rustls_crl_directory* crl_directory = nullptr;
+  std::optional<std::vector<uint16_t>> signature_schemes = std::nullopt;
 };
 
 class ClientContext {
@@ -148,6 +149,7 @@ class SessionCore {
   bool TakeHandshakeDone();
   uint16_t ProtocolVersion() const;
   uint16_t CipherSuite() const;
+  std::vector<uint16_t> SharedSignatureSchemes() const;
   std::string CipherSuiteName() const;
   std::string KeyExchangeGroupName() const;
   std::string AlpnProtocol() const;

@@ -44,6 +44,7 @@ struct ServerContextCacheKey {
   bool prefer_server_cipher_order;
   std::vector<std::string> crls = {};
   std::shared_ptr<const rustls_crl_directory> crl_directory = nullptr;
+  std::optional<std::vector<uint16_t>> signature_schemes = std::nullopt;
   bool operator==(const ServerContextCacheKey&) const = default;
 };
 
@@ -58,6 +59,7 @@ struct ServerContextOptions {
   std::string_view ocsp_response = {};
   bool prefer_server_cipher_order = false;
   std::vector<const CertifiedIdentity*> additional_identities = {};
+  std::optional<std::vector<uint16_t>> signature_schemes = std::nullopt;
 };
 
 class ServerContext {

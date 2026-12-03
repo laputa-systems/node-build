@@ -1,0 +1,136 @@
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -962,6 +962,24 @@
+ }
+ 
+ impl rustls_client_config {
++    /// Clone a configuration with the given ordered handshake signature schemes.
++    #[no_mangle]
++    pub extern "C" fn rustls_client_config_clone_with_signature_schemes(
++        config: *const rustls_client_config,
++        schemes: *const u16,
++        schemes_len: usize,
++        config_out: *mut *const rustls_client_config,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let schemes = try_slice!(schemes, schemes_len);
++            if schemes.is_empty() { return rustls_result::InvalidParameter; }
++            let mut cloned = try_ref_from_ptr!(config).clone();
++            let config_out = try_ref_from_ptr_ptr!(config_out);
++            cloned.signature_schemes = Some(schemes.iter().copied().map(SignatureScheme::from).collect());
++            set_arc_mut_ptr(config_out, cloned);
++            rustls_result::Ok
++        }
++    }
+     /// Returns true if a `rustls_connection` created from the `rustls_client_config` will
+     /// operate in FIPS mode.
+     ///
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -619,6 +619,24 @@
+ }
+ 
+ impl rustls_server_config {
++    /// Clone a configuration with the given ordered handshake signature schemes.
++    #[no_mangle]
++    pub extern "C" fn rustls_server_config_clone_with_signature_schemes(
++        config: *const rustls_server_config,
++        schemes: *const u16,
++        schemes_len: usize,
++        config_out: *mut *const rustls_server_config,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let schemes = try_slice!(schemes, schemes_len);
++            if schemes.is_empty() { return rustls_result::InvalidParameter; }
++            let mut cloned = try_ref_from_ptr!(config).clone();
++            let config_out = try_ref_from_ptr_ptr!(config_out);
++            cloned.signature_schemes = Some(schemes.iter().copied().map(SignatureScheme::from).collect());
++            set_arc_mut_ptr(config_out, cloned);
++            rustls_result::Ok
++        }
++    }
+     /// Clone a server configuration with an initial outgoing record limit.
+     #[no_mangle]
+     pub extern "C" fn rustls_server_config_clone_with_max_send_fragment(
+--- a/src/connection.rs
++++ b/src/connection.rs
+@@ -611,6 +611,17 @@
+         }
+     }
+ 
++    /// Return one shared server signature scheme, or zero when the index is out of range.
++    #[no_mangle]
++    pub extern "C" fn rustls_connection_get_shared_signature_scheme(
++        conn: *const rustls_connection, index: usize,
++    ) -> u16 {
++        ffi_panic_boundary! {
++            try_ref_from_ptr!(conn).shared_signature_schemes().get(index)
++                .copied().map(u16::from).unwrap_or_default()
++        }
++    }
++
+     /// Retrieves the [IANA registered cipher suite identifier] agreed with the peer.
+     ///
+     /// This returns `TLS_NULL_WITH_NULL_NULL` (0x0000) until the ciphersuite is agreed.
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -131,6 +131,9 @@
+     MessageCertificatePayloadTooLarge = 7155,
+ 
+     // From Error, with fields that get dropped.
++    NoSharedSignatureAlgorithms = 7159,
++    NoSharedCipher = 7160,
++    NoSuitableSignatureAlgorithm = 7161,
+     PeerIncompatibleError = 7107,
+     PeerMisbehavedError = 7108,
+     InappropriateMessage = 7109,
+@@ -431,6 +434,9 @@
+             MessageInvalidCcs => write!(f, "invalid change cipher spec (CCS) payload"),
+             MessageInvalidOther => write!(f, "invalid message"),
+ 
++            NoSharedSignatureAlgorithms => write!(f, "no shared signature algorithms"),
++            NoSharedCipher => write!(f, "no shared cipher"),
++            NoSuitableSignatureAlgorithm => write!(f, "no suitable signature algorithm"),
+             PeerIncompatibleError => write!(f, "peer is incompatible"),
+             PeerMisbehavedError => write!(f, "peer misbehaved"),
+ 
+@@ -566,6 +572,9 @@
+ 
+         Error::NoCertificatesPresented => NoCertificatesPresented,
+         Error::DecryptError => DecryptError,
++        Error::PeerIncompatible(rustls::PeerIncompatible::NoSharedConfiguredSignatureSchemes) => NoSharedSignatureAlgorithms,
++        Error::PeerIncompatible(rustls::PeerIncompatible::NoCipherSuitesInCommon) => NoSharedCipher,
++        Error::PeerIncompatible(rustls::PeerIncompatible::NoSuitableConfiguredSignatureScheme) => NoSuitableSignatureAlgorithm,
+         Error::PeerIncompatible(_) => PeerIncompatibleError,
+         Error::PeerMisbehaved(_) => PeerMisbehavedError,
+         Error::UnsupportedNameType => UnsupportedNameType,
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -104,6 +104,9 @@
+   RUSTLS_RESULT_MESSAGE_UNSUPPORTED_KEY_EXCHANGE_ALGORITHM = 7152,
+   RUSTLS_RESULT_MESSAGE_INVALID_OTHER = 7153,
+   RUSTLS_RESULT_MESSAGE_CERTIFICATE_PAYLOAD_TOO_LARGE = 7155,
++  RUSTLS_RESULT_NO_SHARED_SIGNATURE_ALGORITHMS = 7159,
++  RUSTLS_RESULT_NO_SHARED_CIPHER = 7160,
++  RUSTLS_RESULT_NO_SUITABLE_SIGNATURE_ALGORITHM = 7161,
+   RUSTLS_RESULT_PEER_INCOMPATIBLE_ERROR = 7107,
+   RUSTLS_RESULT_PEER_MISBEHAVED_ERROR = 7108,
+   RUSTLS_RESULT_INAPPROPRIATE_MESSAGE = 7109,
+@@ -1019,6 +1022,17 @@
+     rustls_tls12_alpn_callback callback, void *userdata,
+     struct rustls_connection **out_conn, struct rustls_accepted_alert **out_alert);
+ 
++/** Clone a client configuration with ordered allowed handshake signature schemes. */
++rustls_result rustls_client_config_clone_with_signature_schemes(
++    const struct rustls_client_config *config, const uint16_t *schemes, size_t len,
++    const struct rustls_client_config **out);
++/** Clone a server configuration with ordered allowed handshake signature schemes. */
++rustls_result rustls_server_config_clone_with_signature_schemes(
++    const struct rustls_server_config *config, const uint16_t *schemes, size_t len,
++    const struct rustls_server_config **out);
++/** Return one shared server signature scheme, or zero when the index is out of range. */
++uint16_t rustls_connection_get_shared_signature_scheme(const struct rustls_connection *conn, size_t index);
++
+ struct rustls_str rustls_accepted_server_name(const struct rustls_accepted *accepted);
+ 
+ /** Return whether the accepted ClientHello requests OCSP stapling. */
