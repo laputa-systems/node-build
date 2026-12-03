@@ -1,0 +1,182 @@
+--- a/src/crypto/crypto_hash.cc
++++ b/src/crypto/crypto_hash.cc
+@@ -9,21 +9,14 @@
+ 
+ #include <openssl/evp.h>
+ 
+-#if NCRYPTO_USE_BORINGSSL_EVP_DO_ALL_FALLBACK
+-#include <openssl/digest.h>
+-#endif
+-
+-#include <algorithm>
+ #include <climits>
+ #include <cstdio>
+-#include <string_view>
+ #include <utility>
+ 
+ namespace node {
+ 
+ using ncrypto::DataPointer;
+ using ncrypto::EVPMDCtxPointer;
+-using ncrypto::MarkPopErrorOnReturn;
+ using v8::ArrayBuffer;
+ using v8::Context;
+ using v8::FunctionCallbackInfo;
+@@ -55,24 +48,6 @@
+   tracker->TraitTrackInline(digest_, "md");
+ }
+ 
+-#if NCRYPTO_USE_BORINGSSL_EVP_DO_ALL_FALLBACK
+-struct BoringSSLDigest {
+-  const EVP_MD* (*get)();
+-  const char* name;
+-};
+-
+-constexpr BoringSSLDigest kBoringSSLDigests[] = {
+-    {EVP_md4, "md4"},
+-    {EVP_md5, "md5"},
+-    {EVP_sha1, "sha1"},
+-    {EVP_sha224, "sha224"},
+-    {EVP_sha256, "sha256"},
+-    {EVP_sha384, "sha384"},
+-    {EVP_sha512, "sha512"},
+-    {EVP_sha512_256, "sha512-256"},
+-};
+-#endif
+-
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+ const EVP_MD* GetCachedMDByID(Environment* env,
+                               int32_t id,
+@@ -132,96 +107,46 @@
+   return {nullptr, digest, -1};
+ }
+ 
+-void SaveSupportedHashAlgorithmsAndCacheMD(const EVP_MD* md,
+-                                           const char* from,
+-                                           const char* to,
+-                                           void* arg) {
+-  if (!from) return;
+-  Environment* env = static_cast<Environment*>(arg);
+-  const ncrypto::Digest legacy = ncrypto::Digest::FromName(from);
+-  const char* canonical_name = legacy ? EVP_MD_get0_name(legacy) : nullptr;
+-  if (canonical_name == nullptr) return;
+-
+-  auto result = FetchAndMaybeCacheMD(env, from, {}, canonical_name);
+-  if (result.cached_md || result.digest) {
+-    env->supported_hash_algorithms.push_back(from);
+-  }
+-}
+-
+-struct ProviderHashNameContext {
+-  Environment* env;
+-};
+-
+-void SaveSupportedProviderHashName(const char* name, void* arg) {
+-  if (name == nullptr) return;
+-
+-  const std::string_view name_view(name);
+-  const bool is_dotted_decimal =
+-      name_view.find('.') != std::string_view::npos &&
+-      std::all_of(name_view.begin(), name_view.end(), [](unsigned char c) {
+-        return (c >= '0' && c <= '9') || c == '.';
+-      });
+-  if (is_dotted_decimal) return;
+-
+-  std::string normalized_name(name_view);
+-  std::transform(normalized_name.begin(),
+-                 normalized_name.end(),
+-                 normalized_name.begin(),
+-                 [](unsigned char c) {
+-                   if (c >= 'A' && c <= 'Z') {
+-                     return static_cast<char>(c + ('a' - 'A'));
+-                   }
+-                   return static_cast<char>(c);
+-                 });
+-
+-  auto* context = static_cast<ProviderHashNameContext*>(arg);
+-  auto result = FetchAndMaybeCacheMD(
+-      context->env, normalized_name.c_str(), {}, normalized_name.c_str());
+-  if (result.cached_md || result.digest) {
+-    context->env->supported_hash_algorithms.push_back(normalized_name);
+-  }
+-}
+-
+-void SaveSupportedProviderHashAlgorithms(EVP_MD* md, void* arg) {
+-  ProviderHashNameContext context = {
+-      .env = static_cast<Environment*>(arg),
+-  };
+-  EVP_MD_names_do_all(md, SaveSupportedProviderHashName, &context);
+-}
+-
+-#else
+-void SaveSupportedHashAlgorithms(const EVP_MD* md,
+-                                 const char* from,
+-                                 const char* to,
+-                                 void* arg) {
+-  if (!from) return;
+-  Environment* env = static_cast<Environment*>(arg);
+-  env->supported_hash_algorithms.push_back(from);
+-}
+ #endif  // NCRYPTO_USE_OPENSSL3_PROVIDER
+ 
+ const std::vector<std::string>& GetSupportedHashAlgorithms(Environment* env) {
+   if (env->supported_hash_algorithms.empty()) {
+-    MarkPopErrorOnReturn mark_pop_error_on_return;
+-#if NCRYPTO_USE_BORINGSSL_EVP_DO_ALL_FALLBACK
+-    for (const auto& digest : kBoringSSLDigests) {
+-      static_cast<void>(digest.get);
+-      env->supported_hash_algorithms.emplace_back(digest.name);
+-    }
+-#elif NCRYPTO_USE_OPENSSL3_PROVIDER
+-    // Since we'll fetch the EVP_MD*, cache them along the way to speed up
+-    // later lookups instead of throwing them away immediately.
+-    EVP_MD_do_all_sorted(SaveSupportedHashAlgorithmsAndCacheMD, env);
+-    EVP_MD_do_all_provided(nullptr, SaveSupportedProviderHashAlgorithms, env);
+-#else
+-    EVP_MD_do_all_sorted(SaveSupportedHashAlgorithms, env);
+-#endif
+-#if NCRYPTO_USE_BORINGSSL
+-    // SHA-3 descriptors are not included in BoringSSL's name registry.
+-    for (const char* name : {"sha3-256", "sha3-384", "sha3-512"}) {
+-      env->supported_hash_algorithms.emplace_back(name);
+-    }
+-#endif
++    env->supported_hash_algorithms = {
++        "RSA-MD5",
++        "RSA-SHA1",
++        "RSA-SHA1-2",
++        "RSA-SHA256",
++        "RSA-SHA3-256",
++        "RSA-SHA3-384",
++        "RSA-SHA3-512",
++        "RSA-SHA384",
++        "RSA-SHA512",
++        "id-rsassa-pkcs1-v1_5-with-sha3-256",
++        "id-rsassa-pkcs1-v1_5-with-sha3-384",
++        "id-rsassa-pkcs1-v1_5-with-sha3-512",
++        "md5",
++        "md5WithRSAEncryption",
++        "sha-1",
++        "sha-256",
++        "sha-384",
++        "sha-512",
++        "sha1",
++        "sha1WithRSAEncryption",
++        "sha2-256",
++        "sha2-384",
++        "sha2-512",
++        "sha256",
++        "sha256WithRSAEncryption",
++        "sha3-256",
++        "sha3-384",
++        "sha3-512",
++        "sha384",
++        "sha384WithRSAEncryption",
++        "sha512",
++        "sha512WithRSAEncryption",
++        "ssl3-md5",
++        "ssl3-sha1",
++    };
+   }
+   return env->supported_hash_algorithms;
+ }
