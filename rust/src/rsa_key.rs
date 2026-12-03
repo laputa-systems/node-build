@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 pub(crate) enum RsaMaterial {
     Public(Arc<OaepPublicKey>),
+    Projected(Box<OaepPublicKey>),
     Private(Box<OaepPrivateKey>),
     Wide(Box<WideSigningKey>),
 }
@@ -17,25 +18,39 @@ impl RsaKey {
     fn modulus_len(&self) -> usize {
         match &self.material {
             RsaMaterial::Public(key) => key.modulus_len_bytes(),
+            RsaMaterial::Projected(key) => key.modulus_len_bytes(),
             RsaMaterial::Private(key) => key.modulus_len_bytes(),
             RsaMaterial::Wide(key) => key.modulus_len_bytes(),
         }
     }
 }
 
-fn wide_public(key: &WideSigningKey) -> Option<Arc<OaepPublicKey>> {
+enum PublicValue<'a> {
+    Borrowed(&'a OaepPublicKey),
+    Owned(OaepPublicKey),
+}
+
+impl std::ops::Deref for PublicValue<'_> {
+    type Target = OaepPublicKey;
+    fn deref(&self) -> &Self::Target {
+        match self { Self::Borrowed(key) => key, Self::Owned(key) => key }
+    }
+}
+
+fn wide_public(key: &WideSigningKey) -> Option<OaepPublicKey> {
     let public = key.try_public_key().ok()?;
     let cap = key.modulus_len_bytes().checked_mul(2)?.checked_add(64)?;
     let mut der = rsa_output_buffer(cap)?;
     let der = public.to_spki_der(&mut der).ok()?;
-    OaepPublicKey::from_spki_der_legacy(der).ok().map(Arc::new)
+    OaepPublicKey::from_spki_der_legacy(der).ok()
 }
 
-fn public_key(key: &RsaKey) -> Option<Arc<OaepPublicKey>> {
+fn public_key(key: &RsaKey) -> Option<PublicValue<'_>> {
     match &key.material {
-        RsaMaterial::Public(key) => Some(Arc::clone(key)),
-        RsaMaterial::Private(key) => Some(Arc::new(key.public_key())),
-        RsaMaterial::Wide(key) => wide_public(key),
+        RsaMaterial::Public(key) => Some(PublicValue::Borrowed(key)),
+        RsaMaterial::Projected(key) => Some(PublicValue::Borrowed(key)),
+        RsaMaterial::Private(key) => Some(PublicValue::Owned(key.public_key())),
+        RsaMaterial::Wide(key) => wide_public(key).map(PublicValue::Owned),
     }
 }
 
@@ -124,8 +139,27 @@ pub unsafe extern "C" fn gshim_rsa_import_pkcs1(
 pub unsafe extern "C" fn gshim_rsa_public_only(key: *const RsaKey) -> *mut RsaKey {
     // SAFETY: the caller retains a live handle during the call.
     let Some(key) = (unsafe { super::shared(key) }) else { return core::ptr::null_mut() };
-    let Some(public) = public_key(key) else { return core::ptr::null_mut() };
-    Box::into_raw(Box::new(RsaKey { material: RsaMaterial::Public(public), algorithm: key.algorithm.clone() }))
+    let Some(algorithm) = key.algorithm.try_clone() else { return core::ptr::null_mut() };
+    let material = match &key.material {
+        RsaMaterial::Public(public) => RsaMaterial::Public(Arc::clone(public)),
+        _ => {
+            let Some(public) = public_key(key) else { return core::ptr::null_mut() };
+            let public = match public {
+                PublicValue::Owned(public) => public,
+                PublicValue::Borrowed(public) => {
+                    let Some(cap) = key.modulus_len().checked_mul(2).and_then(|n| n.checked_add(64)) else { return core::ptr::null_mut() };
+                    let Some(mut der) = rsa_output_buffer(cap) else { return core::ptr::null_mut() };
+                    let Ok(der) = public.to_spki_der(&mut der) else { return core::ptr::null_mut() };
+                    let Ok(public) = OaepPublicKey::from_spki_der_legacy(der) else { return core::ptr::null_mut() };
+                    public
+                }
+            };
+            let Some(public) = crate::rsa_box::try_box(public) else { return core::ptr::null_mut() };
+            RsaMaterial::Projected(public)
+        }
+    };
+    crate::rsa_box::try_box(RsaKey { material, algorithm })
+        .map_or(core::ptr::null_mut(), Box::into_raw)
 }
 
 /// Return the modulus width of a live RSA handle, or zero for a null handle.
@@ -175,6 +209,7 @@ pub unsafe extern "C" fn gshim_rsa_oaep_key(
     let Some(mut result) = rsa_output_buffer(key.modulus_len()) else { return 0 };
     let length = match (&key.material, encrypt) {
         (RsaMaterial::Public(key), 1) => key.encrypt(data, label, params, &mut result).map(|v| v.len()),
+        (RsaMaterial::Projected(key), 1) => key.encrypt(data, label, params, &mut result).map(|v| v.len()),
         (RsaMaterial::Private(key), 1) => key.public_key().encrypt(data, label, params, &mut result).map(|v| v.len()),
         (RsaMaterial::Private(key), 0) => key.decrypt(data, label, params, &mut result).map(|v| v.len()),
         (RsaMaterial::Wide(key), 1) => wide_public(key).ok_or(graviola::Error::OutOfRange)
@@ -260,6 +295,7 @@ pub unsafe extern "C" fn gshim_rsa_export_der(
         let Some(mut pkcs1) = rsa_output_buffer(cap) else { return 0 };
         let encoded = match (&key.material, format) {
             (RsaMaterial::Public(key), 1) => key.to_pkcs1_der(&mut pkcs1).map(|value| value.len()),
+            (RsaMaterial::Projected(key), 1) => key.to_pkcs1_der(&mut pkcs1).map(|value| value.len()),
             (RsaMaterial::Private(key), 1) => key.public_key().to_pkcs1_der(&mut pkcs1).map(|value| value.len()),
             (RsaMaterial::Private(key), 3) => key.to_pkcs1_der(&mut pkcs1).map(|value| value.len()),
             (RsaMaterial::Wide(key), 1) => key.try_public_key().and_then(|public| public.to_pkcs1_der(&mut pkcs1).map(|value| value.len())),
@@ -279,7 +315,9 @@ pub unsafe extern "C" fn gshim_rsa_export_der(
     }
     let encoded = match (&key.material, format) {
         (RsaMaterial::Public(key), 0) => key.to_pkcs1_der(&mut scratch).map(|value| value.len()),
+        (RsaMaterial::Projected(key), 0) => key.to_pkcs1_der(&mut scratch).map(|value| value.len()),
         (RsaMaterial::Public(key), 1) => key.to_spki_der(&mut scratch).map(|value| value.len()),
+        (RsaMaterial::Projected(key), 1) => key.to_spki_der(&mut scratch).map(|value| value.len()),
         (RsaMaterial::Private(key), 0) => key.public_key().to_pkcs1_der(&mut scratch).map(|value| value.len()),
         (RsaMaterial::Private(key), 1) => key.public_key().to_spki_der(&mut scratch).map(|value| value.len()),
         (RsaMaterial::Private(key), 2) => key.to_pkcs1_der(&mut scratch).map(|value| value.len()),
@@ -627,6 +665,7 @@ pub unsafe extern "C" fn gshim_rsa_export_component(
     let (encoded, skip) = match &key.material {
         RsaMaterial::Private(key) => (key.to_pkcs1_der(&mut der), 1),
         RsaMaterial::Public(key) if index < 2 => (key.to_pkcs1_der(&mut der), 0),
+        RsaMaterial::Projected(key) if index < 2 => (key.to_pkcs1_der(&mut der), 0),
         RsaMaterial::Wide(key) => (key.to_pkcs1_der(&mut der), 1),
         _ => return 0,
     };
@@ -725,6 +764,7 @@ pub unsafe extern "C" fn gshim_rsa_pkcs1_message(
     let signed = match (&key.material, operation) {
         (RsaMaterial::Private(key), 1) => key.signing_key().sign_pkcs1_message(data, &mut result).map(|value| value.len()),
         (RsaMaterial::Public(key), 2) => key.verifying_key().recover_pkcs1_message(data, &mut result).map(|value| value.len()),
+        (RsaMaterial::Projected(key), 2) => key.verifying_key().recover_pkcs1_message(data, &mut result).map(|value| value.len()),
         (RsaMaterial::Private(key), 2) => key.public_key().verifying_key().recover_pkcs1_message(data, &mut result).map(|value| value.len()),
         (RsaMaterial::Wide(key), 1) => key.sign_pkcs1_message(data, &mut result).map(|value| value.len()),
         (RsaMaterial::Wide(key), 2) => wide_public(key).ok_or(graviola::Error::OutOfRange)

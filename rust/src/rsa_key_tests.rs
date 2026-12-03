@@ -143,7 +143,7 @@ fn import_and_public_projection_own_independent_handles() {
     assert_eq!(unsafe { crate::rsa_key::gshim_rsa_modulus_len(public) }, 256);
     assert_eq!(unsafe { crate::rsa_key::gshim_rsa_modulus_len(core::ptr::null()) }, 0);
     // SAFETY: public is a live handle.
-    assert!(matches!(unsafe { &*public }.material, RsaMaterial::Public(_)));
+    assert!(matches!(unsafe { &*public }.material, RsaMaterial::Public(_) | RsaMaterial::Projected(_)));
     // SAFETY: public is live and retained for the call.
     let second_public = unsafe { gshim_rsa_public_only(public) };
     assert!(!second_public.is_null());

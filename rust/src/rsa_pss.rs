@@ -37,6 +37,20 @@ pub(crate) enum RsaAlgorithm {
     Pss { algorithm: Vec<u8>, restrictions: Option<PssRestrictions> },
 }
 
+impl RsaAlgorithm {
+    pub(crate) fn try_clone(&self) -> Option<Self> {
+        match self {
+            Self::Rsa => Some(Self::Rsa),
+            Self::Pss { algorithm, restrictions } => {
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(algorithm.len()).ok()?;
+                copy.extend_from_slice(algorithm);
+                Some(Self::Pss { algorithm: copy, restrictions: *restrictions })
+            }
+        }
+    }
+}
+
 fn hash_algorithm(input: &[u8]) -> Option<PssHash> {
     let (body, _, rest) = take(input, 0x30)?;
     if !rest.is_empty() { return None; }
