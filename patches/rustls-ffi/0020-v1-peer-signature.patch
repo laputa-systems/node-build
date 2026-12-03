@@ -1,0 +1,103 @@
+--- a/src/verdict.rs
++++ b/src/verdict.rs
+@@ -2,7 +2,7 @@
+ use std::sync::Arc;
+ 
+ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+-use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, ServerName, UnixTime};
++use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, ServerName, SubjectPublicKeyInfoDer, UnixTime};
+ use rustls::server::ParsedCertificate;
+ use rustls::{CertificateError, DigitallySignedStruct, DistinguishedName, Error, SignatureScheme};
+ 
+@@ -101,12 +101,47 @@
+     recording: bool,
+     request_ocsp: bool,
+     signature_algorithms: &'static [&'static dyn rustls::pki_types::SignatureVerificationAlgorithm],
++    handshake_algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+ }
+ 
+ impl RecordingServerCertVerifier {
+-    pub(crate) fn new(inner: Arc<dyn ServerCertVerifier>, direct_trust_anchors: Vec<CertificateDer<'static>>, direct_trust_crls: Vec<CertificateRevocationListDer<'static>>, recording: bool, request_ocsp: bool, signature_algorithms: &'static [&'static dyn rustls::pki_types::SignatureVerificationAlgorithm]) -> Self {
+-        Self { inner, direct_trust_anchors, direct_trust_crls, recording, request_ocsp, signature_algorithms }
++    pub(crate) fn new(inner: Arc<dyn ServerCertVerifier>, direct_trust_anchors: Vec<CertificateDer<'static>>, direct_trust_crls: Vec<CertificateRevocationListDer<'static>>, recording: bool, request_ocsp: bool, handshake_algorithms: rustls::crypto::WebPkiSupportedAlgorithms) -> Self {
++        Self { inner, direct_trust_anchors, direct_trust_crls, recording, request_ocsp, signature_algorithms: handshake_algorithms.all, handshake_algorithms }
++    }
++}
++
++fn version_one_spki<'a>(cert: &'a CertificateDer<'_>, error: &Error) -> Option<SubjectPublicKeyInfoDer<'a>> {
++    if !matches!(error, Error::InvalidCertificate(CertificateError::Other(other))
++        if matches!(other.0.downcast_ref::<webpki::Error>(), Some(webpki::Error::UnsupportedCertVersion))) {
++        return None;
++    }
++    let (remaining, cert) = x509_parser::parse_x509_certificate(cert.as_ref()).ok()?;
++    if !remaining.is_empty() || cert.version().0 != 0 {
++        return None;
++    }
++    Some(SubjectPublicKeyInfoDer::from(cert.tbs_certificate.subject_pki.raw))
++}
++
++fn verify_tls12_raw_signature(
++    message: &[u8], spki: &SubjectPublicKeyInfoDer<'_>, dss: &DigitallySignedStruct,
++    algorithms: &rustls::crypto::WebPkiSupportedAlgorithms,
++) -> Result<HandshakeSignatureValid, Error> {
++    let key = webpki::RawPublicKeyEntity::try_from(spki).map_err(direct_trust_error)?;
++    let candidates = algorithms.mapping.iter().find(|(scheme, _)| *scheme == dss.scheme)
++        .map(|(_, candidates)| *candidates)
++        .ok_or(rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme)?;
++    let mut last_error = None;
++    for algorithm in candidates {
++        match key.verify_signature(*algorithm, message, dss.signature()) {
++            Ok(()) => return Ok(HandshakeSignatureValid::assertion()),
++            Err(error @ webpki::Error::UnsupportedSignatureAlgorithmForPublicKeyContext(_)) => last_error = Some(error),
++            Err(error) => return Err(direct_trust_error(error)),
++        }
+     }
++    match last_error {
++        Some(error) => Err(direct_trust_error(error)),
++        None => Err(rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into()),
++    }
+ }
+ 
+ impl ServerCertVerifier for RecordingServerCertVerifier {
+@@ -157,7 +192,13 @@
+         cert: &CertificateDer<'_>,
+         dss: &DigitallySignedStruct,
+     ) -> Result<HandshakeSignatureValid, Error> {
+-        self.inner.verify_tls12_signature(message, cert, dss)
++        match self.inner.verify_tls12_signature(message, cert, dss) {
++            Err(error) if self.recording => match version_one_spki(cert, &error) {
++                Some(spki) => verify_tls12_raw_signature(message, &spki, dss, &self.handshake_algorithms),
++                None => Err(error),
++            },
++            result => result,
++        }
+     }
+ 
+     fn verify_tls13_signature(
+@@ -166,7 +207,14 @@
+         cert: &CertificateDer<'_>,
+         dss: &DigitallySignedStruct,
+     ) -> Result<HandshakeSignatureValid, Error> {
+-        self.inner.verify_tls13_signature(message, cert, dss)
++        match self.inner.verify_tls13_signature(message, cert, dss) {
++            Err(error) if self.recording => match version_one_spki(cert, &error) {
++                Some(spki) => rustls::crypto::verify_tls13_signature_with_raw_key(
++                    message, &spki, dss, &self.handshake_algorithms),
++                None => Err(error),
++            },
++            result => result,
++        }
+     }
+ 
+     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -706,7 +706,7 @@
+                 None => return rustls_result::NoServerCertVerifier,
+             };
+             let verifier: Arc<dyn ServerCertVerifier> = if record_server_cert_verdict || builder.request_ocsp || !builder.direct_trust_anchors.is_empty() {
+-                Arc::new(RecordingServerCertVerifier::new(verifier, builder.direct_trust_anchors, builder.direct_trust_crls, record_server_cert_verdict, builder.request_ocsp, provider.signature_verification_algorithms.all))
++                Arc::new(RecordingServerCertVerifier::new(verifier, builder.direct_trust_anchors, builder.direct_trust_crls, record_server_cert_verdict, builder.request_ocsp, provider.signature_verification_algorithms))
+             } else {
+                 verifier
+             };

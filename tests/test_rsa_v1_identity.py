@@ -40,6 +40,35 @@ class RsaV1IdentityTest(unittest.TestCase):
             subprocess.run([str(binary), str(cert), str(key), str(der), str(wrong)],
                            cwd=REPO_ROOT, check=True, timeout=30)
 
+    def test_peer_certificate_verdict_and_handshake_signature(self):
+        reason = rustls_adapter.unavailable_reason(REPO_ROOT)
+        if reason is not None:
+            self.skipTest(reason)
+        binary = rustls_adapter.build_loopback(REPO_ROOT)
+        fixtures = REPO_ROOT / "tests/fixtures/tls"
+        for version in ("12", "13"):
+            for verify, key, expected in (
+                ("record", "rsa-v1-key.pem", "complete"),
+                ("enforce", "rsa-v1-key.pem", "failed"),
+                ("record", "rsa-v1-other-key.pem", "failed"),
+            ):
+                with self.subTest(version=version, verify=verify, key=key):
+                    report = rustls_adapter.run_loopback(
+                        binary, ca=fixtures / "ca.pem", cert=fixtures / "rsa-v1-cert.pem",
+                        key=fixtures / key, server_name="localhost", versions=version, verify=verify,
+                    )
+                    self.assertEqual(report["client.handshake"], expected, report)
+                    if expected == "complete":
+                        self.assertNotEqual(report["client.verdict_chain"], "ok", report)
+                        self.assertNotEqual(report["client.verdict_name"], "ok", report)
+                        self.assertEqual(report["client.peer_chain"], "match", report)
+                    elif verify == "record":
+                        self.assertEqual(report["client.error_code"], "7127", report)
+                        self.assertEqual(report["client.received"], "0", report)
+                    else:
+                        self.assertNotEqual(report["client.error_code"], "0", report)
+                        self.assertEqual(report["client.received"], "0", report)
+
     def test_reference_node_accepts_matching_identity(self):
         reference = os.environ.get("NODE_REFERENCE")
         if not reference:
