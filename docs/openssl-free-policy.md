@@ -1,4 +1,4 @@
-# OpenSSL-free product policy (ADOPTED 2026-12-02; amended by decisions 8–12)
+# OpenSSL-free product policy (ADOPTED 2026-12-02; amended by decisions 8–13)
 
 > Status: adopted. Open questions below are decided; the decision log
 > records each answer. The spike record lives on
@@ -74,6 +74,13 @@
     `--openssl-config`, `--openssl-legacy-provider`. Trust defaults to
     Node's pinned `node_root_certs.h`. LIEF's bundled mbedtls (single
     executable tooling) is recorded as a non-OpenSSL exception.
+
+13. RSA generation uses Graviola. New RSA keys must have a modulus of at
+    least 2048 bits. The generation floor applies to both RSA and RSA-PSS
+    through Node and WebCrypto. Existing import and verification contracts
+    are separate. Before switching generation to the provider, qualify
+    supported exponents and odd bit lengths, entropy failure handling and
+    side-channel behavior.
 
 ## Principles (non-negotiable)
 
