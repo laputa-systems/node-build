@@ -1,0 +1,31 @@
+--- a/src/high/rsa.rs
++++ b/src/high/rsa.rs
+@@ -307,6 +307,19 @@
+     fn probable_prime(&self, rounds: usize, rng: &mut dyn RandomSource) -> Result<bool, Error> {
+         let words = self.0.len();
+         if rounds == 0 || self.0.first().is_none_or(|word| word & 1 == 0) { return Err(Error::OutOfRange); }
++        // Small primes can divide the screening product themselves. Decide
++        // this bounded range exactly before screening and Miller–Rabin, which
++        // has no suitable witness when the candidate is 3.
++        if crate::low::bignum_bitsize(&self.0) <= 10 {
++            let value = self.0[0];
++            if value < 3 { return Ok(false); }
++            let mut divisor = 3;
++            while divisor <= value / divisor {
++                if value.is_multiple_of(divisor) { return Ok(false); }
++                divisor += 2;
++            }
++            return Ok(true);
++        }
+         if rsa_priv::small_prime_product().len() > words.checked_mul(8).ok_or(Error::OutOfRange)? {
+             return Err(Error::OutOfRange);
+         }
+@@ -489,8 +502,6 @@
+         let mut one = WideScratch::zero(words)?;
+         one.0[0] = 1;
+         if self.p.0[0] & 1 == 0 || self.q.0[0] & 1 == 0
+-            || crate::low::bignum_bitsize(&self.p.0).div_ceil(8) < 128
+-            || crate::low::bignum_bitsize(&self.q.0).div_ceil(8) < 128
+             || crate::low::bignum_cmp_lt(&one.0, &self.p.0) == 0
+             || crate::low::bignum_cmp_lt(&one.0, &self.q.0) == 0
+             || crate::low::bignum_eq(&self.p.0, &self.q.0)
