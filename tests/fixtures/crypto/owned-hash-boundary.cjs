@@ -28,6 +28,10 @@ async function main() {
     () => crypto.hash('sha256', 'x', { functionName: Buffer.from('x') }),
     () => crypto.createHash('sha256', { functionName: Buffer.from([0]) }),
     () => crypto.hash('sha256', 'x', { functionName: Buffer.from([0]) }),
+    () => crypto.createHash('sha256', { customization: Buffer.from('x') }),
+    () => crypto.hash('sha256', 'x', { customization: Buffer.from('x') }),
+    () => crypto.createHash('not-a-digest', { customization: Buffer.from([0]) }),
+    () => crypto.hash('not-a-digest', 'x', { customization: Buffer.from([0]) }),
     () => crypto.createHash('not-a-digest'),
     () => crypto.hash('not-a-digest', 'x'),
   ]) compatible.push(capture(run));
