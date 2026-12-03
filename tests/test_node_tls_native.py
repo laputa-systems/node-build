@@ -11,6 +11,23 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class NodeTlsNativeTest(unittest.TestCase):
+    def test_sni_and_alpn_certificate_getters_match_stock(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixtures = REPO_ROOT / "tests/fixtures/tls"
+        script = fixtures / "node-sni-certificate-observation.cjs"
+        stock = json.loads(subprocess.check_output([reference, str(script), str(fixtures)], text=True, timeout=30))
+        product = json.loads(subprocess.check_output([str(binary), str(script), str(fixtures)], text=True, timeout=30))
+        self.assertEqual(product, stock)
+        env = {**os.environ, "NODE_TEST_PENDING_KEY": "1"}
+        subprocess.run([str(binary), str(script), str(fixtures)], env=env, check=True,
+                       stdout=subprocess.DEVNULL, timeout=30)
+
     def test_owned_tls_transport_lifecycle_and_session_contract(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
