@@ -4,16 +4,16 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-Paused 2026-12-02. Resume with “resume the roadmap”. From `main`, first run `git worktree add .work/wt/crypto-port product/crypto-port`.
+Active 2026-12-03 on `product/crypto-port`. Use its existing worktree, or recreate it from `main` with `git worktree add .work/wt/crypto-port product/crypto-port`.
 
 - Kache is integrated on main. Cold and warm macOS builds produced working Node 26.14.0 executables. The warm build recorded 4,813 hits and two misses. Use the owned kache release at `7c460a8754`.
-- The OpenSSL-free development branch is parked locally at `d85effa75dd`. The last standards-reviewed and pushed development revision is `3e413693768`. Neither is release-qualified. The last accepted policy/foundation integration was `product/openssl-free` at `2e6f602`.
-- First finish the standards gate for `d85effa75dd` against `3e413693768`. Patch 0120 captures trust when a context takes ownership of a private root store. Seven focused macOS TLS tests, the trust-state test and patch reapplication passed. The development link still references 570 OpenSSL symbols. The fixture for default CA file rotation passed on stock Node and failed before the fix.
-- Then reconcile `product/crl-node` at `20248dff44b` and `product/direct-anchor` at `097b4a07472` against current TLS code. Both are unqualified local branches. Reuse the direct-anchor fixtures and verifier work before writing new patches. Explicit CRLs with private CA roots work; active CRLs with default CA paths and exact-leaf revocation still need integration.
+- The reviewed development branch is pushed through `59d314d3693`. The last accepted policy/foundation integration was `product/openssl-free` at `2e6f602`. Release qualification remains open.
+- Patch 0120 captures trust when a context takes ownership of a private root store. Its standards gate passed. The preceding development link referenced 570 OpenSSL symbols.
+- The adapter now verifies revocation lists for directly trusted peers in both roles. From the development branch, set `NODE_REFERENCE` to pinned stock Node 26.14.0, build the unified archive, and run `sh bootstrap/buildlib-run -- -m unittest tests.test_rustls_crl tests.test_crypto_shim.SymbolTest`. All ten tests passed on macOS. The next Node integration covers active CRLs from the default CA file and hashed directories.
 - Stock snapshots the default CA file when a private store is created. Directory lookup is lazy. For one issuer, the first matching directory wins; consecutive `<issuer-hash>.r0`, `.r1` entries contribute lists, and a gap stops the scan. Preserve those semantics and compare both TLS roles. The owned name hash matched all 118 stock root names.
 - Reconcile `product/ed25519-consumer` at `420659bd296` and `park/argon2-validation` at `55a83a7a2bf` only if the integrated encrypted-key implementation lacks behavior they cover. Both preserve unverified changes. Earlier alternatives `product/owned-keys`, `product/t5a`, `verify/crypto-native` and `spike/openssl-graviola` remain available for key, X.509 and native comparisons.
 - Graviola producer branches remain in the owned fork. `feat/mlkem-key-import` at `7224df1b6` still needs native Node integration; `feat/rsa-signatures`, `feat/rsa-oaep`, `feat/streaming-aead` and `fix/node-sha3-384` preserve the earlier provider work. The producer checkout `node-sha3-384` contains `sha3-384-upstream`, whose initialized CAVP submodule has a standalone Git database. Git refused ordinary checkout removal; both remain parked with PR #262 open.
-- Linux x86_64 qualification of `5b440eced86` on Lisa stopped during compilation. Container `node-build-musl-x86-ec7138` is stopped with restarts disabled. On resume, inspect the container before restarting the pinned build with `--jobs 4 --cc-cache kache`, then package and qualify. Linux arm64 still needs a writable native builder. macOS release qualification requires the pinned Xcode/SDK.
+- Linux x86_64 qualification of `5b440eced86` resumed on Lisa in `node-build-musl-x86-ec7138` with four jobs and kache. Check `/work/.work/wt/crypto-port-5b440ec/.work/tmp/resume-qualification.log`. A writable native Linux ARM64 builder is running locally in `node-crypto-port-arm64-59d314d`. Its locked doctor passed and its controller completed 308 tests with 49 skips. Inspect `/work/node-build-campaign` for the build and archive of `59d314d3693`. macOS release qualification requires Xcode 27.1 and SDK 27.0. This host has 27.2 for both.
 - The last frozen macOS upstream suite at `0854617899` had 355 failures in 928 cases. Rerun the full suite and census on the integrated product without refreshing baselines. Version-1 RSA TLS identities, TLS 1.2 cross-key-family selection and RSA generation remain open. For earlier measurements and recovery details use `git show 8f3b5cbe320:docs/roadmap.md`.
 - `product/s0a`, `product/s0b` and `product/shim-relink` are historical foundation inputs. Separate ICU and release worktrees are outside this campaign: `icu4x-segmenter`, `release-curl` and `fleet-release-preflight`. Leave third-party PR `ctz/graviola#262` open.
 
@@ -51,4 +51,4 @@ Known risks: OpenSSL-format certificate strings (`checkServerIdentity` parses `s
 
 ## Needs environment
 
-- Native qualification of `x86_64-unknown-linux-musl` (emulated on this host; slow).
+- Locked macOS release environment with Xcode 27.1 and SDK 27.0.
