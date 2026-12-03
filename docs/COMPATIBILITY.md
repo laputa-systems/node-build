@@ -31,8 +31,9 @@ RSA PKCS#1 v1.5 public encryption and private decryption are unavailable.
 RSA-OAEP and PKCS#1 v1.5 signatures remain supported.
 Finite-field DH, DSA, Ed448, X448, secp256k1, ML-DSA, and ML-KEM-512 and
 ML-KEM-1024 key generation and import are unavailable. SM2 and GOST are also
-unavailable. EC keys whose curve
-cannot be determined are rejected.
+unavailable. For these retired raw-key JWKs, a private/public mismatch with
+correctly sized fields reports `ERR_CRYPTO_UNSUPPORTED_OPERATION` rather than
+`ERR_CRYPTO_INVALID_JWK`. EC keys whose curve cannot be determined are rejected.
 OpenSSL configuration, legacy provider, FIPS, and secure heap startup options
 are rejected. `OPENSSL_CONF` is ignored. `--use-openssl-ca` remains available.
 
