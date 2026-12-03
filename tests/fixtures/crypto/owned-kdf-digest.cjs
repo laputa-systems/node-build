@@ -29,8 +29,12 @@ async function run() {
     assert.equal(crypto.hkdfSync(canonical, 'key', 'salt', '', 255 * size).byteLength, 255 * size);
     assert.throws(() => crypto.hkdfSync(canonical, 'key', 'salt', '', 255 * size + 1), { code: 'ERR_CRYPTO_INVALID_KEYLEN' });
   }
-  assert.equal(hex(crypto.pbkdf2Sync('password', 'salt', 2, 32, 'dSs1')), result.sha1[0]);
-  assert.equal(hex(crypto.hkdfSync('dSs1', 'password', 'salt', 'info', 32)), result.sha1[1]);
+  for (const name of ['dSs1', 'DsS1']) {
+    assert.equal(hex(crypto.pbkdf2Sync('password', 'salt', 2, 32, name)), result.sha1[0]);
+    assert.equal(hex(crypto.hkdfSync(name, 'password', 'salt', 'info', 32)), result.sha1[1]);
+    await assert.rejects(promisify(crypto.pbkdf2)('password', 'salt', 2, 32, name), { code: 'ERR_CRYPTO_INVALID_DIGEST' });
+    await assert.rejects(promisify(crypto.hkdf)(name, 'password', 'salt', 'info', 32), { code: 'ERR_CRYPTO_INVALID_DIGEST' });
+  }
   for (const name of ['not-a-digest', '1.2.840.113549.1.1.11']) {
     assert.throws(() => crypto.pbkdf2Sync('p', 's', 1, 16, name), { code: 'ERR_CRYPTO_INVALID_DIGEST' });
     assert.throws(() => crypto.hkdfSync(name, 'p', 's', '', 16), { code: 'ERR_CRYPTO_INVALID_DIGEST' });
