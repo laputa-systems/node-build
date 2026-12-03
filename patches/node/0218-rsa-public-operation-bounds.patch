@@ -1,10 +1,35 @@
 --- a/src/crypto/crypto_cipher.cc
 +++ b/src/crypto/crypto_cipher.cc
-@@ -1271,14 +1271,22 @@
-   uint32_t padding;
-   if (!args[offset + 1]->Uint32Value(env->context()).To(&padding)) return;
+@@ -1250,4 +1250,28 @@
+ }
  
-   if (padding == RSA_PKCS1_PADDING &&
++static void ThrowOwnedRsaPublicBound(Environment* env, int guard, bool recover) {
++  const char* message = guard == 2 ? "error:02000069:rsa routines::modulus too large"
++                                   : "error:02000065:rsa routines::bad e value";
++  const char* reason = guard == 2 ? "modulus too large" : "bad e value";
++  const char* code = guard == 2 ? "ERR_OSSL_RSA_MODULUS_TOO_LARGE" : "ERR_OSSL_RSA_BAD_E_VALUE";
++  Local<Value> exception = v8::Exception::Error(OneByteString(env->isolate(), message));
++  Local<Object> object = exception.As<Object>();
++  if (recover) {
++    Local<Array> stack = Array::New(env->isolate(), 2);
++    if (stack->Set(env->context(), 0, OneByteString(env->isolate(),
++                   "error:030000EA:digital envelope routines::provider signature failure")).IsNothing() ||
++        stack->Set(env->context(), 1, OneByteString(env->isolate(),
++                   "error:1C880004:Provider routines::RSA lib")).IsNothing() ||
++        object->Set(env->context(), env->openssl_error_stack(), stack).IsNothing()) return;
++  }
++  if (object->Set(env->context(), OneByteString(env->isolate(), "library"),
++                  OneByteString(env->isolate(), "rsa routines")).IsNothing() ||
++      object->Set(env->context(), OneByteString(env->isolate(), "reason"),
++                  OneByteString(env->isolate(), reason)).IsNothing() ||
++      object->Set(env->context(), env->code_string(),
++                  OneByteString(env->isolate(), code)).IsNothing()) return;
++  env->isolate()->ThrowException(exception);
++}
++
+ template <PublicKeyCipher::Operation operation,
+           PublicKeyCipher::Cipher_t cipher>
+@@ -1275,6 +1299,14 @@
        ((cipher == ncrypto::Cipher::encrypt && operation == PublicKeyCipher::kPublic) ||
         (cipher == ncrypto::Cipher::decrypt && operation == PublicKeyCipher::kPrivate))) {
 -    return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
@@ -21,29 +46,16 @@
 +          env, "PKCS#1 v1.5 encryption is not supported by this Node.js build");
    }
  
-   Digest digest;
-   if (args[offset + 2]->IsString()) {
-     Utf8Value oaep_str(env->isolate(), args[offset + 2]);
-     digest = Digest::FromName(*oaep_str);
-@@ -1307,12 +1315,21 @@
-     imported_rsa = data.ImportLegacyRsa();
-     rsa = imported_rsa.get();
-   }
-   if (rsa) {
+@@ -1311,4 +1343,12 @@
      const size_t width = gshim_rsa_modulus_len(rsa);
      if (width == 0) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
 +    if (GetOwnedRsaPssInfo(rsa).kind == 0 &&
 +        (recover || (cipher == ncrypto::Cipher::encrypt && operation == PublicKeyCipher::kPublic))) {
 +      const int guard = gshim_rsa_public_operation_guard(rsa);
 +      if (guard == 2 || guard == 3) {
-+        ERR_raise(ERR_LIB_RSA, guard == 2 ? RSA_R_MODULUS_TOO_LARGE : RSA_R_BAD_E_VALUE);
-+        return ThrowCryptoError(env, ERR_get_error());
++        return ThrowOwnedRsaPublicBound(env, guard, recover);
 +      }
 +      if (guard != 1) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
 +    }
      if (padding == RSA_PKCS1_PADDING && (sign || recover)) {
        auto result = ncrypto::DataPointer::SecureAlloc(width);
-       if (!result) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
-       size_t length = 0;
-       if (!gshim_rsa_pkcs1_message(rsa, sign ? GSHIM_RSA_SIGN_MESSAGE : GSHIM_RSA_RECOVER_MESSAGE,
-           buf.data(), buf.size(), result.get<uint8_t>(), result.size(), &length)) {

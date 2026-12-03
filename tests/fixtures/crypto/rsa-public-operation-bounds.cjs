@@ -7,6 +7,33 @@ const product = process.argv[2] === 'product';
 const read = (name) => fs.readFileSync(path.join(__dirname, name));
 const message = Buffer.from('public boundary');
 const code = (run) => { try { run(); return 'ok'; } catch (error) { return error.code; } };
+function assertRsaError(run, reason, errorCode, number, recover = false) {
+  let error;
+  try { run(); } catch (caught) { error = caught; }
+  assert.ok(error instanceof Error);
+  assert.equal(error.name, 'Error');
+  assert.equal(Object.getPrototypeOf(error), Error.prototype);
+  const properties = Object.getOwnPropertyDescriptors(error);
+  assert.equal(typeof error.stack, 'string');
+  assert.equal(typeof properties.stack.get, 'function');
+  assert.equal(typeof properties.stack.set, 'function');
+  assert.equal(properties.stack.enumerable, false);
+  assert.equal(properties.stack.configurable, true);
+  delete properties.stack;
+  const data = (value, enumerable) => ({ value, writable: true, enumerable, configurable: true });
+  const stack = recover ? { opensslErrorStack: data([
+    'error:030000EA:digital envelope routines::provider signature failure',
+    'error:1C880004:Provider routines::RSA lib',
+  ], true) } : {};
+  assert.deepEqual(properties, {
+    message: data(`error:020000${number}:rsa routines::${reason}`, false),
+    ...stack,
+    library: data('rsa routines', true),
+    reason: data(reason, true),
+    code: data(errorCode, true),
+  });
+}
+
 
 function der(tag, content) {
   let length = content.length;
@@ -61,6 +88,9 @@ function unrestrictedPss(key) {
       const expected = rejected ? 'ERR_OSSL_RSA_BAD_E_VALUE' :
         product && name !== 'oaep' ? 'ERR_CRYPTO_UNSUPPORTED_OPERATION' : 'ok';
       assert.equal(actual, expected, `${size} encrypt ${name}`);
+      if (rejected)
+        assertRsaError(() => crypto.publicEncrypt({ key: publicKey, padding }, data),
+                       'bad e value', 'ERR_OSSL_RSA_BAD_E_VALUE', '65');
       for (const option of ['oaepHash', 'mgf1Hash']) {
         const invalid = code(() => crypto.publicEncrypt({ key: publicKey, padding, [option]: 'not-a-digest' }, data));
         const expectedInvalid = product && !rejected && name === 'pkcs1'
@@ -82,6 +112,12 @@ function unrestrictedPss(key) {
                  rejected ? 'ERR_OSSL_RSA_BAD_E_VALUE' : 'ok', `${size} recover pkcs1`);
     assert.equal(code(() => crypto.publicDecrypt({ key: publicKey, padding: crypto.constants.RSA_NO_PADDING }, read(`rsa-tls-${size}-raw.bin`))),
                  rejected ? 'ERR_OSSL_RSA_BAD_E_VALUE' : product ? 'ERR_CRYPTO_UNSUPPORTED_OPERATION' : 'ok', `${size} recover raw`);
+    if (rejected) {
+      assertRsaError(() => crypto.publicDecrypt({ key: publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, signature),
+                     'bad e value', 'ERR_OSSL_RSA_BAD_E_VALUE', '65', true);
+      assertRsaError(() => crypto.publicDecrypt({ key: publicKey, padding: crypto.constants.RSA_NO_PADDING }, read(`rsa-tls-${size}-raw.bin`)),
+                     'bad e value', 'ERR_OSSL_RSA_BAD_E_VALUE', '65', true);
+    }
     const privateDer = key.export({ type: 'pkcs8', format: 'der' });
     const publicDer = publicKey.export({ type: 'spki', format: 'der' });
     for (const name of ['RSASSA-PKCS1-v1_5', 'RSA-PSS']) {
@@ -98,6 +134,19 @@ function unrestrictedPss(key) {
     assert.deepEqual(Buffer.from(await crypto.webcrypto.subtle.decrypt(algorithm, decryptingKey, read(`rsa-tls-${size}-oaep.bin`))), message);
     if (rejected) await assert.rejects(crypto.webcrypto.subtle.encrypt(algorithm, encryptingKey, message), { name: 'OperationError' });
     else assert.equal((await crypto.webcrypto.subtle.encrypt(algorithm, encryptingKey, message)).byteLength, width);
+  }
+  const modulus = Buffer.alloc(2049);
+  modulus[0] = 1;
+  modulus[modulus.length - 1] = 1;
+  const oversized = { key: { kty: 'RSA', n: modulus.toString('base64url'), e: 'AQAB' }, format: 'jwk' };
+  if (product) {
+    assert.throws(() => crypto.createPublicKey(oversized), { code: 'ERR_CRYPTO_INVALID_JWK' });
+  } else {
+    const key = crypto.createPublicKey(oversized);
+    assertRsaError(() => crypto.publicEncrypt(key, message), 'modulus too large',
+                   'ERR_OSSL_RSA_MODULUS_TOO_LARGE', '69');
+    assertRsaError(() => crypto.publicDecrypt(key, Buffer.alloc(2049)), 'modulus too large',
+                   'ERR_OSSL_RSA_MODULUS_TOO_LARGE', '69', true);
   }
   console.log('RSA public operation boundaries passed');
 })().catch((error) => { console.error(error); process.exitCode = 1; });
