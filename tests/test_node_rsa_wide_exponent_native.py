@@ -8,6 +8,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class NodeRsaWideExponentNativeTest(unittest.TestCase):
+    def test_wide_modulus_full_width_exponent_matches_reference(self):
+        node = os.environ.get("NODE_BUILD_TEST_BINARY")
+        reference = os.environ.get("NODE_REFERENCE")
+        if not node or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixture = ROOT / "tests/fixtures/crypto/rsa-wide-full-exponent.cjs"
+        outputs = [subprocess.run([binary, str(fixture)], capture_output=True, text=True,
+                                  check=True, timeout=60).stdout for binary in (reference, node)]
+        self.assertEqual(outputs[0], outputs[1])
+
     def test_public_exponent_operation_boundary(self):
         node = os.environ.get("NODE_BUILD_TEST_BINARY")
         reference = os.environ.get("NODE_REFERENCE")
