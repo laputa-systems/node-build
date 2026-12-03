@@ -1,0 +1,490 @@
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -20,5 +20,4 @@
+ #include <algorithm>
+ #include <array>
+-#include <atomic>
+ #include <climits>
+ #include <cstring>
+@@ -589,63 +588,8 @@
+ 
+ // ============================================================================
+-namespace {
+-// This generation only coordinates cache invalidation. It does not make
+-// OpenSSL default property changes safe to race with crypto operations.
+-std::atomic<uint64_t> fips_state_generation{0};
+-
+-bool isFipsEnabledRaw() {
+-#if OPENSSL_VERSION_MAJOR >= 3
+-  return EVP_default_properties_is_fips_enabled(nullptr) == 1;
+-#else
+-  return FIPS_mode() == 1;
+-#endif
+-}
+-}  // namespace
+-
+-bool isFipsEnabled() {
+-  ClearErrorOnReturn clear_error_on_return;
+-  return isFipsEnabledRaw();
+-}
++bool isFipsEnabled() { return false; }
+ 
+-bool setFipsEnabled(bool enable, CryptoErrorList* errors) {
+-  const bool was_enabled = isFipsEnabled();
+-  if (was_enabled == enable) return true;
+-  ClearErrorOnReturn clearErrorOnReturn(errors);
+-#if OPENSSL_VERSION_MAJOR >= 3
+-  const bool success =
+-      EVP_default_properties_enable_fips(nullptr, enable ? 1 : 0) == 1;
+-#else
+-  const bool success = FIPS_mode_set(enable ? 1 : 0) == 1;
+-#endif
+-  if (success && isFipsEnabledRaw() != was_enabled) {
+-    fips_state_generation.fetch_add(1, std::memory_order_release);
+-  }
+-  return success;
+-}
++uint64_t getFipsStateGeneration() { return 0; }
+ 
+-uint64_t getFipsStateGeneration() {
+-  return fips_state_generation.load(std::memory_order_acquire);
+-}
+-
+-bool testFipsEnabled() {
+-  ClearErrorOnReturn clear_error_on_return;
+-#if OPENSSL_VERSION_MAJOR >= 3
+-  OSSL_PROVIDER* fips_provider = nullptr;
+-  if (OSSL_PROVIDER_available(nullptr, "fips")) {
+-    fips_provider = OSSL_PROVIDER_load(nullptr, "fips");
+-  }
+-  if (fips_provider == nullptr) return false;
+-  int result = OSSL_PROVIDER_self_test(fips_provider);
+-  OSSL_PROVIDER_unload(fips_provider);
+-  return result;
+-#else
+-#ifdef OPENSSL_FIPS
+-  return FIPS_selftest();
+-#else  // OPENSSL_FIPS
+-  return false;
+-#endif  // OPENSSL_FIPS
+-#endif
+-}
+-
+ // ============================================================================
+ // Bignum
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -2219,11 +2219,7 @@
+ // it.
+ void ConfigurePqcEncoding();
+-
+-bool setFipsEnabled(bool enabled, CryptoErrorList* errors);
+ 
+ uint64_t getFipsStateGeneration();
+ 
+-bool testFipsEnabled();
+-
+ // ============================================================================
+ // Various utilities
+--- a/src/crypto/crypto_util.cc
++++ b/src/crypto/crypto_util.cc
+@@ -7,7 +7,5 @@
+ #include "ncrypto.h"
+ #include "node_buffer.h"
+-#include "node_diagnostics_channel.h"
+ #include "node_options-inl.h"
+-#include "node_realm-inl.h"
+ #include "string_bytes.h"
+ #include "threadpoolwork-inl.h"
+@@ -15,7 +13,4 @@
+ #include "v8.h"
+ 
+-#include <atomic>
+-#include <deque>
+-#include <mutex>
+ #include "math.h"
+ 
+@@ -24,8 +19,4 @@
+ #endif
+ 
+-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(3, 4)
+-#include <openssl/indicator.h>
+-#endif
+-
+ #if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(4, 0)
+ #include <openssl/core_names.h>
+@@ -49,5 +40,4 @@
+ using v8::BigInt;
+ using v8::Context;
+-using v8::DictionaryTemplate;
+ using v8::EscapableHandleScope;
+ using v8::Exception;
+@@ -214,256 +204,5 @@
+   return 0;
+ }
+-
+-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(3, 4)
+-namespace {
+-
+-constexpr size_t kMaxPendingFipsIndicatorEvents = 256;
+-constexpr std::string_view kFipsIndicatorChannel = "crypto.fips.indicator";
+-
+-struct FipsIndicatorEvent {
+-  std::string operation;
+-  std::string reason;
+-  bool blocked;
+-  uint32_t count = 1;
+-  uint32_t dropped = 0;
+-};
+-
+-Local<DictionaryTemplate> GetFipsIndicatorEventTemplate(Environment* env) {
+-  auto tmpl = env->fips_indicator_event_template();
+-  if (tmpl.IsEmpty()) {
+-    static constexpr std::string_view names[] = {
+-        "operation",
+-        "reason",
+-        "blocked",
+-        "count",
+-        "dropped",
+-    };
+-    tmpl = DictionaryTemplate::New(env->isolate(), names);
+-    env->set_fips_indicator_event_template(tmpl);
+-  }
+-  return tmpl;
+-}
+-
+-class FipsIndicatorState final {
+- public:
+-  static FipsIndicatorState& Get() {
+-    static FipsIndicatorState state;
+-    return state;
+-  }
+-
+-  void Install() {
+-    reject_unapproved_.store(
+-        per_process::cli_options->force_fips_crypto &&
+-            per_process::cli_options->force_fips_crypto_policy == "strict",
+-        std::memory_order_release);
+-    std::call_once(install_once_, [this]() {
+-      OSSL_INDICATOR_get_callback(nullptr, &previous_callback_);
+-      OSSL_INDICATOR_set_callback(nullptr, OnOpenSSLIndicator);
+-    });
+-  }
+-
+-  void Setup(Environment* env) {
+-    CHECK(env->owns_process_state());
+-    auto channel =
+-        diagnostics_channel::Channel::Get(env, kFipsIndicatorChannel);
+-    if (!channel) return;
+-
+-    Realm* realm = env->principal_realm();
+-    auto* binding = realm->GetBindingData<diagnostics_channel::BindingData>();
+-    CHECK_NOT_NULL(binding);
+-    const uint32_t index =
+-        binding->GetOrCreateChannelIndex(std::string(kFipsIndicatorChannel));
+-
+-    {
+-      Mutex::ScopedLock lock(mutex_);
+-      CHECK_NULL(env_);
+-      env_ = env;
+-      channel_ = channel;
+-    }
+-    env->AddCleanupHook(Cleanup, this);
+-    binding->SetChannelStatusCallback(
+-        index, [this](bool active) { SetActive(active); });
+-    SetActive(channel->HasSubscribers());
+-  }
+ 
+- private:
+-  void SetActive(bool active) {
+-    subscription_generation_++;
+-    active_.store(active, std::memory_order_release);
+-    if (active) return;
+-
+-    {
+-      Mutex::ScopedLock lock(mutex_);
+-      events_.clear();
+-      dropped_events_ = 0;
+-    }
+-  }
+-
+-  static int OnOpenSSLIndicator(const char* operation,
+-                                const char* reason,
+-                                const OSSL_PARAM* params) {
+-    return Get().OnIndicator(operation, reason, params);
+-  }
+-
+-  static void Cleanup(void* data) {
+-    static_cast<FipsIndicatorState*>(data)->CleanupEnvironment();
+-  }
+-
+-  int OnIndicator(const char* operation,
+-                  const char* reason,
+-                  const OSSL_PARAM* params) {
+-    const int previous_result =
+-        previous_callback_ == nullptr
+-            ? 1
+-            : previous_callback_(operation, reason, params);
+-    const int result = reject_unapproved_.load(std::memory_order_acquire)
+-                           ? 0
+-                           : previous_result;
+-    if (!active_.load(std::memory_order_acquire)) return result;
+-
+-    const bool blocked = result == 0;
+-    {
+-      Mutex::ScopedLock lock(mutex_);
+-      if (env_ != nullptr && active_.load(std::memory_order_relaxed)) {
+-        const std::string operation_string =
+-            operation == nullptr ? "" : operation;
+-        const std::string reason_string = reason == nullptr ? "" : reason;
+-        const auto existing = std::find_if(
+-            events_.begin(),
+-            events_.end(),
+-            [&](const FipsIndicatorEvent& event) {
+-              return event.operation == operation_string &&
+-                     event.reason == reason_string && event.blocked == blocked;
+-            });
+-        if (existing == events_.end()) {
+-          if (events_.size() < kMaxPendingFipsIndicatorEvents) {
+-            events_.push_back({operation_string, reason_string, blocked});
+-          } else if (dropped_events_ != UINT32_MAX) {
+-            dropped_events_++;
+-          }
+-        } else if (existing->count != UINT32_MAX) {
+-          existing->count++;
+-        } else if (dropped_events_ != UINT32_MAX) {
+-          dropped_events_++;
+-        }
+-        if (!dispatch_scheduled_) {
+-          dispatch_scheduled_ = true;
+-          env_->SetImmediateThreadsafe(
+-              [](Environment* env) { Get().Drain(env); },
+-              CallbackFlags::kUnrefed);
+-        }
+-      }
+-    }
+-    return result;
+-  }
+-
+-  void Drain(Environment* env) {
+-    CHECK(env->owns_process_state());
+-    std::deque<FipsIndicatorEvent> events;
+-    {
+-      Mutex::ScopedLock lock(mutex_);
+-      if (env_ != env) return;
+-      events.swap(events_);
+-      if (!events.empty()) events.front().dropped = dropped_events_;
+-      dropped_events_ = 0;
+-      dispatch_scheduled_ = false;
+-    }
+-    if (events.empty() || !channel_ || !channel_->HasSubscribers()) return;
+-
+-    Isolate* isolate = env->isolate();
+-    HandleScope handle_scope(isolate);
+-    Local<Context> context = env->context();
+-    const uint64_t subscription_generation = subscription_generation_;
+-    for (const auto& event : events) {
+-      if (subscription_generation_ != subscription_generation) return;
+-      MaybeLocal<Value> values[] = {
+-          OneByteString(isolate, event.operation),
+-          OneByteString(isolate, event.reason),
+-          v8::Boolean::New(isolate, event.blocked),
+-          Uint32::New(isolate, event.count),
+-          Uint32::New(isolate, event.dropped),
+-      };
+-      Local<Object> value;
+-      if (!NewDictionaryInstance(
+-               context, GetFipsIndicatorEventTemplate(env), values)
+-               .ToLocal(&value)) {
+-        return;
+-      }
+-      channel_->Publish(env, value);
+-      if (subscription_generation_ != subscription_generation) return;
+-    }
+-  }
+-
+-  void CleanupEnvironment() {
+-    subscription_generation_++;
+-    active_.store(false, std::memory_order_release);
+-    {
+-      Mutex::ScopedLock lock(mutex_);
+-      env_ = nullptr;
+-      channel_.reset();
+-      events_.clear();
+-      dropped_events_ = 0;
+-      dispatch_scheduled_ = false;
+-    }
+-  }
+-
+-  std::once_flag install_once_;
+-  std::atomic<bool> active_{false};
+-  std::atomic<bool> reject_unapproved_{false};
+-  OSSL_INDICATOR_CALLBACK* previous_callback_ = nullptr;
+-  Mutex mutex_;
+-  Environment* env_ = nullptr;
+-  BaseObjectPtr<diagnostics_channel::Channel> channel_;
+-  std::deque<FipsIndicatorEvent> events_;
+-  uint32_t dropped_events_ = 0;
+-  bool dispatch_scheduled_ = false;
+-  uint64_t subscription_generation_ = 0;
+-};
+-
+-}  // namespace
+-#endif
+-
+-void InstallFipsIndicatorCallback() {
+-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(3, 4)
+-  const auto& options = per_process::cli_options;
+-  const bool strict = options->force_fips_crypto &&
+-                      options->force_fips_crypto_policy == "strict";
+-  if (options->enable_fips_indicator_events || strict) {
+-    FipsIndicatorState::Get().Install();
+-  }
+-#endif
+-}
+-
+-void SetupFipsIndicatorChannel(const FunctionCallbackInfo<Value>& args) {
+-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(3, 4)
+-  Environment* env = Environment::GetCurrent(args);
+-  if (env->owns_process_state() &&
+-      per_process::cli_options->enable_fips_indicator_events) {
+-    FipsIndicatorState::Get().Setup(env);
+-  }
+-#else
+-  USE(args);
+-#endif
+-}
+-
+-std::optional<std::string> ProcessFipsOptions() {
+-  const bool enable_fips = per_process::cli_options->enable_fips_crypto;
+-  const bool force_fips = per_process::cli_options->force_fips_crypto;
+-  if (!enable_fips && !force_fips) return std::nullopt;
+-
+-  CryptoErrorList errors{CryptoErrorList::Option::NONE};
+-  if (!ncrypto::setFipsEnabled(true, &errors)) {
+-    std::string error = "OpenSSL error when trying to enable FIPS";
+-    if (!errors.empty()) error += ':';
+-    for (const auto& openssl_error : errors) {
+-      error += '\n';
+-      error += openssl_error;
+-    }
+-    return error;
+-  }
+-
+-  return std::nullopt;
+-}
+-
+ bool InitCryptoOnce(Isolate* isolate) {
+   static uv_once_t init_once = UV_ONCE_INIT;
+@@ -477,16 +216,8 @@
+ }
+ 
+-// Protect accesses to FIPS state with a mutex. This should potentially
+-// be part of a larger mutex for global OpenSSL state.
+-static Mutex fips_mutex;
++bool IsFipsEnabled() { return false; }
+ 
+-bool IsFipsEnabled() {
+-  Mutex::ScopedLock fips_lock(fips_mutex);
+-  return ncrypto::isFipsEnabled();
+-}
+-
+ void InitCryptoOnce() {
+   Mutex::ScopedLock lock(per_process::cli_options_mutex);
+-  Mutex::ScopedLock fips_lock(fips_mutex);
+ #ifndef OPENSSL_IS_BORINGSSL
+   OPENSSL_INIT_SETTINGS* settings = OPENSSL_INIT_new();
+@@ -512,5 +243,4 @@
+ 
+   OPENSSL_init_ssl(0, settings);
+-  InstallFipsIndicatorCallback();
+ 
+   ncrypto::ConfigurePqcEncoding();
+@@ -549,35 +279,9 @@
+ 
+ void GetFipsCrypto(const FunctionCallbackInfo<Value>& args) {
+-  Mutex::ScopedLock lock(per_process::cli_options_mutex);
+-  args.GetReturnValue().Set(IsFipsEnabled() ? 1 : 0);
++  args.GetReturnValue().Set(0);
+ }
+ 
+ void GetFipsCryptoGeneration(const FunctionCallbackInfo<Value>& args) {
+-  args.GetReturnValue().Set(BigInt::NewFromUnsigned(
+-      args.GetIsolate(), ncrypto::getFipsStateGeneration()));
+-}
+-
+-void SetFipsCrypto(const FunctionCallbackInfo<Value>& args) {
+-  Mutex::ScopedLock lock(per_process::cli_options_mutex);
+-  Mutex::ScopedLock fips_lock(fips_mutex);
+-
+-  CHECK(!per_process::cli_options->force_fips_crypto);
+-  Environment* env = Environment::GetCurrent(args);
+-  CHECK(env->owns_process_state());
+-  bool enable = args[0]->BooleanValue(env->isolate());
+-
+-  CryptoErrorList errors;
+-  if (!ncrypto::setFipsEnabled(enable, &errors)) {
+-    Local<Value> exception;
+-    if (cryptoErrorListToException(env, errors).ToLocal(&exception)) {
+-      env->isolate()->ThrowException(exception);
+-    }
+-  }
+-}
+-
+-void TestFipsCrypto(const v8::FunctionCallbackInfo<v8::Value>& args) {
+-  Mutex::ScopedLock lock(per_process::cli_options_mutex);
+-  Mutex::ScopedLock fips_lock(fips_mutex);
+-  args.GetReturnValue().Set(ncrypto::testFipsEnabled() ? 1 : 0);
++  args.GetReturnValue().Set(BigInt::NewFromUnsigned(args.GetIsolate(), 0));
+ }
+ 
+@@ -1196,8 +900,4 @@
+   SetMethodNoSideEffect(
+       context, target, "getFipsCryptoGeneration", GetFipsCryptoGeneration);
+-  SetMethod(
+-      context, target, "setupFipsIndicatorChannel", SetupFipsIndicatorChannel);
+-  SetMethod(context, target, "setFipsCrypto", SetFipsCrypto);
+-  SetMethodNoSideEffect(context, target, "testFipsCrypto", TestFipsCrypto);
+ 
+   NODE_DEFINE_CONSTANT(target, kCryptoJobAsync);
+@@ -1218,7 +918,4 @@
+   registry->Register(GetFipsCrypto);
+   registry->Register(GetFipsCryptoGeneration);
+-  registry->Register(SetupFipsIndicatorChannel);
+-  registry->Register(SetFipsCrypto);
+-  registry->Register(TestFipsCrypto);
+   registry->Register(SecureBuffer);
+   registry->Register(SecureHeapUsed);
+--- a/src/crypto/crypto_util.h
++++ b/src/crypto/crypto_util.h
+@@ -64,10 +64,5 @@
+ }
+ 
+-// Applies the FIPS related command line options. Returns a description of
+-// what went wrong, or std::nullopt when there was nothing to do or the
+-// options were applied successfully.
+-std::optional<std::string> ProcessFipsOptions();
+ bool IsFipsEnabled();
+-void InstallFipsIndicatorCallback();
+ 
+ bool InitCryptoOnce(v8::Isolate* isolate);
+--- a/src/node.cc
++++ b/src/node.cc
+@@ -1236,17 +1236,5 @@
+ #if OPENSSL_VERSION_MAJOR >= 3
+     CHECK_EQ(1, OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, nullptr));
+-#else  // OPENSSL_VERSION_MAJOR < 3
+-    if (FIPS_mode()) {
+-      OPENSSL_init();
+-    }
+ #endif
+-    if (auto fips_error = crypto::ProcessFipsOptions()) {
+-      result->exit_code_ = ExitCode::kGenericUserError;
+-      result->early_return_ = true;
+-      result->errors_.emplace_back(std::move(*fips_error));
+-      return result;
+-    }
+-    crypto::InstallFipsIndicatorCallback();
+-
+     unsigned char entropy_probe;
+     CHECK(ncrypto::CSPRNG(&entropy_probe, sizeof(entropy_probe)));
