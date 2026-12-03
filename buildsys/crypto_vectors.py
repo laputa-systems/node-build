@@ -189,7 +189,7 @@ def expectations() -> dict[str, Expectation]:
         "retired-gost-keygen": refused("ERR_INVALID_ARG_VALUE"),
         "retired-gost-hash": refused(None),
         **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
-            "prime-sync", "prime-async", "pkcs12", "engine", "secure-heap", "fips-get", "fips-set",
+            "prime-sync", "prime-async", "pkcs12", "key-store", "engine", "secure-heap", "fips-get", "fips-set",
             "fips-property-get", "fips-property-set",
             "spkac-static-verifySpkac", "spkac-instance-verifySpkac",
             "spkac-static-exportPublicKey", "spkac-instance-exportPublicKey",

@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { promisify } = require('node:util');
 const { spawnSync } = require('node:child_process');
 
@@ -311,6 +312,7 @@ async function main() {
   await run('retired-prime-sync', () => crypto.generatePrimeSync(16));
   await run('retired-prime-async', () => crypto.generatePrime(16, () => {}));
   await run('retired-pkcs12', () => crypto.parsePKCS12(Buffer.alloc(0)));
+  await run('retired-key-store', () => crypto.createPrivateKey(pathToFileURL(path.join(fixtures, 'test-key.pem'))));
   await run('retired-engine', () => crypto.setEngine('dynamic'));
   await run('retired-secure-heap', () => crypto.secureHeapUsed());
   await run('retired-fips-get', () => crypto.getFips());

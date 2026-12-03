@@ -1,0 +1,187 @@
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -26,8 +26,6 @@
+ #include <openssl/core_names.h>
+ #include <openssl/params.h>
+ #include <openssl/provider.h>
+-#include <openssl/store.h>
+-#include <openssl/ui.h>
+ #if OPENSSL_WITH_ARGON2
+ #include <openssl/thread.h>
+ #endif
+@@ -55,13 +53,6 @@
+ 
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+ using X509PubKeyPointer = DeleteFnPtr<X509_PUBKEY, X509_PUBKEY_free>;
+-// OSSL_STORE_close() returns int, so it needs a void-returning adapter to be
+-// usable as a DeleteFnPtr deleter.
+-void CloseStoreCtx(OSSL_STORE_CTX* ctx) {
+-  OSSL_STORE_close(ctx);
+-}
+-using StoreCtxPointer = DeleteFnPtr<OSSL_STORE_CTX, CloseStoreCtx>;
+-using UIMethodPointer = DeleteFnPtr<UI_METHOD, UI_destroy_method>;
+ #endif
+ 
+ const EVP_CIPHER* GetCipherCtxCipher(const EVP_CIPHER_CTX* ctx) {
+@@ -667,31 +658,6 @@
+ 
+   return -1;
+ }
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-namespace {
+-struct StorePassphraseData {
+-  Buffer<char> passphrase{.data = nullptr, .len = 0};
+-  bool has_passphrase = false;
+-  bool missing_passphrase = false;
+-};
+-
+-int StorePasswordCallback(char* buf, int size, int rwflag, void* u) {
+-  auto data = static_cast<StorePassphraseData*>(u);
+-  if (data == nullptr || !data->has_passphrase) {
+-    if (data != nullptr) data->missing_passphrase = true;
+-    return -1;
+-  }
+-
+-  if (size <= 0) return -1;
+-  size_t buflen = static_cast<size_t>(size);
+-  size_t len = data->passphrase.len;
+-  if (buflen < len) return -1;
+-  memcpy(buf, reinterpret_cast<const char*>(data->passphrase.data), len);
+-  return len;
+-}
+-}  // namespace
+-#endif
+ 
+ // Algorithm: http://howardhinnant.github.io/date_algorithms.html
+ constexpr int days_from_epoch(int y, unsigned m, unsigned d) {
+@@ -3325,99 +3291,6 @@
+   };
+ }
+ 
+-EVPKeyPointer::ParseKeyResult EVPKeyPointer::TryLoadPrivateKeyFromStore(
+-    const StorePrivateKeyConfig& config) {
+-#if !NCRYPTO_USE_OPENSSL3_PROVIDER
+-  return ParseKeyResult(PKParseError::FAILED);
+-#else
+-  // The error queue is left populated on failure so the caller can surface a
+-  // `code` and an `opensslErrorStack`, matching TryParsePrivateKey(), and is
+-  // cleared on success because decoders leave entries behind either way.
+-  std::string uri_str(config.uri);
+-  std::string properties_str;
+-  const char* properties = nullptr;
+-  if (config.properties.has_value() && !config.properties->empty()) {
+-    properties_str.assign(config.properties->data(), config.properties->size());
+-    properties = properties_str.c_str();
+-  }
+-
+-  // config.passphrase outlives this call, so no copy is needed.
+-  Buffer<char> passbuf{.data = nullptr, .len = 0};
+-  if (config.passphrase.has_value()) {
+-    passbuf.data = const_cast<char*>(config.passphrase->data);
+-    passbuf.len = config.passphrase->len;
+-  }
+-  StorePassphraseData passphrase_data{
+-      .passphrase = passbuf,
+-      .has_passphrase = config.passphrase.has_value(),
+-  };
+-  // Declared before ctx so that reverse destruction closes the store first;
+-  // it holds both for its lifetime.
+-  UIMethodPointer ui_method(
+-      UI_UTIL_wrap_read_pem_callback(StorePasswordCallback, 0));
+-  if (!ui_method) return ParseKeyResult(PKParseError::FAILED);
+-
+-  // Errors from loaders that declined the URI are retained oldest-first, so the
+-  // newest entry is the loader that actually handled it. Must run before ctx is
+-  // destroyed, since OSSL_STORE_close() can push errors of its own.
+-  const auto failed = [&](bool missing_passphrase) {
+-    if (missing_passphrase)
+-      return ParseKeyResult(PKParseError::NEED_PASSPHRASE);
+-    return ParseKeyResult(PKParseError::FAILED, ERR_peek_last_error());
+-  };
+-
+-  const OSSL_PARAM store_params[] = {OSSL_PARAM_END};
+-  StoreCtxPointer ctx(OSSL_STORE_open_ex(uri_str.c_str(),
+-                                         nullptr,
+-                                         properties,
+-                                         ui_method.get(),
+-                                         &passphrase_data,
+-                                         store_params,
+-                                         nullptr,
+-                                         nullptr));
+-  if (!ctx) return failed(passphrase_data.missing_passphrase);
+-
+-  if (!OSSL_STORE_expect(ctx.get(), OSSL_STORE_INFO_PKEY)) {
+-    return failed(passphrase_data.missing_passphrase);
+-  }
+-
+-  EVPKeyPointer pkey;
+-  bool store_error = false;
+-  while (!OSSL_STORE_eof(ctx.get())) {
+-    OSSL_STORE_INFO* info = OSSL_STORE_load(ctx.get());
+-    if (info == nullptr) {
+-      if (OSSL_STORE_error(ctx.get())) {
+-        store_error = true;
+-        break;
+-      }
+-      continue;
+-    }
+-    if (OSSL_STORE_INFO_get_type(info) == OSSL_STORE_INFO_PKEY) {
+-      EVP_PKEY* raw_pkey = OSSL_STORE_INFO_get1_PKEY(info);
+-      if (raw_pkey != nullptr) {
+-        pkey = EVPKeyPointer(raw_pkey);
+-      } else {
+-        store_error = true;
+-      }
+-    }
+-    OSSL_STORE_INFO_free(info);
+-    if (pkey || store_error) break;
+-  }
+-
+-  // missing_passphrase is sticky, so a key that loaded anyway wins over it.
+-  if (pkey) {
+-    ctx.reset();
+-    ERR_clear_error();
+-    return ParseKeyResult(std::move(pkey));
+-  }
+-
+-  if (passphrase_data.missing_passphrase || store_error) {
+-    return failed(passphrase_data.missing_passphrase);
+-  }
+-  return ParseKeyResult(PKParseError::NOT_RECOGNIZED);
+-#endif
+-}
+-
+ Result<BIOPointer, bool> EVPKeyPointer::writePrivateKey(
+     const PrivateKeyEncodingConfig& config) const {
+   if (config.format == PKFormatType::JWK) {
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -1227,12 +1227,6 @@
+     PrivateKeyEncodingConfig& operator=(const PrivateKeyEncodingConfig&);
+   };
+ 
+-  struct StorePrivateKeyConfig {
+-    std::string_view uri;
+-    std::optional<std::string_view> properties = std::nullopt;
+-    std::optional<Buffer<const char>> passphrase = std::nullopt;
+-  };
+-
+   static ParseKeyResult TryParsePublicKey(
+       const PublicKeyEncodingConfig& config,
+       const Buffer<const unsigned char>& buffer);
+@@ -1243,14 +1237,6 @@
+   static ParseKeyResult TryParsePrivateKey(
+       const PrivateKeyEncodingConfig& config,
+       const Buffer<const unsigned char>& buffer);
+-
+-  // Loads a private key through an OpenSSL STORE loader using the configured
+-  // URI (e.g. "file:", a provider-backed scheme such as "pkcs11:"). The
+-  // optional passphrase is used as the PIN/passphrase for encrypted or
+-  // token-protected keys.
+-  // Returns NOT_RECOGNIZED when no private key is found at the URI.
+-  static ParseKeyResult TryLoadPrivateKeyFromStore(
+-      const StorePrivateKeyConfig& config);
+ 
+   EVPKeyPointer() = default;
+   explicit EVPKeyPointer(EVP_PKEY* pkey);
