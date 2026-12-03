@@ -1,0 +1,36 @@
+--- a/lib/internal/tls/secure-context.js
++++ b/lib/internal/tls/secure-context.js
+@@ -123,17 +123,24 @@
+   return { cipherList, cipherSuites };
+ }
+ 
+-function rejectEngineOption(value, name) {
+-  if (value != null) {
+-    validateString(value, name);
++function validateEngineOption(value, name) {
++  if (value != null && typeof value !== 'string') {
++    throw new ERR_INVALID_ARG_TYPE(name, ['string', 'null', 'undefined'], value);
++  }
++}
++
++function validateContextOptions(options, name) {
++  const { privateKeyIdentifier, privateKeyEngine } = options;
++  if (privateKeyIdentifier != null || privateKeyEngine != null) {
++    validateEngineOption(privateKeyIdentifier, `${name}.privateKeyIdentifier`);
++    validateEngineOption(privateKeyEngine, `${name}.privateKeyEngine`);
+     throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('TLS engine keys');
+   }
+-}
+-
+-function validateContextOptions(options, name) {
+-  rejectEngineOption(options.privateKeyIdentifier, `${name}.privateKeyIdentifier`);
+-  rejectEngineOption(options.privateKeyEngine, `${name}.privateKeyEngine`);
+-  rejectEngineOption(options.clientCertEngine, `${name}.clientCertEngine`);
++  const { clientCertEngine } = options;
++  if (clientCertEngine != null) {
++    validateEngineOption(clientCertEngine, `${name}.clientCertEngine`);
++    throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('TLS engine keys');
++  }
+   if (options.pfx != null)
+     throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('TLS PKCS#12');
+   if (options.dhparam != null) {

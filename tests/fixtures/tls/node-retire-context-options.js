@@ -35,6 +35,15 @@ async function run() {
     assert.throws(() => tls.createServer({ key, cert, ...option }), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
     assert.throws(() => tls.connect({ port: 1, ...option }), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
   }
+  for (const [name, other] of [['privateKeyEngine', 'privateKeyIdentifier'],
+                               ['privateKeyIdentifier', 'privateKeyEngine']]) {
+    const options = { [name]: 0, [other]: 'id' };
+    const error = { code: 'ERR_INVALID_ARG_TYPE',
+                    message: `The "options.${name}" property must be of type string or one of null or undefined. Received type number (0)` };
+    assert.throws(() => tls.createSecureContext(options), error);
+    assert.throws(() => tls.createServer(options), error);
+    assert.throws(() => tls.connect({ port: 1, ...options }), error);
+  }
   for (const name of ['privateKeyIdentifier', 'privateKeyEngine', 'clientCertEngine'])
     assert.throws(() => tls.createSecureContext({ [name]: 42 }), { code: 'ERR_INVALID_ARG_TYPE' });
   const context = tls.createSecureContext({ key, cert, pfx: null, dhparam: null,
