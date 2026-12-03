@@ -1332,6 +1332,19 @@ mod tests {
     }
 
     #[test]
+    fn standalone_x25519_admission_is_canonical_and_excludes_peers() {
+        let pem = include_bytes!("../../tests/fixtures/crypto/x25519-fixture-cert.pem");
+        let mut cert = super::input_certificate(pem).unwrap();
+        assert!(!super::peer_eligible(&cert));
+        assert!(super::input_certificate(&cert.raw_der).is_some());
+        cert.spki_der.push(0);
+        assert!(!super::certificate_eligible(&cert, true));
+        cert.spki_der.pop();
+        cert.spki_der[8] = 0x6f;
+        assert!(!super::certificate_eligible(&cert, true));
+    }
+
+    #[test]
     fn p256_peer_public_key_requires_a_valid_uncompressed_point() {
         let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/tls/server.pem")).next().unwrap().unwrap();
         let cert = super::certificate_envelope(&pem.contents).unwrap();
@@ -2599,7 +2612,9 @@ fn certificate_eligible(cert: &X509Handle, standalone: bool) -> bool {
     }
     const ED_PREFIX: &[u8] = b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00";
     let ed25519 = cert.spki_der.len() == ED_PREFIX.len() + 32 && cert.spki_der.starts_with(ED_PREFIX);
-    ed25519 || p256_public(&cert.spki_der).is_some() || p384_public(&cert.spki_der).is_some() ||
+    let x25519 = standalone && crate::x25519_key::X25519Key::import_spki(&cert.spki_der)
+        .is_ok_and(|key| key.is_some_and(|key| key.public_spki() == cert.spki_der));
+    ed25519 || x25519 || p256_public(&cert.spki_der).is_some() || p384_public(&cert.spki_der).is_some() ||
         rsa_public(&cert.spki_der).is_some() || (standalone && pss_rsa_public(&cert.spki_der).is_some())
 }
 
