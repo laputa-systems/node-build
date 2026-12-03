@@ -2000,8 +2000,8 @@ fn fingerprint(data: &[u8], algorithm: super::DigestAlg) -> String {
 }
 
 /// # Safety
-/// `data` is readable for `len` bytes, `output` is writable for `capacity`
-/// bytes, and `written` is writable; all three spans must be disjoint.
+/// `data` is readable for `len` bytes, `output` contains `capacity` initialized
+/// writable bytes, and `written` is writable; all three spans must be disjoint.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_x509_fingerprint(data: *const u8, len: usize, field: i32,
                                                   output: *mut u8, capacity: usize, written: *mut usize) -> i32 {
@@ -2010,7 +2010,7 @@ pub unsafe extern "C" fn gshim_x509_fingerprint(data: *const u8, len: usize, fie
     *written = 0;
     // SAFETY: the caller provides a readable input span disjoint from both outputs.
     let Some(data) = (unsafe { super::input(data, len) }) else { return -1 };
-    // SAFETY: the caller provides a writable output span disjoint from the input and length slot.
+    // SAFETY: the caller provides initialized writable bytes disjoint from the input and length slot.
     let Some(output) = (unsafe { super::output(output, capacity) }) else { return -1 };
     let Some(algorithm) = fingerprint_algorithm(field) else { return -1 };
     let Some(length) = fingerprint_into(data, algorithm, output) else { return -1 };

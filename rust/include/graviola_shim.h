@@ -221,7 +221,8 @@ int gshim_x509_verify_ecdsa(const gshim_x509* cert, int curve, const uint8_t* po
 int gshim_x509_likely_issued_by(const gshim_x509* subject, const gshim_x509* issuer);
 int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
 /* Hash exactly len input bytes without parsing. field is a FINGERPRINT constant.
- * Output, input, and written spans must be disjoint. Returns PRESENT on success
+ * Output must contain initialized bytes; output, input, and written spans must
+ * be disjoint. Returns PRESENT on success
  * or ERROR for invalid arguments or insufficient capacity; written is cleared on
  * error and output is unchanged. The output is not NUL terminated. */
 int gshim_x509_fingerprint(const uint8_t* data, size_t len, int field,
