@@ -1,0 +1,274 @@
+--- a/src/crypto/crypto_ec.h
++++ b/src/crypto/crypto_ec.h
+@@ -12,10 +12,11 @@
+ #include "memory_tracker.h"
+ #include "node_internals.h"
+ #include "v8.h"
+ 
+ #include <string>
++#include <vector>
+ 
+ namespace node {
+ namespace crypto {
+ 
+ class ECDH final : public BaseObject {
+@@ -39,10 +40,12 @@
+ 
+  protected:
+   ECDH(Environment* env,
+        v8::Local<v8::Object> wrap,
+        ncrypto::ECKeyPointer&& key);
++  ECDH(Environment* env, v8::Local<v8::Object> wrap, uint32_t curve,
++       ncrypto::ECGroupPointer&& group);
+ 
+   static void New(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void GenerateKeys(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void ComputeSecret(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void GetPrivateKey(const v8::FunctionCallbackInfo<v8::Value>& args);
+@@ -52,10 +55,14 @@
+ 
+   bool IsKeyPairValid();
+   bool IsKeyValidForCurve(const ncrypto::BignumPointer& private_key);
+ 
+   ncrypto::ECKeyPointer key_;
++  ncrypto::ECGroupPointer owned_group_;
++  OwnedEcKey owned_key_;
++  std::vector<uint8_t> owned_public_;
++  uint32_t owned_curve_ = 0;
+   const EC_GROUP* group_;
+   bool has_valid_key_pair_ = false;
+ };
+ 
+ struct EcKeyPairParams final : public MemoryRetainer {
+--- a/src/crypto/crypto_ec.cc
++++ b/src/crypto/crypto_ec.cc
+@@ -102,10 +102,35 @@
+     : BaseObject(env, wrap), key_(std::move(key)), group_(key_.getGroup()) {
+   MakeWeak();
+   CHECK_NOT_NULL(group_);
+ }
+ 
++ECDH::ECDH(Environment* env, Local<Object> wrap, uint32_t curve,
++           ECGroupPointer&& group)
++    : BaseObject(env, wrap), owned_group_(std::move(group)), owned_curve_(curve),
++      group_(owned_group_.get()) {
++  MakeWeak();
++  CHECK_NOT_NULL(group_);
++}
++
++static bool OwnedPublic(const gshim_ec_key* key, std::vector<uint8_t>* point) {
++  const size_t size = gshim_ec_public(key, nullptr, 0);
++  if (!size) return false;
++  point->resize(size);
++  return gshim_ec_public(key, point->data(), point->size()) == size;
++}
++
++static bool PointBytes(const EC_GROUP* group, const EC_POINT* point,
++                       std::vector<uint8_t>* output) {
++  const size_t size = EC_POINT_point2oct(group, point, POINT_CONVERSION_UNCOMPRESSED,
++                                          nullptr, 0, nullptr);
++  if (!size) return false;
++  output->resize(size);
++  return EC_POINT_point2oct(group, point, POINT_CONVERSION_UNCOMPRESSED,
++                            output->data(), output->size(), nullptr) == size;
++}
++
+ void ECDH::MemoryInfo(MemoryTracker* tracker) const {
+   tracker->TrackFieldWithSize("key", key_ ? kSizeOf_EC_KEY : 0);
+ }
+ 
+ void ECDH::New(const FunctionCallbackInfo<Value>& args) {
+@@ -122,10 +147,19 @@
+     return THROW_ERR_CRYPTO_INVALID_CURVE(env);
+   if (nid == NID_secp256k1 || nid == NID_sm2)
+     return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+         env, "elliptic curve is not supported by this Node.js build");
+ 
++  const uint32_t owned_curve = nid == NID_X9_62_prime256v1 ? 256 :
++                               nid == NID_secp384r1 ? 384 : 0;
++  if (owned_curve != 0) {
++    auto group = ECGroupPointer::NewByCurveName(nid);
++    if (!group) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to create key using named curve");
++    new ECDH(env, args.This(), owned_curve, std::move(group));
++    return;
++  }
++
+   auto key = ECKeyPointer::NewByCurveName(nid);
+   if (!key)
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(env,
+       "Failed to create key using named curve");
+ 
+@@ -136,10 +170,21 @@
+   Environment* env = Environment::GetCurrent(args);
+ 
+   ECDH* ecdh;
+   ASSIGN_OR_RETURN_UNWRAP(&ecdh, args.This());
+ 
++  if (ecdh->owned_curve_) {
++    OwnedEcKey key(gshim_ec_generate(ecdh->owned_curve_));
++    std::vector<uint8_t> point;
++    if (!key || !OwnedPublic(key.get(), &point))
++      return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to generate key");
++    ecdh->owned_key_ = std::move(key);
++    ecdh->owned_public_ = std::move(point);
++    ecdh->has_valid_key_pair_ = true;
++    return;
++  }
++
+   ecdh->has_valid_key_pair_ = false;
+   if (!ecdh->key_.generate()) {
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to generate key");
+   }
+   ecdh->has_valid_key_pair_ = true;
+@@ -180,10 +225,29 @@
+   ECDH* ecdh;
+   ASSIGN_OR_RETURN_UNWRAP(&ecdh, args.This());
+ 
+   MarkPopErrorOnReturn mark_pop_error_on_return;
+ 
++  if (ecdh->owned_curve_) {
++    if (!ecdh->IsKeyPairValid()) return THROW_ERR_CRYPTO_INVALID_KEYPAIR(env);
++    auto pub = ECDH::BufferToPoint(env, ecdh->group_, args[0]);
++    if (!pub) {
++      args.GetReturnValue().Set(FIXED_ONE_BYTE_STRING(env->isolate(), "ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY"));
++      return;
++    }
++    std::vector<uint8_t> point;
++    const size_t width = ecdh->owned_curve_ / 8;
++    auto secret = ncrypto::DataPointer::SecureAlloc(width);
++    if (!ecdh->owned_key_ || !secret || !PointBytes(ecdh->group_, pub.get(), &point) ||
++        gshim_ec_derive(ecdh->owned_key_.get(), point.data(), point.size(),
++                        secret.get<uint8_t>(), width) != width)
++      return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to compute ECDH key");
++    Local<Object> buffer;
++    if (Buffer::Copy(env, secret.get<const char>(), width).ToLocal(&buffer)) args.GetReturnValue().Set(buffer);
++    return;
++  }
++
+   if (!ecdh->IsKeyPairValid())
+     return THROW_ERR_CRYPTO_INVALID_KEYPAIR(env);
+ 
+   auto pub = ECDH::BufferToPoint(env, ecdh->group_, args[0]);
+   if (!pub) {
+@@ -216,10 +280,26 @@
+   CHECK_EQ(args.Length(), 1);
+ 
+   ECDH* ecdh;
+   ASSIGN_OR_RETURN_UNWRAP(&ecdh, args.This());
+ 
++  if (ecdh->owned_curve_) {
++    if (ecdh->owned_public_.empty())
++      return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to get ECDH public key");
++    CHECK(args[0]->IsUint32());
++    const auto form = static_cast<point_conversion_form_t>(args[0].As<Uint32>()->Value());
++    std::vector<uint8_t> point = ecdh->owned_public_;
++    if (point.size() > 1 && (form == POINT_CONVERSION_COMPRESSED || form == POINT_CONVERSION_HYBRID)) {
++      point[0] = static_cast<uint8_t>(form) | (point.back() & 1);
++      if (form == POINT_CONVERSION_COMPRESSED) point.resize(1 + ecdh->owned_curve_ / 8);
++    }
++    Local<Object> buffer;
++    if (Buffer::Copy(env, reinterpret_cast<const char*>(point.data()), point.size()).ToLocal(&buffer))
++      args.GetReturnValue().Set(buffer);
++    return;
++  }
++
+   const auto group = ecdh->key_.getGroup();
+   const auto pub = ecdh->key_.getPublicKey();
+   if (pub == nullptr)
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(env,
+         "Failed to get ECDH public key");
+@@ -238,10 +318,24 @@
+   Environment* env = Environment::GetCurrent(args);
+ 
+   ECDH* ecdh;
+   ASSIGN_OR_RETURN_UNWRAP(&ecdh, args.This());
+ 
++  if (ecdh->owned_curve_) {
++    const size_t width = ecdh->owned_curve_ / 8;
++    auto scalar = ncrypto::DataPointer::SecureAlloc(width);
++    if (!ecdh->owned_key_ || !scalar ||
++        gshim_ec_export_scalar(ecdh->owned_key_.get(), scalar.get<uint8_t>(), width) != width)
++      return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to get ECDH private key");
++    size_t offset = 0;
++    while (offset + 1 < width && scalar.get<uint8_t>()[offset] == 0) offset++;
++    Local<Object> buffer;
++    if (Buffer::Copy(env, scalar.get<const char>() + offset, width - offset).ToLocal(&buffer))
++      args.GetReturnValue().Set(buffer);
++    return;
++  }
++
+   auto b = ecdh->key_.getPrivateKey();
+   if (b == nullptr)
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(env,
+         "Failed to get ECDH private key");
+ 
+@@ -268,10 +362,32 @@
+ 
+   ArrayBufferOrViewContents<unsigned char> priv_buffer(args[0]);
+   if (!priv_buffer.CheckSizeInt32()) [[unlikely]]
+     return THROW_ERR_OUT_OF_RANGE(env, "key is too big");
+ 
++  if (ecdh->owned_curve_) {
++    const size_t width = ecdh->owned_curve_ / 8;
++    size_t offset = 0;
++    while (offset < priv_buffer.size() && priv_buffer.data()[offset] == 0) offset++;
++    if (priv_buffer.size() - offset == 0 || priv_buffer.size() - offset > width)
++      return THROW_ERR_CRYPTO_INVALID_KEYTYPE(env, "Private key is not valid for specified curve.");
++    auto scalar = ncrypto::DataPointer::SecureAlloc(width);
++    if (!scalar) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to convert Buffer to BN");
++    memset(scalar.get<uint8_t>(), 0, width);
++    memcpy(scalar.get<uint8_t>() + width - (priv_buffer.size() - offset),
++           priv_buffer.data() + offset, priv_buffer.size() - offset);
++    OwnedEcKey key(gshim_ec_import_scalar(ecdh->owned_curve_, scalar.get<uint8_t>(), width));
++    if (!key) return THROW_ERR_CRYPTO_INVALID_KEYTYPE(env, "Private key is not valid for specified curve.");
++    std::vector<uint8_t> point;
++    if (!OwnedPublic(key.get(), &point))
++      return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to generate ECDH public key");
++    ecdh->owned_key_ = std::move(key);
++    ecdh->owned_public_ = std::move(point);
++    ecdh->has_valid_key_pair_ = true;
++    return;
++  }
++
+   BignumPointer priv(priv_buffer.data(), priv_buffer.size());
+   if (!priv) {
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(env,
+         "Failed to convert Buffer to BN");
+   }
+@@ -330,10 +446,19 @@
+   if (!pub) {
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(env,
+         "Failed to convert Buffer to EC_POINT");
+   }
+ 
++  if (ecdh->owned_curve_) {
++    std::vector<uint8_t> point;
++    if (!PointBytes(ecdh->group_, pub.get(), &point))
++      return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to set EC_POINT as the public key");
++    ecdh->owned_public_ = std::move(point);
++    ecdh->has_valid_key_pair_ = false;
++    return;
++  }
++
+   ecdh->has_valid_key_pair_ = false;
+   if (!ecdh->key_.setPublicKey(pub)) {
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(env,
+         "Failed to set EC_POINT as the public key");
+   }
+@@ -353,10 +478,16 @@
+          private_key < order;
+ }
+ 
+ bool ECDH::IsKeyPairValid() {
+   if (has_valid_key_pair_) return true;
++  if (owned_curve_) {
++    if (!owned_key_) return owned_public_.size() != 1 || owned_public_[0] != 0;
++    std::vector<uint8_t> actual;
++    has_valid_key_pair_ = OwnedPublic(owned_key_.get(), &actual) && actual == owned_public_;
++    return has_valid_key_pair_;
++  }
+   MarkPopErrorOnReturn mark_pop_error_on_return;
+   has_valid_key_pair_ = key_.checkKey();
+   return has_valid_key_pair_;
+ }
+ 
