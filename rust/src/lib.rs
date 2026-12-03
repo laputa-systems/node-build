@@ -1,6 +1,7 @@
 mod constant_time;
 mod keys;
 mod mlkem;
+mod x25519_key;
 mod pbe;
 mod cbc;
 mod rsa_oaep;
@@ -1011,6 +1012,157 @@ pub unsafe extern "C" fn gshim_argon2(
     }
     result.zeroize();
     status(ok)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn gshim_x25519_generate() -> *mut x25519_key::X25519Key {
+    let Some(key) = x25519_key::X25519Key::generate() else { return core::ptr::null_mut() };
+    record_service("x25519-generate");
+    Box::into_raw(Box::new(key))
+}
+
+/// # Safety
+/// `raw` addresses 32 readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x25519_private_raw(raw: *const u8) -> *mut x25519_key::X25519Key {
+    // SAFETY: the caller supplies the fixed-size readable range.
+    let Some(raw) = (unsafe { input(raw, 32) }) else { return core::ptr::null_mut() };
+    x25519_key::X25519Key::private(raw).map_or(core::ptr::null_mut(), |key| Box::into_raw(Box::new(key)))
+}
+
+/// # Safety
+/// `raw` addresses 32 readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x25519_public_raw(raw: *const u8) -> *mut x25519_key::X25519Key {
+    // SAFETY: the caller supplies the fixed-size readable range.
+    let Some(raw) = (unsafe { input(raw, 32) }) else { return core::ptr::null_mut() };
+    x25519_key::X25519Key::public(raw).map_or(core::ptr::null_mut(), |key| Box::into_raw(Box::new(key)))
+}
+
+/// # Safety
+/// `der` addresses `len` readable bytes; `key` is writable and disjoint from `der`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x25519_public_spki(
+    der: *const u8, len: usize, key: *mut *mut x25519_key::X25519Key,
+) -> i32 {
+    // SAFETY: the caller supplies a readable range and a writable slot.
+    let (Some(der), Some(key)) = (unsafe { input(der, len) }, unsafe { key.as_mut() }) else { return -1 };
+    *key = core::ptr::null_mut();
+    match x25519_key::X25519Key::import_spki(der) {
+        Ok(Some(value)) => { *key = Box::into_raw(Box::new(value)); 1 }
+        Ok(None) => 0,
+        Err(()) => -1,
+    }
+}
+
+/// # Safety
+/// `der` addresses `len` readable bytes; `key` is writable and disjoint from `der`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x25519_private_pkcs8(
+    der: *const u8, len: usize, key: *mut *mut x25519_key::X25519Key,
+) -> i32 {
+    // SAFETY: the caller supplies a readable range and a writable slot.
+    let (Some(der), Some(key)) = (unsafe { input(der, len) }, unsafe { key.as_mut() }) else { return -1 };
+    *key = core::ptr::null_mut();
+    match x25519_key::X25519Key::import_pkcs8(der) {
+        Ok(value) => { *key = Box::into_raw(Box::new(value)); 1 }
+        Err(keys::PrivateKeyError::InvalidKey) => -1,
+        Err(keys::PrivateKeyError::InvalidVersion) => -2,
+    }
+}
+
+/// # Safety
+/// `key` is a live X25519 handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x25519_public_only(key: *const x25519_key::X25519Key) -> *mut x25519_key::X25519Key {
+    // SAFETY: the caller supplies a live handle.
+    let Some(key) = (unsafe { shared(key) }) else { return core::ptr::null_mut() };
+    x25519_key::X25519Key::public(&key.public_bytes()).map_or(core::ptr::null_mut(), |key| Box::into_raw(Box::new(key)))
+}
+
+/// # Safety
+/// `key` is live and `out` addresses `out_len` exclusively writable bytes disjoint from it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x25519_export(key: *const x25519_key::X25519Key, format: i32, out: *mut u8, out_len: usize) -> i32 {
+    // SAFETY: the caller supplies a live handle and writable output.
+    let (Some(key), Some(out)) = (unsafe { shared(key) }, unsafe { output(out, out_len) }) else { return 0 };
+    let bytes = match format {
+        1 => Some(zeroize::Zeroizing::new(key.public_bytes().to_vec())),
+        2 => key.private_bytes().map(|value| zeroize::Zeroizing::new(value.to_vec())),
+        3 => Some(zeroize::Zeroizing::new(key.public_spki())),
+        4 => key.private_pkcs8(),
+        _ => None,
+    };
+    let Some(bytes) = bytes else { return 0 };
+    if out.len() != bytes.len() { return 0; }
+    out.copy_from_slice(&bytes);
+    1
+}
+
+/// # Safety
+/// Both handles are live and `out` addresses 32 writable bytes disjoint from them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x25519_agree(key: *const x25519_key::X25519Key, peer: *const x25519_key::X25519Key, out: *mut u8) -> i32 {
+    // SAFETY: the caller supplies live handles and writable output.
+    let (Some(key), Some(peer), Some(out)) = (unsafe { shared(key) }, unsafe { shared(peer) }, unsafe { output(out, 32) }) else { return 0 };
+    let Some(secret) = key.agree(peer) else { return 0 };
+    out.copy_from_slice(&*secret);
+    record_service("x25519-agree");
+    1
+}
+
+/// # Safety
+/// `key` is live; both outputs address 32 writable bytes disjoint from each other and the key.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x25519_encapsulate(
+    key: *const x25519_key::X25519Key, ciphertext: *mut u8, secret: *mut u8,
+) -> i32 {
+    // SAFETY: the caller supplies a live handle and disjoint writable outputs.
+    let (Some(key), Some(ciphertext), Some(secret)) =
+        (unsafe { shared(key) }, unsafe { output(ciphertext, 32) }, unsafe { output(secret, 32) }) else { return 0 };
+    let Some((enc, key)) = key.encapsulate() else { return 0 };
+    ciphertext.copy_from_slice(&enc);
+    secret.copy_from_slice(&*key);
+    record_service("x25519-encapsulate");
+    1
+}
+
+/// # Safety
+/// `key` is live; `ciphertext` addresses `len` readable bytes, and `secret`
+/// addresses 32 writable bytes disjoint from the key and ciphertext.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x25519_decapsulate(
+    key: *const x25519_key::X25519Key, ciphertext: *const u8, len: usize, secret: *mut u8,
+) -> i32 {
+    // SAFETY: the caller supplies a live handle and disjoint input and output.
+    let (Some(key), Some(ciphertext), Some(secret)) =
+        (unsafe { shared(key) }, unsafe { input(ciphertext, len) }, unsafe { output(secret, 32) }) else { return 0 };
+    let Some(key) = key.decapsulate(ciphertext) else { return 0 };
+    secret.copy_from_slice(&*key);
+    record_service("x25519-decapsulate");
+    1
+}
+
+/// # Safety
+/// `key` is null or a live X25519 handle consumed exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x25519_free(key: *mut x25519_key::X25519Key) {
+    // SAFETY: the caller transfers the handle exactly once.
+    unsafe { release(key) };
+}
+
+/// # Safety
+/// `key` is live and `password` addresses `password_len` readable bytes disjoint from it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x25519_export_encrypted(
+    key: *const x25519_key::X25519Key, cipher: i32, password: *const u8, password_len: usize,
+) -> *mut pbe::EncryptedPrivateKey {
+    // SAFETY: the caller supplies a live handle and readable password.
+    let (Some(key), Some(password)) = (unsafe { shared(key) }, unsafe { input(password, password_len) }) else {
+        return core::ptr::null_mut();
+    };
+    let Some(der) = key.private_pkcs8() else { return core::ptr::null_mut() };
+    pbe::encrypt_der(&der, cipher, password).map_or(core::ptr::null_mut(), |value| Box::into_raw(Box::new(value)))
 }
 
 #[unsafe(no_mangle)]
