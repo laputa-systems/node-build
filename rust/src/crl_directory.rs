@@ -56,17 +56,16 @@ impl CrlDirectory {
             let mut suffix = *cache.next.get(&(index, hash)).unwrap_or(&0);
             loop {
                 let path = directory.join(format!("{hash:08x}.r{suffix}"));
-                match fs::symlink_metadata(&path) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                match OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&path) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        match fs::symlink_metadata(&path) {
+                            Ok(_) => {},
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                            Err(error) => return Err(error),
+                        }
+                    }
                     Err(error) => return Err(error),
-                    Ok(_) => {}
-                }
-                match fs::metadata(&path) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {},
-                    Err(error) => return Err(error),
-                    Ok(metadata) if !metadata.is_file() => return Err(io::Error::new(io::ErrorKind::InvalidData, "CRL path is not a regular file")),
-                    Ok(_) => {
-                        let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&path)?;
+                    Ok(mut file) => {
                         if !file.metadata()?.is_file() { return Err(io::Error::new(io::ErrorKind::InvalidData, "CRL path is not a regular file")); }
                         let mut bytes = Vec::new();
                         file.read_to_end(&mut bytes)?;

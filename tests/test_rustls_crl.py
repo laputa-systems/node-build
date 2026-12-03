@@ -181,6 +181,7 @@ class CrlVerifierTest(unittest.TestCase):
                 for scenario, first_files, second_files, explicit, expected in (
                     ("inactive", {0: "revoked-crl.pem"}, {}, [], "ok"),
                     ("second directory", {}, {0: "revoked-crl.pem"}, ["earlier.pem"], "CERT_REVOKED"),
+                    ("symlink", {0: "revoked-crl.pem"}, {}, ["earlier.pem"], "CERT_REVOKED"),
                     ("first directory", {0: "clean-later.pem"}, {0: "revoked-crl.pem"}, ["earlier.pem"], "ok"),
                     ("gap", {1: "clean-later.pem"}, {0: "revoked-crl.pem"}, ["earlier.pem"], "CERT_REVOKED"),
                     ("issuer mismatch", {0: "direct-clean-crl.pem"}, {0: "revoked-crl.pem"}, ["earlier.pem"], "ok"),
@@ -192,7 +193,11 @@ class CrlVerifierTest(unittest.TestCase):
                                 entry.unlink()
                         for directory, files in ((first, first_files), (second, second_files)):
                             for suffix, name in files.items():
-                                shutil.copyfile(self.fixtures / name, directory / f"6b8544ea.r{suffix}")
+                                target = directory / f"6b8544ea.r{suffix}"
+                                if scenario == "symlink":
+                                    target.symlink_to(self.fixtures / name)
+                                else:
+                                    shutil.copyfile(self.fixtures / name, target)
                         paths = [str(self.fixtures / name) for name in explicit]
                         oracle = subprocess.run([self.reference, "--use-openssl-ca", str(self.script),
                                                  str(self.fixtures), f"{mode}-default-ca", "revoked", *paths],

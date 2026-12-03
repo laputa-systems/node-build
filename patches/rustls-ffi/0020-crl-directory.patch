@@ -50,7 +50,7 @@
                  revocation_depth: RevocationCheckDepth::Chain,
                  revocation_policy: UnknownStatusPolicy::Deny,
                  enforce_revocation_expiry: false,
-@@ -164,6 +168,7 @@
+@@ -164,11 +168,33 @@
                  root_hint_subjects: store.subjects(),
                  roots: store,
                  crls: Vec::default(),
@@ -58,14 +58,18 @@
                  revocation_depth: RevocationCheckDepth::Chain,
                  revocation_policy: UnknownStatusPolicy::Deny,
                  enforce_revocation_expiry: false,
-@@ -181,6 +186,24 @@
-     ///
-     /// This function returns an error if the provided buffer is not valid PEM encoded content.
-     ///
+                 allow_unauthenticated: false,
+             }))
++        }
++    }
++
 +    /// Retain a store-scoped hashed-directory CRL source.
 +    ///
++    /// Returns `Ok` on success, `NullParameter` for a null handle, `AlreadyUsed`
++    /// for a consumed builder, and `Panic` if the operation panics.
++    ///
 +    /// # Safety
-+    /// The builder and directory must be live handles of their declared types.
++    /// Non-null handles must be live and the builder must not be concurrently accessed.
 +    #[no_mangle]
 +    pub unsafe extern "C" fn rustls_web_pki_client_cert_verifier_builder_set_crl_directory(
 +        builder: *mut rustls_web_pki_client_cert_verifier_builder,
@@ -77,13 +81,10 @@
 +            let builder = match builder { Some(value) => value, None => return rustls_result::AlreadyUsed };
 +            builder.crl_lookup = Some(directory);
 +            rustls_result::Ok
-+        }
-+    }
-+
-     /// It copies the parsed CRLs and does not retain `crl_pem`.
-     #[no_mangle]
-     pub extern "C" fn rustls_web_pki_client_cert_verifier_builder_add_crl(
-@@ -356,6 +379,7 @@
+         }
+     }
+ 
+@@ -356,6 +382,7 @@
              };
  
              let mut builder = builder.with_crls(client_verifier_builder.crls);
@@ -91,7 +92,7 @@
              match client_verifier_builder.revocation_depth {
                  RevocationCheckDepth::EndEntity => {
                      builder = builder.only_check_end_entity_revocation()
-@@ -426,6 +450,7 @@
+@@ -426,6 +453,7 @@
      provider: Option<Arc<CryptoProvider>>,
      roots: Arc<RootCertStore>,
      crls: Vec<CertificateRevocationListDer<'static>>,
@@ -99,7 +100,7 @@
      revocation_depth: RevocationCheckDepth,
      revocation_policy: UnknownStatusPolicy,
      revocation_expiration_policy: ExpirationPolicy,
-@@ -464,6 +489,7 @@
+@@ -464,6 +492,7 @@
                  provider: crypto_provider::get_default_or_install_from_crate_features(),
                  roots: store,
                  crls: Vec::default(),
@@ -107,7 +108,7 @@
                  revocation_depth: RevocationCheckDepth::Chain,
                  revocation_policy: UnknownStatusPolicy::Deny,
                  revocation_expiration_policy: ExpirationPolicy::Ignore,
-@@ -505,6 +531,7 @@
+@@ -505,10 +534,32 @@
                  provider: Some(provider),
                  roots: store,
                  crls: Vec::default(),
@@ -115,14 +116,17 @@
                  revocation_depth: RevocationCheckDepth::Chain,
                  revocation_policy: UnknownStatusPolicy::Deny,
                  revocation_expiration_policy: ExpirationPolicy::Ignore,
-@@ -521,6 +548,24 @@
-     ///
-     /// This function returns an error if the provided buffer is not valid PEM encoded content.
-     ///
+             }))
++        }
++    }
++
 +    /// Retain a store-scoped hashed-directory CRL source.
 +    ///
++    /// Returns `Ok` on success, `NullParameter` for a null handle, `AlreadyUsed`
++    /// for a consumed builder, and `Panic` if the operation panics.
++    ///
 +    /// # Safety
-+    /// The builder and directory must be live handles of their declared types.
++    /// Non-null handles must be live and the builder must not be concurrently accessed.
 +    #[no_mangle]
 +    pub unsafe extern "C" fn rustls_web_pki_server_cert_verifier_builder_set_crl_directory(
 +        builder: *mut rustls_web_pki_server_cert_verifier_builder,
@@ -134,13 +138,10 @@
 +            let builder = match builder { Some(value) => value, None => return rustls_result::AlreadyUsed };
 +            builder.crl_lookup = Some(directory);
 +            rustls_result::Ok
-+        }
-+    }
-+
-     /// It copies the parsed CRLs and does not retain `crl_pem`.
-     #[no_mangle]
-     pub extern "C" fn rustls_web_pki_server_cert_verifier_builder_add_crl(
-@@ -640,6 +685,7 @@
+         }
+     }
+ 
+@@ -640,6 +691,7 @@
              };
  
              let mut builder = builder.with_crls(server_verifier_builder.crls);
@@ -252,14 +253,17 @@
          }
      }
  }
-@@ -416,6 +420,22 @@
+@@ -416,6 +420,25 @@
          }
      }
  
 +    /// Retain a store-scoped hashed-directory CRL source for direct trust.
 +    ///
++    /// Returns `Ok` on success, `NullParameter` for a null handle, and `Panic`
++    /// if the operation panics.
++    ///
 +    /// # Safety
-+    /// The builder and directory must be live handles of their declared types.
++    /// Non-null handles must be live and the builder must not be concurrently accessed.
 +    #[no_mangle]
 +    pub unsafe extern "C" fn rustls_client_config_builder_set_crl_directory(
 +        builder: *mut rustls_client_config_builder, directory: *const rustls_crl_directory,
@@ -275,7 +279,7 @@
      /// Add CRLs to the exact trusted-anchor verifier.
      #[no_mangle]
      pub extern "C" fn rustls_client_config_builder_add_direct_trust_crls(
-@@ -706,7 +726,7 @@
+@@ -706,7 +729,7 @@
                  None => return rustls_result::NoServerCertVerifier,
              };
              let verifier: Arc<dyn ServerCertVerifier> = if record_server_cert_verdict || builder.request_ocsp || !builder.direct_trust_anchors.is_empty() {
@@ -328,14 +332,17 @@
                      provider.signature_verification_algorithms.all,
                  ))
              };
-@@ -1005,6 +1010,22 @@
+@@ -1005,6 +1010,25 @@
          }
      }
  
 +    /// Retain a store-scoped hashed-directory CRL source for direct trust.
 +    ///
++    /// Returns `Ok` on success, `NullParameter` for a null handle, and `Panic`
++    /// if the operation panics.
++    ///
 +    /// # Safety
-+    /// The builder and directory must be live handles of their declared types.
++    /// Non-null handles must be live and the builder must not be concurrently accessed.
 +    #[no_mangle]
 +    pub unsafe extern "C" fn rustls_server_config_builder_set_crl_directory(
 +        builder: *mut rustls_server_config_builder, directory: *const rustls_crl_directory,
@@ -362,11 +369,15 @@
  typedef struct rustls_root_cert_store rustls_root_cert_store;
  
  /**
-@@ -3346,4 +3348,12 @@
+@@ -3346,4 +3348,16 @@
   */
  struct rustls_str rustls_version(void);
  
-+/* The returned directory is reference counted. Each setter retains a reference. */
++/* The directory constructor returns NULL for a NULL input or a panic. The
++ * returned handle is reference counted, and each setter retains a reference.
++ * Setters return RUSTLS_RESULT_OK on success, RUSTLS_RESULT_NULL_PARAMETER for
++ * NULL handles, and RUSTLS_RESULT_PANIC on panic. Verifier builder setters also
++ * return RUSTLS_RESULT_ALREADY_USED when the builder has been consumed. */
 +const rustls_crl_directory *rustls_crl_directory_new(const uint8_t *paths, size_t len);
 +void rustls_crl_directory_free(const rustls_crl_directory *directory);
 +rustls_result rustls_web_pki_client_cert_verifier_builder_set_crl_directory(struct rustls_web_pki_client_cert_verifier_builder *builder, const rustls_crl_directory *directory);

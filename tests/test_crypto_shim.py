@@ -549,6 +549,7 @@ class VendorTest(unittest.TestCase):
                          crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.WEBPKI_DIRECT_CRL_PATCH, crypto_shim.WEBPKI_DIRECTORY_PATCH, crypto_shim.PKCS5_PATCH,
                          crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH,
                          crypto_shim.RUSTLS_VERIFY_PATCH, crypto_shim.RUSTLS_GRAVIOLA_PATCH, crypto_shim.RUSTLS_FRAGMENT_PATCH,
+                         crypto_shim.RUSTLS_FFI_DIRECTORY_PATCH,
                          *(item[0] for item in crypto_shim.RUSTLS_CRL_FILES.values()),
                          *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
                          *(entry[2] for entry in crypto_shim.PBE_SECRET_PATCHES)):
@@ -559,7 +560,7 @@ class VendorTest(unittest.TestCase):
             (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
             after = crypto_shim.patch_rustflags(root)
 
-            self.assertEqual(len(before), 23 + len(crypto_shim.PBE_SECRET_PATCHES))
+            self.assertEqual(len(before), 24 + len(crypto_shim.PBE_SECRET_PATCHES))
 
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
@@ -592,7 +593,7 @@ class VendorTest(unittest.TestCase):
             after_verifier = crypto_shim.patch_rustflags(root)
             (root / crypto_shim.RUSTLS_FRAGMENT_PATCH).write_text("changed", encoding="utf-8")
             self.assertNotEqual(after_verifier, crypto_shim.patch_rustflags(root))
-            for path in (crypto_shim.WEBPKI_DIRECTORY_PATCH,
+            for path in (crypto_shim.WEBPKI_DIRECTORY_PATCH, crypto_shim.RUSTLS_FFI_DIRECTORY_PATCH,
                          *(item[0] for item in crypto_shim.RUSTLS_CRL_FILES.values()),
                          *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs"))):
                 before_change = crypto_shim.patch_rustflags(root)
