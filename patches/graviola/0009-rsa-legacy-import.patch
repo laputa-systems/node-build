@@ -1,0 +1,408 @@
+--- a/src/mid/rsa_pub.rs
++++ b/src/mid/rsa_pub.rs
+@@ -14,15 +14,24 @@
+     n0: u64,
+ }
+ 
+ impl RsaPublicKey {
+     pub(crate) fn new(n: RsaPosInt, e: u32) -> Result<Self, Error> {
++        Self::new_with_minimum(n, e, MIN_PUBLIC_MODULUS_BYTES)
++    }
++
++    pub(crate) fn new_legacy(n: RsaPosInt, e: u32) -> Result<Self, Error> {
++        Self::new_with_minimum(n, e, 1)
++    }
++
++    fn new_with_minimum(n: RsaPosInt, e: u32, minimum: usize) -> Result<Self, Error> {
+         let n_len = n.len_bytes();
+-        if n.is_even()
+-            || !(MIN_PUBLIC_MODULUS_BYTES..=MAX_PUBLIC_MODULUS_BYTES).contains(&n_len)
++        if n.is_even() || n.len_bits() < 2
++            || !(minimum..=MAX_PUBLIC_MODULUS_BYTES).contains(&n_len)
+             || e < 3
+             || e & 1 == 0
++            || !RsaPosInt::word(u64::from(e)).less_than(&n)
+         {
+             return Err(Error::OutOfRange);
+         }
+ 
+         // determine M^2 mod n
+--- a/src/mid/rsa_priv.rs
++++ b/src/mid/rsa_priv.rs
+@@ -41,19 +41,28 @@
+         dq: RsaPosIntModP,
+         iqmp: RsaPosIntModP,
+         n: RsaPosIntModN,
+         e: u32,
+     ) -> Result<Self, Error> {
++        Self::new_with_legacy(p, q, d, dp, dq, iqmp, n, e, false)
++    }
++
++    fn new_with_legacy(
++        p: RsaPosIntModP, q: RsaPosIntModP, d: RsaPosIntD,
++        dp: RsaPosIntModP, dq: RsaPosIntModP, iqmp: RsaPosIntModP,
++        n: RsaPosIntModN, e: u32, legacy: bool,
++    ) -> Result<Self, Error> {
+         let p_len = p.len_bytes();
++        let minimum = if legacy { 2 } else { MIN_PRIVATE_MODULUS_BYTES };
+         if p.is_even()
+             || q.is_even()
+-            || !(MIN_PRIVATE_MODULUS_BYTES..=MAX_PRIVATE_MODULUS_BYTES).contains(&p_len)
++            || !(minimum..=MAX_PRIVATE_MODULUS_BYTES).contains(&p_len)
+         {
+             return Err(Error::OutOfRange);
+         }
+ 
+-        let public = RsaPublicKey::new(n, e)?;
++        let public = if legacy { RsaPublicKey::new_legacy(n, e)? } else { RsaPublicKey::new(n, e)? };
+         let p_montifier: SecretRsaPosIntModP = p.montifier().into();
+         let q_montifier = q.montifier().into();
+         let iqmp_mont = iqmp.to_montgomery(&p_montifier, &p).into();
+         let p0 = p.mont_neg_inverse();
+         let q0 = q.mont_neg_inverse();
+@@ -89,14 +98,16 @@
+         mut dp: RsaPosIntModP,
+         mut dq: RsaPosIntModP,
+         mut iqmp: RsaPosIntModP,
+         n: RsaPosIntModN,
+         e: u32,
++        legacy: bool,
+     ) -> Result<Self, Error> {
++        let minimum = if legacy { 2 } else { MIN_PRIVATE_MODULUS_BYTES };
+         if p.is_even() || q.is_even() || p.equals(&q)
+-            || !(MIN_PRIVATE_MODULUS_BYTES..=MAX_PRIVATE_MODULUS_BYTES).contains(&p.len_bytes())
+-            || !(MIN_PRIVATE_MODULUS_BYTES..=MAX_PRIVATE_MODULUS_BYTES).contains(&q.len_bytes())
++            || !(minimum..=MAX_PRIVATE_MODULUS_BYTES).contains(&p.len_bytes())
++            || !(minimum..=MAX_PRIVATE_MODULUS_BYTES).contains(&q.len_bytes())
+             || e < 3 || e & 1 == 0 {
+             return Err(Error::OutOfRange);
+         }
+         let product: RsaPosIntModN = low::PosInt::mul(&p, &q);
+         if !product.equals(&n) || !d.less_than(&n) { return Err(Error::OutOfRange); }
+@@ -109,12 +120,14 @@
+         }
+         let exponent = RsaPosIntModP::word(e.into());
+         let ep: RsaPosIntD = low::PosInt::mul(&dp, &exponent);
+         let eq: RsaPosIntD = low::PosInt::mul(&dq, &exponent);
+         let inverse_check: RsaPosIntD = low::PosInt::mul(&q, &iqmp);
++        // The supplied q can have more limbs than p before normalization.
++        // General reduction handles the full inverse-check product in that case.
+         if !ep.reduce_even(&pm1).equals(&one) || !eq.reduce_even(&qm1).equals(&one)
+-            || !inverse_check.reduce(&p, &p.montifier()).equals(&one) {
++            || !inverse_check.reduce_even(&p).equals(&one) {
+             return Err(Error::OutOfRange);
+         }
+         if !generate::validate_import_prime(&p, &mut super::rng::SystemRandom)?
+             || !generate::validate_import_prime(&q, &mut super::rng::SystemRandom)? {
+             return Err(Error::OutOfRange);
+@@ -126,11 +139,11 @@
+             iqmp = q.mod_inverse(&p);
+             InputOrder::Swapped(original)
+         } else {
+             InputOrder::Canonical
+         };
+-        let mut key = Self::new(p, q, d, dp, dq, iqmp, n, e)?;
++        let mut key = Self::new_with_legacy(p, q, d, dp, dq, iqmp, n, e, legacy)?;
+         key.input_order = input_order;
+         Ok(key)
+     }
+ 
+     pub(crate) fn generate(
+@@ -222,11 +235,17 @@
+ 
+     pub(crate) fn private_op_secret(&self, c: &RsaPosIntModN) -> Result<SecretRsaPosIntD, Error> {
+         if !low::ct::into_public(c.less_than(&self.public.n)) { return Err(Error::DecryptFailed); }
+         let cmp: SecretRsaPosIntModP = c.reduce(&self.p, &self.p_montifier).into();
+         let m1: SecretRsaPosIntModP = cmp.mod_exp(&self.dp, &self.p, &self.p_montifier, self.p0).into();
+-        let cmq: SecretRsaPosIntModP = c.reduce(&self.q, &self.q_montifier).into();
++        // Montgomery reduction accepts at most twice q's limb width. A wider
++        // p can make a valid blinded input exceed that bound.
++        let cmq: SecretRsaPosIntModP = if self.p.len_bytes() > self.q.len_bytes() {
++            c.reduce_even(&self.q).into()
++        } else {
++            c.reduce(&self.q, &self.q_montifier).into()
++        };
+         let m2: SecretRsaPosIntModP = cmq.mod_exp(&self.dq, &self.q, &self.q_montifier, self.q0).into();
+         let h: SecretRsaPosIntModP = m1.sub_mod(&m2, &self.p).mont_mul(&self.iqmp_mont, &self.p, self.p0).into();
+         let product: SecretRsaPosIntD = low::PosInt::mul(&self.q, &h).into();
+         let wide: SecretRsaPosIntD = m2.widen().into();
+         let m: SecretRsaPosIntD = wide.add_at_width(&product, &self.public.n).into();
+@@ -254,11 +273,15 @@
+         // i.   Let m_1 = c^dP mod p and m_2 = c^dQ mod q.
+         // (do reductions of c first, so the mod exp can be done at
+         // width of p or q rather than pq.)
+         let cmp = c.reduce(&self.p, &self.p_montifier);
+         let m_1 = cmp.mod_exp(&self.dp, &self.p, &self.p_montifier, self.p0);
+-        let cmq = c.reduce(&self.q, &self.q_montifier);
++        let cmq = if self.p.len_bytes() > self.q.len_bytes() {
++            c.reduce_even(&self.q)
++        } else {
++            c.reduce(&self.q, &self.q_montifier)
++        };
+         let m_2 = cmq.mod_exp(&self.dq, &self.q, &self.q_montifier, self.q0);
+ 
+         // ii. If u > 2, let m_i = c^(d_i) mod r_i, i = 3, ..., u.
+         // (we don't support multiprime rsa)
+ 
+--- a/src/high/rsa.rs
++++ b/src/high/rsa.rs
+@@ -26,10 +26,14 @@
+     ///
+     /// This format is defined in
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#appendix-A.1.1)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn from_pkcs1_der(bytes: &[u8]) -> Result<Self, Error> {
++        Self::from_pkcs1_der_with_legacy(bytes, false)
++    }
++
++    pub(super) fn from_pkcs1_der_with_legacy(bytes: &[u8], legacy: bool) -> Result<Self, Error> {
+         let _entry = Entry::new_public();
+         let decoded = pkix::RSAPublicKey::from_bytes(bytes).map_err(Error::Asn1Error)?;
+ 
+         if decoded.modulus.is_negative() {
+             return Err(Error::OutOfRange);
+@@ -40,24 +44,29 @@
+             .publicExponent
+             .as_usize()
+             .map_err(Error::Asn1Error)?;
+         let e = e.try_into().map_err(|_| Error::OutOfRange)?;
+ 
+-        let pub_key = rsa_pub::RsaPublicKey::new(n, e)?;
++        let pub_key = if legacy { rsa_pub::RsaPublicKey::new_legacy(n, e)? }
++                      else { rsa_pub::RsaPublicKey::new(n, e)? };
+ 
+         Ok(Self(pub_key))
+     }
+ 
+     /// Decode an RSA `SubjectPublicKeyInfo` DER value.
+     pub fn from_spki_der(bytes: &[u8]) -> Result<Self, Error> {
++        Self::from_spki_der_with_legacy(bytes, false)
++    }
++
++    pub(super) fn from_spki_der_with_legacy(bytes: &[u8], legacy: bool) -> Result<Self, Error> {
+         let _entry = Entry::new_public();
+         let decoded = pkix::SubjectPublicKeyInfo::from_bytes(bytes).map_err(Error::Asn1Error)?;
+         if decoded.algorithm.algorithm != asn1::oid::rsaEncryption
+             || !matches!(decoded.algorithm.parameters, None | Some(asn1::Any::Null(asn1::Null))) {
+             return Err(KeyFormatError::MismatchedSpkiAlgorithm.into());
+         }
+-        Self::from_pkcs1_der(decoded.subjectPublicKey.as_octets())
++        Self::from_pkcs1_der_with_legacy(decoded.subjectPublicKey.as_octets(), legacy)
+     }
+ 
+     /// Encodes this RSA verification key in SubjectPublicKeyInfo DER format.
+     ///
+     /// The `SubjectPublicKeyInfo.algorithm` identifier is `rsaEncryption`.
+@@ -150,11 +159,12 @@
+         signature: &[u8],
+         digest_info: &[u8],
+         hash: &[u8],
+     ) -> Result<(), Error> {
+         // RFC8017 8.2.2 step 1: the signature must be exactly `k` octets.
+-        if signature.len() != self.0.modulus_len_bytes() {
++        if signature.len() != self.0.modulus_len_bytes()
++            || self.0.modulus_len_bytes() < digest_info.len() + hash.len() + 11 {
+             return Err(Error::BadSignature);
+         }
+         let c = PosInt::from_bytes(signature).map_err(|_| Error::BadSignature)?;
+         let m = self.0.public_op(c).map_err(|_| Error::BadSignature)?;
+ 
+@@ -287,10 +297,14 @@
+     ///
+     /// This format is defined in
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#appendix-A.1.2)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn from_pkcs1_der(bytes: &[u8]) -> Result<Self, Error> {
++        Self::from_pkcs1_der_with_legacy(bytes, false)
++    }
++
++    pub(super) fn from_pkcs1_der_with_legacy(bytes: &[u8], legacy: bool) -> Result<Self, Error> {
+         let _entry = Entry::new_secret();
+         let decoded = pkix::RSAPrivateKey::from_bytes(bytes).map_err(Error::Asn1Error)?;
+ 
+         if !matches!(decoded.version, pkix::Version::two_prime) {
+             return Err(Error::OutOfRange);
+@@ -314,11 +328,11 @@
+         let d = PosInt::from_bytes(decoded.privateExponent.as_ref())?;
+         let dp = PosInt::from_bytes(decoded.exponent1.as_ref())?;
+         let dq = PosInt::from_bytes(decoded.exponent2.as_ref())?;
+         let iqmp = PosInt::from_bytes(decoded.coefficient.as_ref())?;
+ 
+-        let priv_key = rsa_priv::RsaPrivateKey::import(p, q, d, dp, dq, iqmp, n, e)?;
++        let priv_key = rsa_priv::RsaPrivateKey::import(p, q, d, dp, dq, iqmp, n, e, legacy)?;
+         Ok(Self(priv_key))
+     }
+ 
+     /// Encodes an RSA signing key to PKCS#1 DER format.
+     ///
+@@ -382,18 +396,22 @@
+     /// [RFC5208](https://datatracker.ietf.org/doc/html/rfc5208#section-5)
+     /// (and earlier standards, including the original PKCS#8 standard).
+     ///
+     /// `privateKeyAlgorithm` inside this encoding must be `rsaEncryption`.
+     pub fn from_pkcs8_der(bytes: &[u8]) -> Result<Self, Error> {
++        Self::from_pkcs8_der_with_legacy(bytes, false)
++    }
++
++    pub(super) fn from_pkcs8_der_with_legacy(bytes: &[u8], legacy: bool) -> Result<Self, Error> {
+         let _entry = Entry::new_secret();
+         pkcs8::Key::decode(
+             bytes,
+             &asn1::oid::rsaEncryption,
+             Some(asn1::Any::Null(asn1::Null)),
+         )
+         .or_else(|_| pkcs8::Key::decode(bytes, &asn1::oid::rsaEncryption, None))
+-        .and_then(|k| Self::from_pkcs1_der(k.private_key()))
++        .and_then(|k| Self::from_pkcs1_der_with_legacy(k.private_key(), legacy))
+     }
+ 
+     /// Returns the matching public key.
+     pub fn public_key(&self) -> VerifyingKey {
+         let _entry = Entry::new_public();
+@@ -530,11 +548,12 @@
+         &self,
+         signature: &'a mut [u8],
+         digest_info: &[u8],
+         hash: &[u8],
+     ) -> Result<&'a [u8], Error> {
+-        if signature.len() < self.0.modulus_len_bytes() {
++        if signature.len() < self.0.modulus_len_bytes()
++            || self.0.modulus_len_bytes() < digest_info.len() + hash.len() + 11 {
+             return Err(Error::OutOfRange);
+         }
+ 
+         let mut m = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES];
+         let m = &mut m[..self.0.modulus_len_bytes()];
+@@ -553,10 +572,13 @@
+         if signature.len() < self.0.modulus_len_bytes() {
+             return Err(Error::OutOfRange);
+         }
+ 
+         let hash = H::hash(message);
++        if self.0.modulus_len_bytes() < 2 * hash.as_ref().len() + 2 {
++            return Err(Error::OutOfRange);
++        }
+ 
+         let mut m = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES];
+         let m = &mut m[..self.0.modulus_len_bytes()];
+ 
+         pkcs1::encode_pss_sig::<H>(m, &mut SystemRandom, hash.as_ref())?;
+--- a/src/high/oaep.rs
++++ b/src/high/oaep.rs
+@@ -133,10 +133,20 @@
+     }
+ 
+     /// Parse a SubjectPublicKeyInfo DER public key.
+     pub fn from_spki_der(der: &[u8]) -> Result<Self, Error> {
+         VerifyingKey::from_spki_der(der).map(Self)
++    }
++
++    /// Parse an existing PKCS#1 public key without the default minimum size.
++    pub fn from_pkcs1_der_legacy(der: &[u8]) -> Result<Self, Error> {
++        VerifyingKey::from_pkcs1_der_with_legacy(der, true).map(Self)
++    }
++
++    /// Parse an existing SPKI public key without the default minimum size.
++    pub fn from_spki_der_legacy(der: &[u8]) -> Result<Self, Error> {
++        VerifyingKey::from_spki_der_with_legacy(der, true).map(Self)
+     }
+ 
+     /// Encode the public key as PKCS#1 DER.
+     pub fn to_pkcs1_der<'a>(&self, out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         self.0.to_pkcs1_der(out)
+@@ -206,10 +216,20 @@
+     /// Parse a PKCS#8 DER private key.
+     pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, Error> {
+         SigningKey::from_pkcs8_der(der).map(Self)
+     }
+ 
++    /// Parse an existing PKCS#1 private key without the default minimum size.
++    pub fn from_pkcs1_der_legacy(der: &[u8]) -> Result<Self, Error> {
++        SigningKey::from_pkcs1_der_with_legacy(der, true).map(Self)
++    }
++
++    /// Parse an existing PKCS#8 private key without the default minimum size.
++    pub fn from_pkcs8_der_legacy(der: &[u8]) -> Result<Self, Error> {
++        SigningKey::from_pkcs8_der_with_legacy(der, true).map(Self)
++    }
++
+     /// Encode the private key as PKCS#1 DER.
+     pub fn to_pkcs1_der<'a>(&self, out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         self.0.to_pkcs1_der(out)
+     }
+ 
+--- a/src/high/rsa_prehashed.rs
++++ b/src/high/rsa_prehashed.rs
+@@ -155,11 +155,11 @@
+     ///
+     /// The message must be at most the modulus length minus 11 bytes.
+     pub fn sign_pkcs1_message<'a>(&self, message: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
+         let k = self.0.public_key().modulus_len_bytes();
+-        if message.len() > k.saturating_sub(11) || out.len() < k { return Err(Error::WrongLength); }
++        if k < 11 || message.len() > k - 11 || out.len() < k { return Err(Error::WrongLength); }
+         let mut encoded = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         encoded.0[1] = 1;
+         let delimiter = k - message.len() - 1;
+         encoded.0[2..delimiter].fill(0xff);
+         encoded.0[delimiter + 1..k].copy_from_slice(message);
+@@ -170,11 +170,13 @@
+     pub fn sign_pkcs1_prehashed<'a>(&self, digest: SignatureDigest, hash: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
+         validate_hash(digest, hash)?;
+         let public = self.0.public_key();
+         let k = public.modulus_len_bytes();
+-        if out.len() < k { return Err(Error::WrongLength); }
++        if out.len() < k || k < digest.digest_info().len() + hash.len() + 11 {
++            return Err(Error::WrongLength);
++        }
+         let mut em = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         pkcs1::encode_pkcs1_sig(&mut em.0[..k], digest.digest_info(), hash);
+         self.sign_encoded(&em.0[..k], k, out)
+     }
+ 
+@@ -215,11 +217,11 @@
+     ///
+     /// The output is written only after the encoding has been validated.
+     pub fn recover_pkcs1_message<'a>(&self, signature: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_public();
+         let k = self.0.modulus_len_bytes();
+-        if signature.is_empty() || signature.len() > k { return Err(Error::BadSignature); }
++        if k < 11 || signature.is_empty() || signature.len() > k { return Err(Error::BadSignature); }
+         let mut normalized = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         normalized.0[k - signature.len()..k].copy_from_slice(signature);
+         let mut encoded = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         self.decode_signature(&normalized.0[..k], k, &mut encoded.0)?;
+         if encoded.0[0] != 0 || encoded.0[1] != 1 { return Err(Error::BadSignature); }
+@@ -236,10 +238,11 @@
+     /// Verify an RSASSA-PKCS1-v1_5 signature against an already-computed digest.
+     pub fn verify_pkcs1_prehashed(&self, digest: SignatureDigest, hash: &[u8], signature: &[u8]) -> Result<(), Error> {
+         let _entry = Entry::new_public();
+         validate_hash(digest, hash)?;
+         let k = self.0.modulus_len_bytes();
++        if k < digest.digest_info().len() + hash.len() + 11 { return Err(Error::BadSignature); }
+         let mut actual = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         self.decode_signature(signature, k, &mut actual.0)?;
+         let mut expected = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         pkcs1::encode_pkcs1_sig(&mut expected.0[..k], digest.digest_info(), hash);
+         if !low::ct_equal(&actual.0[..k], &expected.0[..k]) { return Err(Error::BadSignature); }
+--- a/src/low/posint.rs
++++ b/src/low/posint.rs
+@@ -850,14 +850,15 @@
+     /// Computes `self` - `b` mod `p`
+     #[must_use]
+     pub(crate) fn sub_mod(&self, b: &Self, p: &Self) -> Self {
+         let mut r = Self::zero();
+         r.used = p.used;
++        // The assembly reads a full modulus-width slice for both operands.
+         low::bignum_modsub(
+             r.as_mut_words(),
+-            self.as_words(),
+-            b.as_words(),
++            self.as_words_with_len_of(p),
++            b.as_words_with_len_of(p),
+             p.as_words(),
+         );
+         r
+     }
+ 
