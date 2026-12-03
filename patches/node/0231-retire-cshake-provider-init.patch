@@ -1,0 +1,151 @@
+--- a/src/crypto/crypto_util.cc
++++ b/src/crypto/crypto_util.cc
+@@ -8,21 +8,16 @@
+ #include "node_buffer.h"
+ #include "string_bytes.h"
+ #include "threadpoolwork-inl.h"
+ #include "util-inl.h"
+ #include "v8.h"
+ 
+ #include "math.h"
+ 
+-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(4, 0)
+-#include <openssl/core_names.h>
+-#include <openssl/params.h>
+-#endif
+-
+ namespace node {
+ 
+ using ncrypto::BignumPointer;
+ using ncrypto::BIOPointer;
+ using ncrypto::CryptoErrorList;
+ using ncrypto::DataPointer;
+ using v8::Array;
+ using v8::ArrayBuffer;
+@@ -78,47 +73,16 @@
+   if (&other == this) return *this;
+   this->~CShakeOptions();
+   return *new (this) CShakeOptions(std::move(other));
+ }
+ 
+ void CShakeOptions::MemoryInfo(MemoryTracker* tracker) const {
+   tracker->TrackFieldWithSize("function_name", function_name.size());
+   tracker->TrackFieldWithSize("customization", customization.size());
+-}
+-
+-bool CShakeOptions::Initialize(ncrypto::EVPMDCtxPointer* ctx,
+-                               const EVP_MD* digest) const {
+-  if (!ctx || !*ctx || digest == nullptr) return false;
+-  if (empty()) return ctx->digestInit(digest);
+-
+-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(4, 0)
+-  const bool is_cshake =
+-      EVP_MD_is_a(digest, "CSHAKE-128") || EVP_MD_is_a(digest, "CSHAKE-256");
+-  if (!is_cshake) return false;
+-
+-  OSSL_PARAM params[3];
+-  size_t count = 0;
+-  if (has(kFunctionName)) {
+-    params[count++] = OSSL_PARAM_construct_utf8_string(
+-        OSSL_DIGEST_PARAM_FUNCTION_NAME,
+-        const_cast<char*>(function_name.c_str()),
+-        function_name.size());
+-  }
+-  if (has(kCustomization)) {
+-    params[count++] = OSSL_PARAM_construct_utf8_string(
+-        OSSL_DIGEST_PARAM_CUSTOMIZATION,
+-        const_cast<char*>(customization.c_str()),
+-        customization.size());
+-  }
+-  params[count] = OSSL_PARAM_construct_end();
+-  return ctx->digestInit(digest, params);
+-#else
+-  return false;
+-#endif
+ }
+ 
+ namespace {
+ bool ContainsNullByte(std::string_view value) {
+   return value.find('\0') != std::string_view::npos;
+ }
+ 
+ v8::Maybe<void> GetDigestStringOption(
+--- a/src/crypto/crypto_util.h
++++ b/src/crypto/crypto_util.h
+@@ -309,20 +309,17 @@
+   std::string customization;
+   uint8_t flags = 0;
+ 
+   CShakeOptions() = default;
+   CShakeOptions(CShakeOptions&& other) noexcept;
+   CShakeOptions& operator=(CShakeOptions&& other) noexcept;
+ 
+   bool empty() const { return flags == 0; }
+-  bool has(Flag flag) const { return (flags & flag) != 0; }
+ 
+-  bool Initialize(ncrypto::EVPMDCtxPointer* ctx, const EVP_MD* digest) const;
+-
+   void MemoryInfo(MemoryTracker* tracker) const override;
+   SET_MEMORY_INFO_NAME(CShakeOptions)
+   SET_SELF_SIZE(CShakeOptions)
+ };
+ 
+ v8::Maybe<void> GetCShakeOptions(
+     const v8::FunctionCallbackInfo<v8::Value>& args,
+     unsigned int offset,
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -6029,27 +6029,16 @@
+   if (alg == 0) return RefuseUnserved();
+   EVP_MD* held = const_cast<EVP_MD*>(digest);
+   if (EVP_MD_up_ref(held) != 1) return false;
+   shim_md_.reset(held);
+   shim_.reset(gshim_digest_new(alg));
+   return static_cast<bool>(shim_);
+ }
+ 
+-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(4, 0)
+-bool EVPMDCtxPointer::digestInit(const EVP_MD* digest,
+-                                 const OSSL_PARAM* params) {
+-  if (!ctx_) return false;
+-  shim_.reset();
+-  shim_md_.reset();
+-  if (params != nullptr && params->key != nullptr) return RefuseUnserved();
+-  return digestInit(digest);
+-}
+-#endif
+-
+ bool EVPMDCtxPointer::digestUpdate(const Buffer<const void>& in) {
+   if (!ctx_) return false;
+   if (shim_) {
+     return gshim_digest_update(
+                shim_.get(), static_cast<const uint8_t*>(in.data), in.len) == 1;
+   }
+   return EVP_DigestUpdate(ctx_.get(), in.data, in.len) > 0;
+ }
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -1655,23 +1655,17 @@
+   inline EVP_MD_CTX* get() const { return ctx_.get(); }
+   inline operator EVP_MD_CTX*() const { return ctx_.get(); }
+   void reset(EVP_MD_CTX* ctx = nullptr);
+   EVP_MD_CTX* release();
+ 
+   bool digestInit(const EVP_MD* digest);
+   inline bool digestInit(const Digest& digest) {
+     return digestInit(digest.get());
+-  }
+-#if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_PREREQ(4, 0)
+-  bool digestInit(const EVP_MD* digest, const OSSL_PARAM* params);
+-  inline bool digestInit(const Digest& digest, const OSSL_PARAM* params) {
+-    return digestInit(digest.get(), params);
+   }
+-#endif
+   bool digestUpdate(const Buffer<const void>& in);
+   DataPointer digestFinal(size_t length);
+   bool digestFinalInto(Buffer<void>* buf);
+   size_t getExpectedSize();
+ 
+   std::optional<EVP_PKEY_CTX*> signInit(const EVPKeyPointer& key,
+                                         const Digest& digest);
+   std::optional<EVP_PKEY_CTX*> verifyInit(const EVPKeyPointer& key,
