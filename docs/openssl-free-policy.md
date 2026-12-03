@@ -320,6 +320,10 @@ generation to succeed, while the product assertion checks that this operation
 throws `ERR_CRYPTO_UNSUPPORTED_OPERATION`. The independently reviewed
 `parallel/test-crypto-keygen-dh-classic` requires finite-field DH generation;
 its product proof checks the retirement error and a retained ECDH exchange.
+The pinned `parallel/test-webcrypto-aes-kw-short-input` requires a working
+AES-KW key before it can test short input. Its separate product proof covers
+rejection of AES-KW generation, import, wrapping and unwrapping, and checks
+that AES-GCM and HMAC still work.
 The stock prime test mixes retired generation with retained primality checks,
 so it remains unresolved. Mixed cases are not qualified.
 
