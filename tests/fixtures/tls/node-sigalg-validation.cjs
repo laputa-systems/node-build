@@ -27,7 +27,8 @@ const results = inputs.map((sigalgs) => {
     tls.createSecureContext({ sigalgs });
     return { input: sigalgs, result: 'ok' };
   } catch (error) {
-    return { input: sigalgs, result: error.code || 'invalid', message: error.message };
+    return { input: sigalgs, result: error.code || 'invalid', message: error.message,
+             properties: Object.keys(error), library: error.library, reason: error.reason };
   }
 });
 process.stdout.write(JSON.stringify(results));

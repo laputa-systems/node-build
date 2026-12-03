@@ -27,7 +27,8 @@ async function test(version, cipher) {
   assert.equal(context.context.getMaxProto(), expected);
   if (version === 'TLSv1.2') {
     assert.throws(() => context.context.setCiphers('HIGH:!HIGH'),
-                  { code: 'ERR_SSL_NO_CIPHER_MATCH' });
+                  { message: 'error:0A0000B9:SSL routines::no cipher match',
+                    library: 'SSL routines', reason: 'no cipher match', code: 'ERR_SSL_NO_CIPHER_MATCH' });
   } else {
     assert.throws(() => context.context.setCipherSuites('not-a-cipher'),
                   { code: 'ERR_CRYPTO_OPERATION_FAILED' });
