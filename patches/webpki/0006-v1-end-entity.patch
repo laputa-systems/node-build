@@ -1,0 +1,146 @@
+--- a/src/cert.rs
++++ b/src/cert.rs
+@@ -28,6 +28,7 @@
+ 
+ /// A parsed X509 certificate.
+ pub struct Cert<'a> {
++    pub(crate) is_v1: bool,
+     pub(crate) serial: untrusted::Input<'a>,
+     pub(crate) signed_data: SignedData<'a>,
+     pub(crate) issuer: untrusted::Input<'a>,
+@@ -52,16 +53,21 @@
+ 
+ impl<'a> Cert<'a> {
+     pub(crate) fn for_trust_anchor(cert_der: untrusted::Input<'a>) -> Result<Self, Error> {
+-        Self::from_input(cert_der, UnknownExtensionPolicy::IgnoreCritical)
++        Self::from_input(cert_der, UnknownExtensionPolicy::IgnoreCritical, false)
+     }
+ 
+     pub(crate) fn from_der(cert_der: untrusted::Input<'a>) -> Result<Self, Error> {
+-        Self::from_input(cert_der, UnknownExtensionPolicy::default())
++        Self::from_input(cert_der, UnknownExtensionPolicy::default(), false)
++    }
++
++    pub(crate) fn from_end_entity_der(cert_der: untrusted::Input<'a>) -> Result<Self, Error> {
++        Self::from_input(cert_der, UnknownExtensionPolicy::default(), true)
+     }
+ 
+     fn from_input(
+         cert_der: untrusted::Input<'a>,
+         ext_policy: UnknownExtensionPolicy,
++        allow_v1_end_entity: bool,
+     ) -> Result<Self, Error> {
+         let (tbs, signed_data) =
+             cert_der.read_all(Error::TrailingData(DerTypeId::Certificate), |cert_der| {
+@@ -79,7 +85,10 @@
+         tbs.read_all(
+             Error::TrailingData(DerTypeId::CertificateTbsCertificate),
+             |tbs| {
+-                version3(tbs)?;
++                let v1 = allow_v1_end_entity && !tbs.peek(Tag::ContextSpecificConstructed0.into());
++                if !v1 {
++                    version3(tbs)?;
++                }
+ 
+                 let serial = lenient_certificate_serial_number(tbs)?;
+ 
+@@ -102,6 +111,7 @@
+                 // contain them.
+ 
+                 let mut cert = Cert {
++                    is_v1: v1,
+                     signed_data,
+                     serial,
+                     issuer,
+@@ -131,6 +141,9 @@
+                 const ALLOW_EMPTY: bool = true;
+ 
+                 if !tbs.at_end() {
++                    if v1 {
++                        return Err(Error::UnsupportedCertVersion);
++                    }
+                     der::nested(
+                         tbs,
+                         der::Tag::ContextSpecificConstructed3,
+--- a/src/end_entity.rs
++++ b/src/end_entity.rs
+@@ -67,7 +67,7 @@
+     /// `cert_der`.
+     fn try_from(cert: &'a CertificateDer<'a>) -> Result<Self, Self::Error> {
+         Ok(Self {
+-            inner: cert::Cert::from_der(untrusted::Input::from(cert.as_ref()))?,
++            inner: cert::Cert::from_end_entity_der(untrusted::Input::from(cert.as_ref()))?,
+         })
+     }
+ }
+--- a/src/subject_name/mod.rs
++++ b/src/subject_name/mod.rs
+@@ -53,6 +53,9 @@
+     let excluded_subtrees = parse_subtrees(constraints, der::Tag::ContextSpecificConstructed1)?;
+ 
+     for path in path.iter() {
++        if path.cert.is_v1 {
++            check_v1_common_names(path.cert.subject, permitted_subtrees, excluded_subtrees, budget)?;
++        }
+         let result = NameIterator::new(path.cert.subject_alt_name).find_map(|result| {
+             let name = match result {
+                 Ok(name) => name,
+@@ -84,6 +87,58 @@
+     }
+ 
+     Ok(())
++}
++
++fn check_v1_common_names<'a>(
++    subject: untrusted::Input<'a>,
++    permitted: Option<untrusted::Input<'_>>,
++    excluded: Option<untrusted::Input<'_>>,
++    budget: &mut Budget,
++) -> Result<(), Error> {
++    fn has_dns_constraint(subtrees: Option<untrusted::Input<'_>>) -> Result<bool, Error> {
++        let Some(subtrees) = subtrees else { return Ok(false) };
++        subtrees.read_all(Error::BadDer, |subtrees| {
++            let mut found = false;
++            while !subtrees.at_end() {
++                let subtree = der::expect_tag(subtrees, der::Tag::Sequence)?;
++                let name = subtree.read_all(Error::BadDer, GeneralName::from_der)?;
++                found |= matches!(name, GeneralName::DnsName(_));
++            }
++            Ok(found)
++        })
++    }
++    if !has_dns_constraint(permitted)? && !has_dns_constraint(excluded)? {
++        return Ok(());
++    }
++    subject.read_all(Error::BadDer, |subject| {
++        while !subject.at_end() {
++            let (tag, set) = der::read_tag_and_get_value(subject)?;
++            if tag != 0x31 { return Err(Error::BadDer); }
++            set.read_all(Error::BadDer, |set| {
++                while !set.at_end() {
++                    let sequence = der::expect_tag(set, der::Tag::Sequence)?;
++                    sequence.read_all(Error::BadDer, |attribute| {
++                        let oid = der::expect_tag(attribute, der::Tag::OID)?;
++                        let (tag, value) = der::read_tag_and_get_value(attribute)?;
++                        if oid.as_slice_less_safe() == [0x55, 0x04, 0x03] {
++                            if !matches!(tag, 0x0c | 0x13 | 0x16) ||
++                                !value.as_slice_less_safe().is_ascii() {
++                                return Err(Error::NameConstraintViolation);
++                            }
++                            if let Some(result) = check_presented_id_conforms_to_constraints(
++                                GeneralName::DnsName(value), permitted, excluded, budget,
++                            ) {
++                                result?;
++                            }
++                        }
++                        Ok(())
++                    })?;
++                }
++                Ok(())
++            })?;
++        }
++        Ok(())
++    })
+ }
+ 
+ fn check_presented_id_conforms_to_constraints(
