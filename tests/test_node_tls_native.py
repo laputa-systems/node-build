@@ -74,6 +74,26 @@ class NodeTlsNativeTest(unittest.TestCase):
                         "assert.throws(()=>tls.createSecureContext({sigalgs:'ECDSA+SHA512'}),"
                         "{code:'ERR_CRYPTO_UNSUPPORTED_OPERATION'})")], check=True, timeout=10)
 
+    def test_signature_list_validation_matches_pinned_stock(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        script = REPO_ROOT / "tests/fixtures/tls/node-sigalg-validation.cjs"
+        stock = json.loads(subprocess.check_output([reference, str(script)], text=True, timeout=20))
+        product = json.loads(subprocess.check_output([str(binary), str(script)], text=True, timeout=20))
+        self.assertEqual(len(stock), len(product))
+        for expected, actual in zip(stock, product):
+            with self.subTest(input=expected["input"]):
+                self.assertEqual(actual["input"], expected["input"])
+                if expected["result"] == "ok":
+                    self.assertIn(actual["result"], ("ok", "ERR_CRYPTO_UNSUPPORTED_OPERATION"))
+                else:
+                    self.assertEqual(actual, expected)
+
     def test_configured_crls_check_peer_chain(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
