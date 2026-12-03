@@ -509,51 +509,58 @@ mod tests {
             return;
         };
         let hex = |bytes: &[u8]| bytes.iter().map(|v| format!("{v:02x}")).collect::<String>();
-        let js = r#"const c=require('crypto'); const [pkcs8,sec1,spki,signature,curve]=process.argv.slice(1); const der=x=>Buffer.from(x,'hex'); const priv=c.createPrivateKey({key:der(pkcs8),format:'der',type:'pkcs8'}); const sec=c.createPrivateKey({key:der(sec1),format:'der',type:'sec1'}); const pub=c.createPublicKey({key:der(spki),format:'der',type:'spki'}); if(!c.verify('sha256',Buffer.from('message'),pub,der(signature)))throw Error('signature'); const verifier=c.createVerify('sha256');verifier.update('mes');verifier.update('sage');if(!verifier.verify(pub,der(signature)))throw Error('stream signature'); if(c.verify('sha256',Buffer.from('bad'),pub,der(signature)))throw Error('accepted bad message'); if(!c.createPublicKey(sec).export({format:'der',type:'spki'}).equals(c.createPublicKey(priv).export({format:'der',type:'spki'})))throw Error('sec1'); const peer=c.generateKeyPairSync('ec',{namedCurve:curve}); const jwk=peer.publicKey.export({format:'jwk'}); const point=Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,'base64url'),Buffer.from(jwk.y,'base64url')]); const secret=c.diffieHellman({privateKey:peer.privateKey,publicKey:pub}); console.log(point.toString('hex'));console.log(secret.toString('hex'));const signer=c.createSign('sha256');signer.update('mes');signer.update('sage');console.log(signer.sign(priv).toString('hex'));console.log(c.sign('sha256',Buffer.from('message'),priv).toString('hex'));"#;
+        let js = r#"const c=require('crypto'); const [pkcs8,sec1,spki,signature,curve,algorithm]=process.argv.slice(1); const der=x=>Buffer.from(x,'hex'); const priv=c.createPrivateKey({key:der(pkcs8),format:'der',type:'pkcs8'}); const sec=c.createPrivateKey({key:der(sec1),format:'der',type:'sec1'}); const pub=c.createPublicKey({key:der(spki),format:'der',type:'spki'}); if(!c.verify(algorithm,Buffer.from('message'),pub,der(signature)))throw Error('signature'); const verifier=c.createVerify(algorithm);verifier.update('mes');verifier.update('sage');if(!verifier.verify(pub,der(signature)))throw Error('stream signature'); if(c.verify(algorithm,Buffer.from('bad'),pub,der(signature)))throw Error('accepted bad message'); if(!c.createPublicKey(sec).export({format:'der',type:'spki'}).equals(c.createPublicKey(priv).export({format:'der',type:'spki'})))throw Error('sec1'); const peer=c.generateKeyPairSync('ec',{namedCurve:curve}); const jwk=peer.publicKey.export({format:'jwk'}); const point=Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,'base64url'),Buffer.from(jwk.y,'base64url')]); const secret=c.diffieHellman({privateKey:peer.privateKey,publicKey:pub}); console.log(point.toString('hex'));console.log(secret.toString('hex'));const signer=c.createSign(algorithm);signer.update('mes');signer.update('sage');console.log(signer.sign(priv).toString('hex'));console.log(c.sign(algorithm,Buffer.from('message'),priv).toString('hex'));"#;
         for (curve, name) in [(256, "prime256v1"), (384, "secp384r1")] {
             let key = EcKey::generate(curve).unwrap();
-            let mut signature = [0; 160];
-            let digest = <sha2::Sha256 as sha2::Digest>::digest(b"message");
-            let len = key.sign_prehashed(&digest, &mut signature).unwrap();
-            assert!(key.verify_prehashed(&digest, &signature[..len]));
-            let public = EcKey::import_public(curve, &key.public()).unwrap();
-            assert!(public.verify_prehashed(&digest, &signature[..len]));
-            assert!(public.sign_prehashed(&digest, &mut [0; 160]).is_none());
-            assert!(!key.verify_prehashed(&[1; 32], &signature[..len]));
-            let result = std::process::Command::new(&node)
-                .args([
-                    "-e",
-                    js,
-                    &hex(&key.export(0).unwrap()),
-                    &hex(&key.export(1).unwrap()),
-                    &hex(&key.export(2).unwrap()),
-                    &hex(&signature[..len]),
-                    name,
-                ])
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-            let text = String::from_utf8(result.stdout).unwrap();
-            let mut lines = text.lines();
-            let peer = lines.next().unwrap();
-            let bytes = (0..peer.len())
-                .step_by(2)
-                .map(|i| u8::from_str_radix(&peer[i..i + 2], 16).unwrap())
-                .collect::<Vec<_>>();
-            assert_eq!(hex(&key.derive(&bytes).unwrap()), lines.next().unwrap());
-            let stock_signatures = lines.collect::<Vec<_>>();
-            assert_eq!(stock_signatures.len(), 2);
-            for encoded in stock_signatures {
-                let sig = (0..encoded.len())
+            for algorithm in ["sha256", "sha384", "sha512"] {
+                let mut signature = [0; 160];
+                let digest = match algorithm {
+                    "sha256" => <sha2::Sha256 as sha2::Digest>::digest(b"message").to_vec(),
+                    "sha384" => <sha2::Sha384 as sha2::Digest>::digest(b"message").to_vec(),
+                    _ => <sha2::Sha512 as sha2::Digest>::digest(b"message").to_vec(),
+                };
+                let len = key.sign_prehashed(&digest, &mut signature).unwrap();
+                assert!(key.verify_prehashed(&digest, &signature[..len]));
+                let public = EcKey::import_public(curve, &key.public()).unwrap();
+                assert!(public.verify_prehashed(&digest, &signature[..len]));
+                assert!(public.sign_prehashed(&digest, &mut [0; 160]).is_none());
+                assert!(!key.verify_prehashed(&[1; 32], &signature[..len]));
+                let result = std::process::Command::new(&node)
+                    .args([
+                        "-e",
+                        js,
+                        &hex(&key.export(0).unwrap()),
+                        &hex(&key.export(1).unwrap()),
+                        &hex(&key.export(2).unwrap()),
+                        &hex(&signature[..len]),
+                        name,
+                        algorithm,
+                    ])
+                    .output()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                let text = String::from_utf8(result.stdout).unwrap();
+                let mut lines = text.lines();
+                let peer = lines.next().unwrap();
+                let bytes = (0..peer.len())
                     .step_by(2)
-                    .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).unwrap())
+                    .map(|i| u8::from_str_radix(&peer[i..i + 2], 16).unwrap())
                     .collect::<Vec<_>>();
-                assert!(key.verify_prehashed(&digest, &sig));
-                assert!(!key.verify_prehashed(&[1; 32], &sig));
+                assert_eq!(hex(&key.derive(&bytes).unwrap()), lines.next().unwrap());
+                let stock_signatures = lines.collect::<Vec<_>>();
+                assert_eq!(stock_signatures.len(), 2);
+                for encoded in stock_signatures {
+                    let sig = (0..encoded.len())
+                        .step_by(2)
+                        .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).unwrap())
+                        .collect::<Vec<_>>();
+                    assert!(key.verify_prehashed(&digest, &sig));
+                    assert!(!key.verify_prehashed(&[1; 32], &sig));
+                }
             }
         }
     }
