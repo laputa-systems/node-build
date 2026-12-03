@@ -917,6 +917,14 @@ class NodePatchTest(unittest.TestCase):
             source = root / f"node-v{entry.version}"
             self.assertTrue(node_patches._apply_series(REPO_ROOT, source).endswith(": applied"))
             self.assertTrue(node_patches._apply_series(REPO_ROOT, source).endswith(": already applied"))
+            for name in ("src/crypto/crypto_kmac.cc", "src/crypto/crypto_kmac.h"):
+                self.assertNotIn(name, (source / "node.gyp").read_text(encoding="utf-8"))
+            self.assertNotIn("KMAC_NAMESPACE_LIST", (source / "src/node_crypto.cc").read_text(encoding="utf-8"))
+            self.assertNotIn("crypto_kmac.h", (source / "src/node_crypto.h").read_text(encoding="utf-8"))
+            for name in ("lib/internal/crypto/mac.js", "lib/internal/crypto/webcrypto.js"):
+                content = (source / name).read_text(encoding="utf-8")
+                for symbol in ("KmacJob", "kmacGenerateKey", "kmacSignVerify"):
+                    self.assertNotIn(symbol, content)
             def conditions(value):
                 if isinstance(value, dict):
                     for child in value.values():

@@ -1,0 +1,151 @@
+--- a/lib/internal/crypto/mac.js
++++ b/lib/internal/crypto/mac.js
+@@ -6,7 +6,6 @@
+ 
+ const {
+   HmacJob,
+-  KmacJob,
+   kCryptoJobWebCrypto,
+   kSignJobModeSign,
+   kSignJobModeVerify,
+@@ -87,28 +86,6 @@
+     extractable));
+ }
+ 
+-function kmacGenerateKey(algorithm, extractable, usages) {
+-  const {
+-    name,
+-    length = {
+-      __proto__: null,
+-      KMAC128: 128,
+-      KMAC256: 256,
+-    }[name],
+-  } = algorithm;
+-
+-  const usageSet = validateKeyUsages(usages, kUsages, name);
+-  validateAlgorithm(algorithm, 'generateKey');
+-  validateUsagesNotEmpty(usageSet);
+-
+-  return jobPromise(() => new SecretKeyGenJob(
+-    kCryptoJobWebCrypto,
+-    length,
+-    { name, length },
+-    getUsagesMask(usageSet),
+-    extractable));
+-}
+-
+ function macImportKey(
+   format,
+   keyData,
+@@ -184,24 +161,8 @@
+     signature));
+ }
+ 
+-function kmacSignVerify(key, data, algorithm, signature) {
+-  validateAlgorithm(algorithm, 'sign');
+-  const mode = signature === undefined ? kSignJobModeSign : kSignJobModeVerify;
+-  return jobPromise(() => new KmacJob(
+-    kCryptoJobWebCrypto,
+-    mode,
+-    getCryptoKeyHandle(key),
+-    algorithm.name,
+-    algorithm.customization,
+-    algorithm.outputLength,
+-    data,
+-    signature));
+-}
+-
+ module.exports = {
+   macImportKey,
+   hmacGenerateKey,
+   hmacSignVerify,
+-  kmacGenerateKey,
+-  kmacSignVerify,
+ };
+--- a/lib/internal/crypto/webcrypto.js
++++ b/lib/internal/crypto/webcrypto.js
+@@ -247,11 +247,6 @@
+     case 'MLKEM1024-P384':
+       return require('internal/crypto/kem_hybrids')
+         .kemHybridGenerateKey(normalizedAlgorithm, extractable, usages);
+-    case 'KMAC128':
+-      // Fall through
+-    case 'KMAC256':
+-      return require('internal/crypto/mac')
+-        .kmacGenerateKey(normalizedAlgorithm, extractable, usages);
+     /* c8 ignore start */
+     default: {
+       const assert = require('internal/assert');
+@@ -1330,11 +1325,6 @@
+     case 'ML-DSA-87':
+       return require('internal/crypto/ml_dsa')
+         .mlDsaSignVerify(key, data, normalizedAlgorithm, signature);
+-    case 'KMAC128':
+-      // Fall through
+-    case 'KMAC256':
+-      return require('internal/crypto/mac')
+-        .kmacSignVerify(key, data, normalizedAlgorithm, signature);
+     /* c8 ignore start */
+     default: {
+       const assert = require('internal/assert');
+--- a/node.gyp
++++ b/node.gyp
+@@ -398,7 +398,6 @@
+       'src/crypto/crypto_ec.cc',
+       'src/crypto/crypto_kem.cc',
+       'src/crypto/crypto_hmac.cc',
+-      'src/crypto/crypto_kmac.cc',
+       'src/crypto/crypto_mac.cc',
+       'src/crypto/crypto_turboshake.cc',
+       'src/crypto/crypto_random.cc',
+@@ -421,7 +420,6 @@
+       'src/crypto/crypto_bio.h',
+       'src/crypto/crypto_dh.h',
+       'src/crypto/crypto_hmac.h',
+-      'src/crypto/crypto_kmac.h',
+       'src/crypto/crypto_mac.h',
+       'src/crypto/crypto_turboshake.h',
+       'src/crypto/crypto_rsa.h',
+--- a/src/crypto/crypto_util.h
++++ b/src/crypto/crypto_util.h
+@@ -112,7 +112,6 @@
+   V(INVALID_KEY_TYPE, "Invalid key type")                                      \
+   V(KEY_OPERATION_UNSUPPORTED, "error:03000096:digital envelope routines::operation not supported for this keytype") \
+   V(KEY_GENERATION_JOB_FAILED, "Key generation job failed")                    \
+-  V(KMAC_FAILED, "KMAC derivation failed")                                     \
+   V(OK, "Ok")                                                                  \
+   V(PBKDF2_FAILED, "PBKDF2 derivation failed")                                 \
+   V(SCRYPT_FAILED, "scrypt derivation failed")                                 \
+--- a/src/node_crypto.cc
++++ b/src/node_crypto.cc
+@@ -73,12 +73,6 @@
+ #define KEM_NAMESPACE_LIST(V)
+ #endif
+ 
+-#if OPENSSL_WITH_EVP_MAC
+-#define KMAC_NAMESPACE_LIST(V) V(Kmac)
+-#else
+-#define KMAC_NAMESPACE_LIST(V)
+-#endif  // OPENSSL_WITH_EVP_MAC
+-
+ #define TURBOSHAKE_NAMESPACE_LIST(V) V(TurboShake)
+ 
+ #ifdef OPENSSL_NO_SCRYPT
+@@ -91,7 +85,6 @@
+   CRYPTO_NAMESPACE_LIST_BASE(V)                                                \
+   ARGON2_NAMESPACE_LIST(V)                                                     \
+   KEM_NAMESPACE_LIST(V)                                                        \
+-  KMAC_NAMESPACE_LIST(V)                                                       \
+   SCRYPT_NAMESPACE_LIST(V)                                                     \
+   TURBOSHAKE_NAMESPACE_LIST(V)
+ 
+--- a/src/node_crypto.h
++++ b/src/node_crypto.h
+@@ -43,7 +43,6 @@
+ #include "crypto/crypto_kem.h"
+ #endif
+ #if OPENSSL_WITH_EVP_MAC
+-#include "crypto/crypto_kmac.h"
+ #endif
+ #include "crypto/crypto_keygen.h"
+ #include "crypto/crypto_keys.h"
