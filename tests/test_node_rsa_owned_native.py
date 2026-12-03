@@ -8,6 +8,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class NodeRsaOwnedNativeTest(unittest.TestCase):
+    def test_generation_modulus_floor(self):
+        binary = Path(os.environ.get("NODE_BUILD_TEST_BINARY", REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"))
+        if not binary.is_file():
+            self.skipTest("native Node artifact not built")
+        subprocess.run([binary, REPO_ROOT / "tests/fixtures/crypto/rsa-generation-floor.cjs"], check=True, timeout=30)
+
     def test_import_export_signatures_and_oaep_match_reference(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")

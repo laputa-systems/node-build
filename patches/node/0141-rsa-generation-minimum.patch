@@ -1,0 +1,13 @@
+--- a/src/crypto/crypto_rsa.cc
++++ b/src/crypto/crypto_rsa.cc
+@@ -195,6 +195,10 @@
+     *offset += 3;
+   }
+ 
++  if (params->params.modulus_bits < 2048) {
++    THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env, "RSA key generation requires at least 2048 bits");
++    return Nothing<void>();
++  }
+   return JustVoid();
+ }
+ 
