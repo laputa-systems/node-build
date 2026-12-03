@@ -289,6 +289,17 @@ and SHA3-224 signatures. ECDSA/SHA-224 and ECDSA/SHA-3, other EC curves and
 EC key extraction still use OpenSSL. This method does not perform certificate
 chain or trust verification.
 
+
+Reviewed stock-test retirements do not change the frozen suite baseline or
+hide raw results. The `node-suite` command records complete runner output and
+reports all raw failures. A review qualifies only the exact pinned stock test
+and failure, after the same binary also passes a positive product assertion;
+source changes, different failures, crashes, timeouts, missing proofs, and a
+nonempty `NODE_OPTIONS` stay unresolved. The first reviewed case is
+`parallel/test-crypto-keygen-async-dsa-key-object`: stock expects async DSA key
+generation to succeed, while the product assertion checks that this operation
+throws `ERR_CRYPTO_UNSUPPORTED_OPERATION`. Mixed cases are not qualified.
+
 Both TLS roles check configured CRLs against peer certificates using webpki.
 With `--use-openssl-ca`, the context snapshots the default CA file when it
 acquires its root store. Adding an explicit CRL activates the file's lists

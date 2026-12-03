@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import signal
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from buildsys import node
@@ -110,22 +112,117 @@ def _run_suite_command(command: list[str], source: Path, timeout: float) -> subp
     raise RuntimeError("unreachable")
 
 
-def node_suite(source: Path) -> set[str]:
+@dataclass(frozen=True)
+class SuiteResult:
+    failures: set[str]
+    stdout: str
+    stderr: str
+    binary: Path
+    binary_sha256: str
+
+
+def _sha256(path: Path) -> str:
     try:
-        binary = node.built_node(source)
-    except node.BuildError as error:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    except OSError as error:
+        raise RatchetError(f"cannot read {path}: {error}") from error
+
+
+def run_node_suite(source: Path, raw_dir: Path | None = None) -> SuiteResult:
+    try:
+        binary = node.built_node(source).resolve(strict=True)
+    except (node.BuildError, OSError) as error:
         raise RatchetError(str(error)) from error
-    command = [sys.executable, "tools/test.py", "--shell", str(binary.resolve()), "--progress", "tap",
+    digest = _sha256(binary)
+    command = [sys.executable, "tools/test.py", "--shell", str(binary), "--progress", "tap",
                "--no-store-unexpected-output", "--flaky-tests", "run", "-j", "2",
                "(parallel|sequential|async-hooks|wpt)/test-(crypto|webcrypto|tls|https)*"]
     try:
         result = _run_suite_command(command, source, timeout=7200)
+        if raw_dir is not None:
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            (raw_dir / "stdout.tap").write_text(result.stdout, encoding="utf-8")
+            (raw_dir / "stderr.txt").write_text(result.stderr, encoding="utf-8")
     except (OSError, subprocess.SubprocessError) as error:
         raise RatchetError(f"Node test runner failed: {error}") from error
+    if _sha256(binary) != digest:
+        raise RatchetError("Node binary changed during the test suite")
     failures = parse_tap(result.stdout + "\n" + result.stderr)
     if result.returncode not in (0, 1) or (result.returncode == 0) != (not failures):
         raise RatchetError(f"Node test runner exited {result.returncode} with inconsistent TAP results")
-    return failures
+    return SuiteResult(failures, result.stdout, result.stderr, binary, digest)
+
+
+def node_suite(source: Path) -> set[str]:
+    return run_node_suite(source).failures
+
+
+_DSA_TEST = "parallel/test-crypto-keygen-async-dsa-key-object"
+_DSA_SOURCE_SHA256 = "a75df97334fdb810cb92aeca910392414f80280ba12985a3c5c3eb39bc878227"
+_DSA_MESSAGE = "DSA is not supported by this Node.js build"
+_DSA_CODE = "ERR_CRYPTO_UNSUPPORTED_OPERATION"
+_DSA_PROOF = "reviewed-retirement:dsa-async-keygen\n"
+
+
+def _dsa_failure(output: str) -> bool:
+    # Accept only the known uncaught exception and its ordinary Node stack.
+    # Extra output, a second failure, a signal, or a changed source location
+    # leaves the stock test unresolved.
+    pattern = (
+        r"(?s)^\s*node:internal/crypto/keygen:\d+\s*\n"
+        r"\s*(?:throw new ERR_CRYPTO_UNSUPPORTED_OPERATION\('DSA'\);|"
+        r"return new DsaKeyPairGenJob\()\s*\n\s*\^\s*\n\s*"
+        r"Error(?: \[ERR_CRYPTO_UNSUPPORTED_OPERATION\])?: "
+        r"DSA is not supported by this Node\.js build\s*\n"
+        r"(?:\s*at [^\n]+\n)+\s*code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION'\s*\n"
+        r"\s*}\s*\n\s*Node\.js v26\.14\.0\s*$"
+    )
+    return (re.fullmatch(pattern, output) is not None and
+            re.search(r"test-crypto-keygen-async-dsa-key-object\.js:19:3\)", output) is not None)
+
+
+def _dsa_tap_failure(tap: str) -> bool:
+    name = re.escape(_DSA_TEST)
+    results = re.findall(rf"(?m)^(?:not ok|ok) \d+ {name}(?:\s|$)", tap)
+    blocks = re.findall(rf"(?ms)^not ok \d+ {name}\s*\n(.*?^  \.\.\.\s*$)", tap)
+    if len(results) != 1 or len(blocks) != 1:
+        return False
+    match = re.fullmatch(
+        r"(?s)  ---\n  duration_ms: [0-9.]+\n  severity: fail\n"
+        r"  exitcode: 1\n  stack: \|-\n(.*?)\n  \.\.\.\s*", blocks[0])
+    return match is not None and _dsa_failure(match.group(1))
+
+
+def reviewed_retirements(source: Path, repo_root: Path, suite: SuiteResult) -> tuple[set[str], dict[str, str]]:
+    if _DSA_TEST not in suite.failures:
+        return set(), {}
+    def unresolved(reason: str) -> tuple[set[str], dict[str, str]]:
+        return set(), {_DSA_TEST: reason}
+    test_file = source / "test" / f"{_DSA_TEST}.js"
+    proof = repo_root / "tests/fixtures/crypto/reviewed-dsa-keygen.cjs"
+    if os.environ.get("NODE_OPTIONS"):
+        return unresolved("NODE_OPTIONS may alter the stock test or product proof")
+    try:
+        if _sha256(test_file) != _DSA_SOURCE_SHA256:
+            return unresolved("stock test source does not match the reviewed hash")
+        if not _dsa_tap_failure(suite.stdout):
+            return unresolved("stock TAP does not identify the reviewed DSA failure")
+        if _sha256(suite.binary) != suite.binary_sha256:
+            return unresolved("Node binary changed since the suite")
+        stock = _run_suite_command([str(suite.binary), str(test_file)], source, timeout=30)
+        if stock.returncode != 1 or stock.stdout or not _dsa_failure(stock.stderr):
+            return unresolved("direct stock test did not reproduce the reviewed failure")
+        if not proof.is_file():
+            return unresolved("product retirement proof is missing")
+        product = _run_suite_command([str(suite.binary), str(proof)], source, timeout=30)
+        if product.returncode != 0 or product.stdout != _DSA_PROOF or product.stderr:
+            return unresolved("product retirement proof did not pass cleanly")
+        if _sha256(suite.binary) != suite.binary_sha256 or _sha256(test_file) != _DSA_SOURCE_SHA256:
+            return unresolved("Node binary or stock test changed during qualification")
+    except (RatchetError, OSError, subprocess.SubprocessError) as error:
+        return unresolved(f"reviewed retirement check failed: {error}")
+    return {_DSA_TEST}, {_DSA_TEST: "reviewed DSA retirement proved"}
 
 
 def compare_census(observed: set[str], baseline: object) -> set[str]:
