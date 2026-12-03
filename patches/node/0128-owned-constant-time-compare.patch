@@ -1,0 +1,123 @@
+--- a/src/crypto/crypto_timing.cc
++++ b/src/crypto/crypto_timing.cc
+@@ -1,4 +1,5 @@
+ #include "crypto/crypto_timing.h"
++#include "graviola_shim.h"
+ #include "crypto/crypto_util.h"
+ #include "env-inl.h"
+ #include "node.h"
+@@ -6,7 +7,6 @@
+ #include "node_errors.h"
+ #include "v8.h"
+ 
+-#include <openssl/crypto.h>
+ 
+ namespace node {
+ 
+@@ -47,7 +47,9 @@
+   }
+ 
+   return args.GetReturnValue().Set(
+-      CRYPTO_memcmp(buf1.data(), buf2.data(), buf1.size()) == 0);
++      gshim_constant_time_equal(reinterpret_cast<const uint8_t*>(buf1.data()),
++                                reinterpret_cast<const uint8_t*>(buf2.data()),
++                                buf1.size()) == 1);
+ }
+ 
+ bool FastTimingSafeEqual(Local<Value> receiver,
+@@ -79,7 +81,7 @@
+   }
+ 
+   TRACK_V8_FAST_API_CALL("crypto.timingSafeEqual.ok");
+-  return CRYPTO_memcmp(a.data(), b.data(), a.length()) == 0;
++  return gshim_constant_time_equal(a.data(), b.data(), a.length()) == 1;
+ }
+ 
+ static CFunction fast_timing_safe_equal(CFunction::Make(FastTimingSafeEqual));
+--- a/src/crypto/crypto_hmac.cc
++++ b/src/crypto/crypto_hmac.cc
+@@ -1,4 +1,5 @@
+ #include "crypto/crypto_hmac.h"
++#include "graviola_shim.h"
+ #include "async_wrap-inl.h"
+ #include "base_object-inl.h"
+ #include "crypto/crypto_hash.h"
+@@ -264,8 +265,8 @@
+       return Boolean::New(
+           env->isolate(),
+           out->size() > 0 && out->size() == params.signature.size() &&
+-              CRYPTO_memcmp(
+-                  out->data(), params.signature.data(), out->size()) == 0);
++              gshim_constant_time_equal(
++                  out->data<uint8_t>(), params.signature.data<uint8_t>(), out->size()) == 1);
+   }
+   UNREACHABLE();
+ }
+--- a/src/crypto/crypto_kmac.cc
++++ b/src/crypto/crypto_kmac.cc
+@@ -1,4 +1,5 @@
+ #include "crypto/crypto_kmac.h"
++#include "graviola_shim.h"
+ #include "async_wrap-inl.h"
+ #include "node_internals.h"
+ #include "threadpoolwork-inl.h"
+@@ -193,8 +194,8 @@
+           env->isolate(),
+           out->size() == params.signature.size() &&
+               (out->size() == 0 ||
+-               CRYPTO_memcmp(
+-                   out->data(), params.signature.data(), out->size()) == 0));
++               gshim_constant_time_equal(
++                   out->data<uint8_t>(), params.signature.data<uint8_t>(), out->size()) == 1));
+   }
+   UNREACHABLE();
+ }
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -1,4 +1,5 @@
+ #include "crypto/crypto_keys.h"
++#include "graviola_shim.h"
+ #include "crypto/rustls/rustls_identity.h"
+ #include "async_wrap-inl.h"
+ #include "base_object-inl.h"
+@@ -2118,8 +2119,9 @@
+     case kKeyTypeSecret: {
+       size_t size = key.GetSymmetricKeySize();
+       if (size == key2.GetSymmetricKeySize()) {
+-        ret = CRYPTO_memcmp(
+-                  key.GetSymmetricKey(), key2.GetSymmetricKey(), size) == 0;
++        ret = gshim_constant_time_equal(
++                  reinterpret_cast<const uint8_t*>(key.GetSymmetricKey()),
++                  reinterpret_cast<const uint8_t*>(key2.GetSymmetricKey()), size) == 1;
+       } else {
+         ret = false;
+       }
+@@ -2141,7 +2143,7 @@
+         CHECK(gshim_ed25519_export(key2.GetEd25519(), format, right_allocation.get<uint8_t>(), 32));
+         ByteSource left = ByteSource::Allocated(left_allocation.release());
+         ByteSource right = ByteSource::Allocated(right_allocation.release());
+-        ret = CRYPTO_memcmp(left.data(), right.data(), 32) == 0;
++        ret = gshim_constant_time_equal(left.data<uint8_t>(), right.data<uint8_t>(), 32) == 1;
+         break;
+       }
+       ClearErrorOnReturn clear_error_on_return;
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -1,5 +1,6 @@
+ #include <openssl/proverr.h>
+ #include "ncrypto.h"
++#include "graviola_shim.h"
+ #include <openssl/asn1.h>
+ #include <openssl/bn.h>
+ #include <openssl/dh.h>
+@@ -3952,8 +3953,8 @@
+   if (!key) return {};
+   const auto derived_public = key.rawPublicKey();
+   if (!derived_public || derived_public.size() != public_key.len ||
+-      CRYPTO_memcmp(derived_public.get(), public_key.data, public_key.len) !=
+-          0) {
++      gshim_constant_time_equal(derived_public.get<uint8_t>(), public_key.data, public_key.len) !=
++          1) {
+     return {};
+   }
+   return key;

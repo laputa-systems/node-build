@@ -80,6 +80,9 @@ gshim_ed25519_key* gshim_ed25519_public_raw(const uint8_t* public_key);
 gshim_ed25519_key* gshim_ed25519_public_only(const gshim_ed25519_key* key);
 int gshim_ed25519_export(const gshim_ed25519_key* key, int format, uint8_t* out, size_t out_len);
 int gshim_ed25519_sign(const gshim_ed25519_key* key, const uint8_t* message, size_t len, uint8_t* signature);
+/* Returns 1 for equal bytes, 0 for unequal bytes, and -1 for invalid input.
+ * Both inputs may be null when len is zero. */
+int gshim_constant_time_equal(const uint8_t* left, const uint8_t* right, size_t len);
 int gshim_ed25519_verify(const gshim_ed25519_key* key, const uint8_t* message, size_t len, const uint8_t* signature, size_t signature_len);
 void gshim_ed25519_free(gshim_ed25519_key* key);
 /* The encrypted DER span belongs to its handle and remains valid until freed.
