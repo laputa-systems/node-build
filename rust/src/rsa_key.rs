@@ -20,6 +20,14 @@ impl RsaKey {
     }
 }
 
+fn rsa_output_buffer(width: usize) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+    if width == 0 { return None; }
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(width).ok()?;
+    buffer.resize(width, 0);
+    Some(zeroize::Zeroizing::new(buffer))
+}
+
 /// # Safety
 /// `der` must be readable for `len` bytes and must not be modified during this call.
 #[unsafe(no_mangle)]
@@ -95,27 +103,23 @@ pub unsafe extern "C" fn gshim_rsa_oaep_key(
     // SAFETY: the caller provides a valid, disjoint data buffer.
     let Some(data) = (unsafe { super::input(data, data_len) }) else { return 0 };
     let params = graviola::public_key_encryption::rsa::OaepParameters { digest: hash, mgf1_digest: mgf1_hash };
-    let width = key.modulus_len();
-    if width == 0 { return 0; }
-    let mut result = vec![0u8; width];
+    let Some(mut result) = rsa_output_buffer(key.modulus_len()) else { return 0 };
     let length = match (&key.material, encrypt) {
         (RsaMaterial::Public(key), 1) => key.encrypt(data, label, params, &mut result).map(|v| v.len()),
         (RsaMaterial::Private(key), 1) => key.public_key().encrypt(data, label, params, &mut result).map(|v| v.len()),
         (RsaMaterial::Private(key), 0) => key.decrypt(data, label, params, &mut result).map(|v| v.len()),
         _ => Err(graviola::Error::DecryptFailed),
     };
-    use zeroize::Zeroize;
     match length {
         Ok(length) if length <= out_cap => {
             // SAFETY: the caller provides a disjoint, writable output buffer.
             unsafe { core::ptr::copy_nonoverlapping(result.as_ptr(), out, length); }
             // SAFETY: the caller provides a writable out_len pointer.
             unsafe { *out_len = length; }
-            result.zeroize();
             super::record_service("rsa-oaep");
             1
         }
-        _ => { result.zeroize(); 0 }
+        _ => 0,
     }
 }
 
@@ -255,9 +259,7 @@ pub unsafe extern "C" fn gshim_rsa_sign_prehashed(
     // SAFETY: key is live and input is readable.
     let (Some(key), Some(hash)) = (unsafe { super::shared(key) }, unsafe { super::input(hash, hash_len) }) else { return 0 };
     let (RsaMaterial::Private(private), Some(algorithm)) = (&key.material, signature_digest(digest)) else { return 0 };
-    let width = key.modulus_len();
-    if width == 0 { return 0; }
-    let mut result = vec![0u8; width];
+    let Some(mut result) = rsa_output_buffer(key.modulus_len()) else { return 0 };
     let signed = match (padding, salt_len) {
         (1, _) if matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) =>
             private.signing_key().sign_pkcs1_prehashed(algorithm, hash, &mut result),
@@ -285,8 +287,6 @@ pub unsafe extern "C" fn gshim_rsa_sign_prehashed(
         // SAFETY: out_len is writable and disjoint.
         unsafe { *out_len = length; }
     }
-    use zeroize::Zeroize;
-    result.zeroize();
     if length.is_some() { super::record_service("rsa-signature"); }
     i32::from(length.is_some())
 }
@@ -523,6 +523,13 @@ mod component_tests {
                 gshim_rsa_import_components, gshim_rsa_import_der, gshim_rsa_public_only};
 
     #[test]
+    fn rsa_output_rejects_empty_and_unrepresentable_allocations() {
+        assert!(super::rsa_output_buffer(0).is_none());
+        assert!(super::rsa_output_buffer(usize::MAX).is_none());
+        assert_eq!(super::rsa_output_buffer(257).unwrap().as_slice(), &[0; 257]);
+    }
+
+    #[test]
     fn component_roundtrip_and_inconsistent_private_rejected() {
         let fixture = include_bytes!("../../tests/fixtures/oaep-rsa-private.der");
         // SAFETY: fixture is a readable, immutable buffer.
@@ -582,9 +589,7 @@ pub unsafe extern "C" fn gshim_rsa_pkcs1_message(
     // SAFETY: the key is live and input buffer readable.
     let (Some(key), Some(data)) = (unsafe { super::shared(key) }, unsafe { super::input(data, data_len) }) else { return 0 };
     if !matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) { return 0; }
-    let width = key.modulus_len();
-    if width == 0 { return 0; }
-    let mut result = vec![0u8; width];
+    let Some(mut result) = rsa_output_buffer(key.modulus_len()) else { return 0 };
     let signed = match (&key.material, operation) {
         (RsaMaterial::Private(key), 1) => key.signing_key().sign_pkcs1_message(data, &mut result),
         (RsaMaterial::Public(key), 2) => key.verifying_key().recover_pkcs1_message(data, &mut result),
@@ -598,8 +603,6 @@ pub unsafe extern "C" fn gshim_rsa_pkcs1_message(
         // SAFETY: out_len is writable, aligned, and disjoint.
         unsafe { *out_len = length; }
     }
-    use zeroize::Zeroize;
-    result.zeroize();
     if length.is_some() { super::record_service("rsa-signature"); }
     i32::from(length.is_some())
 }
