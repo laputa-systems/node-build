@@ -1,0 +1,18 @@
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -2266,8 +2266,14 @@
+ 
+   const Utf8Value sigalgs(env->isolate(), args[0]);
+ 
+-  if (!SSL_CTX_set1_sigalgs_list(sc->ctx_.get(), *sigalgs))
++  auto validity = node_rustls::ValidateStockSignatureList(
++      std::string_view(*sigalgs, sigalgs.length()));
++  if (validity == node_rustls::SignatureListValidity::kInvalid)
++    return ThrowCryptoError(env, 0);
++  if (validity == node_rustls::SignatureListValidity::kNoAlgorithms) {
++    ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+     return ThrowCryptoError(env, ERR_get_error());
++  }
+   auto schemes = node_rustls::ParseSignatureSchemes(std::string_view(*sigalgs, sigalgs.length()));
+   if (!schemes) return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env, "Unsupported TLS signature scheme");
+   sc->rustls_signature_schemes_ = std::move(*schemes);

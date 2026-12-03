@@ -18,6 +18,11 @@ async function test(version, cipher) {
   assert.equal(context.context.getMaxProto(), expected);
   context.context.setMinProto(expected);
   context.context.setMaxProto(expected);
+  context.context.setSigalgs('ECDSA+SHA256');
+  assert.throws(() => context.context.setSigalgs('ECDSA+SHA512:bad'),
+                (error) => error.code === undefined);
+  assert.throws(() => context.context.setSigalgs('ECDSA+SHA512'),
+                { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
   assert.equal(context.context.getMinProto(), expected);
   assert.equal(context.context.getMaxProto(), expected);
   if (version === 'TLSv1.2') {
