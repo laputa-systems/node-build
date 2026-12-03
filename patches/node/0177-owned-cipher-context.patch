@@ -93,10 +93,8 @@
  // Known key algorithms are identified by provider names, never synthetic NIDs.
 --- a/deps/ncrypto/ncrypto.cc
 +++ b/deps/ncrypto/ncrypto.cc
-@@ -62,18 +62,10 @@
- }
- using StoreCtxPointer = DeleteFnPtr<OSSL_STORE_CTX, CloseStoreCtx>;
- using UIMethodPointer = DeleteFnPtr<UI_METHOD, UI_destroy_method>;
+@@ -55,16 +55,8 @@
+ using X509PubKeyPointer = DeleteFnPtr<X509_PUBKEY, X509_PUBKEY_free>;
  #endif
  
 -const EVP_CIPHER* GetCipherCtxCipher(const EVP_CIPHER_CTX* ctx) {
