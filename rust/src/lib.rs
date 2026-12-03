@@ -286,6 +286,11 @@ pub struct DigestHandle {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn gshim_digest_memory_size() -> usize {
+    core::mem::size_of::<DigestHandle>()
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn gshim_digest_new(alg: i32) -> *mut DigestHandle {
     let Some(alg) = DigestAlg::from_id(alg) else {
         return core::ptr::null_mut();
