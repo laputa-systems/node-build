@@ -123,12 +123,13 @@ fn length(out: &mut Vec<u8>, len: usize) {
     out.extend_from_slice(&bytes[first..]);
 }
 
-fn der(tag: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(body.len() + 4);
+fn der(tag: u8, body: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(body.len().checked_add(10)?).ok()?;
     out.push(tag);
     length(&mut out, body.len());
     out.extend_from_slice(body);
-    out
+    Some(out)
 }
 
 fn generated_hash(id: i32) -> Option<(PssHash, &'static [u8])> {
@@ -149,29 +150,38 @@ pub(crate) fn generated(hash: i32, mgf1: i32, salt: i32) -> Option<RsaAlgorithm>
     const PSS_OID: &[u8] = &[6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 10];
     const MGF1_OID: &[u8] = &[6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 8];
     if hash == 0 && mgf1 == 0 && salt < 0 {
-        return Some(RsaAlgorithm::Pss { algorithm: der(0x30, PSS_OID), restrictions: None });
+        return Some(RsaAlgorithm::Pss { algorithm: der(0x30, PSS_OID)?, restrictions: None });
     }
     let (hash, hash_der) = generated_hash(if hash == 0 { 6 } else { hash })?;
     let (mgf1, mgf1_der) = generated_hash(if mgf1 == 0 { hash.id() } else { mgf1 })?;
     let minimum_salt = if salt < 0 { match hash { PssHash::Sha1 => 20, PssHash::Sha256 | PssHash::Sha3_256 => 32, PssHash::Sha384 | PssHash::Sha3_384 => 48, PssHash::Sha512 | PssHash::Sha3_512 => 64 } } else { usize::try_from(salt).ok()? };
+    // Both algorithm identifiers are at most 17 bytes and salt is an i32;
+    // 128 bytes covers all generated DER fields without another allocation.
     let mut fields = Vec::new();
-    if hash != PssHash::Sha1 { fields.extend_from_slice(&der(0xa0, hash_der)); }
+    fields.try_reserve_exact(128).ok()?;
+    if hash != PssHash::Sha1 { fields.extend_from_slice(&der(0xa0, hash_der)?); }
     if mgf1 != PssHash::Sha1 {
-        let mut algorithm = MGF1_OID.to_vec();
+        let mut algorithm = Vec::new();
+        algorithm.try_reserve_exact(MGF1_OID.len().checked_add(mgf1_der.len())?).ok()?;
+        algorithm.extend_from_slice(MGF1_OID);
         algorithm.extend_from_slice(mgf1_der);
-        fields.extend_from_slice(&der(0xa1, &der(0x30, &algorithm)));
+        fields.extend_from_slice(&der(0xa1, &der(0x30, &algorithm)?)?);
     }
     if minimum_salt != 20 {
         let bytes = minimum_salt.to_be_bytes();
         let first = bytes.iter().position(|&byte| byte != 0).unwrap_or(bytes.len() - 1);
-        let mut integer = Vec::with_capacity(bytes.len() + 1);
+        let mut integer = Vec::new();
+        integer.try_reserve_exact(bytes.len().checked_add(1)?).ok()?;
         if bytes[first] & 0x80 != 0 { integer.push(0); }
         integer.extend_from_slice(&bytes[first..]);
-        fields.extend_from_slice(&der(0xa2, &der(2, &integer)));
+        fields.extend_from_slice(&der(0xa2, &der(2, &integer)?)?);
     }
-    let mut algorithm = PSS_OID.to_vec();
-    algorithm.extend_from_slice(&der(0x30, &fields));
-    Some(RsaAlgorithm::Pss { algorithm: der(0x30, &algorithm), restrictions: Some(PssRestrictions { hash, mgf1, minimum_salt }) })
+    let encoded_fields = der(0x30, &fields)?;
+    let mut algorithm = Vec::new();
+    algorithm.try_reserve_exact(PSS_OID.len().checked_add(encoded_fields.len())?).ok()?;
+    algorithm.extend_from_slice(PSS_OID);
+    algorithm.extend_from_slice(&encoded_fields);
+    Some(RsaAlgorithm::Pss { algorithm: der(0x30, &algorithm)?, restrictions: Some(PssRestrictions { hash, mgf1, minimum_salt }) })
 }
 
 pub(crate) fn encode(algorithm: &[u8], private: bool, key: &[u8], out: &mut [u8]) -> Option<usize> {
