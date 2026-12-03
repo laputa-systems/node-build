@@ -244,7 +244,8 @@ inspection. `toLegacyObject()` uses the same path for supported keys. Supported
 peer certificates, direct DER and single-certificate PEM inputs use owned
 handles. The `X509Certificate.publicKey` getter creates owned public-only keys
 for validated uncompressed P-256 and P-384 SPKIs and supported RSA and RSA-PSS
-SPKIs. RSA-PSS certificate input can still use the OpenSSL certificate parser.
+SPKIs. Supported standalone RSA-PSS certificates use owned input and legacy
+inspection; their TLS peer-detail admission remains unchanged.
 Compressed EC points and other unsupported encodings retain the existing
 OpenSSL fallback. Operations that still require OpenSSL restore its object on
 demand.
