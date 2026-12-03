@@ -1,0 +1,328 @@
+--- a/src/crypto/crypto_util.cc
++++ b/src/crypto/crypto_util.cc
+@@ -29,9 +29,6 @@
+ using ncrypto::BIOPointer;
+ using ncrypto::CryptoErrorList;
+ using ncrypto::DataPointer;
+-#ifndef OPENSSL_NO_ENGINE
+-using ncrypto::EnginePointer;
+-#endif  // !OPENSSL_NO_ENGINE
+ using ncrypto::SSLPointer;
+ using v8::Array;
+ using v8::ArrayBuffer;
+@@ -272,9 +269,6 @@
+   // No-op with OPENSSL_NO_COMP builds of OpenSSL.
+   sk_SSL_COMP_zero(SSL_COMP_get_compression_methods());
+ 
+-#ifndef OPENSSL_NO_ENGINE
+-  EnginePointer::initEnginesOnce();
+-#endif  // !OPENSSL_NO_ENGINE
+ }
+ 
+ void GetFipsCrypto(const FunctionCallbackInfo<Value>& args) {
+@@ -736,27 +730,6 @@
+   env->isolate()->ThrowException(exception);
+ }
+ 
+-#ifndef OPENSSL_NO_ENGINE
+-void SetEngine(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-  if (env->permission()->enabled()) [[unlikely]] {
+-    return THROW_ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED(
+-        env,
+-        "Programmatic selection of OpenSSL engines is unsupported while the "
+-        "experimental permission model is enabled");
+-  }
+-
+-  CHECK(args.Length() >= 2 && args[0]->IsString());
+-  uint32_t flags;
+-  if (!args[1]->Uint32Value(env->context()).To(&flags)) return;
+-
+-  const node::Utf8Value engine_id(env->isolate(), args[0]);
+-  // If the engine name is not known, calling setAsDefault on the
+-  // empty engine pointer will be non-op that always returns false.
+-  args.GetReturnValue().Set(
+-      EnginePointer::getEngineByName(*engine_id).setAsDefault(flags));
+-}
+-#endif  // !OPENSSL_NO_ENGINE
+ 
+ MaybeLocal<Value> EncodeBignum(Environment* env, const BIGNUM* bn, int size) {
+   EscapableHandleScope scope(env->isolate());
+@@ -897,9 +870,6 @@
+ namespace Util {
+ void Initialize(Environment* env, Local<Object> target) {
+   Local<Context> context = env->context();
+-#ifndef OPENSSL_NO_ENGINE
+-  SetMethod(context, target, "setEngine", SetEngine);
+-#endif  // !OPENSSL_NO_ENGINE
+ 
+   SetMethodNoSideEffect(context, target, "getFipsCrypto", GetFipsCrypto);
+ 
+@@ -914,9 +884,6 @@
+       context, target, "getOpenSSLSecLevelCrypto", GetOpenSSLSecLevelCrypto);
+ }
+ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
+-#ifndef OPENSSL_NO_ENGINE
+-  registry->Register(SetEngine);
+-#endif  // !OPENSSL_NO_ENGINE
+ 
+   registry->Register(GetFipsCrypto);
+   registry->Register(SecureBuffer);
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -24,10 +24,6 @@
+ #include <unordered_map>
+ #include <vector>
+ #include "graviola_shim.h"
+-#if defined(NCRYPTO_ENGINE_COMPAT) && NCRYPTO_ENGINE_COMPAT &&                 \
+-    !defined(OPENSSL_NO_ENGINE)
+-#include <openssl/engine.h>
+-#endif  // NCRYPTO_ENGINE_COMPAT && !OPENSSL_NO_ENGINE
+ 
+ #ifndef OPENSSL_VERSION_PREREQ
+ #define OPENSSL_VERSION_PREREQ(maj, min)                                       \
+@@ -2155,43 +2151,6 @@
+ };
+ #endif
+ 
+-#ifndef OPENSSL_NO_ENGINE
+-class EnginePointer final {
+- public:
+-  EnginePointer() = default;
+-
+-  explicit EnginePointer(void* engine_, bool finish_on_exit = false);
+-  EnginePointer(EnginePointer&& other) noexcept;
+-  EnginePointer& operator=(EnginePointer&& other) noexcept;
+-  NCRYPTO_DISALLOW_COPY(EnginePointer)
+-  ~EnginePointer();
+-
+-  inline operator bool() const { return engine != nullptr; }
+-  inline void setFinishOnExit() { finish_on_exit = true; }
+-
+-  void reset(void* engine_ = nullptr, bool finish_on_exit_ = false);
+-
+-  bool setAsDefault(uint32_t flags, CryptoErrorList* errors = nullptr);
+-  bool init(bool finish_on_exit = false);
+-  EVPKeyPointer loadPrivateKey(const char* key_name);
+-  bool setClientCertEngine(SSL_CTX* ctx);
+-
+-  void* release();
+-
+-  // Retrieve an OpenSSL Engine instance by name. If the name does not
+-  // identify a valid named engine, the returned EnginePointer will be
+-  // empty.
+-  static EnginePointer getEngineByName(const char* name,
+-                                       CryptoErrorList* errors = nullptr);
+-
+-  // Call once when initializing OpenSSL at startup for the process.
+-  static void initEnginesOnce();
+-
+- private:
+-  void* engine = nullptr;
+-  bool finish_on_exit = false;
+-};
+-#endif  // !OPENSSL_NO_ENGINE
+ 
+ // ============================================================================
+ // FIPS
+--- a/deps/ncrypto/ncrypto.gyp
++++ b/deps/ncrypto/ncrypto.gyp
+@@ -3,10 +3,6 @@
+     'ncrypto_bssl_libdecrepit_missing%': 1,
+     'ncrypto_sources': [
+       'ncrypto.cc',
+-      'ncrypto.h',
+-    ],
+-    'ncrypto_engine_sources': [
+-      'engine.cc',
+       'ncrypto.h',
+     ],
+     # OpenSSL may be configured with --api below 3.0. Keep 3.0 deprecation
+@@ -19,11 +15,6 @@
+     ],
+     'ncrypto_legacy_openssl_defines': [
+       'OPENSSL_API_COMPAT=0x10100000L',
+-    ],
+-    'ncrypto_engine_defines': [
+-      'OPENSSL_API_COMPAT=<(ncrypto_openssl3_api_compat)',
+-      'OPENSSL_SUPPRESS_DEPRECATED',
+-      'NCRYPTO_ENGINE_COMPAT=1',
+     ],
+   },
+   'targets': [
+@@ -51,12 +42,6 @@
+         ['openssl_is_boringssl=="false" and openssl_version >= 0x3000000f', {
+           'defines!': [ '<@(ncrypto_legacy_openssl_defines)' ],
+           'defines': [ '<@(ncrypto_strict_defines)' ],
+-          'dependencies': [
+-            'ncrypto_engine',
+-          ],
+-        }],
+-        ['openssl_is_boringssl=="false" and openssl_version < 0x3000000f', {
+-          'sources': [ '<@(ncrypto_engine_sources)' ],
+         }],
+         ['node_shared_openssl=="false"', {
+           'dependencies': [
+@@ -66,27 +51,4 @@
+       ]
+     },
+   ],
+-  'conditions': [
+-    ['openssl_is_boringssl=="false" and openssl_version >= 0x3000000f', {
+-      'targets': [
+-        {
+-          'target_name': 'ncrypto_engine',
+-          'type': 'static_library',
+-          'include_dirs': ['.'],
+-          'defines': [
+-            'NCRYPTO_BSSL_LIBDECREPIT_MISSING=<(ncrypto_bssl_libdecrepit_missing)',
+-            '<@(ncrypto_engine_defines)',
+-          ],
+-          'sources': [ '<@(ncrypto_engine_sources)' ],
+-          'conditions': [
+-            ['node_shared_openssl=="false"', {
+-              'dependencies': [
+-                '../openssl/openssl.gyp:openssl'
+-              ]
+-            }],
+-          ]
+-        },
+-      ],
+-    }],
+-  ],
+ }
+--- a/deps/ncrypto/unofficial.gni
++++ b/deps/ncrypto/unofficial.gni
+@@ -26,11 +26,7 @@
+   source_set(target_name) {
+     forward_variables_from(invoker, "*")
+     public_configs = [ ":ncrypto_config" ]
+-    defines = [
+-      "NCRYPTO_ENGINE_COMPAT=1",
+-      "OPENSSL_SUPPRESS_DEPRECATED",
+-    ]
+-    sources = gypi_values.ncrypto_sources + gypi_values.ncrypto_engine_sources
++    sources = gypi_values.ncrypto_sources
+     deps = [ "$node_openssl_path" ]
+   }
+ }
+--- a/deps/ncrypto/engine.cc
++++ b/deps/ncrypto/engine.cc
+@@ -1,106 +1 @@
+ #include "ncrypto.h"
+-
+-#if !defined(OPENSSL_NO_ENGINE) &&                                             \
+-    ((defined(NCRYPTO_ENGINE_COMPAT) && NCRYPTO_ENGINE_COMPAT) ||              \
+-     NCRYPTO_USE_LEGACY_OPENSSL)
+-#include <openssl/engine.h>
+-#endif
+-
+-namespace ncrypto {
+-
+-// ============================================================================
+-// Engine
+-
+-#ifndef OPENSSL_NO_ENGINE
+-EnginePointer::EnginePointer(void* engine_, bool finish_on_exit_)
+-    : engine(engine_), finish_on_exit(finish_on_exit_) {}
+-
+-EnginePointer::EnginePointer(EnginePointer&& other) noexcept
+-    : engine(other.engine), finish_on_exit(other.finish_on_exit) {
+-  other.release();
+-}
+-
+-EnginePointer::~EnginePointer() {
+-  reset();
+-}
+-
+-EnginePointer& EnginePointer::operator=(EnginePointer&& other) noexcept {
+-  if (this == &other) return *this;
+-  this->~EnginePointer();
+-  return *new (this) EnginePointer(std::move(other));
+-}
+-
+-void EnginePointer::reset(void* engine_, bool finish_on_exit_) {
+-  if (engine != nullptr) {
+-    ENGINE* current = static_cast<ENGINE*>(engine);
+-    if (finish_on_exit) {
+-      // This also does the equivalent of ENGINE_free.
+-      ENGINE_finish(current);
+-    } else {
+-      ENGINE_free(current);
+-    }
+-  }
+-  engine = engine_;
+-  finish_on_exit = finish_on_exit_;
+-}
+-
+-void* EnginePointer::release() {
+-  void* ret = engine;
+-  engine = nullptr;
+-  finish_on_exit = false;
+-  return ret;
+-}
+-
+-EnginePointer EnginePointer::getEngineByName(const char* name,
+-                                             CryptoErrorList* errors) {
+-  MarkPopErrorOnReturn mark_pop_error_on_return(errors);
+-  EnginePointer engine(ENGINE_by_id(name));
+-  if (!engine) {
+-    // Engine not found, try loading dynamically.
+-    engine = EnginePointer(ENGINE_by_id("dynamic"));
+-    if (engine) {
+-      ENGINE* current = static_cast<ENGINE*>(engine.engine);
+-      if (!ENGINE_ctrl_cmd_string(current, "SO_PATH", name, 0) ||
+-          !ENGINE_ctrl_cmd_string(current, "LOAD", nullptr, 0)) {
+-        engine.reset();
+-      }
+-    }
+-  }
+-  return engine;
+-}
+-
+-bool EnginePointer::setAsDefault(uint32_t flags, CryptoErrorList* errors) {
+-  if (engine == nullptr) return false;
+-  ClearErrorOnReturn clear_error_on_return(errors);
+-  return ENGINE_set_default(static_cast<ENGINE*>(engine), flags) != 0;
+-}
+-
+-bool EnginePointer::init(bool finish_on_exit) {
+-  if (engine == nullptr) return false;
+-  if (finish_on_exit) setFinishOnExit();
+-  return ENGINE_init(static_cast<ENGINE*>(engine)) == 1;
+-}
+-
+-EVPKeyPointer EnginePointer::loadPrivateKey(const char* key_name) {
+-  if (engine == nullptr) return EVPKeyPointer();
+-  return EVPKeyPointer(ENGINE_load_private_key(
+-      static_cast<ENGINE*>(engine), key_name, nullptr, nullptr));
+-}
+-
+-bool EnginePointer::setClientCertEngine(SSL_CTX* ctx) {
+-  if (engine == nullptr || ctx == nullptr) return false;
+-  return SSL_CTX_set_client_cert_engine(ctx, static_cast<ENGINE*>(engine)) == 1;
+-}
+-
+-void EnginePointer::initEnginesOnce() {
+-  static bool initialized = false;
+-  if (!initialized) {
+-    ENGINE_load_builtin_engines();
+-    ENGINE_register_all_complete();
+-    initialized = true;
+-  }
+-}
+-
+-#endif  // OPENSSL_NO_ENGINE
+-
+-}  // namespace ncrypto
+--- a/src/node_constants.cc
++++ b/src/node_constants.cc
+@@ -88,8 +88,6 @@
+ #endif
+ #ifndef OPENSSL_NO_ENGINE
+ #if !defined(OPENSSL_IS_BORINGSSL) && OPENSSL_VERSION_MAJOR >= 3
+-// Engine constants remain public API while engine implementation lives in the
+-// dedicated compatibility target.
+ #define ENGINE_METHOD_RSA (unsigned int)0x0001
+ #define ENGINE_METHOD_DSA (unsigned int)0x0002
+ #define ENGINE_METHOD_DH (unsigned int)0x0004
