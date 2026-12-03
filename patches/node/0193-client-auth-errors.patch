@@ -1,16 +1,39 @@
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -143,9 +143,11 @@
+   void DrainRustls();
+   void EmitRustlsKeyLog();
+   void ReadRustls();
+   void WriteRustls();
+-  void RustlsError(const node_rustls::Error& error);
++  enum class RustlsErrorSource { kConfiguration, kSession };
++  void RustlsError(const node_rustls::Error& error,
++                   RustlsErrorSource source = RustlsErrorSource::kConfiguration);
+   void RustlsHandshakeDone();
+   void EncOut();
+   void Destroy();
+ 
 --- a/src/crypto/crypto_tls.cc
 +++ b/src/crypto/crypto_tls.cc
-@@ -735,8 +735,17 @@
+@@ -730,13 +730,24 @@
+     for (size_t i = 0; i < line.size(); i++) bytes[i] = 0;
+   }
+ }
+ 
+-void TLSWrap::RustlsError(const node_rustls::Error& error) {
++void TLSWrap::RustlsError(const node_rustls::Error& error, RustlsErrorSource source) {
    HandleScope handle_scope(env()->isolate());
    Context::Scope context_scope(env()->context());
    Local<Value> err = Exception::Error(OneByteString(env()->isolate(), error.message));
    const char* code = nullptr;
-+  if (!is_client() && error.code == RUSTLS_RESULT_NO_CERTIFICATES_PRESENTED)
++  if (source == RustlsErrorSource::kSession && !is_client() &&
++      error.code == RUSTLS_RESULT_NO_CERTIFICATES_PRESENTED)
 +    code = "ERR_SSL_PEER_DID_NOT_RETURN_A_CERTIFICATE";
-+  if (!is_client() && rustls_request_cert_ && rustls_reject_unauthorized_ &&
++  if (source == RustlsErrorSource::kSession && !is_client() &&
++      rustls_request_cert_ && rustls_reject_unauthorized_ &&
 +      error.code == RUSTLS_RESULT_CERT_UNKNOWN_ISSUER)
 +    code = "ECONNRESET";
-+  if (is_client() && rustls_session_ &&
++  if (source == RustlsErrorSource::kSession && is_client() && rustls_session_ &&
 +      rustls_session_->ProtocolVersion() == 0x0304 &&
 +      error.code == RUSTLS_RESULT_ALERT_CERTIFICATE_REQUIRED)
 +    code = "ERR_SSL_TLSV13_ALERT_CERTIFICATE_REQUIRED";
@@ -18,3 +41,25 @@
    if (error.code == RUSTLS_RESULT_NO_APPLICATION_PROTOCOL)
      code = "ERR_SSL_NO_APPLICATION_PROTOCOL";
    if (error.code == RUSTLS_RESULT_ALERT_NO_APPLICATION_PROTOCOL)
+@@ -817,9 +828,9 @@
+       flags_.eof = true;
+       EmitRead(UV_EOF);
+     } else if (result == node_rustls::ReadResult::kError) {
+       node_rustls::Error error = *rustls_session_->error();
+-      RustlsError(error);
++      RustlsError(error, RustlsErrorSource::kSession);
+     }
+     return;
+   }
+ }
+@@ -1171,9 +1182,9 @@
+       if (current_write_) {
+         flags_.write_callback_scheduled = true;
+         InvokeQueued(UV_EPROTO, error->message.c_str());
+       } else {
+-        RustlsError(*error);
++        RustlsError(*error, RustlsErrorSource::kSession);
+       }
+       return;
+     }
+     data = enc_in_->Peek(&available);
