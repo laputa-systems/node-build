@@ -41,3 +41,33 @@ class NodeMlkemImportNativeTest(unittest.TestCase):
                 self.assertEqual(result.stdout, "cross-provider ML-KEM passed\n")
             self.assertTrue({"mlkem-import-private", "mlkem-import-public", "mlkem-encapsulate",
                              "mlkem-decapsulate"}.issubset(set(marker.read_text().splitlines())))
+
+    def test_legacy_encrypted_seed_and_expanded_key_import(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixture = REPO_ROOT / "tests/fixtures/crypto/mlkem-legacy-encrypted.cjs"
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            env = os.environ.copy()
+            env.pop("NODE_OPTIONS", None)
+            env.pop("GRAVIOLA_SHIM_MARKER", None)
+            cases = subprocess.run([reference, str(fixture), "produce"], env=env,
+                                   capture_output=True, text=True, check=True, timeout=60).stdout
+            subprocess.run([reference, str(fixture), "consume"], input=cases, env=env,
+                           capture_output=True, text=True, check=True, timeout=60)
+            marker = Path(directory) / "services"
+            env["GRAVIOLA_SHIM_MARKER"] = str(marker)
+            result = subprocess.run([str(binary), str(fixture), "consume"], input=cases, env=env,
+                                    capture_output=True, text=True, check=True, timeout=60)
+            self.assertEqual(result.stdout, "legacy-encrypted ML-KEM import passed\n")
+            self.assertGreaterEqual(marker.read_text().splitlines().count("mlkem-import-private"), 4)
+            retired = subprocess.run([reference, str(fixture), "produce-retired"], env=env,
+                                     capture_output=True, text=True, check=True, timeout=60).stdout
+            result = subprocess.run([str(binary), str(fixture), "reject-retired"], input=retired, env=env,
+                                    capture_output=True, text=True, check=True, timeout=60)
+            self.assertEqual(result.stdout, "other legacy-encrypted keys rejected\n")
