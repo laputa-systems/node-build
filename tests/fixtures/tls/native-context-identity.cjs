@@ -71,6 +71,7 @@ async function inPlaceOwnedCertificate(access, identity, keyFile) {
     const original = await connect();
     assert.equal(original.getPeerCertificate().fingerprint256, new X509Certificate(identity.cert).fingerprint256);
     addon.changeSerial(exposed);
+    assert.deepEqual(context.context.getCertificate(), new X509Certificate(identity.cert).raw);
     const changed = await connect();
     assert.equal(changed.getPeerCertificate().serialNumber, '2A');
     assert.equal((await connect()).getPeerCertificate().serialNumber, '2A');
