@@ -485,7 +485,6 @@ gshim_ec_key* gshim_ec_public_only(const gshim_ec_key* key);
 size_t gshim_ec_export(const gshim_ec_key* key, uint32_t kind, uint8_t* out, size_t len);
 size_t gshim_ec_public(const gshim_ec_key* key, uint8_t* out, size_t len);
 size_t gshim_ec_derive(const gshim_ec_key* key, const uint8_t* peer, size_t peer_len, uint8_t* out, size_t out_len);
-size_t gshim_ec_sign_message(const gshim_ec_key* key, uint32_t digest, const uint8_t* message, size_t len, uint8_t* out, size_t out_len);
 size_t gshim_ec_sign_digest(const gshim_ec_key* key, const uint8_t* digest, size_t len, uint8_t* out, size_t out_len);
 bool gshim_ec_verify_digest(const gshim_ec_key* key, const uint8_t* digest, size_t len, const uint8_t* signature, size_t signature_len);
 void gshim_ec_free(gshim_ec_key* key);
