@@ -471,6 +471,27 @@ bool gshim_mlkem_encapsulate(const gshim_mlkem_key* key, uint8_t* ciphertext, ui
 bool gshim_mlkem_decapsulate(const gshim_mlkem_key* key, const uint8_t* ciphertext, size_t len, uint8_t* secret);
 void gshim_mlkem_free(gshim_mlkem_key* key);
 
+/* Curve is 256 or 384. Export kind 0 is PKCS#8, 1 is SEC1, and 2 is
+ * SPKI. A null export output queries length. Public points are uncompressed.
+ * Output buffers must not overlap inputs or handles. A zero result signals
+ * invalid input, an undersized buffer, or a provider failure. */
+typedef struct gshim_ec_key gshim_ec_key;
+gshim_ec_key* gshim_ec_generate(uint32_t curve);
+gshim_ec_key* gshim_ec_import_private(uint32_t curve, uint32_t kind, const uint8_t* bytes, size_t len);
+gshim_ec_key* gshim_ec_import_public(uint32_t curve, const uint8_t* bytes, size_t len);
+gshim_ec_key* gshim_ec_import_scalar(uint32_t curve, const uint8_t* bytes, size_t len);
+size_t gshim_ec_export_scalar(const gshim_ec_key* key, uint8_t* out, size_t len);
+uint32_t gshim_ec_curve(const gshim_ec_key* key);
+gshim_ec_key* gshim_ec_public_only(const gshim_ec_key* key);
+size_t gshim_ec_export(const gshim_ec_key* key, uint32_t kind, uint8_t* out, size_t len);
+size_t gshim_ec_public(const gshim_ec_key* key, uint8_t* out, size_t len);
+size_t gshim_ec_derive(const gshim_ec_key* key, const uint8_t* peer, size_t peer_len, uint8_t* out, size_t out_len);
+size_t gshim_ec_sign_digest(const gshim_ec_key* key, const uint8_t* digest, size_t len, uint8_t* out, size_t out_len);
+bool gshim_ec_verify_digest(const gshim_ec_key* key, const uint8_t* digest, size_t len, const uint8_t* signature, size_t signature_len);
+bool gshim_ec_encapsulate(const gshim_ec_key* key, uint8_t* ciphertext, size_t ciphertext_len, uint8_t* secret, size_t secret_len);
+bool gshim_ec_decapsulate(const gshim_ec_key* key, const uint8_t* ciphertext, size_t ciphertext_len, uint8_t* secret, size_t secret_len);
+void gshim_ec_free(gshim_ec_key* key);
+
 #ifdef __cplusplus
 }
 #endif
