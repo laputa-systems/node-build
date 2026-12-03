@@ -1,4 +1,4 @@
-use crate::crl_name::{append_ber_string, bit_string_der, content, der_sequence, der_value, hashed_directory_name, take, wide_name_value};
+use crate::crl_name::{append_ber_string, bit_string_der, canonical_directory_name, content, der_sequence, der_value, hashed_directory_name, take, wide_name_value};
 pub(crate) use crate::crl_name::tlv;
 use x509_parser::prelude::{FromDer, GeneralName};
 use x509_parser::der_parser::asn1_rs::{Any, FromBer, Oid};
@@ -2052,7 +2052,91 @@ pub unsafe extern "C" fn gshim_x509_new(data: *const u8, len: usize) -> *mut X50
     Box::into_raw(Box::new(cert))
 }
 
-fn input_certificate(input: &[u8]) -> Option<X509Handle> {
+fn issuer_match(subject: &X509Handle, issuer: &X509Handle, require_signing_usage: bool) -> Option<bool> {
+    use x509_parser::extensions::ParsedExtension;
+    use x509_parser::prelude::X509Certificate;
+
+    let (_, child) = X509Certificate::from_der(&subject.raw_der).ok()?;
+    let (_, parent) = X509Certificate::from_der(&issuer.raw_der).ok()?;
+    if canonical_directory_name(&subject.issuer)? != canonical_directory_name(&issuer.subject)? {
+        return Some(false);
+    }
+    let signature = child.tbs_certificate.signature.algorithm.to_id_string();
+    let key = parent.public_key().algorithm.algorithm.to_id_string();
+    let compatible = match signature.as_str() {
+        "1.2.840.113549.1.1.5" | "1.2.840.113549.1.1.11" | "1.2.840.113549.1.1.12" |
+        "1.2.840.113549.1.1.13" | "1.2.840.113549.1.1.14" => key == "1.2.840.113549.1.1.1",
+        "1.2.840.113549.1.1.10" => key == "1.2.840.113549.1.1.1" || key == "1.2.840.113549.1.1.10",
+        "1.2.840.10045.4.1" | "1.2.840.10045.4.3.1" | "1.2.840.10045.4.3.2" |
+        "1.2.840.10045.4.3.3" | "1.2.840.10045.4.3.4" => key == "1.2.840.10045.2.1",
+        "1.3.101.112" | "1.3.101.113" => key == signature,
+        _ => return None,
+    };
+    if !compatible { return Some(false); }
+    let mut authority = None;
+    let mut identifier = None;
+    let mut usage = None;
+    for extension in child.extensions() {
+        match extension.parsed_extension() {
+            ParsedExtension::AuthorityKeyIdentifier(value) => {
+                if authority.replace(value).is_some() { return None; }
+            }
+            ParsedExtension::ParseError { .. } => return None,
+            _ if extension.oid.to_id_string() == "1.3.6.1.5.5.7.1.14" => return None,
+            _ => (),
+        }
+    }
+    for extension in parent.extensions() {
+        match extension.parsed_extension() {
+            ParsedExtension::SubjectKeyIdentifier(value) => {
+                if identifier.replace(value).is_some() { return None; }
+            }
+            ParsedExtension::KeyUsage(value) => {
+                if usage.replace(value).is_some() { return None; }
+            }
+            ParsedExtension::ParseError { .. } => return None,
+            _ => (),
+        }
+    }
+    if require_signing_usage && usage.is_some_and(|usage| !usage.key_cert_sign()) { return Some(false); }
+    if let Some(authority) = authority {
+        if let (Some(key), Some(subject_key)) = (&authority.key_identifier, identifier)
+            && key.0 != subject_key.0 { return Some(false); }
+        if let Some(serial) = authority.authority_cert_serial
+            && serial != parent.raw_serial() { return Some(false); }
+        if let Some(names) = &authority.authority_cert_issuer {
+            for name in names {
+                if let GeneralName::DirectoryName(name) = name {
+                    if canonical_directory_name(name.as_raw())? != canonical_directory_name(&issuer.issuer)? {
+                        return Some(false);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    Some(true)
+}
+
+/// # Safety
+/// The handles must be live certificates for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_issued_by(subject: *const X509Handle, issuer: *const X509Handle) -> i32 {
+    // SAFETY: both pointers are live handles under the caller contract.
+    let (Some(subject), Some(issuer)) = (unsafe { subject.as_ref() }, unsafe { issuer.as_ref() }) else { return -1 };
+    issuer_match(subject, issuer, true).map_or(-1, i32::from)
+}
+
+/// # Safety
+/// The handles must be live certificates for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_likely_issued_by(subject: *const X509Handle, issuer: *const X509Handle) -> i32 {
+    // SAFETY: both pointers are live handles under the caller contract.
+    let (Some(subject), Some(issuer)) = (unsafe { subject.as_ref() }, unsafe { issuer.as_ref() }) else { return -1 };
+    issuer_match(subject, issuer, false).map_or(-1, i32::from)
+}
+
+fn parse_certificate_input(input: &[u8]) -> Option<X509Handle> {
     const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
     const END: &[u8] = b"-----END CERTIFICATE-----";
     let cert = if input.starts_with(BEGIN) {
@@ -2068,8 +2152,22 @@ fn input_certificate(input: &[u8]) -> Option<X509Handle> {
         if input.windows(b"-----BEGIN ".len()).any(|window| window == b"-----BEGIN ") { return None; }
         certificate_envelope(input)?
     };
-    if !peer_eligible(&cert) { return None; }
     Some(cert)
+}
+
+fn input_certificate(input: &[u8]) -> Option<X509Handle> {
+    let cert = parse_certificate_input(input)?;
+    peer_eligible(&cert).then_some(cert)
+}
+
+/// # Safety
+/// The input is `len` readable bytes for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_new_trust(data: *const u8, len: usize) -> *mut X509Handle {
+    // SAFETY: input memory is readable by the caller's contract.
+    let Some(data) = (unsafe { super::input(data, len) }) else { return std::ptr::null_mut() };
+    let Some(cert) = parse_certificate_input(data) else { return std::ptr::null_mut() };
+    Box::into_raw(Box::new(cert))
 }
 
 /// # Safety
@@ -2515,4 +2613,32 @@ pub unsafe extern "C" fn gshim_x509_value_data(value: *const X509Value, len: *mu
 pub unsafe extern "C" fn gshim_x509_value_free(value: *mut X509Value) {
     // SAFETY: caller supplies null or an unreleased handle.
     unsafe { super::release(value) }
+}
+
+#[cfg(test)]
+mod issuer_tests {
+    use super::{certificate_envelope, gshim_x509_issued_by, gshim_x509_likely_issued_by, gshim_x509_new_trust, issuer_match};
+
+    #[test]
+    fn ffi_rejects_missing_certificates() {
+        // SAFETY: null pointers are accepted and rejected at the FFI boundary.
+        assert!(unsafe { gshim_x509_new_trust(std::ptr::null(), 0) }.is_null());
+        // SAFETY: null certificate handles are accepted and rejected.
+        assert_eq!(unsafe { gshim_x509_issued_by(std::ptr::null(), std::ptr::null()) }, -1);
+        // SAFETY: null certificate handles are accepted and rejected.
+        assert_eq!(unsafe { gshim_x509_likely_issued_by(std::ptr::null(), std::ptr::null()) }, -1);
+    }
+
+    #[test]
+    fn matches_issuer_and_rejects_unrelated_certificates() {
+        let chain = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/tls/crl/chain.pem"))
+            .map(|pem| certificate_envelope(&pem.unwrap().contents).unwrap()).collect::<Vec<_>>();
+        let root = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/tls/crl/ca.pem"))
+            .next().unwrap().unwrap();
+        let root = certificate_envelope(&root.contents).unwrap();
+        assert_eq!(issuer_match(&chain[0], &chain[1], true), Some(true));
+        assert_eq!(issuer_match(&chain[1], &root, true), Some(true));
+        assert_eq!(issuer_match(&chain[0], &root, true), Some(false));
+        assert_eq!(issuer_match(&root, &root, true), Some(true));
+    }
 }

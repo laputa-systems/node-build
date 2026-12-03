@@ -168,7 +168,13 @@ gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);
 /* new_input accepts a conservative single PEM or DER subset and returns NULL
  * for all other input. It does not verify trust or signatures. */
 gshim_x509* gshim_x509_new_input(const uint8_t* data, size_t len);
+/* Parses one trust certificate without applying peer-inspection eligibility. */
+gshim_x509* gshim_x509_new_trust(const uint8_t* data, size_t len);
 void gshim_x509_free(gshim_x509* cert);
+/* Returns 1 for an issuer match, 0 for a mismatch, or -1 if unsupported. */
+int gshim_x509_issued_by(const gshim_x509* subject, const gshim_x509* issuer);
+/* Store issuer lookup permits an issuer without certificate-signing key usage. */
+int gshim_x509_likely_issued_by(const gshim_x509* subject, const gshim_x509* issuer);
 int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
 /* Name fields are SUBJECT or ISSUER. count returns PRESENT or ERROR. entry
  * returns PRESENT, ABSENT for an out-of-range index, or ERROR. RDN indices

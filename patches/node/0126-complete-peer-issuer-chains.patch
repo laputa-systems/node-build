@@ -1,0 +1,31 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -466,2 +466,3 @@
+   if (key_cert_context_) trust_owner = key_cert_context_.get();
++  peer_trust_owner_ = BaseObjectPtr<SecureContext>(trust_owner);
+   if (!local_identity_) {
+@@ -1386,4 +1387,17 @@
+   const bool detailed = args.Length() > 0 && args[0]->IsTrue();
++  std::vector<std::string> certificates;
++  if (detailed) {
++    SecureContext* owner = w->peer_trust_owner_ ? w->peer_trust_owner_.get() : w->sc_.get();
++    node_rustls::ContextTrust trust = owner->rustls_trust();
++    if (trust.openssl_directories()) {
++      std::vector<X509Pointer> certs;
++      GetOpenSSLHashedCertificates(&certs, *trust.openssl_directories());
++      for (const auto& cert : certs) RecordCACertificate(&trust, cert.get());
++    }
++    auto roots = trust.certificates();
++    certificates.assign(roots.begin(), roots.end());
++  }
+   Local<Value> value;
+-  if (RustlsPeerCertificate(env, w->rustls_session_->PeerCertificates(), detailed)
++  if (RustlsPeerCertificate(env, w->rustls_session_->PeerCertificates(), detailed,
++                            certificates)
+           .ToLocal(&value))
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -233,2 +233,3 @@
+   std::unique_ptr<node_rustls::SessionCore> rustls_session_;
++  BaseObjectPtr<SecureContext> peer_trust_owner_;
+   uint32_t rustls_max_send_fragment_ = 16384;
