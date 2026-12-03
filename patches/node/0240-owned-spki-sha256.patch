@@ -1,0 +1,118 @@
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1,16 +1,17 @@
+ #include "crypto/crypto_context.h"
+ #include "crypto/rustls/signature_schemes.h"
+ #include "base_object-inl.h"
+ #include "crypto/crypto_common.h"
+ #include "crypto/crypto_tls_certificates.h"
+ #include "crypto/crypto_util.h"
+ #include "crypto/rustls/rustls_ffi.h"
+ #include "env-inl.h"
++#include "graviola_shim.h"
+ #include "memory_tracker-inl.h"
+ #include "ncrypto.h"
+ #include "node.h"
+ #include "node_buffer.h"
+ #include "node_file_utils.h"
+ #include "node_options.h"
+ #include "simdutf.h"
+ #include "util.h"
+@@ -37,17 +38,16 @@
+ #include <array>
+ #include <climits>
+ #include <set>
+ 
+ namespace node {
+ 
+ using ncrypto::BIOPointer;
+ using ncrypto::ClearErrorOnReturn;
+-using ncrypto::Digest;
+ using ncrypto::KeyAlgorithm;
+ using ncrypto::MarkPopErrorOnReturn;
+ using ncrypto::StackOfX509;
+ using ncrypto::X509Pointer;
+ using ncrypto::X509View;
+ using v8::Array;
+ using v8::ArrayBufferView;
+ using v8::Boolean;
+@@ -1623,25 +1623,23 @@
+ // the blocklist. A failure to encode or hash is reported as kError rather
+ // than kAllowed so that it cannot be used to slip past the check.
+ SpkiCheck CheckSPKI(X509* cert) {
+   if (cert == nullptr) return SpkiCheck::kAllowed;
+   uint8_t* spki = nullptr;
+   int spki_len = i2d_X509_PUBKEY(X509_get_X509_PUBKEY(cert), &spki);
+   if (spki_len <= 0) return SpkiCheck::kError;
+   SpkiHash digest;
+-  unsigned int digest_len = 0;
+-  int ok = EVP_Digest(spki,
+-                      static_cast<size_t>(spki_len),
+-                      digest.data(),
+-                      &digest_len,
+-                      Digest::SHA256,
+-                      nullptr);
++  int ok = gshim_digest_oneshot(GSHIM_SHA256,
++                                 spki,
++                                 static_cast<size_t>(spki_len),
++                                 digest.data(),
++                                 digest.size());
+   OPENSSL_free(spki);
+-  if (ok != 1 || digest_len != digest.size()) return SpkiCheck::kError;
++  if (ok != 1) return SpkiCheck::kError;
+   for (const auto& blocked : kBlockedSPKIs) {
+     if (digest == blocked) return SpkiCheck::kBlocked;
+   }
+   return SpkiCheck::kAllowed;
+ }
+ 
+ // Checks every certificate in `certs`. On kBlocked or kError, `*offender`
+ // points at the certificate the result applies to and `*depth` is its index
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -6611,21 +6611,16 @@
+   } else {
+     fetched_md_.reset();
+   }
+ #endif
+   md_ = other.md_;
+   return *this;
+ }
+ 
+-const Digest Digest::MD5 = Digest(EVP_md5());
+-const Digest Digest::SHA1 = Digest(EVP_sha1());
+-const Digest Digest::SHA256 = Digest(EVP_sha256());
+-const Digest Digest::SHA384 = Digest(EVP_sha384());
+-const Digest Digest::SHA512 = Digest(EVP_sha512());
+ 
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+ namespace {
+ bool IsSupportedDigest(const EVP_MD* md) {
+   if (md == nullptr || EVP_MD_is_a(md, "NULL")) return false;
+ 
+   // OpenSSL currently crashes when ML-DSA-MU finalizes an empty input. Keep it
+   // unavailable until the provider implementation is fixed.
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -370,21 +370,16 @@
+   NCRYPTO_DISALLOW_MOVE(Digest)
+ 
+   size_t size() const;
+ 
+   inline const EVP_MD* get() const { return md_; }
+   inline operator const EVP_MD*() const { return md_; }
+   inline operator bool() const { return md_ != nullptr; }
+ 
+-  static const Digest MD5;
+-  static const Digest SHA1;
+-  static const Digest SHA256;
+-  static const Digest SHA384;
+-  static const Digest SHA512;
+ 
+   static const Digest FromName(const char* name);
+   static const Digest Fetch(const char* name);
+   // Returns a Digest that holds its own reference to md if md was fetched from
+   // a provider.
+   static const Digest Ref(const EVP_MD* md);
+ 
+  private:
