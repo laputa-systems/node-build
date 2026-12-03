@@ -1,5 +1,6 @@
 mod constant_time;
 mod keys;
+mod mlkem;
 mod pbe;
 mod cbc;
 mod rsa_oaep;

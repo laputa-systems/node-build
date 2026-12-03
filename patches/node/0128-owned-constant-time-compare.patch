@@ -1,12 +1,12 @@
 --- a/src/crypto/crypto_timing.cc
 +++ b/src/crypto/crypto_timing.cc
-@@ -1,4 +1,5 @@
+@@ -1,17 +1,17 @@
  #include "crypto/crypto_timing.h"
 +#include "graviola_shim.h"
  #include "crypto/crypto_util.h"
  #include "env-inl.h"
  #include "node.h"
-@@ -6,7 +7,6 @@
+ #include "node_debug.h"
  #include "node_errors.h"
  #include "v8.h"
  
@@ -14,7 +14,17 @@
  
  namespace node {
  
-@@ -47,7 +47,9 @@
+ using v8::CFunction;
+ using v8::FastApiCallbackOptions;
+ using v8::FunctionCallbackInfo;
+ using v8::HandleScope;
+ using v8::Local;
+@@ -42,17 +42,19 @@
+   ArrayBufferOrViewContents<char> buf2(args[1]);
+ 
+   if (buf1.size() != buf2.size()) {
+     THROW_ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH(env);
+     return;
    }
  
    return args.GetReturnValue().Set(
@@ -25,7 +35,17 @@
  }
  
  bool FastTimingSafeEqual(Local<Value> receiver,
-@@ -79,7 +81,7 @@
+                          Local<Value> a_obj,
+                          Local<Value> b_obj,
+                          // NOLINTNEXTLINE(runtime/references)
+                          FastApiCallbackOptions& options) {
+   HandleScope scope(options.isolate);
+@@ -74,17 +76,17 @@
+   ArrayBufferViewContents<uint8_t> b(b_obj);
+   if (a.length() != b.length()) {
+     TRACK_V8_FAST_API_CALL("crypto.timingSafeEqual.error");
+     THROW_ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH(options.isolate);
+     return false;
    }
  
    TRACK_V8_FAST_API_CALL("crypto.timingSafeEqual.ok");
@@ -34,15 +54,30 @@
  }
  
  static CFunction fast_timing_safe_equal(CFunction::Make(FastTimingSafeEqual));
+ 
+ void Initialize(Environment* env, Local<Object> target) {
+   SetFastMethodNoSideEffect(env->context(),
+                             target,
+                             "timingSafeEqual",
 --- a/src/crypto/crypto_hmac.cc
 +++ b/src/crypto/crypto_hmac.cc
-@@ -1,4 +1,5 @@
+@@ -1,9 +1,10 @@
  #include "crypto/crypto_hmac.h"
 +#include "graviola_shim.h"
  #include "async_wrap-inl.h"
  #include "base_object-inl.h"
  #include "crypto/crypto_hash.h"
-@@ -264,8 +265,8 @@
+ #include "crypto/crypto_keys.h"
+ #include "crypto/crypto_sig.h"
+ #include "crypto/crypto_util.h"
+ #include "env-inl.h"
+ #include "memory_tracker-inl.h"
+@@ -259,16 +260,16 @@
+                                            ByteSource* out) {
+   switch (params.mode) {
+     case SignConfiguration::Mode::Sign:
+       return out->ToArrayBuffer(env);
+     case SignConfiguration::Mode::Verify:
        return Boolean::New(
            env->isolate(),
            out->size() > 0 && out->size() == params.signature.size() &&
@@ -53,15 +88,28 @@
    }
    UNREACHABLE();
  }
+ 
+ }  // namespace crypto
+ }  // namespace node
 --- a/src/crypto/crypto_kmac.cc
 +++ b/src/crypto/crypto_kmac.cc
-@@ -1,4 +1,5 @@
+@@ -1,9 +1,10 @@
  #include "crypto/crypto_kmac.h"
 +#include "graviola_shim.h"
  #include "async_wrap-inl.h"
  #include "node_internals.h"
  #include "threadpoolwork-inl.h"
-@@ -193,8 +194,8 @@
+ 
+ #if OPENSSL_WITH_EVP_MAC
+ #include <openssl/core_names.h>
+ #include <openssl/params.h>
+ #include <utility>
+@@ -188,18 +189,18 @@
+   switch (params.mode) {
+     case SignConfiguration::Mode::Sign:
+       return out->ToArrayBuffer(env);
+     case SignConfiguration::Mode::Verify:
+       return Boolean::New(
            env->isolate(),
            out->size() == params.signature.size() &&
                (out->size() == 0 ||
@@ -72,15 +120,30 @@
    }
    UNREACHABLE();
  }
+ 
+ void Kmac::Initialize(Environment* env, Local<Object> target) {
+   KmacJob::Initialize(env, target);
+ }
+ 
 --- a/src/crypto/crypto_keys.cc
 +++ b/src/crypto/crypto_keys.cc
-@@ -1,4 +1,5 @@
+@@ -1,9 +1,10 @@
  #include "crypto/crypto_keys.h"
 +#include "graviola_shim.h"
  #include "crypto/rustls/rustls_identity.h"
  #include "async_wrap-inl.h"
  #include "base_object-inl.h"
-@@ -2118,8 +2119,9 @@
+ #include "crypto/crypto_common.h"
+ #include "crypto/crypto_dh.h"
+ #include "crypto/crypto_dsa.h"
+ #include "crypto/crypto_ec.h"
+ #include "crypto/crypto_rsa.h"
+@@ -2334,18 +2335,19 @@
+   KeyType key_type = key.GetKeyType();
+   CHECK_EQ(key_type, key2.GetKeyType());
+ 
+   bool ret;
+   switch (key_type) {
      case kKeyTypeSecret: {
        size_t size = key.GetSymmetricKeySize();
        if (size == key2.GetSymmetricKeySize()) {
@@ -92,7 +155,17 @@
        } else {
          ret = false;
        }
-@@ -2141,7 +2143,7 @@
+       break;
+     }
+     case kKeyTypePublic:
+       // Fall through
+     case kKeyTypePrivate: {
+@@ -2357,17 +2359,17 @@
+         if (!key.GetEd25519() || !key2.GetEd25519()) { ret = false; break; }
+         auto left_allocation = ncrypto::DataPointer::Alloc(32);
+         auto right_allocation = ncrypto::DataPointer::Alloc(32);
+         int format = key_type == kKeyTypePrivate ? GSHIM_ED25519_PRIVATE_RAW : GSHIM_ED25519_PUBLIC_RAW;
+         CHECK(gshim_ed25519_export(key.GetEd25519(), format, left_allocation.get<uint8_t>(), 32));
          CHECK(gshim_ed25519_export(key2.GetEd25519(), format, right_allocation.get<uint8_t>(), 32));
          ByteSource left = ByteSource::Allocated(left_allocation.release());
          ByteSource right = ByteSource::Allocated(right_allocation.release());
@@ -100,17 +173,32 @@
 +        ret = gshim_constant_time_equal(left.data<uint8_t>(), right.data<uint8_t>(), 32) == 1;
          break;
        }
-       ClearErrorOnReturn clear_error_on_return;
+       if (key.GetMlkem() || key2.GetMlkem()) {
+         if (!key.GetMlkem() || !key2.GetMlkem()) { ret = false; break; }
+         auto left = ncrypto::DataPointer::Alloc(1206);
+         auto right = ncrypto::DataPointer::Alloc(1206);
+         CHECK_EQ(gshim_mlkem_export(key.GetMlkem(), false, left.get<uint8_t>(), 1206), 1206);
+         CHECK_EQ(gshim_mlkem_export(key2.GetMlkem(), false, right.get<uint8_t>(), 1206), 1206);
 --- a/deps/ncrypto/ncrypto.cc
 +++ b/deps/ncrypto/ncrypto.cc
-@@ -1,5 +1,6 @@
+@@ -1,10 +1,11 @@
  #include <openssl/proverr.h>
  #include "ncrypto.h"
 +#include "graviola_shim.h"
  #include <openssl/asn1.h>
  #include <openssl/bn.h>
  #include <openssl/dh.h>
-@@ -3952,8 +3953,8 @@
+ #include <openssl/evp.h>
+ #include <openssl/hmac.h>
+ #include <openssl/pem.h>
+ #include <openssl/pkcs12.h>
+ #include <openssl/rand.h>
+@@ -3947,18 +3948,18 @@
+     const std::optional<Buffer<const unsigned char>>& private_key) {
+   if (!algorithm.isOkp() && !algorithm.isPqc()) return {};
+   if (!private_key) return NewRawPublic(algorithm, public_key);
+   auto key = algorithm.seedSize() != 0 ? NewRawSeed(algorithm, *private_key)
+                                        : NewRawPrivate(algorithm, *private_key);
    if (!key) return {};
    const auto derived_public = key.rawPublicKey();
    if (!derived_public || derived_public.size() != public_key.len ||
@@ -121,3 +209,8 @@
      return {};
    }
    return key;
+ }
+ 
+ DataPointer EVPKeyPointer::rawPrivateKey() const {
+   if (!pkey_) return {};
+   if (auto data = DataPointer::Alloc(rawPrivateKeySize())) {
