@@ -78,6 +78,7 @@ struct ClientContextOptions {
   const rustls_crl_directory* crl_directory = nullptr;
   std::optional<std::vector<uint16_t>> signature_schemes = std::nullopt;
   std::optional<std::vector<uint16_t>> kx_groups = std::nullopt;
+  std::vector<uint16_t> cert_compression = {};
 };
 
 class ClientContext {

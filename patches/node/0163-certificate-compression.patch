@@ -1,0 +1,398 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -78,37 +78,18 @@
+   const std::optional<std::vector<uint16_t>>& rustls_signature_schemes() const { return rustls_signature_schemes_; }
+   const std::optional<std::vector<uint16_t>>& rustls_kx_groups() const { return rustls_kx_groups_; }
+   bool prefer_server_cipher_order() const { return prefer_server_cipher_order_; }
+ 
+   // Non-const ctx() that allows for non-default initialization of
+   // the SecureContext.
+   ncrypto::SSLCtxPointer& ctx() { return ctx_; }
+ 
+-#ifdef NODE_OPENSSL_HAS_CERT_COMP
+-  bool HasCertCompression() const {
+-    return cert_comp_prefs_len_ > 0;
+-  }
+-  int* CertCompPrefs() {
+-    return cert_comp_prefs_;
+-  }
+-  size_t CertCompPrefsLen() const {
+-    return cert_comp_prefs_len_;
+-  }
++  const std::vector<uint16_t>& rustls_cert_compression() const { return rustls_cert_compression_; }
+ 
+-  struct CompressedCertData {
+-    int algorithm;
+-    std::vector<unsigned char> data;
+-    size_t orig_length;
+-  };
+-  const std::vector<CompressedCertData>& CompressedCerts() const {
+-    return compressed_certs_;
+-  }
+-#endif
+-
+   ncrypto::SSLPointer CreateSSL();
+ 
+ 
+   inline const ncrypto::X509Pointer& issuer() const { return issuer_; }
+   inline const ncrypto::X509Pointer& cert() const { return cert_; }
+ 
+   v8::Maybe<void> AddCert(Environment* env, ncrypto::BIOPointer&& bio);
+   v8::Maybe<void> SetCRL(Environment* env, const ncrypto::BIOPointer& bio);
+@@ -200,21 +181,17 @@
+   int rustls_min_version_ = 0;
+   int rustls_max_version_ = 0;
+   uint64_t rustls_disabled_versions_ = 0;
+   node_rustls::CipherConfig rustls_ciphers_;
+   std::optional<std::vector<uint16_t>> rustls_signature_schemes_;
+   std::optional<std::vector<uint16_t>> rustls_kx_groups_;
+   bool prefer_server_cipher_order_ = false;
+ 
+-#ifdef NODE_OPENSSL_HAS_CERT_COMP
+-  int cert_comp_prefs_[TLSEXT_comp_cert_limit] = {};
+-  size_t cert_comp_prefs_len_ = 0;
+-  std::vector<CompressedCertData> compressed_certs_;
+-#endif
++  std::vector<uint16_t> rustls_cert_compression_;
+   std::shared_ptr<node_rustls::ContextTrust> rustls_trust_ =
+       std::make_shared<node_rustls::ContextTrust>();
+   std::optional<node_rustls::ServerContextCacheKey> rustls_server_cache_key_;
+   std::shared_ptr<node_rustls::ServerContext> rustls_server_cache_;
+ };
+ 
+ }  // namespace crypto
+ }  // namespace node
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -12,19 +12,20 @@
+ #include "node.h"
+ #include "node_buffer.h"
+ #include "node_file_utils.h"
+ #include "node_options.h"
+ #include "simdutf.h"
+ #include "util.h"
+ #include "v8.h"
+ 
+-#ifdef NODE_OPENSSL_HAS_CERT_COMP
+-#include <openssl/comp.h>
+-#endif
++#include <zlib.h>
++#include <brotli/encode.h>
++#include <brotli/decode.h>
++#include <zstd.h>
+ #include <openssl/evp.h>
+ #include <openssl/rand.h>
+ #include <openssl/x509.h>
+ #include <openssl/x509v3.h>
+ #include <openssl/x509err.h>
+ #ifdef __APPLE__
+ #include <Security/Security.h>
+ #endif
+@@ -72,16 +73,21 @@
+ using v8::Object;
+ using v8::PropertyAttribute;
+ using v8::ReadOnly;
+ using v8::Signature;
+ using v8::String;
+ using v8::Value;
+ 
+ namespace crypto {
++namespace {
++size_t CertCompressionBound(uint16_t, size_t);
++size_t CertCompress(uint16_t, const uint8_t*, size_t, uint8_t*, size_t);
++bool CertDecompress(uint16_t, const uint8_t*, size_t, uint8_t*, size_t);
++}
+ static const char* const root_certs[] = {
+ #include "node_root_certs.h"  // NOLINT(build/include_order)
+ };
+ 
+ static std::string extra_root_certs_file;  // NOLINT(runtime/string)
+ 
+ static std::atomic<bool> has_cached_bundled_root_certs{false};
+ static std::atomic<bool> has_cached_system_root_certs{false};
+@@ -1866,16 +1872,17 @@
+   session_timeout_seconds_ = node_rustls::kDefaultServerSessionTimeoutSeconds;
+   rustls_min_version_ = 0;
+   rustls_max_version_ = 0;
+   rustls_disabled_versions_ = 0;
+   prefer_server_cipher_order_ = false;
+   rustls_ciphers_ = {};
+   rustls_signature_schemes_.reset();
+   rustls_kx_groups_.reset();
++  rustls_cert_compression_.clear();
+   rustls_server_cache_key_.reset();
+   rustls_server_cache_.reset();
+ }
+ 
+ SecureContext::~SecureContext() {
+   Reset();
+ }
+ 
+@@ -1980,24 +1987,17 @@
+   sc->ctx_.reset(method);
+   if (!sc->ctx_) {
+     return ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_new");
+   }
+ 
+   env->external_memory_accounter()->Increase(env->isolate(), kExternalSize);
+   SSL_CTX_set_app_data(sc->ctx_.get(), sc);
+   InstallCertVerifyCallback(sc->ctx_.get());
+-
+-  // OpenSSL populates cert_comp_prefs with all available algorithms by
+-  // default when compression libraries are linked. Clear them so that
+-  // certificate compression (RFC 8879) is always opt-in for now, via
+-  // the certificateCompression option.
+-#ifdef NODE_OPENSSL_HAS_CERT_COMP
+-  SSL_CTX_set1_cert_comp_preference(sc->ctx_.get(), nullptr, 0);
+-#endif
++  rustls_node_cert_compression_register(CertCompressionBound, CertCompress, CertDecompress);
+ 
+   // Disable SSLv2 in the case when method == TLS_method() and the
+   // cipher list contains SSLv2 ciphers (not the default, should be rare.)
+   // The bundled OpenSSL doesn't have SSLv2 support but the system OpenSSL may.
+   // SSLv3 is disabled because it's susceptible to downgrade attacks (POODLE.)
+   SSL_CTX_set_options(sc->ctx_.get(), SSL_OP_NO_SSLv2);
+   SSL_CTX_set_options(sc->ctx_.get(), SSL_OP_NO_SSLv3);
+ #if OPENSSL_VERSION_MAJOR >= 3
+@@ -2622,104 +2622,97 @@
+   CHECK(args[0]->IsInt32());
+ 
+   int32_t sessionTimeout = args[0].As<Int32>()->Value();
+   CHECK_GE(sessionTimeout, 0);
+   sc->session_timeout_seconds_ = sessionTimeout == 0
+       ? node_rustls::kDefaultServerSessionTimeoutSeconds : sessionTimeout;
+ }
+ 
+-void SecureContext::SetCertificateCompression(
+-    const FunctionCallbackInfo<Value>& args) {
++namespace {
++size_t CertCompressionBound(uint16_t alg, size_t len) {
++  switch (alg) {
++    case 1: return compressBound(len);
++    case 2: return BrotliEncoderMaxCompressedSize(len);
++    case 3: return ZSTD_compressBound(len);
++    default: return 0;
++  }
++}
++size_t CertCompress(uint16_t alg, const uint8_t* input, size_t len,
++                    uint8_t* out, size_t cap) {
++  if (alg == 1) {
++    uLongf written = cap;
++    return compress2(out, &written, input, len, Z_DEFAULT_COMPRESSION) == Z_OK ? written : 0;
++  }
++  if (alg == 2) {
++    size_t written = cap;
++    return BrotliEncoderCompress(5, BROTLI_DEFAULT_WINDOW, BROTLI_MODE_GENERIC,
++                                 len, input, &written, out) ? written : 0;
++  }
++  if (alg == 3) {
++    size_t written = ZSTD_compress(out, cap, input, len, 3);
++    return ZSTD_isError(written) ? 0 : written;
++  }
++  return 0;
++}
++bool CertDecompress(uint16_t alg, const uint8_t* input, size_t len,
++                    uint8_t* out, size_t cap) {
++  if (alg == 1) {
++    uLongf written = cap;
++    uLong consumed = len;
++    return uncompress2(out, &written, input, &consumed) == Z_OK && written == cap && consumed == len;
++  }
++  if (alg == 2) {
++    BrotliDecoderState* state = BrotliDecoderCreateInstance(nullptr, nullptr, nullptr);
++    if (!state) return false;
++    size_t available_in = len, available_out = cap;
++    const uint8_t* next_in = input;
++    uint8_t* next_out = out;
++    auto result = BrotliDecoderDecompressStream(state, &available_in, &next_in,
++                                                 &available_out, &next_out, nullptr);
++    BrotliDecoderDestroyInstance(state);
++    return result == BROTLI_DECODER_RESULT_SUCCESS && available_in == 0 && available_out == 0;
++  }
++  if (alg == 3) {
++    size_t frame = ZSTD_findFrameCompressedSize(input, len);
++    if (ZSTD_isError(frame) || frame != len) return false;
++    size_t written = ZSTD_decompress(out, cap, input, len);
++    return !ZSTD_isError(written) && written == cap;
++  }
++  return false;
++}
++}  // namespace
++
++void SecureContext::SetCertificateCompression(const FunctionCallbackInfo<Value>& args) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+   Environment* env = sc->env();
+-
+   CHECK_GE(args.Length(), 1);
+   CHECK(args[0]->IsUint32());
+-
+-  // Cert compression requires TLS 1.3:
+-  int max_proto = sc->rustls_max_version_;
+-  if (max_proto != 0 && max_proto < TLS1_3_VERSION) {
+-    return THROW_ERR_INVALID_ARG_VALUE(
+-        env,
+-        "certificateCompression requires a TLS protocol range that includes "
+-        "TLSv1.3");
+-  }
+-
+-#ifdef NODE_OPENSSL_HAS_CERT_COMP
+-  // JS packs (length | alg0<<8 | alg1<<16 | alg2<<24) into a single Uint32.
+-  // IDs match TLSEXT_comp_cert_zlib (1), _brotli (2), _zstd (3).
++  if (sc->rustls_max_version_ != 0 && sc->rustls_max_version_ < TLS1_3_VERSION)
++    return THROW_ERR_INVALID_ARG_VALUE(env, "certificateCompression requires a TLS protocol range that includes TLSv1.3");
+   uint32_t packed = args[0].As<v8::Uint32>()->Value();
+   size_t len = packed & 0xff;
+-
+-  // TLSEXT_comp_cert_limit is the limit for a zero-terminated algs array,
+-  // total number of available algs is one fewer.
+-  constexpr size_t kMaxCompAlgs = TLSEXT_comp_cert_limit - 1;
+-  if (len == 0 || len > kMaxCompAlgs) {
+-    return THROW_ERR_INVALID_ARG_VALUE(
+-        env,
+-        "certificateCompression must specify fewer than %d algorithms",
+-        static_cast<int>(kMaxCompAlgs));
+-  }
+-
+-  int algs[kMaxCompAlgs];
++  if (len == 0 || len > 3)
++    return THROW_ERR_INVALID_ARG_VALUE(env, "certificateCompression must specify fewer than %d algorithms", 3);
++  std::vector<uint16_t> algorithms;
+   for (size_t i = 0; i < len; i++) {
+-    algs[i] = (packed >> (8 * (i + 1))) & 0xff;
++    uint16_t id = (packed >> (8 * (i + 1))) & 0xff;
++    if (id < 1 || id > 3 || std::find(algorithms.begin(), algorithms.end(), id) != algorithms.end())
++      return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to set certificate compression preference");
++    algorithms.push_back(id);
+   }
+-  if (!SSL_CTX_set1_cert_comp_preference(
+-          sc->ctx_.get(), algs, static_cast<size_t>(len))) {
+-    return THROW_ERR_CRYPTO_OPERATION_FAILED(
+-        env, "Failed to set certificate compression preference");
+-  }
+-
+-  // Pre-compress the loaded certificate(s) for all supported algorithms.
+-  // Returns 0 when no certificate is loaded (e.g. client-only context) or
+-  // when compression did not reduce size - both are non-fatal.
+-  constexpr int kCompressAllAlgs = 0;
+-  SSL_CTX_compress_certs(sc->ctx_.get(), kCompressAllAlgs);
+-
+-  // Store preferences for propagation during SNI context switches.
+-  memcpy(sc->cert_comp_prefs_, algs, sizeof(int) * len);
+-  sc->cert_comp_prefs_len_ = len;
+-
+-  // Cache pre-compressed cert data for SNI context switches.
+-  // setSniContext uses SSL_use_certificate which doesn't carry comp_cert data,
+-  // so we extract it here and re-apply via SSL_set1_compressed_cert later.
+-  sc->compressed_certs_.clear();
+-  for (size_t i = 0; i < len; i++) {
+-    unsigned char* data = nullptr;
+-    size_t orig_len = 0;
+-    size_t comp_len =
+-        SSL_CTX_get1_compressed_cert(sc->ctx_.get(), algs[i], &data, &orig_len);
+-    ncrypto::DataPointer comp(data, comp_len);
+-    if (comp_len > 0 && data != nullptr) {
+-      sc->compressed_certs_.push_back(
+-          {algs[i],
+-           std::vector<unsigned char>(data, data + comp_len),
+-           orig_len});
+-    }
+-  }
+-#else
+-  return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+-      env, "Certificate compression is not supported by this OpenSSL build");
+-#endif
++  rustls_node_cert_compression_register(CertCompressionBound, CertCompress, CertDecompress);
++  sc->rustls_cert_compression_ = std::move(algorithms);
+ }
+ 
+-void SecureContext::GetCertificateCompressionAlgorithms(
+-    const FunctionCallbackInfo<Value>& args) {
++void SecureContext::GetCertificateCompressionAlgorithms(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+-  LocalVector<Value> algs(env->isolate());
+-#ifdef NODE_OPENSSL_HAS_CERT_COMP
+-  if (BIO_f_zlib() != nullptr) algs.push_back(env->zlib_string());
+-  if (BIO_f_brotli() != nullptr) algs.push_back(env->brotli_string());
+-  if (BIO_f_zstd() != nullptr) algs.push_back(env->zstd_string());
+-#endif
+-  args.GetReturnValue().Set(
+-      Array::New(env->isolate(), algs.data(), algs.size()));
++  Local<Value> algs[] = {env->zlib_string(), env->brotli_string(), env->zstd_string()};
++  args.GetReturnValue().Set(Array::New(env->isolate(), algs, 3));
+ }
+ 
+ void SecureContext::Close(const FunctionCallbackInfo<Value>& args) {
+   SecureContext* sc;
+   ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
+   sc->Reset();
+ }
+ 
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -450,16 +450,17 @@
+       rustls_ocsp_request_enabled_};
+   const auto& crls = sc_->rustls_trust().crls();
+   context_options.crls.assign(crls.begin(), crls.end());
+   if (!crls.empty())
+     context_options.crl_directory = sc_->rustls_trust().crl_directory().get();
+   context_options.max_send_fragment = rustls_max_send_fragment_;
+   context_options.signature_schemes = sc_->rustls_signature_schemes();
+   context_options.kx_groups = sc_->rustls_kx_groups();
++  context_options.cert_compression = sc_->rustls_cert_compression();
+   rustls_context_ = node_rustls::ClientContext::Create(context_options, &error);
+   if (!rustls_context_) {
+     RustlsError(error);
+     return false;
+   }
+   node_rustls::ClientSessionOptions options;
+   options.server_name = servername_.empty() ? "localhost" : servername_;
+   options.alpn_protocols = rustls_alpn_;
+@@ -545,24 +546,24 @@
+     additional_identities.push_back(candidate.get());
+   }
+   node_rustls::ServerContextCacheKey cache_key{
+       std::move(certificate_key), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+       rustls_request_cert_, rustls_reject_unauthorized_, session_timeout,
+       identity_owner->prefer_server_cipher_order(), std::move(client_crls),
+       std::move(crl_directory), identity_owner->rustls_signature_schemes(),
+-      identity_owner->rustls_kx_groups()};
++      identity_owner->rustls_kx_groups(), identity_owner->rustls_cert_compression()};
+   rustls_server_context_ = cache ? sc_->FindRustlsServerContext(cache_key) : nullptr;
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+         {*identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
+          client_auth, keylog, session_timeout, ocsp_response,
+          identity_owner->prefer_server_cipher_order(), additional_identities,
+-         identity_owner->rustls_signature_schemes(), identity_owner->rustls_kx_groups()}, &error);
++         identity_owner->rustls_signature_schemes(), identity_owner->rustls_kx_groups(), identity_owner->rustls_cert_compression()}, &error);
+     if (!rustls_server_context_) {
+       RustlsError(error);
+       return false;
+     }
+     if (cache) sc_->CacheRustlsServerContext(std::move(cache_key), rustls_server_context_);
+   }
+   return true;
+ }
+@@ -739,16 +740,20 @@
+   Local<Value> err = Exception::Error(OneByteString(env()->isolate(), error.message));
+   const char* code = nullptr;
+   if (error.code == RUSTLS_RESULT_NO_APPLICATION_PROTOCOL)
+     code = "ERR_SSL_NO_APPLICATION_PROTOCOL";
+   if (error.code == RUSTLS_RESULT_ALERT_NO_APPLICATION_PROTOCOL)
+     code = "ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL";
+   if (error.code == RUSTLS_RESULT_ALERT_PROTOCOL_VERSION)
+     code = "ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION";
++  if (error.code == RUSTLS_RESULT_MESSAGE_TOO_LARGE ||
++      error.code == RUSTLS_RESULT_MESSAGE_CERTIFICATE_PAYLOAD_TOO_LARGE ||
++      error.code == RUSTLS_RESULT_MESSAGE_HANDSHAKE_PAYLOAD_TOO_LARGE)
++    code = "ERR_SSL_EXCESSIVE_MESSAGE_SIZE";
+   if (error.code == RUSTLS_RESULT_NO_SHARED_SIGNATURE_ALGORITHMS)
+     code = "ERR_SSL_NO_SHARED_SIGNATURE_ALGORITHMS";
+   if (error.code == RUSTLS_RESULT_NO_SHARED_CIPHER) code = "ERR_SSL_NO_SHARED_CIPHER";
+   if (error.code == RUSTLS_RESULT_NO_SUITABLE_SIGNATURE_ALGORITHM)
+     code = "ERR_SSL_NO_SUITABLE_SIGNATURE_ALGORITHM";
+   if (error.code == RUSTLS_RESULT_ALERT_HANDSHAKE_FAILURE)
+     code = "ERR_SSL_SSL/TLS_ALERT_HANDSHAKE_FAILURE";
+   if (code) {

@@ -46,6 +46,7 @@ struct ServerContextCacheKey {
   std::shared_ptr<const rustls_crl_directory> crl_directory = nullptr;
   std::optional<std::vector<uint16_t>> signature_schemes = std::nullopt;
   std::optional<std::vector<uint16_t>> kx_groups = std::nullopt;
+  std::vector<uint16_t> cert_compression = {};
   bool operator==(const ServerContextCacheKey&) const = default;
 };
 
@@ -62,6 +63,7 @@ struct ServerContextOptions {
   std::vector<const CertifiedIdentity*> additional_identities = {};
   std::optional<std::vector<uint16_t>> signature_schemes = std::nullopt;
   std::optional<std::vector<uint16_t>> kx_groups = std::nullopt;
+  std::vector<uint16_t> cert_compression = {};
 };
 
 class ServerContext {

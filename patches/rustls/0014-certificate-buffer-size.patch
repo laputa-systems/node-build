@@ -1,0 +1,48 @@
+--- a/src/msgs/deframer/buffers.rs
++++ b/src/msgs/deframer/buffers.rs
+@@ -1,15 +1,17 @@
+ use alloc::vec::Vec;
+ use core::mem;
+ use core::ops::Range;
+ #[cfg(feature = "std")]
+ use std::io;
+ 
+ #[cfg(feature = "std")]
++use crate::msgs::handshake::CERTIFICATE_MAX_SIZE_LIMIT;
++#[cfg(feature = "std")]
+ use crate::msgs::message::MAX_WIRE_SIZE;
+ 
+ /// Conversion from a slice within a larger buffer into
+ /// a `Range` offset within.
+ #[derive(Debug)]
+ pub(crate) struct Locator {
+     bounds: Range<*const u8>,
+ }
+@@ -208,23 +210,23 @@
+         let new_bytes = rd.read(&mut self.buf[self.used..])?;
+         self.used += new_bytes;
+         Ok(new_bytes)
+     }
+ 
+     /// Resize the internal `buf` if necessary for reading more bytes.
+     fn prepare_read(&mut self, is_joining_hs: bool) -> Result<(), &'static str> {
+         /// TLS allows for handshake messages of up to 16MB.  We
+-        /// restrict that to 64KB to limit potential for denial-of-
+-        /// service.
+-        const MAX_HANDSHAKE_SIZE: u32 = 0xffff;
++        /// bound the record buffer to Node's 100 KiB certificate limit
++        /// plus one TLS record of framing overhead.
++        const MAX_HANDSHAKE_SIZE: u32 = (CERTIFICATE_MAX_SIZE_LIMIT + MAX_WIRE_SIZE) as u32;
+ 
+         const READ_SIZE: usize = 4096;
+ 
+-        // We allow a maximum of 64k of buffered data for handshake messages only. Enforce this
++        // We allow the bounded certificate maximum for handshake messages only. Enforce this
+         // by varying the maximum allowed buffer size here based on whether a prefix of a
+         // handshake payload is currently being buffered. Given that the first read of such a
+         // payload will only ever be 4k bytes, the next time we come around here we allow a
+         // larger buffer size. Once the large message and any following handshake messages in
+         // the same flight have been consumed, `pop()` will call `discard()` to reset `used`.
+         // At this point, the buffer resizing logic below should reduce the buffer size.
+         let allow_max = match is_joining_hs {
+             true => MAX_HANDSHAKE_SIZE as usize,

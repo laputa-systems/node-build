@@ -1,0 +1,42 @@
+--- a/src/msgs/deframer/handshake.rs
++++ b/src/msgs/deframer/handshake.rs
+@@ -1,15 +1,16 @@
+ use alloc::vec::Vec;
+ use core::mem;
+ use core::ops::Range;
+ 
+ use super::buffers::{BufferProgress, Coalescer, Delocator, Locator};
+ use crate::error::InvalidMessage;
+ use crate::msgs::codec::{Codec, u24};
++use crate::msgs::handshake::CERTIFICATE_MAX_SIZE_LIMIT;
+ use crate::msgs::message::InboundPlainMessage;
+ use crate::{ContentType, ProtocolVersion};
+ 
+ #[derive(Debug)]
+ pub(crate) struct HandshakeDeframer {
+     /// Spans covering individual handshake payloads, in order of receipt.
+     spans: Vec<FragmentSpan>,
+ 
+@@ -168,17 +169,21 @@
+         while let Some(i) = self.requires_coalesce() {
+             self.coalesce_one(i, Coalescer::new(containing_buffer));
+         }
+ 
+         // check resulting spans pass our imposed length limit
+         match self
+             .spans
+             .iter()
+-            .any(|span| span.size.unwrap_or_default() > MAX_HANDSHAKE_SIZE)
++            .any(|span| {
++                let certificate = matches!(containing_buffer.get(span.bounds.start), Some(11 | 25));
++                let limit = if certificate { CERTIFICATE_MAX_SIZE_LIMIT } else { MAX_HANDSHAKE_SIZE };
++                span.size.unwrap_or_default() > limit
++            })
+         {
+             true => Err(InvalidMessage::HandshakePayloadTooLarge),
+             false => Ok(()),
+         }
+     }
+ 
+     /// Within `containing_buffer`, move `span[index+1]` to be contiguous
+     /// with `span[index]`.

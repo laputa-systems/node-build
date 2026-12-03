@@ -164,7 +164,7 @@ own decision. Nothing deferred ships as "openssl-free".
 | --- | --- | --- |
 | TLS 1.2 + 1.3 client and server | Port via rustls-ffi 0.15.7 + Graviola provider | Scoped in `spike/openssl-graviola:rust-shim/TLS-SCOPE.md`; multi-week port, phased |
 | Trust roots | Port | webpki + pinned Mozilla bundle; CA-source precedence becomes explicit policy with contract tests |
-| TLS 1.0/1.1, SSLv2/3, renegotiation, compression, static-RSA suites, CBC suites | Retire | With the TLS port |
+| TLS 1.0/1.1, SSLv2/3, renegotiation, record compression, static-RSA suites, CBC suites | Retire | With the TLS port |
 | Mutual TLS, SNI, ALPN, tickets/resumption, keylog | Port | rustls-ffi covers all five |
 | QUIC (`--experimental-quic`), DTLS | Retire (decision 11) | Not compiled by any recipe; rustls-ffi has no API |
 | ECH | Not applicable (decision 11) | Node exposes no ECH API |
@@ -230,6 +230,11 @@ context conflicts with the original server context. `tls.getCiphers()` reports
 the configured suite names available from the rustls provider, lowercased and
 sorted as in Node. OpenSSL-only suites, including CBC, PSK, static RSA and
 TLS 1.3 CCM suites, are omitted.
+TLS 1.3 certificate compression uses Node's existing zlib, Brotli and Zstd
+libraries. It follows the configured algorithm list and the 100 KiB certificate
+limit; record compression remains disabled. A client with no explicit list
+can compress its own certificate when the server requests it, matching stock
+Node, but does not advertise decompression for a server certificate.
 
 The client TLSWrap uses rustls for handshakes and records. During the transition,
 SecureContext supplies its captured CA state to rustls. Legacy peer details
