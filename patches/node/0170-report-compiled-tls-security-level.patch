@@ -1,0 +1,51 @@
+--- a/src/crypto/crypto_util.cc
++++ b/src/crypto/crypto_util.cc
+@@ -30,5 +30,4 @@
+ using ncrypto::CryptoErrorList;
+ using ncrypto::DataPointer;
+-using ncrypto::SSLPointer;
+ using v8::Array;
+ using v8::ArrayBuffer;
+@@ -257,11 +256,5 @@
+ 
+ void GetOpenSSLSecLevelCrypto(const FunctionCallbackInfo<Value>& args) {
+-  ncrypto::ClearErrorOnReturn clear_error_on_return;
+-  if (auto sec_level = SSLPointer::getSecurityLevel()) {
+-    return args.GetReturnValue().Set(sec_level.value());
+-  }
+-  Environment* env = Environment::GetCurrent(args);
+-  ThrowCryptoError(
+-      env, clear_error_on_return.peekError(), "getOpenSSLSecLevel");
++  args.GetReturnValue().Set(OPENSSL_TLS_SECURITY_LEVEL);
+ }
+ 
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -3878,18 +3878,4 @@
+ }
+ 
+-std::optional<int> SSLPointer::getSecurityLevel() {
+-  auto ctx = SSLCtxPointer::New();
+-  if (!ctx) return std::nullopt;
+-
+-#ifdef OPENSSL_IS_BORINGSSL
+-  return SSL_CTX_get_security_level(ctx.get());
+-#else
+-  auto ssl = SSLPointer::New(ctx);
+-  if (!ssl) return std::nullopt;
+-
+-  return SSL_get_security_level(ssl);
+-#endif
+-}
+-
+ SSLCtxPointer::SSLCtxPointer(SSL_CTX* ctx) : ctx_(ctx) {}
+ 
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -1402,6 +1402,4 @@
+   std::optional<uint32_t> verifyPeerCertificate() const;
+ 
+-  static std::optional<int> getSecurityLevel();
+-
+   static SSLPointer New(const SSLCtxPointer& ctx);
+ 
