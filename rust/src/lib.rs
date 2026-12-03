@@ -395,6 +395,12 @@ pub struct HmacHandle {
     state: Option<HmacState>,
 }
 
+/// Size of the owned HMAC allocation, excluding allocator overhead.
+#[unsafe(no_mangle)]
+pub extern "C" fn gshim_hmac_memory_size() -> usize {
+    core::mem::size_of::<HmacHandle>()
+}
+
 /// # Safety
 /// `graviola_shim.h` contract: `key_len` readable bytes.
 #[unsafe(no_mangle)]

@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { Worker, isMainThread, parentPort } = require('node:worker_threads');
 const names = [
   'RSA-MD5', 'RSA-SHA1', 'RSA-SHA1-2', 'RSA-SHA256', 'RSA-SHA384', 'RSA-SHA512',
-  'md5', 'md5WithRSAEncryption', 'sha-1', 'sha-256', 'sha-384', 'sha-512', 'sha1',
+  'md5', 'md5WithRSAEncryption', 'dss1', 'DSS1', 'dSs1', 'sha-1', 'sha-256', 'sha-384', 'sha-512', 'sha1',
   'sha1WithRSAEncryption', 'sha2-256', 'sha2-384', 'sha2-512', 'sha256',
   'sha256WithRSAEncryption', 'sha384', 'sha384WithRSAEncryption', 'sha512',
   'sha512WithRSAEncryption', 'ssl3-md5', 'ssl3-sha1',
@@ -24,7 +24,9 @@ async function run() {
   }
   for (const [oid, canonical] of [['2.16.840.1.101.3.4.2.1', 'sha256'],
                                     ['1.3.14.3.2.26', 'sha1'],
-                                    ['1.2.840.113549.2.5', 'md5']]) {
+                                    ['1.2.840.113549.2.5', 'md5'],
+                                    ['2.16.840.1.101.3.4.2.2', 'sha384'],
+                                    ['2.16.840.1.101.3.4.2.3', 'sha512']]) {
     assert.equal(crypto.createHmac(oid, Buffer.alloc(1, 0xaa)).update('abc').digest('hex'),
                  result[`${canonical}:1`]);
   }

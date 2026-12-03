@@ -30,3 +30,24 @@ class HmacContextTest(unittest.TestCase):
                 expected = json.loads(subprocess.check_output([reference, str(fixture), "--reference"],
                                                               env=env, text=True, timeout=30))
                 self.assertEqual(actual, expected)
+
+    def test_retired_and_invalid_errors_match_previous_product(self):
+        binary = os.environ.get('NODE_BUILD_TEST_BINARY')
+        previous = os.environ.get('NODE_FROZEN_REFERENCE')
+        if not binary or not previous:
+            self.skipTest('native candidate and previous product are required')
+        fixture = ROOT / 'tests/fixtures/crypto/classic-hmac-boundary.cjs'
+        env = os.environ.copy()
+        env.pop('NODE_OPTIONS', None)
+        results = [json.loads(subprocess.check_output([runtime, str(fixture)], text=True, timeout=30, env=env))
+                   for runtime in (previous, binary)]
+        self.assertEqual(results[0], results[1])
+
+    def test_heap_snapshot_tracks_live_context(self):
+        binary = os.environ.get("NODE_BUILD_TEST_BINARY")
+        if not binary:
+            self.skipTest("native candidate is required")
+        fixture = ROOT / "tests/fixtures/crypto/hmac-memory.cjs"
+        env = os.environ.copy()
+        env.pop("NODE_OPTIONS", None)
+        subprocess.run([binary, str(fixture)], env=env, check=True, timeout=30)

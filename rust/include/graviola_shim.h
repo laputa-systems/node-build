@@ -292,7 +292,8 @@ int gshim_digest_oneshot(int alg,
                          uint8_t* out,
                          size_t out_len);
 
-/* SHA-2 algorithms only. */
+/* HMAC-MD5, SHA-1, and SHA-256/384/512. */
+size_t gshim_hmac_memory_size(void);
 gshim_hmac* gshim_hmac_new(int alg, const uint8_t* key, size_t key_len);
 int gshim_hmac_update(gshim_hmac* hmac, const uint8_t* data, size_t len);
 /* out_len must equal the digest size. The state is consumed. */
