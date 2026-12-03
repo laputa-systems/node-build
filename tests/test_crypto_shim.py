@@ -405,7 +405,8 @@ class VendorTest(unittest.TestCase):
                  patch.object(crypto_shim, "RUSTLS_VERIFY_PATCHED_SHA256", new_hash), \
                  patch.object(crypto_shim, "RUSTLS_FRAGMENT_ORIGINAL_SHA256", old_hash), \
                  patch.object(crypto_shim, "RUSTLS_FRAGMENT_PATCHED_SHA256", new_hash), \
-                 patch.object(crypto_shim, "RUSTLS_CRL_FILES", {}):
+                 patch.object(crypto_shim, "RUSTLS_CRL_FILES", {}), \
+                 patch.object(crypto_shim, "RUSTLS_ALPN_FILES", {}):
                 crypto_shim.patch_rustls(root, vendor)
                 crypto_shim.check_vendor(vendor, cargo)
                 source.write_bytes(b"tampered\n")
@@ -538,6 +539,35 @@ class VendorTest(unittest.TestCase):
                     source.write_bytes(changed)
 
 
+    def test_rustls_alpn_patch_rejects_tampered_input(self):
+        before = b"before\n"
+        after = b"after\n"
+        old_hash = hashlib.sha256(before).hexdigest()
+        new_hash = hashlib.sha256(after).hexdigest()
+        paths = ("src/server/server_conn.rs", "src/server/hs.rs", "src/server/tls12.rs")
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            vendor = self.vendor(root, {crypto_shim.RUSTLS_CRATE: "11" * 32})
+            crate = vendor / crypto_shim.RUSTLS_CRATE
+            for name in paths:
+                source = crate / name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_bytes(before)
+            record = crate / ".cargo-checksum.json"
+            record.write_text(json.dumps({"package": "11" * 32, "files": dict.fromkeys(paths, old_hash)}))
+            patch_path = root / crypto_shim.RUSTLS_ALPN_PATCH
+            patch_path.parent.mkdir(parents=True, exist_ok=True)
+            patch_path.write_text("".join(
+                f"--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n-before\n+after\n" for name in paths
+            ))
+            with patch.object(crypto_shim, "RUSTLS_ALPN_FILES", dict.fromkeys(paths, (old_hash, new_hash))):
+                (crate / paths[1]).write_bytes(b"tampered\n")
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "original rustls ALPN"):
+                    crypto_shim.patch_rustls_alpn(root, vendor)
+                (crate / paths[1]).write_bytes(before)
+                crypto_shim.patch_rustls_alpn(root, vendor)
+                self.assertEqual([(crate / name).read_bytes() for name in paths], [after] * len(paths))
+
     def test_patch_rustflags_change_when_patch_changes(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
@@ -549,7 +579,7 @@ class VendorTest(unittest.TestCase):
                          crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.WEBPKI_DIRECT_CRL_PATCH, crypto_shim.WEBPKI_DIRECTORY_PATCH, crypto_shim.PKCS5_PATCH,
                          crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH,
                          crypto_shim.RUSTLS_VERIFY_PATCH, crypto_shim.RUSTLS_GRAVIOLA_PATCH, crypto_shim.RUSTLS_FRAGMENT_PATCH,
-                         crypto_shim.RUSTLS_FFI_DIRECTORY_PATCH,
+                         crypto_shim.RUSTLS_FFI_DIRECTORY_PATCH, crypto_shim.RUSTLS_FFI_ALPN_PATCH, crypto_shim.RUSTLS_ALPN_PATCH,
                          *(item[0] for item in crypto_shim.RUSTLS_CRL_FILES.values()),
                          *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
                          *(entry[2] for entry in crypto_shim.PBE_SECRET_PATCHES)):
@@ -560,7 +590,7 @@ class VendorTest(unittest.TestCase):
             (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
             after = crypto_shim.patch_rustflags(root)
 
-            self.assertEqual(len(before), 24 + len(crypto_shim.PBE_SECRET_PATCHES))
+            self.assertEqual(len(before), 26 + len(crypto_shim.PBE_SECRET_PATCHES))
 
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])

@@ -387,8 +387,13 @@ bool SessionCore::Pump() {
 
 uint32_t SessionCore::AcceptServerConnection(rustls_accepted* accepted,
                                                 const rustls_server_config* config,
-                                                rustls_accepted_alert** alert) {
+                                                rustls_accepted_alert** alert,
+                                                bool (*callback)(void*, bool, const rustls_certified_key*, const rustls_server_config**, const rustls_certified_key**),
+                                                void* userdata) {
   KeyLogScope key_log_scope(this);
+  if (callback)
+    return rustls_accepted_into_connection_with_tls12_callback(
+        accepted, config, callback, userdata, &connection_, alert);
   return rustls_accepted_into_connection(accepted, config, &connection_, alert);
 }
 

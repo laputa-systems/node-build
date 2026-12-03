@@ -131,7 +131,7 @@
    if (rustls_acceptor_ && rustls_acceptor_->ready() && flags_.cert_cb_running) return;
    if (is_server() && !rustls_session_ &&
        (flags_.alpn_callback_enabled || rustls_sni_callback_enabled_ || rustls_acceptor_)) {
-     if (!rustls_acceptor_) rustls_acceptor_ = std::make_unique<node_rustls::ServerAcceptor>();
+     if (!rustls_acceptor_) rustls_acceptor_ = std::make_shared<node_rustls::ServerAcceptor>();
      size_t available = 0;
 -    char* data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
 +    char* data = enc_in_->Peek(&available);

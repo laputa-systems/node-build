@@ -57,6 +57,7 @@ struct ServerContextOptions {
   std::optional<uint32_t> session_timeout_seconds = kDefaultServerSessionTimeoutSeconds;
   std::string_view ocsp_response = {};
   bool prefer_server_cipher_order = false;
+  std::vector<const CertifiedIdentity*> additional_identities = {};
 };
 
 class ServerContext {
@@ -99,7 +100,9 @@ class ServerSession final : public SessionCore {
  public:
   static std::unique_ptr<ServerSession> Create(const ServerContext& context, Error* error);
   static std::unique_ptr<ServerSession> CreateAccepted(
-      ServerAcceptor& acceptor, const ServerContext& context, Error* error);
+      ServerAcceptor& acceptor, const ServerContext& context, Error* error,
+      bool (*callback)(void*, bool, const rustls_certified_key*, const rustls_server_config**, const rustls_certified_key**) = nullptr,
+      void* userdata = nullptr);
   std::string ServerName() const;
   std::optional<Error> ClientCertificateError() const;
 

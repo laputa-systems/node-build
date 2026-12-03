@@ -1,0 +1,104 @@
+--- a/src/acceptor.rs
++++ b/src/acceptor.rs
+@@ -3,10 +3,11 @@
+ use libc::{EINVAL, EIO, c_void, size_t};
+ use rustls::server::{Accepted, AcceptedAlert, Acceptor};
+ 
++use crate::certificate::rustls_certified_key;
+ use crate::connection::rustls_connection;
+ use crate::error::{map_error, rustls_io_result, rustls_result};
+ use crate::ffi::{
+-    Castable, OwnershipBox, free_box, set_boxed_mut_ptr, to_box, to_boxed_mut_ptr, try_callback,
++    Castable, OwnershipBox, clone_arc, free_box, set_boxed_mut_ptr, to_box, to_boxed_mut_ptr, try_callback,
+     try_clone_arc, try_mut_from_ptr, try_mut_from_ptr_ptr, try_ref_from_ptr, try_take,
+ };
+ use crate::io::{CallbackReader, CallbackWriter, rustls_read_callback, rustls_write_callback};
+@@ -476,6 +477,51 @@
+         }
+     }
+ 
++    /// Build a connection after invoking the TLS 1.2 ALPN callback at cipher selection.
++    /// The callback borrows the original key and returns a config and key that remain
++    /// valid until this function returns. Returning false aborts the handshake.
++    #[no_mangle]
++    pub extern "C" fn rustls_accepted_into_connection_with_tls12_callback(
++        accepted: *mut rustls_accepted,
++        config: *const rustls_server_config,
++        callback: Option<extern "C" fn(*mut c_void, bool, *const rustls_certified_key, *mut *const rustls_server_config, *mut *const rustls_certified_key) -> bool>,
++        userdata: *mut c_void,
++        out_conn: *mut *mut rustls_connection,
++        out_alert: *mut *mut rustls_accepted_alert,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let accepted = try_mut_from_ptr!(accepted);
++            let accepted = try_take!(accepted);
++            let config = try_clone_arc!(config);
++            let callback = try_callback!(callback);
++            let out_conn = try_mut_from_ptr_ptr!(out_conn);
++            let out_alert = try_mut_from_ptr_ptr!(out_alert);
++            let mut select = |resumed, original_key: std::sync::Arc<rustls::sign::CertifiedKey>| {
++                let mut selected_config = std::ptr::null();
++                let mut selected_key = std::ptr::null();
++                if !callback(userdata, resumed, std::sync::Arc::as_ptr(&original_key).cast(), &mut selected_config, &mut selected_key) {
++                    return Err(rustls::Error::General("TLS 1.2 ALPN callback failed".into()));
++                }
++                let config = clone_arc(selected_config)
++                    .ok_or_else(|| rustls::Error::General("missing TLS configuration".into()))?;
++                let key = clone_arc(selected_key)
++                    .ok_or_else(|| rustls::Error::General("missing TLS identity".into()))?;
++                Ok((config, key))
++            };
++            match accepted.into_connection_with_tls12_callback(config, Some(&mut select)) {
++                Ok(built) => {
++                    let wrapped = crate::connection::Connection::from_server(built);
++                    set_boxed_mut_ptr(out_conn, wrapped);
++                    rustls_result::Ok
++                }
++                Err((e, accepted_alert)) => {
++                    set_boxed_mut_ptr(out_alert, accepted_alert);
++                    map_error(e)
++                }
++            }
++        }
++    }
++
+     /// Free a `rustls_accepted`.
+     ///
+     /// **Parameters:**
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -748,6 +748,12 @@
+ }
+ 
+ impl ResolvesServerCert for ResolvesServerCertFromChoices {
++    fn resolve_all(&self, client_hello: ClientHello) -> Vec<Arc<CertifiedKey>> {
++        self.choices.iter().filter(|key| {
++            key.key.choose_scheme(client_hello.signature_schemes()).is_some()
++        }).cloned().collect()
++    }
++
+     fn resolve(&self, client_hello: ClientHello) -> Option<Arc<CertifiedKey>> {
+         for key in self.choices.iter() {
+             if key
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -1006,6 +1006,19 @@
+  * - The `accepted` parameter was already transformed into a connection
+  *   with `rustls_accepted_into_connection`.
+  */
++/**
++ * Select the TLS 1.2 ALPN configuration after the initial cipher and signature
++ * selection. The original key is borrowed for the callback. On success the
++ * returned config and key must remain valid until this call returns; neither
++ * is transferred. A false result aborts the handshake.
++ */
++typedef bool (*rustls_tls12_alpn_callback)(void *userdata, bool resumed,
++    const struct rustls_certified_key *original_key, const struct rustls_server_config **config, const struct rustls_certified_key **key);
++rustls_result rustls_accepted_into_connection_with_tls12_callback(
++    struct rustls_accepted *accepted, const struct rustls_server_config *config,
++    rustls_tls12_alpn_callback callback, void *userdata,
++    struct rustls_connection **out_conn, struct rustls_accepted_alert **out_alert);
++
+ struct rustls_str rustls_accepted_server_name(const struct rustls_accepted *accepted);
+ 
+ /** Return whether the accepted ClientHello requests OCSP stapling. */

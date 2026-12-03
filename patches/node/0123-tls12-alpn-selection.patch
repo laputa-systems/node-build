@@ -1,0 +1,268 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -57,6 +57,7 @@
+   bool HasClientIdentity() const;
+   std::string RustlsCertificateChain() const;
+   std::shared_ptr<const node_rustls::CertifiedIdentity> GetRustlsIdentity(node_rustls::Error* error);
++  std::vector<std::shared_ptr<const node_rustls::CertifiedIdentity>> GetRustlsServerIdentities(node_rustls::Error* error);
+   // True if CA certificates were added with addCACert(), as opposed to the
+   // context relying on the default root store.
+   bool has_own_ca() const { return has_own_ca_; }
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -122,13 +122,15 @@
+ 
+ class EncodedTlsIdentity {
+  public:
+-  static std::unique_ptr<EncodedTlsIdentity> Create(SecureContext* sc) {
++  static std::unique_ptr<EncodedTlsIdentity> Create(
++      SecureContext* sc, const KeyObjectData* selected_key = nullptr,
++      std::string selected_chain = {}) {
+     SSL_CTX* context = sc->ctx().get();
+-    const KeyObjectData* owned = sc->rustls_owned_key();
++    const KeyObjectData* owned = selected_key ? selected_key : sc->rustls_owned_key();
+     EVP_PKEY* key = owned ? nullptr : SSL_CTX_get0_privatekey(context);
+     if (!owned && !key) return nullptr;
+     auto identity = std::unique_ptr<EncodedTlsIdentity>(new EncodedTlsIdentity());
+-    identity->certificate_ = sc->RustlsCertificateChain();
++    identity->certificate_ = selected_chain.empty() ? sc->RustlsCertificateChain() : std::move(selected_chain);
+     if (identity->certificate_.empty()) return nullptr;
+     if (owned && owned->GetRsa()) {
+       identity->key_der_ = ncrypto::DataPointer::SecureAlloc(16384);
+@@ -212,6 +214,27 @@
+   return rustls_identity_;
+ }
+ 
++std::vector<std::shared_ptr<const node_rustls::CertifiedIdentity>>
++SecureContext::GetRustlsServerIdentities(node_rustls::Error* error) {
++  std::vector<std::shared_ptr<const node_rustls::CertifiedIdentity>> identities;
++  if (HasSelectedCertificate()) {
++    auto selected = GetRustlsIdentity(error);
++    if (selected) identities.push_back(std::move(selected));
++    else if (error->code) return {};
++  }
++  if (ec_identity_ && (identities.empty() || identities.front() != ec_identity_))
++    identities.push_back(ec_identity_);
++  if (rsa_key_ && rsa_certificate_.leaf) {
++    auto encoded = EncodedTlsIdentity::Create(this, &*rsa_key_, rsa_certificate_.chain);
++    if (!encoded) return {};
++    auto rsa = node_rustls::CertifiedIdentity::Create(encoded->view(), error);
++    if (!rsa) return {};
++    if (identities.empty() || identities.front()->certificate_chain() != rsa->certificate_chain())
++      identities.push_back(std::move(rsa));
++  }
++  return identities;
++}
++
+ TLSWrap::TLSWrap(Environment* env,
+                  Local<Object> obj,
+                  Kind kind,
+@@ -454,7 +477,7 @@
+   return true;
+ }
+ 
+-bool TLSWrap::StartRustlsServer() {
++bool TLSWrap::PrepareRustlsServerContext(bool cache, bool include_all_identities) {
+   SecureContext* identity_owner = sc_.get();
+   SecureContext* trust_owner = sc_.get();
+   if (sni_context_) {
+@@ -469,6 +492,8 @@
+     if (selected->HasSelectedCertificate()) local_identity_ = selected->GetRustlsIdentity(&error);
+   }
+   auto* identity = local_identity_.get();
++  if (include_all_identities) rustls_server_identities_ = identity_owner->GetRustlsServerIdentities(&error);
++  if (include_all_identities && rustls_server_identities_.empty()) identity = nullptr;
+   if (!identity) {
+     RustlsError(error.code ? error : node_rustls::Error{
+         RUSTLS_RESULT_INVALID_PARAMETER, "Cannot encode TLS server identity", false});
+@@ -504,35 +529,86 @@
+   std::optional<uint32_t> session_timeout;
+   if (!rustls_request_cert_ || !sc_->session_id_context().empty())
+     session_timeout = identity_owner->session_timeout_seconds();
++  std::string certificate_key = identity->certificate_chain();
++  std::vector<const node_rustls::CertifiedIdentity*> additional_identities;
++  for (const auto& candidate : rustls_server_identities_) {
++    if (!include_all_identities) break;
++    if (candidate->certificate_chain() == identity->certificate_chain()) continue;
++    certificate_key.append(std::to_string(candidate->certificate_chain().size()));
++    certificate_key.push_back(':');
++    certificate_key.append(candidate->certificate_chain());
++    additional_identities.push_back(candidate.get());
++  }
+   node_rustls::ServerContextCacheKey cache_key{
+-      identity->certificate_chain(), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
++      std::move(certificate_key), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+       rustls_request_cert_, rustls_reject_unauthorized_, session_timeout,
+       identity_owner->prefer_server_cipher_order(), std::move(client_crls),
+       std::move(crl_directory)};
+-  rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
++  rustls_server_context_ = cache ? sc_->FindRustlsServerContext(cache_key) : nullptr;
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+         {*identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
+          client_auth, keylog, session_timeout, ocsp_response,
+-         identity_owner->prefer_server_cipher_order()}, &error);
++         identity_owner->prefer_server_cipher_order(), additional_identities}, &error);
+     if (!rustls_server_context_) {
+       RustlsError(error);
+       return false;
+     }
+-    sc_->CacheRustlsServerContext(std::move(cache_key), rustls_server_context_);
+-  }
++    if (cache) sc_->CacheRustlsServerContext(std::move(cache_key), rustls_server_context_);
++  }
++  return true;
++}
++
++bool TLSWrap::SelectRustlsTls12Alpn(void* userdata, bool,
++    const rustls_certified_key* original_key, const rustls_server_config** config,
++    const rustls_certified_key** key) {
++  auto* wrap = static_cast<TLSWrap*>(userdata);
++  const auto* certificate = rustls_certified_key_get_certificate(original_key, 0);
++  const uint8_t* der = nullptr;
++  size_t length = 0;
++  if (!certificate || rustls_certificate_get_der(certificate, &der, &length) != RUSTLS_RESULT_OK)
++    return false;
++  bool matched = false;
++  for (const auto& candidate : wrap->rustls_server_identities_) {
++    auto leaf = candidate->LeafDer();
++    if (leaf.size() == length && std::equal(leaf.begin(), leaf.end(), der)) {
++      wrap->local_identity_ = candidate;
++      matched = true;
++      break;
++    }
++  }
++  if (!matched || !wrap->SelectRustlsAlpn() || !wrap->ssl_) return false;
++  wrap->rustls_alpn_callback_done_ = true;
++  if (!wrap->PrepareRustlsServerContext(false, false)) return false;
++  *config = wrap->rustls_server_context_->config();
++  *key = wrap->local_identity_->get();
++  return true;
++}
++
++bool TLSWrap::StartRustlsServer() {
++  BaseObjectPtr<TLSWrap> strong_ref{this};
++  auto acceptor = rustls_acceptor_;
++  const bool tls12_callback = rustls_acceptor_ && flags_.alpn_callback_enabled &&
++      !rustls_alpn_callback_done_;
++  if (tls12_callback) rustls_offered_alpn_ = rustls_acceptor_->OfferedAlpn();
++  if (!PrepareRustlsServerContext(true, tls12_callback)) return false;
++  node_rustls::Error error;
+   auto sized_context = rustls_server_context_->WithMaxSendFragment(rustls_max_send_fragment_, &error);
+   if (!sized_context) {
+     RustlsError(error);
+     return false;
+   }
+-  if (rustls_acceptor_) {
+-    rustls_session_ = node_rustls::ServerSession::CreateAccepted(
+-        *rustls_acceptor_, *sized_context, &error);
++  std::unique_ptr<node_rustls::ServerSession> session;
++  if (acceptor) {
++    session = node_rustls::ServerSession::CreateAccepted(
++        *acceptor, *sized_context, &error,
++        tls12_callback ? SelectRustlsTls12Alpn : nullptr, this);
+   } else {
+-    rustls_session_ = node_rustls::ServerSession::Create(*sized_context, &error);
+-  }
++    session = node_rustls::ServerSession::Create(*sized_context, &error);
++  }
++  if (!ssl_) return false;
++  rustls_session_ = std::move(session);
+   if (!rustls_session_) {
+     ReportRustlsAcceptorError(error);
+     return false;
+@@ -573,7 +649,7 @@
+ }
+ 
+ bool TLSWrap::SelectRustlsAlpn() {
+-  auto protocols = rustls_acceptor_->OfferedAlpn();
++  auto protocols = rustls_offered_alpn_.empty() ? rustls_acceptor_->OfferedAlpn() : rustls_offered_alpn_;
+   if (protocols.empty()) return true;
+   std::vector<uint8_t> encoded;
+   for (const auto& protocol : protocols) {
+@@ -1007,7 +1083,7 @@
+   if (rustls_acceptor_ && rustls_acceptor_->ready() && flags_.cert_cb_running) return;
+   if (is_server() && !rustls_session_ &&
+       (flags_.alpn_callback_enabled || rustls_sni_callback_enabled_ || rustls_acceptor_)) {
+-    if (!rustls_acceptor_) rustls_acceptor_ = std::make_unique<node_rustls::ServerAcceptor>();
++    if (!rustls_acceptor_) rustls_acceptor_ = std::make_shared<node_rustls::ServerAcceptor>();
+     size_t available = 0;
+     char* data = NodeBIO::FromBIO(enc_in_)->Peek(&available);
+     if (available != 0) {
+@@ -1024,6 +1100,7 @@
+     if (!rustls_acceptor_->ready() || flags_.cert_cb_running) return;
+     if (!NotifyRustlsHandshakeStart()) return;
+     auto offered_servername = rustls_acceptor_->ServerName();
++    servername_ = offered_servername;
+     if (!offered_servername.empty() &&
+         !Set(env(), GetOwner(), env()->servername_string(), offered_servername)) return;
+     auto restrictions = GetRustlsRestrictions(sc_.get());
+@@ -1032,8 +1109,8 @@
+                    "No supported TLS versions", false});
+       return;
+     }
+-    bool alpn_before_sni = !rustls_sni_callback_enabled_ ||
+-        (rustls_acceptor_->OffersTls13() && restrictions->versions != node_rustls::ProtocolVersions::kTls12);
++    bool alpn_before_sni = rustls_acceptor_->OffersTls13() &&
++        restrictions->versions != node_rustls::ProtocolVersions::kTls12;
+     if (flags_.alpn_callback_enabled && alpn_before_sni) {
+       if (!SelectRustlsAlpn()) return;
+       rustls_alpn_callback_done_ = true;
+@@ -1218,7 +1295,7 @@
+   }
+ 
+   if (wrap->rustls_acceptor_) {
+-    auto name = wrap->rustls_acceptor_->ServerName();
++    auto name = wrap->servername_;
+     if (name.empty()) args.GetReturnValue().Set(false);
+     else args.GetReturnValue().Set(OneByteString(args.GetIsolate(), name));
+     return;
+@@ -1311,10 +1388,6 @@
+     return;
+   }
+   w->flags_.cert_cb_running = false;
+-  if (w->flags_.alpn_callback_enabled && !w->rustls_alpn_callback_done_) {
+-    if (!w->SelectRustlsAlpn()) return;
+-    w->rustls_alpn_callback_done_ = true;
+-  }
+   if (!w->StartRustlsServer() || !w->ssl_) return;
+   if (w->underlying_stream() && !w->underlying_stream()->IsClosing())
+     w->underlying_stream()->ReadStart();
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -136,6 +136,9 @@
+       std::string* pem = nullptr, SecureContext* selected = nullptr);
+   bool StartRustls();
+   bool StartRustlsServer();
++  bool PrepareRustlsServerContext(bool cache, bool include_all_identities);
++  static bool SelectRustlsTls12Alpn(void* userdata, bool resumed,
++      const rustls_certified_key* original_key, const rustls_server_config** config, const rustls_certified_key** key);
+   bool SelectRustlsAlpn();
+   bool NotifyRustlsHandshakeStart();
+   void ReportRustlsAcceptorError(const node_rustls::Error& error);
+@@ -225,7 +228,7 @@
+   ncrypto::SSLPointer ssl_;
+   std::unique_ptr<node_rustls::ClientContext> rustls_context_;
+   std::shared_ptr<node_rustls::ServerContext> rustls_server_context_;
+-  std::unique_ptr<node_rustls::ServerAcceptor> rustls_acceptor_;
++  std::shared_ptr<node_rustls::ServerAcceptor> rustls_acceptor_;
+   std::optional<node_rustls::Error> rustls_pending_error_;
+   bool rustls_sni_callback_enabled_ = false;
+   bool rustls_alpn_callback_done_ = false;
+@@ -233,6 +236,7 @@
+   std::unique_ptr<node_rustls::SessionCore> rustls_session_;
+   uint32_t rustls_max_send_fragment_ = 16384;
+   std::vector<std::string> rustls_alpn_;
++  std::vector<std::string> rustls_offered_alpn_;
+   size_t rustls_pending_offset_ = 0;
+   bool rustls_handshake_callback_running_ = false;
+   bool rustls_keylog_enabled_ = false;
+@@ -243,6 +247,7 @@
+   BaseObjectPtr<SecureContext> sni_context_;
+   BaseObjectPtr<SecureContext> key_cert_context_;
+   std::shared_ptr<const node_rustls::CertifiedIdentity> local_identity_;
++  std::vector<std::shared_ptr<const node_rustls::CertifiedIdentity>> rustls_server_identities_;
+   BaseObjectPtr<SecureContext> sc_;
+   std::string servername_;
+ 

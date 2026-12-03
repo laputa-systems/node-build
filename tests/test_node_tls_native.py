@@ -11,6 +11,20 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class NodeTlsNativeTest(unittest.TestCase):
+    def test_alpn_certificate_selection_preserves_tls12_cipher(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        script = REPO_ROOT / "tests/fixtures/tls/node-alpn-key-selection.cjs"
+        for node in (reference, str(binary)):
+            with self.subTest(node=node):
+                subprocess.run([node, str(script), str(REPO_ROOT / "tests/fixtures"), reference],
+                               check=True, timeout=60)
+
     def test_configured_crls_check_peer_chain(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
