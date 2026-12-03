@@ -21,7 +21,17 @@ struct GenerationCharge {
     reservation: crate::rsa_admission::Reservation<'static>,
     private_bytes: u64,
     public_bytes: u64,
+    projection_peak: u64,
     public_reserved: bool,
+}
+
+fn projection_cost(bits: u32, public_bytes: u64) -> Option<u64> {
+    let words = u64::from(bits).checked_add(63)?.checked_div(64)?;
+    // Wide projection can hold a copied modulus, outer SPKI buffer, inner
+    // PKCS#1 buffer, an ASN.1 modulus copy and the newly decoded modulus.
+    // Their requested payload is at most 56W plus fixed DER/PSS headers;
+    // 64W + 1024 and the persistent public charge conservatively covers it.
+    words.checked_mul(64)?.checked_add(1024)?.checked_add(public_bytes)
 }
 
 fn generation_cost(bits: u32) -> Option<(u64, u64, u64)> {
@@ -124,7 +134,8 @@ pub extern "C" fn gshim_rsa_generate(bits: u32, exponent: u32, pss: i32,
     if bits < 2048 || exponent < 3 || exponent & 1 == 0 { return core::ptr::null_mut(); }
     let Some((peak, private_bytes, public_bytes)) = generation_cost(bits) else { return core::ptr::null_mut() };
     let Some(reservation) = GENERATION_LEDGER.try_reserve(peak, crate::rsa_pressure::available()) else { return core::ptr::null_mut() };
-    let charge = GenerationCharge { reservation, private_bytes, public_bytes, public_reserved: true };
+    let Some(projection_peak) = projection_cost(bits, public_bytes) else { return core::ptr::null_mut() };
+    let charge = GenerationCharge { reservation, private_bytes, public_bytes, projection_peak, public_reserved: true };
     let algorithm = match pss {
         0 => crate::rsa_pss::RsaAlgorithm::Rsa,
         1 => match crate::rsa_pss::generated(hash, mgf1, salt) {
@@ -187,7 +198,7 @@ pub unsafe extern "C" fn gshim_rsa_public_only(key: *const RsaKey) -> *mut RsaKe
     let mut extra = None;
     if let Some(charge) = charge_guard.as_ref() {
         if !charge.public_reserved {
-            let bytes = charge.public_bytes;
+            let bytes = charge.projection_peak;
             drop(charge_guard);
             extra = GENERATION_LEDGER.try_reserve(bytes, crate::rsa_pressure::available());
             if extra.is_none() { return core::ptr::null_mut(); }
@@ -218,7 +229,10 @@ pub unsafe extern "C" fn gshim_rsa_public_only(key: *const RsaKey) -> *mut RsaKe
     };
     let Some(mut result) = crate::fallible_box::try_box(RsaKey { material, algorithm, generation_charge: None }) else { return core::ptr::null_mut() };
     if let Some(charge) = charge_guard.as_mut() {
-        let reservation = if let Some(extra) = extra { extra } else {
+        let reservation = if let Some(mut extra) = extra {
+            if !extra.retain(charge.public_bytes) { return core::ptr::null_mut() }
+            extra
+        } else {
             let public_bytes = charge.public_bytes;
             let Some(split) = charge.reservation.split(public_bytes) else { return core::ptr::null_mut() };
             charge.public_reserved = false;
@@ -226,7 +240,7 @@ pub unsafe extern "C" fn gshim_rsa_public_only(key: *const RsaKey) -> *mut RsaKe
         };
         result.generation_charge = Some(Mutex::new(GenerationCharge {
             private_bytes: charge.public_bytes, public_bytes: charge.public_bytes,
-            public_reserved: false, reservation,
+            projection_peak: charge.projection_peak, public_reserved: false, reservation,
         }));
     }
     Box::into_raw(result)
@@ -800,6 +814,7 @@ mod component_tests {
         for bits in [2048, 8192, 8193, i32::MAX as u32] {
             let (peak, private, public) = super::generation_cost(bits).unwrap();
             assert!(peak >= private.checked_add(public).unwrap());
+            assert!(peak >= super::projection_cost(bits, public).unwrap());
             assert!(peak >= previous);
             previous = peak;
         }
@@ -825,6 +840,12 @@ mod component_tests {
         // SAFETY: both handles are live; finish does not release a handle.
         unsafe { super::gshim_rsa_generation_finish(key); }
         assert_eq!(charge.lock().unwrap().reservation.amount(), private);
+        // SAFETY: key remains live; repeat projection obtains its own temporary reservation.
+        let second = unsafe { super::gshim_rsa_public_only(key) };
+        assert!(!second.is_null());
+        let second_charge = unsafe { &*second }.generation_charge.as_ref().unwrap();
+        assert_eq!(second_charge.lock().unwrap().reservation.amount(), public);
+        unsafe { super::gshim_rsa_free(second); }
         unsafe { super::gshim_rsa_free(key); }
         assert_eq!(public_charge.lock().unwrap().reservation.amount(), public);
         unsafe { super::gshim_rsa_free(projected); }

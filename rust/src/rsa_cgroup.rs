@@ -26,6 +26,18 @@ fn mount_path(input: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+fn join_path(base: &Path, child: &Path) -> Option<PathBuf> {
+    if child.is_absolute() || child.components().any(|c| matches!(c, std::path::Component::ParentDir)) { return None; }
+    let len = base.as_os_str().len().checked_add(child.as_os_str().len())?.checked_add(1)?;
+    if len > 8192 { return None; }
+    let mut path = std::ffi::OsString::new();
+    path.try_reserve_exact(len).ok()?;
+    path.push(base.as_os_str());
+    if !base.as_os_str().as_encoded_bytes().ends_with(b"/") { path.push("/"); }
+    path.push(child.as_os_str());
+    Some(PathBuf::from(path))
+}
+
 fn location(membership: &str, mounts: &str) -> Option<(Version, PathBuf, PathBuf)> {
     let mut best: Option<(usize, Version, PathBuf, PathBuf)> = None;
     for line in membership.lines() {
@@ -54,7 +66,7 @@ fn location(membership: &str, mounts: &str) -> Option<(Version, PathBuf, PathBuf
                 if mountpoint.as_os_str().len().checked_add(relative.as_os_str().len())? > 4096 { return None; }
                 let depth = root.components().count();
                 if best.as_ref().is_none_or(|entry| depth > entry.0) {
-                    let leaf = mountpoint.join(relative);
+                    let leaf = join_path(&mountpoint, relative)?;
                     best = Some((depth, version, mountpoint, leaf));
                 }
             }
@@ -80,9 +92,11 @@ where F: FnMut(&Path) -> Option<String> {
             Version::V1 => ("memory.usage_in_bytes", &["memory.limit_in_bytes", "memory.soft_limit_in_bytes"]),
             Version::V2 => ("memory.current", &["memory.max", "memory.high"]),
         };
-        let current: u64 = read(&group.join(current_file))?.trim().parse().ok()?;
+        let current_path = join_path(&group, Path::new(current_file))?;
+        let current: u64 = read(&current_path)?.trim().parse().ok()?;
         for name in limits {
-            if let Some(bound) = limit(&read(&group.join(name))?)? {
+            let limit_path = join_path(&group, Path::new(name))?;
+            if let Some(bound) = limit(&read(&limit_path)?)? {
                 available = available.min(bound.saturating_sub(current));
             }
         }
@@ -124,6 +138,14 @@ mod tests {
         let get = |path: &Path| files.get(path.to_str()?).map(|s| s.to_string());
         assert_eq!(remaining(membership, mounts, get), Some(15));
         assert_eq!(remaining("1:cpu:/\n", mounts, get), None);
+    }
+    #[test]
+    fn bounded_join_preserves_root_and_rejects_escape() {
+        assert_eq!(join_path(Path::new("/"), Path::new("memory.max")), Some(PathBuf::from("/memory.max")));
+        assert_eq!(join_path(Path::new("/cg/group"), Path::new("memory.max")), Some(PathBuf::from("/cg/group/memory.max")));
+        assert_eq!(join_path(Path::new("/cg"), Path::new("../memory.max")), None);
+        assert_eq!(join_path(Path::new("/cg"), Path::new("/other")), None);
+        assert_eq!(join_path(Path::new("/cg"), Path::new(&"x".repeat(8192))), None);
     }
     #[test]
     fn resolves_subtree_mount_and_escaped_mountpoint() {
