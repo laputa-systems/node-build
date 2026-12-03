@@ -131,6 +131,14 @@ fn signature_modes_reject_invalid_signatures_and_public_signing() {
     // SAFETY: private is retained for the call.
     let public = unsafe { gshim_rsa_public_only(private) };
     assert!(!public.is_null());
+    let hash = [0x42; 32];
+    let mut short = [0xa5; 255];
+    let mut length = usize::MAX;
+    // SAFETY: the live key, digest, short output, and length slot are disjoint.
+    assert_eq!(unsafe { gshim_rsa_sign_prehashed(private, 1, 1, -1, hash.as_ptr(), hash.len(),
+        short.as_mut_ptr(), short.len(), &mut length) }, 0);
+    assert_eq!(length, 0);
+    assert_eq!(short, [0xa5; 255]);
     for (digest, hash_len) in [(1, 32), (2, 48), (3, 64), (4, 32), (5, 64), (8, 48)] {
         let hash = [0x42u8; 64];
         for (padding, salt) in [(1, -1), (6, -1), (6, -2), (6, 0)] {
@@ -181,6 +189,12 @@ fn pkcs1_message_recovers_signature_data_and_preserves_failed_output() {
     assert_eq!(unsafe { gshim_rsa_pkcs1_message(public, 2, signature.as_ptr(), length,
         output.as_mut_ptr(), output.len(), &mut out_len) }, 1);
     assert_eq!(&output[..out_len], b"message");
+    let mut short = [0xa5; 6];
+    // SAFETY: the live key, signature, short output, and length slot are disjoint.
+    assert_eq!(unsafe { gshim_rsa_pkcs1_message(public, 2, signature.as_ptr(), length,
+        short.as_mut_ptr(), short.len(), &mut out_len) }, 0);
+    assert_eq!(out_len, 0);
+    assert_eq!(short, [0xa5; 6]);
     signature[0] ^= 1;
     output.fill(0xa5);
     // SAFETY: handles and disjoint buffers are valid.
