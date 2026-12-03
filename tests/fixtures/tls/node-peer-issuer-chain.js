@@ -29,6 +29,24 @@ const authorityOffset = noAuthorityDer.indexOf(authorityOid);
 if (authorityOffset < 0) throw new Error('leaf authority identifier missing');
 noAuthorityDer[authorityOffset + authorityOid.length - 1] = 0x7f;
 const noAuthority = pem(noAuthorityDer);
+const malformedUnrelatedDer = Buffer.from(new X509Certificate(leaf).raw);
+const malformedOffset = malformedUnrelatedDer.indexOf(authorityOid);
+if (malformedOffset < 0) throw new Error('leaf authority identifier missing');
+malformedUnrelatedDer[malformedOffset + authorityOid.length - 1] = 0x24;
+const malformedUnrelated = pem(malformedUnrelatedDer);
+const malformedAuthorityDer = Buffer.from(new X509Certificate(leaf).raw);
+malformedAuthorityDer[malformedOffset + authorityOid.length + 2] = 0x31;
+const malformedAuthority = pem(malformedAuthorityDer);
+const unsupportedSignatureDer = Buffer.from(new X509Certificate(read('direct.pem')).raw);
+const rsaSha256 = Buffer.from('06092a864886f70d01010b', 'hex');
+let signatureOffset = -1;
+let signatureCount = 0;
+while ((signatureOffset = unsupportedSignatureDer.indexOf(rsaSha256, signatureOffset + 1)) >= 0) {
+  unsupportedSignatureDer[signatureOffset + rsaSha256.length - 1] = 0x04;
+  signatureCount++;
+}
+if (signatureCount !== 2) throw new Error('signature identifiers missing');
+const unsupportedSignature = pem(unsupportedSignatureDer);
 function expiredIntermediate(year) {
   const der = Buffer.from(new X509Certificate(intermediate).raw);
   const date = Buffer.from('22950101000000Z');
@@ -55,6 +73,10 @@ const cases = [
   ['unknown', leaf, []],
   ['direct', leaf, [leaf]],
   ['self-signed', read('direct.pem'), [], read('direct-key.pem')],
+  ['sha3-self-signed', read('sha3-self.pem'), [], read('direct-key.pem')],
+  ['unsupported-self-signed', unsupportedSignature, [], read('direct-key.pem')],
+  ['malformed-unrelated', malformedUnrelated, [intermediate, root]],
+  ['malformed-authority', malformedAuthority, [intermediate, root]],
   ['add-root-after-handshake', leaf, [intermediate]],
 ];
 async function run(mode, [label, cert, ca, identityKey = key]) {

@@ -635,7 +635,8 @@ class NodeX509NativeTest(unittest.TestCase):
             self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:subject-name", "x509:issuer-name", "sha1", "sha256", "sha512"} <= marks)
             calls = marker.read_text().splitlines()
             self.assertGreaterEqual(calls.count("x509:p256"), 2)
-            self.assertEqual(calls.count("x509:new"), calls.count("x509:p256"))
+            self.assertEqual(calls.count("x509:new"), 3)
+            self.assertEqual(calls.count("x509:p256") - calls.count("x509:new"), 2)
 
 
 if __name__ == "__main__":

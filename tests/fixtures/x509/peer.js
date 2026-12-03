@@ -10,7 +10,9 @@ server.listen(0, '127.0.0.1', () => {
   socket.on('secureConnect', () => {
     const fields = ['subject', 'issuer', 'subjectaltname', 'infoAccess', 'ca', 'modulus', 'exponent', 'pubkey', 'bits', 'asn1Curve', 'nistCurve', 'valid_from', 'valid_to', 'fingerprint', 'fingerprint256', 'fingerprint512', 'ext_key_usage', 'serialNumber', 'raw'];
     const pick = (cert) => Object.fromEntries(fields.map((field) => [field, cert[field]]));
-    console.log(JSON.stringify([socket.authorized, pick(socket.getPeerCertificate()), pick(socket.getPeerCertificate(true))]));
+    const detailed = socket.getPeerCertificate(true);
+    console.log(JSON.stringify([socket.authorized, pick(socket.getPeerCertificate()),
+                                pick(detailed), pick(detailed.issuerCertificate)]));
     socket.end();
     server.close();
   });

@@ -1,0 +1,110 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -1491,4 +1491,23 @@
+   X509Certificate* issuer;
+   ASSIGN_OR_RETURN_UNWRAP(&issuer, args[0]);
++  using OwnedX509 = std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)>;
++  OwnedX509 subject_fallback(nullptr, gshim_x509_free);
++  OwnedX509 issuer_fallback(nullptr, gshim_x509_free);
++  auto owned_for_check = [](X509Certificate* certificate, OwnedX509* temporary) {
++    if (auto* owned = OwnedCertificate(certificate)) return owned;
++    auto der = EncodeCertificate(certificate->view());
++    if (!der) return static_cast<const gshim_x509*>(nullptr);
++    temporary->reset(gshim_x509_new(der->data(), der->size()));
++    return static_cast<const gshim_x509*>(temporary->get());
++  };
++  const gshim_x509* subject_owned = owned_for_check(cert, &subject_fallback);
++  const gshim_x509* issuer_owned = owned_for_check(issuer, &issuer_fallback);
++  if (subject_owned && issuer_owned) {
++    int result = gshim_x509_issued_by(subject_owned, issuer_owned);
++    if (result >= 0) {
++      args.GetReturnValue().Set(result == 1);
++      return;
++    }
++  }
+   args.GetReturnValue().Set(cert->view().isIssuedBy(issuer->view()));
+ }
+@@ -2398,6 +2417,15 @@
+       gshim_x509_new(der, len), gshim_x509_free);
+   if (!cert) return {};
++  return OwnedToObject(env, cert.get(), der, len, handled);
++}
++
++v8::MaybeLocal<v8::Value> X509Certificate::OwnedToObject(Environment* env,
++                                                            const gshim_x509* cert,
++                                                            const uint8_t* der,
++                                                            size_t len,
++                                                            bool* handled) {
++  *handled = false;
+   gshim_x509_value* raw_certificate = nullptr;
+-  if (gshim_x509_get(cert.get(), GSHIM_X509_RAW_DER, &raw_certificate) != GSHIM_X509_PRESENT) return {};
++  if (gshim_x509_get(cert, GSHIM_X509_RAW_DER, &raw_certificate) != GSHIM_X509_PRESENT) return {};
+   std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> encoded(raw_certificate, gshim_x509_value_free);
+   size_t encoded_length = 0;
+@@ -2405,5 +2433,5 @@
+   if (encoded_length != len || std::memcmp(encoded_data, der, len) != 0) return {};
+   gshim_x509_value* raw_spki = nullptr;
+-  if (gshim_x509_get(cert.get(), GSHIM_X509_SPKI_DER, &raw_spki) != GSHIM_X509_PRESENT) return {};
++  if (gshim_x509_get(cert, GSHIM_X509_SPKI_DER, &raw_spki) != GSHIM_X509_PRESENT) return {};
+   std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> spki(raw_spki, gshim_x509_value_free);
+   size_t spki_length = 0;
+@@ -2412,18 +2440,18 @@
+   const bool ed25519 = spki_length == sizeof(prefix) + 32 && std::memcmp(spki_data, prefix, sizeof(prefix)) == 0;
+   gshim_x509_value* raw_point = nullptr;
+-  const bool p256 = !ed25519 && gshim_x509_get(cert.get(), GSHIM_X509_P256_PUBLIC_RAW, &raw_point) == GSHIM_X509_PRESENT;
+-  const bool p384 = !ed25519 && !p256 && gshim_x509_get(cert.get(), GSHIM_X509_P384_PUBLIC_RAW, &raw_point) == GSHIM_X509_PRESENT;
++  const bool p256 = !ed25519 && gshim_x509_get(cert, GSHIM_X509_P256_PUBLIC_RAW, &raw_point) == GSHIM_X509_PRESENT;
++  const bool p384 = !ed25519 && !p256 && gshim_x509_get(cert, GSHIM_X509_P384_PUBLIC_RAW, &raw_point) == GSHIM_X509_PRESENT;
+   std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> point(raw_point, gshim_x509_value_free);
+   uint32_t rsa_bits = 0;
+-  const bool rsa = !ed25519 && !p256 && !p384 && gshim_x509_rsa_bits(cert.get(), &rsa_bits) == GSHIM_X509_PRESENT;
++  const bool rsa = !ed25519 && !p256 && !p384 && gshim_x509_rsa_bits(cert, &rsa_bits) == GSHIM_X509_PRESENT;
+   if (!ed25519 && !p256 && !p384 && !rsa) return {};
+   if (rsa_bits > static_cast<uint32_t>(std::numeric_limits<int>::max())) return {};
+   int ca = 0;
+-  if (gshim_x509_ca(cert.get(), &ca) != GSHIM_X509_PRESENT) return {};
++  if (gshim_x509_ca(cert, &ca) != GSHIM_X509_PRESENT) return {};
+   EscapableHandleScope scope(env->isolate());
+   bool supported = true;
+   auto field = [&](int id) -> MaybeLocal<Value> {
+     bool available;
+-    auto value = OwnedString(env, cert.get(), id, &available);
++    auto value = OwnedString(env, cert, id, &available);
+     supported &= available;
+     return value;
+@@ -2431,5 +2459,5 @@
+   auto name = [&](int id) -> MaybeLocal<Value> {
+     bool available;
+-    auto value = OwnedName(env, cert.get(), id, true, &available);
++    auto value = OwnedName(env, cert, id, true, &available);
+     supported &= available;
+     return value;
+@@ -2437,5 +2465,5 @@
+   auto usages = [&]() -> MaybeLocal<Value> {
+     bool available;
+-    auto value = OwnedUsages(env, cert.get(), &available);
++    auto value = OwnedUsages(env, cert, &available);
+     supported &= available;
+     return value;
+@@ -2443,5 +2471,5 @@
+   auto raw = [&]() -> MaybeLocal<Value> {
+     bool available;
+-    auto value = OwnedRaw(env, cert.get(), &available);
++    auto value = OwnedRaw(env, cert, &available);
+     supported &= available;
+     return value;
+--- a/src/crypto/crypto_x509.h
++++ b/src/crypto/crypto_x509.h
+@@ -158,6 +158,11 @@
+   static v8::MaybeLocal<v8::Value> OwnedToObject(Environment* env,
+                                                 const uint8_t* der,
+                                                 size_t len,
+                                                 bool* handled);
++  static v8::MaybeLocal<v8::Value> OwnedToObject(Environment* env,
++                                                const gshim_x509* cert,
++                                                const uint8_t* der,
++                                                size_t len,
++                                                bool* handled);
+-
++
+   void MemoryInfo(MemoryTracker* tracker) const override;

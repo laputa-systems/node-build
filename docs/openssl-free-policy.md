@@ -254,17 +254,18 @@ reports errors. Detailed JavaScript peer certificates include matching issuers s
 peer and issuers from the selected context's current trust store. Store lookup
 prefers a currently valid issuer, then the latest expiry; a self-issued last
 certificate points to itself. The owned matcher covers RSA PKCS#1 signatures
-with SHA-1/224/256/384/512, RSA-PSS, ECDSA with SHA-1/224/256/384/512,
-Ed25519 and Ed448. It does not complete issuer chains for other signature
-identifiers, unparseable certificate or name encodings, proxy certificates,
-or certificates with extensions the owned parser treats as malformed. These
-cases remain open in T5b. For example, stock Node displays a self-issued RSA
-certificate signed with SHA3-256 and completes chains containing malformed
-unrelated extensions; the owned matcher stops in both cases. The Graviola TLS
-verifier's RSA PKCS#1/PSS, ECDSA and Ed25519 verification identifiers are
-covered by the matcher; SHA-3 certificate signatures are not a supported
-verifier algorithm. Display-chain completion does not verify or change peer
-authorization.
+with SHA-1/224/256/384/512 or SHA3-224/256/384/512, RSA-PSS, ECDSA with
+SHA-1/224/256/384/512 or SHA3-224/256/384/512, Ed25519 and Ed448. It also
+handles malformed extensions unrelated to issuer matching. `checkIssued()`
+uses the owned matcher for recognized pairs and falls back to OpenSSL when it
+cannot classify a pair. Peer-chain display uses the corresponding legacy peer
+or trust-store issuer lookup in those cases; lookup failures raise an error.
+Unsupported signature identifiers, unparseable certificate or name encodings,
+proxy certificates and malformed issuer-relevant extensions still need that
+fallback in T5b. The Graviola TLS verifier's RSA PKCS#1/PSS, ECDSA and Ed25519
+verification identifiers are covered by the matcher; SHA-3 certificate
+signatures are not a supported verifier algorithm. Display-chain completion
+does not verify or change peer authorization.
 
 Both TLS roles check configured CRLs against peer certificates using webpki.
 With `--use-openssl-ca`, the context snapshots the default CA file when it
