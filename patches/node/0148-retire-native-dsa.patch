@@ -1,0 +1,555 @@
+--- a/src/node_crypto.cc
++++ b/src/node_crypto.cc
+@@ -41,7 +41,6 @@
+   V(ChaCha20Poly1305)                                                          \
+   V(CipherBase)                                                                \
+   V(DiffieHellman)                                                             \
+-  V(DSAAlg)                                                                    \
+   V(ECDH)                                                                      \
+   V(Hash)                                                                      \
+   V(HKDFJob)                                                                   \
+--- a/src/node_crypto.h
++++ b/src/node_crypto.h
+@@ -35,7 +35,6 @@
+ #include "crypto/crypto_cipher.h"
+ #include "crypto/crypto_context.h"
+ #include "crypto/crypto_dh.h"
+-#include "crypto/crypto_dsa.h"
+ #include "crypto/crypto_ec.h"
+ #include "crypto/crypto_hash.h"
+ #include "crypto/crypto_hkdf.h"
+--- a/node.gyp
++++ b/node.gyp
+@@ -388,7 +388,6 @@
+       'src/crypto/crypto_bio.cc',
+       'src/crypto/crypto_chacha20_poly1305.cc',
+       'src/crypto/crypto_common.cc',
+-      'src/crypto/crypto_dsa.cc',
+       'src/crypto/crypto_hkdf.cc',
+       'src/crypto/crypto_pbkdf2.cc',
+       'src/crypto/crypto_sig.cc',
+@@ -430,7 +429,6 @@
+       'src/crypto/crypto_util.h',
+       'src/crypto/crypto_cipher.h',
+       'src/crypto/crypto_common.h',
+-      'src/crypto/crypto_dsa.h',
+       'src/crypto/crypto_hash.h',
+       'src/crypto/crypto_keys.h',
+       'src/crypto/crypto_keygen.h',
+--- a/src/crypto/crypto_dsa.cc
++++ b/src/crypto/crypto_dsa.cc
+@@ -1,105 +1 @@
+ #include "crypto/crypto_dsa.h"
+-#include "crypto/crypto_keys.h"
+-#include "crypto/crypto_util.h"
+-#include "async_wrap-inl.h"
+-#include "env-inl.h"
+-#include "memory_tracker-inl.h"
+-#include "threadpoolwork-inl.h"
+-#include "v8.h"
+-
+-#include <openssl/bn.h>
+-#include <openssl/dsa.h>
+-
+-#include <cstdio>
+-
+-namespace node {
+-
+-using ncrypto::Dsa;
+-using ncrypto::EVPKeyCtxPointer;
+-using ncrypto::KeyAlgorithm;
+-using v8::FunctionCallbackInfo;
+-using v8::Int32;
+-using v8::JustVoid;
+-using v8::Local;
+-using v8::Maybe;
+-using v8::Number;
+-using v8::Object;
+-using v8::Uint32;
+-using v8::Value;
+-
+-namespace crypto {
+-EVPKeyCtxPointer DsaKeyGenTraits::Setup(DsaKeyPairGenConfig* params) {
+-  auto param_ctx = EVPKeyCtxPointer::NewFromAlgorithm(KeyAlgorithm::DSA);
+-
+-  if (!param_ctx || !param_ctx.initForParamgen() ||
+-      !param_ctx.setDsaParameters(
+-          params->params.modulus_bits,
+-          params->params.divisor_bits != -1
+-              ? std::optional<int>(params->params.divisor_bits)
+-              : std::nullopt)) {
+-    return {};
+-  }
+-
+-  auto key_params = param_ctx.paramgen();
+-  if (!key_params) return {};
+-
+-  EVPKeyCtxPointer key_ctx = key_params.newCtx();
+-  if (!key_ctx.initForKeygen()) return {};
+-  return key_ctx;
+-}
+-
+-// Input arguments for DsaKeyPairGenJob
+-//   1. CryptoJobMode
+-//   2. Modulus Bits
+-//   3. Divisor Bits
+-//   4. Public Format
+-//   5. Public Type
+-//   6. Private Format
+-//   7. Private Type
+-//   8. Cipher
+-//   9. Passphrase
+-Maybe<void> DsaKeyGenTraits::AdditionalConfig(
+-    CryptoJobMode,
+-    const FunctionCallbackInfo<Value>& args,
+-    unsigned int*,
+-    DsaKeyPairGenConfig*) {
+-  THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+-      Environment::GetCurrent(args), "DSA is not supported by this Node.js build");
+-  return v8::Nothing<void>();
+-}
+-
+-bool GetDsaKeyDetail(Environment* env,
+-                     const KeyObjectData& key,
+-                     Local<Object> target) {
+-  if (!key) return false;
+-  Dsa dsa = key.GetAsymmetricKey();
+-  if (!dsa) return false;
+-
+-  size_t modulus_length = dsa.getModulusLength();
+-  size_t divisor_length = dsa.getDivisorLength();
+-
+-  return target
+-             ->Set(env->context(),
+-                   env->modulus_length_string(),
+-                   Number::New(env->isolate(),
+-                               static_cast<double>(modulus_length)))
+-             .IsJust() &&
+-         target
+-             ->Set(env->context(),
+-                   env->divisor_length_string(),
+-                   Number::New(env->isolate(),
+-                               static_cast<double>(divisor_length)))
+-             .IsJust();
+-}
+-
+-namespace DSAAlg {
+-void Initialize(Environment* env, Local<Object> target) {
+-  DsaKeyPairGenJob::Initialize(env, target);
+-}
+-
+-void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
+-  DsaKeyPairGenJob::RegisterExternalReferences(registry);
+-}
+-}  // namespace DSAAlg
+-}  // namespace crypto
+-}  // namespace node
+--- a/src/crypto/crypto_dsa.h
++++ b/src/crypto/crypto_dsa.h
+@@ -1,50 +1,4 @@
+ #ifndef SRC_CRYPTO_CRYPTO_DSA_H_
+ #define SRC_CRYPTO_CRYPTO_DSA_H_
+ 
+-#if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
+-
+-#include "crypto/crypto_keys.h"
+-#include "crypto/crypto_keygen.h"
+-#include "crypto/crypto_util.h"
+-#include "env.h"
+-#include "memory_tracker.h"
+-#include "v8.h"
+-
+-namespace node::crypto {
+-struct DsaKeyPairParams final : public MemoryRetainer {
+-  unsigned int modulus_bits;
+-  int divisor_bits;
+-  SET_NO_MEMORY_INFO()
+-  SET_MEMORY_INFO_NAME(DsaKeyPairParams)
+-  SET_SELF_SIZE(DsaKeyPairParams)
+-};
+-
+-using DsaKeyPairGenConfig = KeyPairGenConfig<DsaKeyPairParams>;
+-
+-struct DsaKeyGenTraits final {
+-  using AdditionalParameters = DsaKeyPairGenConfig;
+-  static constexpr const char* JobName = "DsaKeyPairGenJob";
+-
+-  static ncrypto::EVPKeyCtxPointer Setup(DsaKeyPairGenConfig* params);
+-
+-  static v8::Maybe<void> AdditionalConfig(
+-      CryptoJobMode mode,
+-      const v8::FunctionCallbackInfo<v8::Value>& args,
+-      unsigned int* offset,
+-      DsaKeyPairGenConfig* params);
+-};
+-
+-using DsaKeyPairGenJob = KeyGenJob<KeyPairGenTraits<DsaKeyGenTraits>>;
+-
+-bool GetDsaKeyDetail(Environment* env,
+-                     const KeyObjectData& key,
+-                     v8::Local<v8::Object> target);
+-
+-namespace DSAAlg {
+-void Initialize(Environment* env, v8::Local<v8::Object> target);
+-void RegisterExternalReferences(ExternalReferenceRegistry* registry);
+-}  // namespace DSAAlg
+-}  // namespace node::crypto
+-
+-#endif  // defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
+ #endif  // SRC_CRYPTO_CRYPTO_DSA_H_
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -5,7 +5,6 @@
+ #include "base_object-inl.h"
+ #include "crypto/crypto_common.h"
+ #include "crypto/crypto_dh.h"
+-#include "crypto/crypto_dsa.h"
+ #include "crypto/crypto_ec.h"
+ #include "crypto/crypto_rsa.h"
+ #include "crypto/crypto_util.h"
+@@ -427,7 +426,6 @@
+   if (algorithm != nullptr ? algorithm->isRsa() : pkey.isRsaVariant()) {
+     return GetRsaKeyDetail(env, key, target);
+   }
+-  if (algorithm == &KeyAlgorithm::DSA) return GetDsaKeyDetail(env, key, target);
+   if (algorithm == &KeyAlgorithm::EC) return GetEcKeyDetail(env, key, target);
+   if (algorithm == &KeyAlgorithm::DH) return GetDhKeyDetail(env, key, target);
+   THROW_ERR_CRYPTO_INVALID_KEYTYPE(env);
+--- a/src/crypto/crypto_sig.cc
++++ b/src/crypto/crypto_sig.cc
+@@ -456,10 +456,6 @@
+   }
+ 
+   EVPMDCtxPointer mdctx = std::move(mdctx_);
+-
+-  if (!pkey.validateDsaParameters()) {
+-    return SignResult(Error::PrivateKey);
+-  }
+ 
+   auto buffer =
+       Node_SignFinal(env(), std::move(mdctx), pkey, padding, salt_len);
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -3,7 +3,6 @@
+ #include <openssl/bio.h>
+ #include <openssl/bn.h>
+ #include <openssl/dh.h>
+-#include <openssl/dsa.h>
+ #include <openssl/ec.h>
+ #include <openssl/err.h>
+ #include <openssl/evp.h>
+@@ -340,7 +339,6 @@
+ class ECGroupPointer;
+ class ECPointPointer;
+ class ECKeyPointer;
+-class Dsa;
+ class Rsa;
+ class Ec;
+ 
+@@ -610,45 +608,6 @@
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   explicit Cipher(DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free> cipher);
+   DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free> fetched_cipher_;
+-#endif
+-};
+-
+-// ============================================================================
+-// DSA
+-
+-class Dsa final {
+- public:
+-  Dsa();
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  explicit Dsa(const EVP_PKEY* pkey);
+-#else
+-  Dsa(OSSL3_CONST DSA* dsa);
+-#endif
+-  NCRYPTO_DISALLOW_COPY_AND_MOVE(Dsa)
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  inline operator bool() const {
+-    return dsa_;
+-  }
+-#else
+-  inline operator bool() const { return dsa_ != nullptr; }
+-#endif
+-#if NCRYPTO_USE_LEGACY_KEY_TYPES
+-  inline operator OSSL3_CONST DSA*() const { return dsa_; }
+-#endif
+-
+-  const BIGNUM* getP() const;
+-  const BIGNUM* getQ() const;
+-  size_t getModulusLength() const;
+-  size_t getDivisorLength() const;
+-
+- private:
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  bool dsa_ = false;
+-  DeleteFnPtr<BIGNUM, BN_free> p_;
+-  DeleteFnPtr<BIGNUM, BN_free> q_;
+-#else
+-  OSSL3_CONST DSA* dsa_;
+ #endif
+ };
+ 
+@@ -1191,7 +1150,6 @@
+ 
+   bool initForParamgen();
+   bool setDhParameters(int prime_size, uint32_t generator);
+-  bool setDsaParameters(uint32_t bits, std::optional<int> q_bits);
+   bool setEcParameters(int curve, int encoding);
+   bool setEcParameters(const char* group_name, int encoding);
+ 
+@@ -1403,13 +1361,11 @@
+   std::optional<uint32_t> getBytesOfRS() const;
+   int getDefaultSignPadding() const;
+   operator Rsa() const;
+-  operator Dsa() const;
+ 
+   static bool isRsaVariant(const EVP_PKEY* key);
+   bool isRsaVariant() const;
+   bool isSigVariant() const;
+   bool mayBeSM2() const;
+-  bool validateDsaParameters() const;
+ 
+  private:
+   DeleteFnPtr<EVP_PKEY, EVP_PKEY_free> pkey_;
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -32,17 +32,6 @@
+ #include <openssl/thread.h>
+ #endif
+ #endif
+-// EVP_PKEY_CTX_set_dsa_paramgen_q_bits was added in OpenSSL 1.1.1e.
+-#if OPENSSL_VERSION_NUMBER < 0x1010105fL
+-#define EVP_PKEY_CTX_set_dsa_paramgen_q_bits(ctx, qbits)                       \
+-  EVP_PKEY_CTX_ctrl((ctx),                                                     \
+-                    EVP_PKEY_DSA,                                              \
+-                    EVP_PKEY_OP_PARAMGEN,                                      \
+-                    EVP_PKEY_CTRL_DSA_PARAMGEN_Q_BITS,                         \
+-                    (qbits),                                                   \
+-                    nullptr)
+-#endif
+-
+ // Ubuntu 22.04's default libssl-dev still lacks EVP_PKEY_PRIVATE_KEY when
+ // fully updated. The macro was added upstream in OpenSSL 3.0.12.
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER && !defined(EVP_PKEY_PRIVATE_KEY)
+@@ -4697,7 +4686,7 @@
+ }
+ 
+ bool EVPKeyPointer::isSigVariant() const {
+-  return isA(KeyAlgorithm::EC) || isA(KeyAlgorithm::DSA);
++  return isA(KeyAlgorithm::EC);
+ }
+ 
+ int EVPKeyPointer::getDefaultSignPadding() const {
+@@ -4708,25 +4697,7 @@
+   if (!pkey_) return std::nullopt;
+   int bits;
+ 
+-  if (isA(KeyAlgorithm::DSA)) {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-    DeleteFnPtr<BIGNUM, BN_free> q;
+-    if (!GetPKeyBnParam(get(), OSSL_PKEY_PARAM_FFC_Q, &q)) return std::nullopt;
+-    bits = BignumPointer::GetBitCount(q.get());
+-#else
+-    const DSA* dsa_key = EVP_PKEY_get0_DSA(get());
+-    bool has_bits = false;
+-    // Both r and s are computed mod q, so their width is limited by that of q.
+-    if (dsa_key != nullptr) {
+-      const BIGNUM* q = DSA_get0_q(dsa_key);
+-      if (q != nullptr) {
+-        bits = BignumPointer::GetBitCount(q);
+-        has_bits = true;
+-      }
+-    }
+-    if (!has_bits) return std::nullopt;
+-#endif
+-  } else if (isA(KeyAlgorithm::EC)) {
++  if (isA(KeyAlgorithm::EC)) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+     bits = EVP_PKEY_bits(get());
+ #else
+@@ -4762,56 +4733,6 @@
+   if (rsa == nullptr) return {};
+   return Rsa(rsa);
+ #endif
+-}
+-
+-EVPKeyPointer::operator Dsa() const {
+-  if (!isA(KeyAlgorithm::DSA)) return {};
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  return Dsa(get());
+-#else
+-  OSSL3_CONST DSA* dsa = EVP_PKEY_get0_DSA(get());
+-  if (dsa == nullptr) return {};
+-  return Dsa(dsa);
+-#endif
+-}
+-
+-bool EVPKeyPointer::validateDsaParameters() const {
+-  if (!pkey_) return false;
+-#if OPENSSL_VERSION_MAJOR >= 3
+-  if (EVP_default_properties_is_fips_enabled(nullptr) &&
+-      isA(KeyAlgorithm::DSA)) {
+-#else
+-  if (FIPS_mode() && isA(KeyAlgorithm::DSA)) {
+-#endif
+-    // Validate DSA2 parameters from FIPS 186-4.
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-    DeleteFnPtr<BIGNUM, BN_free> p;
+-    DeleteFnPtr<BIGNUM, BN_free> q;
+-    if (!GetPKeyBnParam(pkey_.get(), OSSL_PKEY_PARAM_FFC_P, &p) ||
+-        !GetPKeyBnParam(pkey_.get(), OSSL_PKEY_PARAM_FFC_Q, &q)) {
+-      return false;
+-    }
+-    const BIGNUM* p_value = p.get();
+-    const BIGNUM* q_value = q.get();
+-#else
+-    const DSA* dsa = EVP_PKEY_get0_DSA(pkey_.get());
+-    if (dsa == nullptr) return false;
+-    const BIGNUM* p;
+-    const BIGNUM* q;
+-    DSA_get0_pqg(dsa, &p, &q, nullptr);
+-    if (p == nullptr || q == nullptr) return false;
+-    const BIGNUM* p_value = p;
+-    const BIGNUM* q_value = q;
+-#endif
+-    int L = BignumPointer::GetBitCount(p_value);
+-    int N = BignumPointer::GetBitCount(q_value);
+-
+-    return (L == 1024 && N == 160) || (L == 2048 && N == 224) ||
+-           (L == 2048 && N == 256) || (L == 3072 && N == 256);
+-  }
+-
+-  return true;
+ }
+ 
+ // ============================================================================
+@@ -6563,19 +6484,6 @@
+ #endif
+ }
+ 
+-bool EVPKeyCtxPointer::setDsaParameters(uint32_t bits,
+-                                        std::optional<int> q_bits) {
+-  if (!ctx_) return false;
+-  if (EVP_PKEY_CTX_set_dsa_paramgen_bits(ctx_.get(), bits) != 1) {
+-    return false;
+-  }
+-  if (q_bits.has_value() &&
+-      EVP_PKEY_CTX_set_dsa_paramgen_q_bits(ctx_.get(), q_bits.value()) != 1) {
+-    return false;
+-  }
+-  return true;
+-}
+-
+ bool EVPKeyCtxPointer::setEcParameters(int curve, int encoding) {
+   return setEcParameters(OBJ_nid2sn(curve), encoding);
+ }
+@@ -8642,64 +8550,6 @@
+ 
+ // ============================================================================
+ 
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-Dsa::Dsa() : dsa_(false) {}
+-
+-Dsa::Dsa(const EVP_PKEY* pkey) : Dsa() {
+-  if (!EVPKeyPointer::isA(pkey, KeyAlgorithm::DSA)) return;
+-  if (!GetPKeyBnParam(pkey, OSSL_PKEY_PARAM_FFC_P, &p_) ||
+-      !GetPKeyBnParam(pkey, OSSL_PKEY_PARAM_FFC_Q, &q_)) {
+-    return;
+-  }
+-  dsa_ = true;
+-}
+-#else
+-Dsa::Dsa() : dsa_(nullptr) {}
+-Dsa::Dsa(OSSL3_CONST DSA* dsa) : dsa_(dsa) {}
+-#endif
+-
+-const BIGNUM* Dsa::getP() const {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (!dsa_) return nullptr;
+-  return p_.get();
+-#else
+-  if (dsa_ == nullptr) return nullptr;
+-  const BIGNUM* p;
+-  DSA_get0_pqg(dsa_, &p, nullptr, nullptr);
+-  return p;
+-#endif
+-}
+-
+-const BIGNUM* Dsa::getQ() const {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (!dsa_) return nullptr;
+-  return q_.get();
+-#else
+-  if (dsa_ == nullptr) return nullptr;
+-  const BIGNUM* q;
+-  DSA_get0_pqg(dsa_, nullptr, &q, nullptr);
+-  return q;
+-#endif
+-}
+-
+-size_t Dsa::getModulusLength() const {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (!dsa_) return 0;
+-#else
+-  if (dsa_ == nullptr) return 0;
+-#endif
+-  return BignumPointer::GetBitCount(getP());
+-}
+-
+-size_t Dsa::getDivisorLength() const {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (!dsa_) return 0;
+-#else
+-  if (dsa_ == nullptr) return 0;
+-#endif
+-  return BignumPointer::GetBitCount(getQ());
+-}
+-
+ // ============================================================================
+ 
+ size_t Digest::size() const {
+--- a/lib/internal/crypto/keygen.js
++++ b/lib/internal/crypto/keygen.js
+@@ -8,7 +8,6 @@
+ 
+ const {
+   DhKeyPairGenJob,
+-  DsaKeyPairGenJob,
+   EcKeyPairGenJob,
+   NamedKeyPairGenJob,
+   RsaKeyPairGenJob,
+@@ -47,6 +46,7 @@
+ 
+ const {
+   codes: {
++    ERR_CRYPTO_UNSUPPORTED_OPERATION,
+     ERR_INCOMPATIBLE_OPTION_PAIR,
+     ERR_INVALID_ARG_VALUE,
+     ERR_MISSING_OPTION,
+@@ -256,11 +256,7 @@
+         divisorLength += 0;
+       }
+ 
+-      return new DsaKeyPairGenJob(
+-        mode,
+-        modulusLength,
+-        divisorLength,
+-        ...encoding);
++      throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('DSA');
+     }
+     case 'ec':
+     {
+--- a/src/crypto/README.md
++++ b/src/crypto/README.md
+@@ -37,7 +37,6 @@
+ | `crypto_cipher`   | General Encryption/Decryption utilities.                             |
+ | `crypto_context`  | Implementation of the `SecureContext` object.                        |
+ | `crypto_dh`       | Diffie-Hellman Key Agreement implementation.                         |
+-| `crypto_dsa`      | DSA (Digital Signature) Key Generation functions.                    |
+ | `crypto_ec`       | Elliptic-curve cryptography implementation.                          |
+ | `crypto_hash`     | Basic hash (e.g. SHA-256) functions.                                 |
+ | `crypto_hkdf`     | HKDF (Key derivation) implementation.                                |
