@@ -6,7 +6,7 @@ version, workload, environment, and warmup. Control CPU baseline and
 report the machine. On a busy host, interleave sides (A/B/A/B) and say so.
 
 ```sh
-python3 build.py compare-reference --target aarch64-apple-darwin [--reference /path/to/node]
+sh bootstrap/buildlib-run -- build.py compare-reference --target aarch64-apple-darwin [--reference /path/to/node]
 ```
 
 Defaults to `node` on `PATH`; refuses version mismatches. Minimum 5 runs

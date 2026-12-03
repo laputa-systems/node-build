@@ -22,17 +22,17 @@ make clean
 its size budgets. The steps are also available directly:
 
 ```text
-python3 build.py doctor
-python3 build.py fetch --target <triple>
-python3 build.py build --target <triple> [--cc-cache kache]
-python3 build.py qualify --target <triple>
-python3 build.py package --target <triple>
-python3 build.py reproduce --target <triple>
-python3 build.py compare-reference --target <triple>
-python3 build.py assemble
-python3 build.py published-smoke --target <triple>
-python3 build.py check-budgets --target <triple>
-python3 build.py controller-test
+sh bootstrap/buildlib-run -- build.py doctor
+sh bootstrap/buildlib-run -- build.py fetch --target <triple>
+sh bootstrap/buildlib-run -- build.py build --target <triple> [--cc-cache kache]
+sh bootstrap/buildlib-run -- build.py qualify --target <triple>
+sh bootstrap/buildlib-run -- build.py package --target <triple>
+sh bootstrap/buildlib-run -- build.py reproduce --target <triple>
+sh bootstrap/buildlib-run -- build.py compare-reference --target <triple>
+sh bootstrap/buildlib-run -- build.py assemble
+sh bootstrap/buildlib-run -- build.py published-smoke --target <triple>
+sh bootstrap/buildlib-run -- build.py check-budgets --target <triple>
+sh bootstrap/buildlib-run -- build.py controller-test
 ```
 
 `assemble` defaults to all supported triples and refuses dirty checkouts
@@ -53,9 +53,10 @@ network; compilation runs from verified cached inputs only.
 
 ## Invariants
 
-The controller's only Python dependency is `laputa-buildlib`, pinned in `pyproject.toml`/`uv.lock` for
-`uv run` and in `sources.lock.json` for plain `python3`: `buildsys/__init__.py` puts the verified wheel
-from `build/cache` on `sys.path` (downloading it once if absent) when `buildlib` is not installed.
+The controller's only Python dependency is `laputa-buildlib`, pinned to one version in
+`pyproject.toml`/`uv.lock`, `sources.lock.json`, and `bootstrap/python.lock`. The vendored
+`bootstrap/buildlib-run` verifies the pinned interpreter and wheel before running the controller with
+the wheel on `PYTHONPATH`; `buildsys/__init__.py` fails loudly when `buildlib` is absent.
 No floating tags or unpinned downloads in a reproducible path. Every shipped claim is proven by a
 test that fails when the claim is wrong. Worktrees and scratch live under
 `.work/`, never `/tmp`. Commits use Conventional Commit format with the area
