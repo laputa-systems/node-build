@@ -31,8 +31,10 @@ function exercise() {
     assert(crypto.verify(null, Buffer.alloc(0), pub, signature));
   }
   const p521 = crypto.generateKeyPairSync('ec', { namedCurve: 'secp521r1' });
-  const classic = crypto.createSign('sha256').update(message).sign(p521.privateKey);
-  assert(crypto.createVerify('sha256').update(message).verify(p521.publicKey, classic));
+  for (const digest of ['sha256', 'RSA-SHA3-256', '2.16.840.1.101.3.4.2.2']) {
+    const classic = crypto.createSign(digest).update(message).sign(p521.privateKey);
+    assert(crypto.createVerify(digest).update(message).verify(p521.publicKey, classic));
+  }
   const ed = crypto.generateKeyPairSync('ed25519');
   assert(crypto.verify(null, message, ed.publicKey, crypto.sign(null, message, ed.privateKey)));
   const slh = crypto.generateKeyPairSync('slh-dsa-sha2-128s');
