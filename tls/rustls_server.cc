@@ -158,7 +158,17 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     }
     if (authentication.requirement == ClientCertificateRequirement::kRecord)
       rustls_server_config_builder_record_client_verdict(builder, authentication.roots.empty());
-    if (!authentication.roots.empty()) {
+    for (const std::string& pem : authentication.roots.direct_trust_pem()) {
+      result = rustls_server_config_builder_add_direct_trust_anchors(
+          builder, reinterpret_cast<const uint8_t*>(pem.data()), pem.size());
+      if (result != RUSTLS_RESULT_OK) break;
+    }
+    for (std::string_view crl : authentication.crls) {
+      if (result != RUSTLS_RESULT_OK) break;
+      result = rustls_server_config_builder_add_direct_trust_crls(
+          builder, reinterpret_cast<const uint8_t*>(crl.data()), crl.size());
+    }
+    if (result == RUSTLS_RESULT_OK && !authentication.roots.empty()) {
       auto* verifier_builder = rustls_web_pki_client_cert_verifier_builder_new(
           authentication.roots.get());
       for (auto crl : authentication.crls) {
@@ -178,7 +188,7 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
         rustls_server_config_builder_set_client_verifier(builder, verifier);
         rustls_client_cert_verifier_free(verifier);
       }
-    } else if (authentication.requirement != ClientCertificateRequirement::kRecord) {
+    } else if (result == RUSTLS_RESULT_OK && authentication.requirement != ClientCertificateRequirement::kRecord) {
       result = RUSTLS_RESULT_CERT_UNKNOWN_ISSUER;
     }
   }

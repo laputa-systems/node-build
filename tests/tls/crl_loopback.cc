@@ -26,7 +26,8 @@ int main(int argc, char** argv) {
   const bool verify_server = mode.starts_with("server");
   const bool record = mode.ends_with("-record");
   const std::string name = argv[3];
-  auto ca = Read(dir + (name == "direct" ? "/direct.pem" : "/ca.pem"));
+  auto ca = Read(dir + "/ca.pem");
+  auto direct_ca = name.starts_with("direct") ? Read(dir + "/" + name + ".pem") : std::string();
   auto good_cert = Read(dir + "/good.pem");
   auto good_key = Read(dir + "/good-key.pem");
   auto selected_cert = Read(dir + "/" + name + ".pem");
@@ -37,6 +38,7 @@ int main(int argc, char** argv) {
   for (const auto& crl : crl_storage) crls.push_back(crl);
   node_rustls::TrustSources sources;
   if (!mode.ends_with("-empty-roots")) sources.bundled = {ca};
+  if (!direct_ca.empty()) sources.bundled.push_back(direct_ca);
   node_rustls::Error error;
   auto roots = node_rustls::TrustStore::Build(sources, &error);
   assert(roots);

@@ -126,6 +126,32 @@ class CrlVerifierTest(unittest.TestCase):
                                   capture_output=True, text=True, check=True, timeout=15).stdout.strip()
         self.assertTrue(recorded.startswith("record "), recorded)
 
+    def test_direct_trust_crls_for_both_peer_roles(self):
+        cases = (([], "ok", "ok"),
+                 (["direct-clean-crl.pem"], "ok", "ok"),
+                 (["direct-revoked-crl.pem"], "CERT_REVOKED", "error 7124"),
+                 (["direct-future-crl.pem"], "CRL_NOT_YET_VALID", "error 7158"),
+                 (["direct-expired-crl.pem"], "CRL_HAS_EXPIRED", "error 7156"),
+                 (["direct-bad-signature.pem"], "CRL_SIGNATURE_FAILURE", "error 7400"),
+                 (["earlier.pem"], "UNABLE_TO_GET_CRL", "error 7154"))
+        for version in ("TLSv1.2", "TLSv1.3"):
+            for mode in ("server", "client", "server-record", "client-record"):
+                name = "direct" if mode.startswith("server") else "direct-client"
+                for crls, oracle_expected, adapter_expected in cases:
+                    if mode.endswith("-record") and adapter_expected.startswith("error "):
+                        adapter_expected = adapter_expected.replace("error ", "record ", 1)
+                    with self.subTest(version=version, mode=mode, crls=crls):
+                        oracle, adapter = self.run_case(mode, name, crls, version)
+                        self.assertEqual(oracle, oracle_expected)
+                        self.assertEqual(adapter, adapter_expected)
+
+    def test_direct_trust_still_requires_peer_purpose(self):
+        for mode, name in (("server", "direct-client"), ("client", "direct")):
+            with self.subTest(mode=mode):
+                oracle, adapter = self.run_case(mode, name, ["direct-clean-crl.pem"])
+                self.assertEqual(oracle, "INVALID_PURPOSE")
+                self.assertEqual(adapter, "error 7129")
+
     def test_unsupported_scoped_crl_fails_closed(self):
         for mode in ("server", "client"):
             oracle, adapter = self.run_case(mode, "revoked", ["revoked-crl.pem", "scoped.pem"])

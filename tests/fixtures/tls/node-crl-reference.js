@@ -5,7 +5,8 @@ const tls = require('node:tls');
 const [dir, mode, name, ...crlPaths] = process.argv.slice(2);
 const read = (name) => fs.readFileSync(path.join(dir, name));
 const verifyServer = mode.startsWith('server');
-const ca = mode.endsWith('-default-ca') ? undefined : read('ca.pem');
+const ca = mode.endsWith('-default-ca') ? undefined :
+  name.startsWith('direct') ? read(name + '.pem') : read('ca.pem');
 const record = mode.endsWith('-record');
 const requireClient = mode === 'client-required';
 const crl = crlPaths.map((name) => fs.readFileSync(name));
@@ -23,7 +24,7 @@ const server = tls.createServer(serverOptions, (socket) => {
 server.on('tlsClientError', () => { if (requireClient) console.log('rejected'); });
 server.listen(0, '127.0.0.1', () => {
   const options = {host: '127.0.0.1', port: server.address().port,
-                   servername: 'localhost', ca, minVersion: version, maxVersion: version};
+                   servername: 'localhost', ca: verifyServer ? ca : read('ca.pem'), minVersion: version, maxVersion: version};
   if (verifyServer) { options.crl = crl; options.rejectUnauthorized = !record; }
   else Object.assign(options, {cert: read(name + '.pem'), key: read(name + '-key.pem')});
   const client = tls.connect(options, () => {

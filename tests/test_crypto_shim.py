@@ -524,7 +524,8 @@ class VendorTest(unittest.TestCase):
             patch_path.parent.mkdir(parents=True)
             patch_path.write_text("".join(hunks))
             with patch.object(crypto_shim, "WEBPKI_FILES", {}), \
-                 patch.object(crypto_shim, "WEBPKI_CRL_FILES", files):
+                 patch.object(crypto_shim, "WEBPKI_CRL_FILES", files), \
+                 patch.object(crypto_shim, "WEBPKI_DIRECT_CRL_FILES", {}):
                 crypto_shim.patch_webpki(root, vendor, crypto_shim.WEBPKI_CRL_PATCH, files)
                 crypto_shim.check_vendor(vendor, cargo)
                 for name in files:
@@ -543,7 +544,7 @@ class VendorTest(unittest.TestCase):
                          crypto_shim.GRAVIOLA_RSA_PATCH, crypto_shim.GRAVIOLA_RSA_OVERLAY,
                          crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.GRAVIOLA_RSA_KEYS_PATCH,
                          crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY, crypto_shim.ARGON2_PATCH,
-                         crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.PKCS5_PATCH,
+                         crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.WEBPKI_DIRECT_CRL_PATCH, crypto_shim.PKCS5_PATCH,
                          crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH,
                          crypto_shim.RUSTLS_VERIFY_PATCH, crypto_shim.RUSTLS_GRAVIOLA_PATCH, crypto_shim.RUSTLS_FRAGMENT_PATCH,
 
@@ -555,7 +556,7 @@ class VendorTest(unittest.TestCase):
             (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
             after = crypto_shim.patch_rustflags(root)
 
-            self.assertEqual(len(before), 16 + len(crypto_shim.PBE_SECRET_PATCHES))
+            self.assertEqual(len(before), 17 + len(crypto_shim.PBE_SECRET_PATCHES))
 
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
