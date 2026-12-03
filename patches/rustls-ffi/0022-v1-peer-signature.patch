@@ -9,7 +9,7 @@
  use rustls::server::ParsedCertificate;
  use rustls::{CertificateError, DigitallySignedStruct, DistinguishedName, Error, SignatureScheme};
  
-@@ -101,12 +101,47 @@
+@@ -104,11 +104,46 @@
      recording: bool,
      request_ocsp: bool,
      signature_algorithms: &'static [&'static dyn rustls::pki_types::SignatureVerificationAlgorithm],
@@ -17,10 +17,10 @@
  }
  
  impl RecordingServerCertVerifier {
--    pub(crate) fn new(inner: Arc<dyn ServerCertVerifier>, direct_trust_anchors: Vec<CertificateDer<'static>>, direct_trust_crls: Vec<CertificateRevocationListDer<'static>>, recording: bool, request_ocsp: bool, signature_algorithms: &'static [&'static dyn rustls::pki_types::SignatureVerificationAlgorithm]) -> Self {
--        Self { inner, direct_trust_anchors, direct_trust_crls, recording, request_ocsp, signature_algorithms }
-+    pub(crate) fn new(inner: Arc<dyn ServerCertVerifier>, direct_trust_anchors: Vec<CertificateDer<'static>>, direct_trust_crls: Vec<CertificateRevocationListDer<'static>>, recording: bool, request_ocsp: bool, handshake_algorithms: rustls::crypto::WebPkiSupportedAlgorithms) -> Self {
-+        Self { inner, direct_trust_anchors, direct_trust_crls, recording, request_ocsp, signature_algorithms: handshake_algorithms.all, handshake_algorithms }
+-    pub(crate) fn new(inner: Arc<dyn ServerCertVerifier>, direct_trust_anchors: Vec<CertificateDer<'static>>, direct_trust_crls: Vec<CertificateRevocationListDer<'static>>, lookup: Option<Arc<CrlDirectory>>, recording: bool, request_ocsp: bool, signature_algorithms: &'static [&'static dyn rustls::pki_types::SignatureVerificationAlgorithm]) -> Self {
+-        Self { inner, direct_trust_anchors, direct_trust_crls, lookup, recording, request_ocsp, signature_algorithms }
++    pub(crate) fn new(inner: Arc<dyn ServerCertVerifier>, direct_trust_anchors: Vec<CertificateDer<'static>>, direct_trust_crls: Vec<CertificateRevocationListDer<'static>>, lookup: Option<Arc<CrlDirectory>>, recording: bool, request_ocsp: bool, handshake_algorithms: rustls::crypto::WebPkiSupportedAlgorithms) -> Self {
++        Self { inner, direct_trust_anchors, direct_trust_crls, lookup, recording, request_ocsp, signature_algorithms: handshake_algorithms.all, handshake_algorithms }
 +    }
 +}
 +
@@ -51,15 +51,14 @@
 +            Err(error @ webpki::Error::UnsupportedSignatureAlgorithmForPublicKeyContext(_)) => last_error = Some(error),
 +            Err(error) => return Err(direct_trust_error(error)),
 +        }
-     }
++    }
 +    match last_error {
 +        Some(error) => Err(direct_trust_error(error)),
 +        None => Err(rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into()),
-+    }
+     }
  }
  
- impl ServerCertVerifier for RecordingServerCertVerifier {
-@@ -157,7 +192,13 @@
+@@ -160,7 +195,13 @@
          cert: &CertificateDer<'_>,
          dss: &DigitallySignedStruct,
      ) -> Result<HandshakeSignatureValid, Error> {
@@ -74,7 +73,7 @@
      }
  
      fn verify_tls13_signature(
-@@ -166,7 +207,14 @@
+@@ -169,7 +210,14 @@
          cert: &CertificateDer<'_>,
          dss: &DigitallySignedStruct,
      ) -> Result<HandshakeSignatureValid, Error> {
@@ -92,12 +91,12 @@
      fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
 --- a/src/client.rs
 +++ b/src/client.rs
-@@ -706,7 +706,7 @@
+@@ -723,7 +723,7 @@
                  None => return rustls_result::NoServerCertVerifier,
              };
              let verifier: Arc<dyn ServerCertVerifier> = if record_server_cert_verdict || builder.request_ocsp || !builder.direct_trust_anchors.is_empty() {
--                Arc::new(RecordingServerCertVerifier::new(verifier, builder.direct_trust_anchors, builder.direct_trust_crls, record_server_cert_verdict, builder.request_ocsp, provider.signature_verification_algorithms.all))
-+                Arc::new(RecordingServerCertVerifier::new(verifier, builder.direct_trust_anchors, builder.direct_trust_crls, record_server_cert_verdict, builder.request_ocsp, provider.signature_verification_algorithms))
+-                Arc::new(RecordingServerCertVerifier::new(verifier, builder.direct_trust_anchors, builder.direct_trust_crls, builder.crl_lookup, record_server_cert_verdict, builder.request_ocsp, provider.signature_verification_algorithms.all))
++                Arc::new(RecordingServerCertVerifier::new(verifier, builder.direct_trust_anchors, builder.direct_trust_crls, builder.crl_lookup, record_server_cert_verdict, builder.request_ocsp, provider.signature_verification_algorithms))
              } else {
                  verifier
              };

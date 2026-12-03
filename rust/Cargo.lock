@@ -377,6 +377,7 @@ dependencies = [
  "graviola",
  "hkdf",
  "hmac",
+ "libc",
  "md-5",
  "pbkdf2",
  "pkcs8",
@@ -767,6 +768,7 @@ dependencies = [
  "rustls-graviola",
  "rustls-platform-verifier",
  "rustls-webpki",
+ "sha1",
  "x509-parser",
  "zeroize",
 ]

@@ -1,5 +1,7 @@
 #include <cassert>
 #include <cstdlib>
+#include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -9,6 +11,7 @@
 #include <vector>
 
 #include "rustls_client.h"
+#include "rustls_ffi.h"
 #include "rustls_server.h"
 #include "rustls_identity.h"
 #include "trust_store.h"
@@ -19,7 +22,7 @@ std::string Read(const std::string& path) {
   return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
 
-int main(int argc, char** argv) {
+int Run(int argc, char** argv, const rustls_crl_directory* directory) {
   assert(argc >= 4);
   const std::string dir = argv[1];
   const std::string mode = argv[2];
@@ -64,13 +67,14 @@ int main(int argc, char** argv) {
     client_options.server_verification = record ? node_rustls::ServerVerification::kRecord
                                                 : node_rustls::ServerVerification::kEnforce;
     client_options.crls = crls;
+    client_options.crl_directory = directory;
   } else {
     client_identity = node_rustls::CertifiedIdentity::Create({selected_cert, selected_key}, &error);
     if (!client_identity) { std::cout << "config " << error.code << '\n'; return 0; }
     client_options.identity = client_identity.get();
     server_options.client_authentication.emplace(
         *roots, record ? node_rustls::ClientCertificateRequirement::kRecord
-                       : node_rustls::ClientCertificateRequirement::kRequired, crls);
+                       : node_rustls::ClientCertificateRequirement::kRequired, crls, directory);
   }
   auto client_context = node_rustls::ClientContext::Create(client_options, &error);
   if (!client_context) { std::cout << "config " << error.code << '\n'; return 0; }
@@ -113,4 +117,28 @@ int main(int argc, char** argv) {
     if (verdict) { std::cout << "record " << verdict->code << '\n'; return 0; }
   }
   std::cout << "ok\n";
+  return 0;
+}
+
+int main(int argc, char** argv) {
+  const char* path = std::getenv("NODE_CRL_TEST_DIRECTORY");
+  const rustls_crl_directory* directory = path == nullptr ? nullptr :
+      rustls_crl_directory_new(reinterpret_cast<const uint8_t*>(path), std::strlen(path));
+  if (path != nullptr) assert(directory != nullptr);
+  if (std::getenv("NODE_CRL_TEST_CACHE") != nullptr) {
+    assert(argc >= 4 && path != nullptr);
+    const std::filesystem::path fixtures = argv[1];
+    const std::filesystem::path target = path;
+    Run(argc, argv, directory);
+    std::filesystem::copy_file(fixtures / "earlier.pem", target / "6b8544ea.r0");
+    Run(argc, argv, directory);
+    std::filesystem::copy_file(fixtures / "revoked-crl.pem", target / "6b8544ea.r0",
+                               std::filesystem::copy_options::overwrite_existing);
+    Run(argc, argv, directory);
+    std::filesystem::copy_file(fixtures / "revoked-crl.pem", target / "6b8544ea.r1");
+    Run(argc, argv, directory);
+  } else {
+    Run(argc, argv, directory);
+  }
+  rustls_crl_directory_free(directory);
 }

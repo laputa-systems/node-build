@@ -26,6 +26,7 @@ struct ClientAuthentication {
   const TrustStore& roots;
   ClientCertificateRequirement requirement;
   std::vector<std::string_view> crls = {};
+  const rustls_crl_directory* crl_directory = nullptr;
 };
 
 struct ServerContextCacheKey {

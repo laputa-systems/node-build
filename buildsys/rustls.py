@@ -75,4 +75,6 @@ def prepare_source(repo_root: Path, archive: Path) -> Path:
     for patch in patch_paths(repo_root):
         _run(["patch", "--batch", "-p1", "-i", str(patch)],
              project, dict(os.environ), f"patch {patch.name}")
+    for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs"):
+        shutil.copyfile(repo_root / "rust" / "src" / name, project / "src" / name)
     return project

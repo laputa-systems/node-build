@@ -151,6 +151,8 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
         : rustls_server_config_builder_disable_resumption(builder);
   if (result == RUSTLS_RESULT_OK && options.client_authentication) {
     const auto& authentication = *options.client_authentication;
+    if (!authentication.crls.empty() && authentication.crl_directory != nullptr)
+      result = rustls_server_config_builder_set_crl_directory(builder, authentication.crl_directory);
     if (authentication.roots.empty() && !authentication.crls.empty()) {
       rustls_server_config_builder_free(builder);
       if (error) *error = ErrorFromRustls(RUSTLS_RESULT_CERT_UNKNOWN_ISSUER);
@@ -159,6 +161,7 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     if (authentication.requirement == ClientCertificateRequirement::kRecord)
       rustls_server_config_builder_record_client_verdict(builder, authentication.roots.empty());
     for (const std::string& pem : authentication.roots.direct_trust_pem()) {
+      if (result != RUSTLS_RESULT_OK) break;
       result = rustls_server_config_builder_add_direct_trust_anchors(
           builder, reinterpret_cast<const uint8_t*>(pem.data()), pem.size());
       if (result != RUSTLS_RESULT_OK) break;
@@ -171,7 +174,11 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     if (result == RUSTLS_RESULT_OK && !authentication.roots.empty()) {
       auto* verifier_builder = rustls_web_pki_client_cert_verifier_builder_new(
           authentication.roots.get());
+      if (!authentication.crls.empty() && authentication.crl_directory != nullptr)
+        result = rustls_web_pki_client_cert_verifier_builder_set_crl_directory(
+            verifier_builder, authentication.crl_directory);
       for (auto crl : authentication.crls) {
+        if (result != RUSTLS_RESULT_OK) break;
         result = rustls_web_pki_client_cert_verifier_builder_add_crl(
             verifier_builder, reinterpret_cast<const uint8_t*>(crl.data()), crl.size());
         if (result != RUSTLS_RESULT_OK) break;

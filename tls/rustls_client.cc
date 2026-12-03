@@ -191,7 +191,11 @@ std::unique_ptr<ClientContext> ClientContext::Create(
         rustls_web_pki_server_cert_verifier_builder_new(options.trusted_roots.get());
     rustls_server_cert_verifier* verifier = nullptr;
     result = RUSTLS_RESULT_OK;
+    if (!options.crls.empty() && options.crl_directory != nullptr)
+      result = rustls_web_pki_server_cert_verifier_builder_set_crl_directory(
+          verifier_builder, options.crl_directory);
     for (auto crl : options.crls) {
+      if (result != RUSTLS_RESULT_OK) break;
       result = rustls_web_pki_server_cert_verifier_builder_add_crl(
           verifier_builder, reinterpret_cast<const uint8_t*>(crl.data()), crl.size());
       if (result != RUSTLS_RESULT_OK) break;
@@ -208,6 +212,14 @@ std::unique_ptr<ClientContext> ClientContext::Create(
     }
     rustls_client_config_builder_set_server_verifier(builder, verifier);
     rustls_server_cert_verifier_free(verifier);
+  }
+  if (!options.crls.empty() && options.crl_directory != nullptr) {
+    result = rustls_client_config_builder_set_crl_directory(builder, options.crl_directory);
+    if (result != RUSTLS_RESULT_OK) {
+      rustls_client_config_builder_free(builder);
+      SetError(error, result);
+      return nullptr;
+    }
   }
   for (const std::string& pem : options.trusted_roots.direct_trust_pem()) {
     result = rustls_client_config_builder_add_direct_trust_anchors(

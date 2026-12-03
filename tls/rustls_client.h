@@ -14,6 +14,7 @@
 struct rustls_client_config;
 struct rustls_connection;
 struct rustls_crypto_provider;
+struct rustls_crl_directory;
 struct rustls_accepted;
 struct rustls_accepted_alert;
 struct rustls_server_config;
@@ -72,6 +73,7 @@ struct ClientContextOptions {
   bool request_ocsp = false;
   std::vector<std::string_view> crls = {};
   uint32_t max_send_fragment = 16384;
+  const rustls_crl_directory* crl_directory = nullptr;
 };
 
 class ClientContext {

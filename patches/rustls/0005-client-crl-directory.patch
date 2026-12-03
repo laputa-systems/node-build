@@ -1,0 +1,71 @@
+--- a/src/webpki/client_verifier.rs
++++ b/src/webpki/client_verifier.rs
+@@ -28,6 +28,7 @@
+     roots: Arc<RootCertStore>,
+     root_hint_subjects: Vec<DistinguishedName>,
+     crls: Vec<CertificateRevocationListDer<'static>>,
++    crl_lookup: Option<Arc<dyn webpki::CrlLookup>>,
+     revocation_check_depth: RevocationCheckDepth,
+     unknown_revocation_policy: UnknownStatusPolicy,
+     revocation_expiration_policy: ExpirationPolicy,
+@@ -44,6 +45,7 @@
+             root_hint_subjects: roots.subjects(),
+             roots,
+             crls: Vec::new(),
++            crl_lookup: None,
+             anon_policy: AnonymousClientPolicy::Deny,
+             revocation_check_depth: RevocationCheckDepth::Chain,
+             unknown_revocation_policy: UnknownStatusPolicy::Deny,
+@@ -104,6 +106,12 @@
+         self
+     }
+ 
++    /// Add a store-scoped source of CRLs for each certificate issuer.
++    pub fn with_crl_lookup(mut self, lookup: Arc<dyn webpki::CrlLookup>) -> Self {
++        self.crl_lookup = Some(lookup);
++        self
++    }
++
+     /// Only check the end entity certificate revocation status when using CRLs.
+     ///
+     /// If CRLs are provided using [`with_crls`][Self::with_crls] only check the end entity
+@@ -178,6 +186,7 @@
+             self.roots,
+             self.root_hint_subjects,
+             parse_crls(self.crls)?,
++            self.crl_lookup,
+             self.revocation_check_depth,
+             self.unknown_revocation_policy,
+             self.revocation_expiration_policy,
+@@ -253,6 +262,7 @@
+     roots: Arc<RootCertStore>,
+     root_hint_subjects: Vec<DistinguishedName>,
+     crls: Vec<CertRevocationList<'static>>,
++    crl_lookup: Option<Arc<dyn webpki::CrlLookup>>,
+     revocation_check_depth: RevocationCheckDepth,
+     unknown_revocation_policy: UnknownStatusPolicy,
+     revocation_expiration_policy: ExpirationPolicy,
+@@ -322,6 +332,7 @@
+         roots: Arc<RootCertStore>,
+         root_hint_subjects: Vec<DistinguishedName>,
+         crls: Vec<CertRevocationList<'static>>,
++    crl_lookup: Option<Arc<dyn webpki::CrlLookup>>,
+         revocation_check_depth: RevocationCheckDepth,
+         unknown_revocation_policy: UnknownStatusPolicy,
+         revocation_expiration_policy: ExpirationPolicy,
+@@ -332,6 +343,7 @@
+             roots,
+             root_hint_subjects,
+             crls,
++            crl_lookup,
+             revocation_check_depth,
+             unknown_revocation_policy,
+             revocation_expiration_policy,
+@@ -375,6 +387,7 @@
+                     // Note: safe to unwrap here - new is only fallible if no CRLs are provided
+                     //       and we verify this above.
+                     .unwrap()
++                    .with_crl_lookup(self.crl_lookup.as_deref())
+                     .with_depth(self.revocation_check_depth)
+                     .with_status_policy(self.unknown_revocation_policy)
+                     .with_expiration_policy(self.revocation_expiration_policy)

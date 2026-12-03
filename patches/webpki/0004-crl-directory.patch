@@ -1,0 +1,157 @@
+--- a/src/crl/mod.rs
++++ b/src/crl/mod.rs
+@@ -20,6 +20,11 @@
+ 
+ use core::fmt::Debug;
+ 
++#[cfg(feature = "alloc")]
++pub trait CrlLookup: Debug + Send + Sync {
++    fn lookup(&self, issuer: &[u8], has_cached_issuer: bool) -> Result<alloc::vec::Vec<alloc::vec::Vec<u8>>, Error>;
++}
++
+ mod types;
+ pub use types::{
+     BorrowedCertRevocationList, BorrowedRevokedCert, CertRevocationList, RevocationReason,
+@@ -31,6 +36,8 @@
+ #[derive(Debug, Copy, Clone)]
+ pub struct RevocationOptionsBuilder<'a> {
+     crls: &'a [&'a CertRevocationList<'a>],
++    #[cfg(feature = "alloc")]
++    lookup: Option<&'a dyn CrlLookup>,
+ 
+     depth: RevocationCheckDepth,
+ 
+@@ -63,6 +70,8 @@
+ 
+         Ok(Self {
+             crls,
++            #[cfg(feature = "alloc")]
++            lookup: None,
+             depth: RevocationCheckDepth::Chain,
+             status_policy: UnknownStatusPolicy::Deny,
+             expiration_policy: ExpirationPolicy::Ignore,
+@@ -89,10 +98,18 @@
+         self
+     }
+ 
++    #[cfg(feature = "alloc")]
++    pub fn with_crl_lookup(mut self, lookup: Option<&'a dyn CrlLookup>) -> Self {
++        self.lookup = lookup;
++        self
++    }
++
+     /// Construct a [RevocationOptions] instance based on the builder's configuration.
+     pub fn build(self) -> RevocationOptions<'a> {
+         RevocationOptions {
+             crls: self.crls,
++            #[cfg(feature = "alloc")]
++            lookup: self.lookup,
+             depth: self.depth,
+             status_policy: self.status_policy,
+             expiration_policy: self.expiration_policy,
+@@ -105,6 +122,8 @@
+ #[derive(Debug, Copy, Clone)]
+ pub struct RevocationOptions<'a> {
+     pub(crate) crls: &'a [&'a CertRevocationList<'a>],
++    #[cfg(feature = "alloc")]
++    pub(crate) lookup: Option<&'a dyn CrlLookup>,
+     pub(crate) depth: RevocationCheckDepth,
+     pub(crate) status_policy: UnknownStatusPolicy,
+     pub(crate) expiration_policy: ExpirationPolicy,
+@@ -133,10 +152,28 @@
+         // OpenSSL prefers a valid, newer CRL for equal scope. Only compare
+         // CRLs with the same issuing distribution point; distinct applicable
+         // scopes or equally recent CRLs are ambiguous and fail closed.
+-        let mut selected: Option<&&CertRevocationList<'_>> = None;
++        #[cfg(feature = "alloc")]
++        let dynamic_der = match self.lookup {
++            Some(lookup) => lookup.lookup(issuer_subject.as_slice_less_safe(),
++                self.crls.iter().any(|crl| crl.issuer() == issuer_subject.as_slice_less_safe()))?,
++            None => alloc::vec::Vec::new(),
++        };
++        #[cfg(feature = "alloc")]
++        let dynamic = dynamic_der.iter().map(|der| {
++            BorrowedCertRevocationList::from_der(der).map(CertRevocationList::Borrowed)
++        }).collect::<Result<alloc::vec::Vec<_>, _>>()?;
++        #[cfg(feature = "alloc")]
++        if dynamic.iter().any(|crl| crl.issuing_distribution_point().is_some()) {
++            return Err(Error::UnknownRevocationStatus);
++        }
++        #[cfg(feature = "alloc")]
++        let candidates = self.crls.iter().copied().chain(dynamic.iter());
++        #[cfg(not(feature = "alloc"))]
++        let candidates = self.crls.iter().copied();
++        let mut selected: Option<&CertRevocationList<'_>> = None;
+         let mut invalid_time = None;
+         let mut scope = None;
+-        for candidate in self.crls.iter().filter(|crl| crl.authoritative(path)) {
++        for candidate in candidates.filter(|crl| crl.authoritative(path)) {
+             let candidate_scope = candidate.issuing_distribution_point();
+             if let Some(previous_scope) = scope {
+                 if previous_scope != candidate_scope {
+@@ -157,6 +194,7 @@
+             if let Some(previous) = selected {
+                 match candidate.this_update().cmp(&previous.this_update()) {
+                     core::cmp::Ordering::Greater => selected = Some(candidate),
++                    core::cmp::Ordering::Equal if candidate.same_signature(previous) => {},
+                     core::cmp::Ordering::Equal => return Err(Error::UnknownRevocationStatus),
+                     core::cmp::Ordering::Less => {}
+                 }
+--- a/src/crl/types.rs
++++ b/src/crl/types.rs
+@@ -47,6 +47,25 @@
+ }
+ 
+ impl CertRevocationList<'_> {
++    pub(crate) fn same_signature(&self, other: &Self) -> bool {
++        fn signed<'a>(crl: &'a CertRevocationList<'_>) -> SignedData<'a> {
++            match crl {
++                #[cfg(feature = "alloc")]
++                CertRevocationList::Owned(crl) => crl.signed_data.borrow(),
++                CertRevocationList::Borrowed(crl) => SignedData {
++                    data: crl.signed_data.data,
++                    algorithm: crl.signed_data.algorithm,
++                    signature: crl.signed_data.signature,
++                },
++            }
++        }
++        let a = signed(self);
++        let b = signed(other);
++        a.data.as_slice_less_safe() == b.data.as_slice_less_safe()
++            && a.algorithm.as_slice_less_safe() == b.algorithm.as_slice_less_safe()
++            && a.signature.as_slice_less_safe() == b.signature.as_slice_less_safe()
++    }
++
+     /// Return the DER encoded issuer of the CRL.
+     pub fn issuer(&self) -> &[u8] {
+         match self {
+--- a/src/end_entity.rs
++++ b/src/end_entity.rs
+@@ -129,6 +129,7 @@
+         time: UnixTime,
+         client_auth: bool,
+         crls: &[pki_types::CertificateRevocationListDer<'_>],
++        lookup: Option<&dyn crate::CrlLookup>,
+     ) -> Result<(), Error> {
+         if !crate::public_values_eq(self.inner.issuer, self.inner.subject) {
+             return Err(Error::UnknownIssuer);
+@@ -172,6 +173,7 @@
+             let refs = parsed.iter().collect::<alloc::vec::Vec<_>>();
+             let options = crate::RevocationOptionsBuilder::new(&refs)
+                 .map_err(|_| Error::UnknownRevocationStatus)?
++                .with_crl_lookup(lookup)
+                 .with_expiration_policy(crate::ExpirationPolicy::Enforce).build();
+             options.check(&path.node(), self.inner.subject, self.inner.spki,
+                           self.inner.key_usage, supported_sig_algs, &mut budget, time)?;
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -77,6 +77,9 @@
+ 
+ #[cfg(test)]
+ pub(crate) mod test_utils;
++
++#[cfg(feature = "alloc")]
++pub use crl::CrlLookup;
+ 
+ pub use {
+     cert::Cert,
