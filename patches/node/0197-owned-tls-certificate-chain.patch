@@ -1,0 +1,85 @@
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -2077,6 +2077,60 @@
+   return std::string(buffer->data, buffer->length);
+ }
+ 
++static std::optional<std::string> OwnedCertificatePem(const uint8_t* input,
++                                                       size_t length,
++                                                       bool identity) {
++  ncrypto::DeleteFnPtr<gshim_x509, gshim_x509_free> certificate(
++      identity ? gshim_x509_new_input(input, length)
++               : gshim_x509_new_trust(input, length));
++  if (!certificate) return std::nullopt;
++  gshim_x509_value* raw = nullptr;
++  if (gshim_x509_get(certificate.get(), GSHIM_X509_PEM, &raw) != GSHIM_X509_PRESENT)
++    return std::nullopt;
++  ncrypto::DeleteFnPtr<gshim_x509_value, gshim_x509_value_free> pem(raw);
++  size_t pem_length = 0;
++  const auto* pem_data = gshim_x509_value_data(pem.get(), &pem_length);
++  if (!pem_data || pem_length == 0) return std::nullopt;
++  return std::string(reinterpret_cast<const char*>(pem_data), pem_length);
++}
++
++static bool IsPemWhitespace(char c) {
++  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
++}
++
++static std::optional<std::string> OwnedCertificateChain(std::string_view input,
++                                                        X509* issuer) {
++  constexpr std::string_view begin = "-----BEGIN CERTIFICATE-----";
++  constexpr std::string_view end = "-----END CERTIFICATE-----";
++  std::string chain;
++  size_t count = 0;
++  while (true) {
++    while (!input.empty() && IsPemWhitespace(input.front())) input.remove_prefix(1);
++    if (input.empty()) break;
++    if (input.substr(0, begin.size()) != begin) return std::nullopt;
++    const size_t end_offset = input.find(end, begin.size());
++    if (end_offset == std::string_view::npos) return std::nullopt;
++    const size_t size = end_offset + end.size();
++    auto pem = OwnedCertificatePem(reinterpret_cast<const uint8_t*>(input.data()), size, count == 0);
++    if (!pem) return std::nullopt;
++    chain += *pem;
++    count++;
++    input.remove_prefix(size);
++  }
++  if (count == 0) return std::nullopt;
++  if (count == 1 && issuer) {
++    const int size = i2d_X509(issuer, nullptr);
++    if (size <= 0) return std::nullopt;
++    std::vector<uint8_t> der(size);
++    unsigned char* cursor = der.data();
++    if (i2d_X509(issuer, &cursor) != size) return std::nullopt;
++    auto pem = OwnedCertificatePem(der.data(), der.size(), false);
++    if (!pem) return std::nullopt;
++    chain += *pem;
++  }
++  return chain;
++}
++
+ static bool IsEcCertificate(X509* cert) {
+   return cert && ncrypto::EVPKeyPointer::isA(X509_get0_pubkey(cert), KeyAlgorithm::EC);
+ }
+@@ -2315,6 +2369,11 @@
+   rustls_identity_.reset();
+   cert_.reset();
+   issuer_.reset();
++  char* input_data = nullptr;
++  const long input_length = BIO_get_mem_data(bio.get(), &input_data);
++  const std::string input = input_length > 0 && input_data
++                                ? std::string(input_data, static_cast<size_t>(input_length))
++                                : std::string();
+ 
+   // The SSL_CTX_use_certificate_chain call here is not from openssl, this is
+   // the method implemented elsewhere in this file. The naming is a bit
+@@ -2330,7 +2389,8 @@
+   if (IsEcCertificate(cert)) slot = &ec_certificate_;
+   if (IsRsaCertificate(cert)) slot = &rsa_certificate_;
+   if (slot) {
+-    auto chain = EncodeRustlsCertificateChain();
++    auto owned_chain = OwnedCertificateChain(input, issuer_.get());
++    auto chain = owned_chain ? std::move(*owned_chain) : EncodeRustlsCertificateChain();
+     if (chain.empty() || X509_up_ref(cert) != 1) {
+       *slot = {};
+       if (IsEcCertificate(cert)) ec_identity_.reset();
