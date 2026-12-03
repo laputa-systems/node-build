@@ -1,0 +1,517 @@
+--- a/src/crypto/crypto_hmac.cc
++++ b/src/crypto/crypto_hmac.cc
+@@ -18,3 +18,2 @@
+ using ncrypto::Digest;
+-using ncrypto::HMACCtxPointer;
+ using v8::Boolean;
+@@ -35,3 +34,3 @@
+ const OwnedDigestName* FindOwnedHmacDigest(const char* name) {
+-  const auto* digest = FindOwnedDigest(name);
++  const auto* digest = FindOwnedHashDigest(name);
+   if (digest == nullptr) return nullptr;
+@@ -54,3 +53,3 @@
+ void Hmac::MemoryInfo(MemoryTracker* tracker) const {
+-  tracker->TrackFieldWithSize("context", ctx_ ? kSizeOf_HMAC_CTX : 0);
++  tracker->TrackFieldWithSize("context", owned_ ? gshim_hmac_memory_size() : 0);
+ }
+@@ -88,30 +87,14 @@
+-
++
+-  if (const auto* digest = FindOwnedHmacDigest(hash_type)) {
+-    ctx_.reset();
+-    owned_.reset(gshim_hmac_new(digest->algorithm,
+-        reinterpret_cast<const uint8_t*>(key), static_cast<size_t>(key_len)));
+-    if (!owned_) return ThrowCryptoError(env(), ERR_get_error());
+-    owned_size_ = digest->size;
+-    return;
++  const auto* digest = FindOwnedHmacDigest(hash_type);
++  if (digest == nullptr) {
++    if (FindOwnedHashDigest(hash_type) || IsKnownUnservedDigest(hash_type)) {
++      return ThrowHashError(env(), "error:0308010C:digital envelope routines::unsupported",
++                            "ERR_OSSL_EVP_UNSUPPORTED");
++    }
++    return THROW_ERR_CRYPTO_INVALID_DIGEST(env(), "Invalid digest: %s", hash_type);
+   }
+-
+-  Digest md = GetDigest(env(), hash_type);
+-  if (!md) [[unlikely]] {
+-    return THROW_ERR_CRYPTO_INVALID_DIGEST(
+-        env(), "Invalid digest: %s", hash_type);
+-  }
+-  if (key_len == 0) {
+-    key = "";
+-  }
+-
+-  owned_.reset();
+-  ctx_ = NewHmacContext(env(), md);
+-  ncrypto::Buffer<const void> key_buf{
+-      .data = key,
+-      .len = static_cast<size_t>(key_len),
+-  };
+-  if (!ctx_.init(key_buf, md)) [[unlikely]] {
+-    ctx_.reset();
+-    return ThrowCryptoError(env(), ERR_get_error());
+-  }
++  owned_.reset(gshim_hmac_new(digest->algorithm,
++      reinterpret_cast<const uint8_t*>(key), static_cast<size_t>(key_len)));
++  if (!owned_) return ThrowCryptoError(env(), ERR_get_error());
++  owned_size_ = digest->size;
+ }
+@@ -129,9 +112,4 @@
+ bool Hmac::HmacUpdate(const char* data, size_t len) {
+-  if (owned_) return gshim_hmac_update(owned_.get(),
++  return owned_ && gshim_hmac_update(owned_.get(),
+       reinterpret_cast<const uint8_t*>(data), len) == 1;
+-  ncrypto::Buffer<const void> buf{
+-      .data = data,
+-      .len = len,
+-  };
+-  return ctx_.update(buf);
+ }
+@@ -173,8 +151,2 @@
+     hmac->owned_.reset();
+-  } else if (hmac->ctx_) {
+-    if (!hmac->ctx_.digestInto(&buf)) [[unlikely]] {
+-      hmac->ctx_.reset();
+-      return ThrowCryptoError(env, ERR_get_error(), "Failed to finalize HMAC");
+-    }
+-    hmac->ctx_.reset();
+   } else {
+@@ -199,3 +171,2 @@
+       signature(std::move(other.signature)),
+-      digest(other.digest),
+       owned_algorithm(other.owned_algorithm),
+@@ -234,5 +205,9 @@
+   }
+-  if (params->owned_algorithm == 0) params->digest = Digest::FromName(*digest);
+-  if (params->owned_algorithm == 0 && !params->digest) [[unlikely]] {
+-    THROW_ERR_CRYPTO_INVALID_DIGEST(env, "Invalid digest: %s", digest);
++  if (params->owned_algorithm == 0) [[unlikely]] {
++    if (FindOwnedHashDigest(*digest) || IsKnownUnservedDigest(*digest)) {
++      ThrowHashError(env, "error:0308010C:digital envelope routines::unsupported",
++                     "ERR_OSSL_EVP_UNSUPPORTED");
++    } else {
++      THROW_ERR_CRYPTO_INVALID_DIGEST(env, "Invalid digest: %s", digest);
++    }
+     return Nothing<void>();
+@@ -269,40 +244,12 @@
+                             CryptoErrorStore* errors) {
+-  if (params.owned_algorithm != 0) {
+-    ncrypto::DeleteFnPtr<gshim_hmac, gshim_hmac_free> owned(gshim_hmac_new(
+-        params.owned_algorithm,
+-        reinterpret_cast<const uint8_t*>(params.key.GetSymmetricKey()),
+-        params.key.GetSymmetricKeySize()));
+-    if (!owned || gshim_hmac_update(owned.get(), params.data.data<uint8_t>(),
+-                                     params.data.size()) != 1) return false;
+-    auto buf = ncrypto::DataPointer::Alloc(params.owned_size);
+-    if (!buf || gshim_hmac_final(owned.get(), buf.get<uint8_t>(), params.owned_size) != 1)
+-      return false;
+-    *out = ByteSource::Allocated(buf.release());
+-    return true;
+-  }
+-  auto ctx = HMACCtxPointer::New();
+-
+-  ncrypto::Buffer<const void> key_buf{
+-      .data = params.key.GetSymmetricKey(),
+-      .len = params.key.GetSymmetricKeySize(),
+-  };
+-  if (!ctx.init(key_buf, params.digest)) [[unlikely]] {
++  ncrypto::DeleteFnPtr<gshim_hmac, gshim_hmac_free> owned(gshim_hmac_new(
++      params.owned_algorithm,
++      reinterpret_cast<const uint8_t*>(params.key.GetSymmetricKey()),
++      params.key.GetSymmetricKeySize()));
++  if (!owned || gshim_hmac_update(owned.get(), params.data.data<uint8_t>(),
++                                   params.data.size()) != 1) return false;
++  auto buf = ncrypto::DataPointer::Alloc(params.owned_size);
++  if (!buf || gshim_hmac_final(owned.get(), buf.get<uint8_t>(), params.owned_size) != 1)
+     return false;
+-  }
+-
+-  ncrypto::Buffer<const void> buffer{
+-      .data = params.data.data(),
+-      .len = params.data.size(),
+-  };
+-  if (!ctx.update(buffer)) [[unlikely]] {
+-    return false;
+-  }
+-
+-  auto buf = ctx.digest();
+-  if (!buf) [[unlikely]]
+-    return false;
+-
+-  DCHECK(!buf.isSecure());
+   *out = ByteSource::Allocated(buf.release());
+-
+   return true;
+--- a/src/crypto/crypto_hmac.h
++++ b/src/crypto/crypto_hmac.h
+@@ -41,3 +41,2 @@
+  private:
+-  ncrypto::HMACCtxPointer ctx_;
+   ncrypto::DeleteFnPtr<gshim_hmac, gshim_hmac_free> owned_{};
+@@ -51,3 +50,2 @@
+   ByteSource signature;
+-  ncrypto::Digest digest;
+   int owned_algorithm = 0;
+--- a/src/crypto/crypto_hash.cc
++++ b/src/crypto/crypto_hash.cc
+@@ -233,13 +233,2 @@
+-
++
+-ncrypto::HMACCtxPointer NewHmacContext(Environment* env,
+-                                       const ncrypto::Digest& md) {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (const auto* hmac_template = env->provider_digest_cache->getHmacTemplate(
+-          md)) {
+-    if (auto ctx = hmac_template->clone()) return ctx;
+-  }
+-#endif
+-  return ncrypto::HMACCtxPointer::New();
+-}
+-
+ const OwnedDigestName* FindOwnedHashDigest(const char* name) {
+--- a/src/crypto/crypto_hash.h
++++ b/src/crypto/crypto_hash.h
+@@ -21,2 +21,4 @@
+ const OwnedDigestName* FindOwnedDigest(const char* name);
++const OwnedDigestName* FindOwnedHashDigest(const char* name);
++void ThrowHashError(Environment* env, const char* message, const char* code);
+ const OwnedDigestName* FindOwnedKdfDigest(const char* name);
+@@ -36,7 +38,2 @@
+-
++
+-// Returns an HMAC context to be keyed with md. Contexts for digests from
+-// GetDigest() are duplicated from a cached template, so keying them does not
+-// fetch HMAC or md again.
+-ncrypto::HMACCtxPointer NewHmacContext(Environment* env,
+-                                       const ncrypto::Digest& md);
+-
++
+--- a/src/crypto/crypto_util.h
++++ b/src/crypto/crypto_util.h
+@@ -56,3 +56,2 @@
+ constexpr size_t kSizeOf_EVP_PKEY_CTX = 80;
+-constexpr size_t kSizeOf_HMAC_CTX = 32;
+ constexpr size_t kSizeOf_SSL_CTX = 240;
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -3819,21 +3819,2 @@
+-
++
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-const HMACCtxPointer* DigestCache::getHmacTemplate(const EVP_MD* digest) {
+-  if (digest == nullptr) return nullptr;
+-  for (size_t index = 0; index < digests_.size(); index++) {
+-    if (digests_[index].get() != digest) continue;
+-    if (hmac_templates_.size() <= index) {
+-      hmac_templates_.resize(digests_.size());
+-    }
+-    if (!hmac_templates_[index]) {
+-      auto ctx = HMACCtxPointer::New(Digest::Ref(digest));
+-      if (!ctx) return nullptr;
+-      hmac_templates_[index] = std::make_unique<HMACCtxPointer>(std::move(ctx));
+-    }
+-    return hmac_templates_[index].get();
+-  }
+-  return nullptr;
+-}
+-#endif
+-
+ const DigestCache::AliasMap& DigestCache::aliases() const {
+@@ -6382,65 +6363,3 @@
+ // ============================================================================
+-
+-#if !OPENSSL_WITH_EVP_MAC
+-HMACCtxPointer::HMACCtxPointer() : ctx_(nullptr) {}
+-
+-HMACCtxPointer::HMACCtxPointer(HMAC_CTX* ctx) : ctx_(ctx) {}
+-
+-HMACCtxPointer::HMACCtxPointer(HMACCtxPointer&& other) noexcept
+-    : ctx_(other.release()) {}
+-
+-HMACCtxPointer& HMACCtxPointer::operator=(HMACCtxPointer&& other) noexcept {
+-  ctx_.reset(other.release());
+-  return *this;
+-}
+-
+-HMACCtxPointer::~HMACCtxPointer() {
+-  reset();
+-}
+-
+-void HMACCtxPointer::reset(HMAC_CTX* ctx) {
+-  ctx_.reset(ctx);
+-}
+-
+-HMAC_CTX* HMACCtxPointer::release() {
+-  return ctx_.release();
+-}
+-
+-bool HMACCtxPointer::init(const Buffer<const void>& buf, const Digest& md) {
+-  if (!ctx_) return false;
+-  const EVP_MD* md_ptr = md;
+-  return HMAC_Init_ex(ctx_.get(), buf.data, buf.len, md_ptr, nullptr) == 1;
+-}
+-
+-bool HMACCtxPointer::update(const Buffer<const void>& buf) {
+-  if (!ctx_) return false;
+-  return HMAC_Update(ctx_.get(),
+-                     static_cast<const unsigned char*>(buf.data),
+-                     buf.len) == 1;
+-}
+-
++
+-DataPointer HMACCtxPointer::digest() {
+-  auto data = DataPointer::Alloc(EVP_MAX_MD_SIZE);
+-  if (!data) return {};
+-  Buffer<void> buf = data;
+-  if (!digestInto(&buf)) return {};
+-  return data.resize(buf.len);
+-}
+-
+-bool HMACCtxPointer::digestInto(Buffer<void>* buf) {
+-  if (!ctx_) return false;
+-
+-  unsigned int len = buf->len;
+-  if (!HMAC_Final(ctx_.get(), static_cast<unsigned char*>(buf->data), &len)) {
+-    return false;
+-  }
+-  buf->len = len;
+-  return true;
+-}
+-
+-HMACCtxPointer HMACCtxPointer::New() {
+-  return HMACCtxPointer(HMAC_CTX_new());
+-}
+-#endif  // !OPENSSL_WITH_EVP_MAC
+-
+ #if OPENSSL_WITH_EVP_MAC
+@@ -6614,139 +6533,4 @@
+   return EVPMacCtxPointer(EVP_MAC_CTX_new(mac));
+-}
+-
+-HMACCtxPointer::HMACCtxPointer() = default;
+-
+-HMACCtxPointer::HMACCtxPointer(EVPMacPointer&& mac, EVPMacCtxPointer&& ctx)
+-    : mac_(std::move(mac)), ctx_(std::move(ctx)) {}
+-
+-HMACCtxPointer::HMACCtxPointer(HMACCtxPointer&& other) noexcept
+-    : mac_(std::move(other.mac_)),
+-      ctx_(std::move(other.ctx_)),
+-      shim_(std::move(other.shim_)),
+-      md_(other.md_),
+-      md_size_(other.md_size_) {
+-  other.md_ = nullptr;
+-  other.md_size_ = 0;
+-}
+-
+-HMACCtxPointer& HMACCtxPointer::operator=(HMACCtxPointer&& other) noexcept {
+-  if (this == &other) return *this;
+-  mac_ = std::move(other.mac_);
+-  ctx_ = std::move(other.ctx_);
+-  shim_ = std::move(other.shim_);
+-  md_ = other.md_;
+-  md_size_ = other.md_size_;
+-  other.md_ = nullptr;
+-  other.md_size_ = 0;
+-  return *this;
+-}
+-
+-HMACCtxPointer::~HMACCtxPointer() {
+-  reset();
+ }
+-
++
+-void HMACCtxPointer::reset() {
+-  ctx_.reset();
+-  mac_.reset();
+-  shim_.reset();
+-  md_ = nullptr;
+-  md_size_ = 0;
+-}
+-
+-bool HMACCtxPointer::init(const Buffer<const void>& buf, const Digest& md) {
+-  if (!ctx_ || !md) return false;
+-  shim_.reset();
+-  const int alg = ShimHmacDigest(md);
+-  if (alg == 0) return RefuseUnserved();
+-  shim_.reset(gshim_hmac_new(
+-      alg, static_cast<const uint8_t*>(buf.data), buf.len));
+-  if (!shim_) return false;
+-  md_ = md.get();
+-  md_size_ = md.size();
+-  return true;
+-}
+-
+-bool HMACCtxPointer::update(const Buffer<const void>& buf) {
+-  if (!ctx_) return false;
+-  if (shim_) {
+-    return gshim_hmac_update(
+-               shim_.get(), static_cast<const uint8_t*>(buf.data), buf.len) ==
+-           1;
+-  }
+-  return ctx_.update(buf);
+-}
+-
+-DataPointer HMACCtxPointer::digest() {
+-  if (md_size_ == 0) return {};
+-  auto data = DataPointer::Alloc(md_size_);
+-  if (!data) return {};
+-  Buffer<void> buf = data;
+-  if (!digestInto(&buf)) return {};
+-  return data.resize(buf.len);
+-}
+-
+-bool HMACCtxPointer::digestInto(Buffer<void>* buf) {
+-  if (!ctx_) return false;
+-  if (shim_) {
+-    if (buf->len < md_size_ ||
+-        gshim_hmac_final(
+-            shim_.get(), static_cast<uint8_t*>(buf->data), md_size_) != 1) {
+-      return false;
+-    }
+-    buf->len = md_size_;
+-    return true;
+-  }
+-
+-  size_t len = buf->len;
+-  if (EVP_MAC_final(
+-          ctx_.get(), static_cast<unsigned char*>(buf->data), &len, buf->len) !=
+-      1)
+-    return false;
+-
+-  buf->len = len;
+-  return true;
+-}
+-
+-HMACCtxPointer HMACCtxPointer::clone() const {
+-  if (!ctx_) return {};
+-  if (shim_) {
+-    RefuseUnserved();
+-    return {};
+-  }
+-  EVPMacCtxPointer ctx(EVP_MAC_CTX_dup(ctx_.get()));
+-  if (!ctx) return {};
+-  HMACCtxPointer result(EVPMacPointer(), std::move(ctx));
+-  result.md_ = md_;
+-  result.md_size_ = md_size_;
+-  return result;
+-}
+-
+-HMACCtxPointer HMACCtxPointer::New() {
+-  auto mac = EVPMacPointer::Fetch(OSSL_MAC_NAME_HMAC);
+-  if (!mac) return {};
+-
+-  auto ctx = EVPMacCtxPointer::New(mac.get());
+-  if (!ctx) return {};
+-
+-  return HMACCtxPointer(std::move(mac), std::move(ctx));
+-}
+-
+-HMACCtxPointer HMACCtxPointer::New(const Digest& md) {
+-  if (!md) return {};
+-  const char* md_name = EVP_MD_get0_name(md);
+-  if (md_name == nullptr) return {};
+-
+-  auto result = New();
+-  if (!result) return {};
+-
+-  OSSL_PARAM params[] = {
+-      OSSL_PARAM_construct_utf8_string(
+-          OSSL_MAC_PARAM_DIGEST, const_cast<char*>(md_name), 0),
+-      OSSL_PARAM_construct_end(),
+-  };
+-  if (EVP_MAC_CTX_set_params(result.ctx_.get(), params) != 1) return {};
+-  result.md_ = md.get();
+-  result.md_size_ = md.size();
+-  return result;
+-}
+ #endif  // OPENSSL_WITH_EVP_MAC
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -325,3 +325,2 @@
+ class EVPKeyPointer;
+-class HMACCtxPointer;
+ class KeyAlgorithm;
+@@ -439,7 +438,2 @@
+   const AliasMap& aliases() const;
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  // Returns an HMAC context for the cached digest that has no key yet.
+-  // Duplicating it avoids fetching HMAC and the digest for every context.
+-  const HMACCtxPointer* getHmacTemplate(const EVP_MD* digest);
+-#endif
+-
++
+@@ -451,3 +445,2 @@
+   std::vector<EVPMDPointer> digests_;
+-  std::vector<std::unique_ptr<HMACCtxPointer>> hmac_templates_;
+   AliasMap aliases_;
+@@ -1720,32 +1713,3 @@
+   DeleteFnPtr<EVP_MD, EVP_MD_free> shim_md_;
+-};
+-
+-#if !OPENSSL_WITH_EVP_MAC
+-class HMACCtxPointer final {
+- public:
+-  HMACCtxPointer();
+-  explicit HMACCtxPointer(HMAC_CTX* ctx);
+-  HMACCtxPointer(HMACCtxPointer&& other) noexcept;
+-  HMACCtxPointer& operator=(HMACCtxPointer&& other) noexcept;
+-  NCRYPTO_DISALLOW_COPY(HMACCtxPointer)
+-  ~HMACCtxPointer();
+-
+-  inline bool operator==(std::nullptr_t) noexcept { return ctx_ == nullptr; }
+-  inline operator bool() const { return ctx_ != nullptr; }
+-  inline HMAC_CTX* get() const { return ctx_.get(); }
+-  inline operator HMAC_CTX*() const { return ctx_.get(); }
+-  void reset(HMAC_CTX* ctx = nullptr);
+-  HMAC_CTX* release();
+-
+-  bool init(const Buffer<const void>& buf, const Digest& md);
+-  bool update(const Buffer<const void>& buf);
+-  DataPointer digest();
+-  bool digestInto(Buffer<void>* buf);
+-
+-  static HMACCtxPointer New();
+-
+- private:
+-  DeleteFnPtr<HMAC_CTX, HMAC_CTX_free> ctx_;
+ };
+-#endif  // !OPENSSL_WITH_EVP_MAC
+-
++
+@@ -1851,34 +1815,2 @@
+-
++
+-class HMACCtxPointer final {
+- public:
+-  HMACCtxPointer();
+-  HMACCtxPointer(HMACCtxPointer&& other) noexcept;
+-  HMACCtxPointer& operator=(HMACCtxPointer&& other) noexcept;
+-  NCRYPTO_DISALLOW_COPY(HMACCtxPointer)
+-  ~HMACCtxPointer();
+-
+-  inline bool operator==(std::nullptr_t) noexcept { return ctx_ == nullptr; }
+-  inline operator bool() const { return ctx_ != nullptr; }
+-  void reset();
+-
+-  bool init(const Buffer<const void>& buf, const Digest& md);
+-  bool update(const Buffer<const void>& buf);
+-  DataPointer digest();
+-  bool digestInto(Buffer<void>* buf);
+-  HMACCtxPointer clone() const;
+-
+-  static HMACCtxPointer New();
+-  // Creates a context that already uses md, so that init() does not have to
+-  // fetch md again when it is called with the same digest.
+-  static HMACCtxPointer New(const Digest& md);
+-
+- private:
+-  HMACCtxPointer(EVPMacPointer&& mac, EVPMacCtxPointer&& ctx);
+-
+-  EVPMacPointer mac_;
+-  EVPMacCtxPointer ctx_;
+-  DeleteFnPtr<gshim_hmac, gshim_hmac_free> shim_;
+-  const EVP_MD* md_ = nullptr;
+-  size_t md_size_ = 0;
+-};
+ #endif  // OPENSSL_WITH_EVP_MAC
