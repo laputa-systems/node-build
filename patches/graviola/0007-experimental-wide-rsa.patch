@@ -1,0 +1,3736 @@
+--- a/src/high/asn1.rs
++++ b/src/high/asn1.rs
+@@ -681,60 +681,73 @@
+             Ok(())
+         }
+     }
+ 
+     #[inline]
+     fn one_byte(&'s mut self) -> Result<u8, Error> {
+         let (byte, rest) = self.input.split_first().ok_or(Error::UnexpectedEof)?;
+         self.input = rest;
+         Ok(*byte)
+     }
+ 
+     fn take_len(&'s mut self) -> Result<usize, Error> {
+         let len_byte = self.one_byte()?;
+ 
+         match len_byte {
+             0x00..=0x7f => Ok(len_byte as usize),
+             0x81 => {
+                 let len = self.one_byte()?;
+                 if len < 0x80 {
+                     return Err(Error::NonCanonicalEncoding);
+                 }
+                 Ok(len as usize)
+             }
+             0x82 => {
+                 let len = ((self.one_byte()? as usize) << 8) | self.one_byte()? as usize;
+                 if len < 0x100 {
+                     return Err(Error::NonCanonicalEncoding);
+                 }
+                 Ok(len)
+             }
++            0x83 | 0x84 => {
++                let count = (len_byte & 0x7f) as usize;
++                let mut len = 0usize;
++                for _ in 0..count {
++                    let byte = self.one_byte()?;
++                    len = len.checked_mul(256)
++                        .and_then(|n| n.checked_add(byte as usize))
++                        .ok_or(Error::UnsupportedLargeObjectLength)?;
++                }
++                let minimum = if count == 3 { 0x1_0000 } else { 0x100_0000 };
++                if len < minimum { return Err(Error::NonCanonicalEncoding); }
++                Ok(len)
++            }
+             _ => Err(Error::UnsupportedLargeObjectLength),
+         }
+     }
+ }
+ 
+ pub(crate) struct Encoder<'a> {
+     out: &'a mut [u8],
+     written: usize,
+ }
+ 
+ impl<'a, 's> Encoder<'a> {
+     pub(crate) fn new(out: &'a mut [u8]) -> Self {
+         Encoder { out, written: 0 }
+     }
+ 
+     fn push(&'s mut self, byte: u8) -> Result<(), Error> {
+         if self.out.is_empty() {
+             return Err(Error::UnexpectedEof);
+         }
+         let out = mem::take(&mut self.out);
+         out[0] = byte;
+         self.out = &mut out[1..];
+         self.written += 1;
+         Ok(())
+     }
+ 
+     fn append_slice(&'s mut self, bytes: &[u8]) -> Result<(), Error> {
+         if self.out.len() < bytes.len() {
+             return Err(Error::UnexpectedEof);
+         }
+@@ -1212,63 +1225,82 @@
+ 
+         // 0x81 long form: one length byte
+         assert_eq!(take_len(&[0x81]), Err(Error::UnexpectedEof));
+         // ... value < 0x80 should have used the short form
+         assert_eq!(take_len(&[0x81, 0x00]), Err(Error::NonCanonicalEncoding));
+         assert_eq!(take_len(&[0x81, 0x7f]), Err(Error::NonCanonicalEncoding));
+         // ... valid
+         assert_eq!(take_len(&[0x81, 0x80]), Ok(0x80));
+         assert_eq!(take_len(&[0x81, 0xff]), Ok(0xff));
+ 
+         // 0x82 long form: two length bytes
+         assert_eq!(take_len(&[0x82]), Err(Error::UnexpectedEof));
+         assert_eq!(take_len(&[0x82, 0x01]), Err(Error::UnexpectedEof));
+         // ... value <= 0xff should have used a shorter form
+         assert_eq!(
+             take_len(&[0x82, 0x00, 0x00]),
+             Err(Error::NonCanonicalEncoding)
+         );
+         assert_eq!(
+             take_len(&[0x82, 0x00, 0xfe]),
+             Err(Error::NonCanonicalEncoding)
+         );
+         assert_eq!(
+             take_len(&[0x82, 0x00, 0xff]),
+             Err(Error::NonCanonicalEncoding)
+         );
+         // ... valid
+         assert_eq!(take_len(&[0x82, 0x01, 0x00]), Ok(0x100));
+         assert_eq!(take_len(&[0x82, 0xff, 0xff]), Ok(0xffff));
+ 
+-        // 0x83 and above: more than two length bytes, unsupported
+-        assert_eq!(take_len(&[0x83]), Err(Error::UnsupportedLargeObjectLength));
++        // Three and four length bytes must use their shortest form.
++        assert_eq!(take_len(&[0x83]), Err(Error::UnexpectedEof));
++        assert_eq!(take_len(&[0x83, 0x01, 0x00]), Err(Error::UnexpectedEof));
++        assert_eq!(take_len(&[0x83, 0x00, 0xff, 0xff]), Err(Error::NonCanonicalEncoding));
++        assert_eq!(take_len(&[0x83, 0x01, 0x00, 0x00]), Ok(0x1_0000));
++        assert_eq!(take_len(&[0x83, 0xff, 0xff, 0xff]), Ok(0xff_ffff));
++        assert_eq!(take_len(&[0x84, 0x01, 0x00, 0x00]), Err(Error::UnexpectedEof));
++        assert_eq!(take_len(&[0x84, 0x00, 0xff, 0xff, 0xff]), Err(Error::NonCanonicalEncoding));
++        assert_eq!(take_len(&[0x84, 0x01, 0x00, 0x00, 0x00]), Ok(0x100_0000));
++        assert_eq!(take_len(&[0x84, 0xff, 0xff, 0xff, 0xff]), Ok(0xffff_ffff));
++        assert_eq!(take_len(&[0x85]), Err(Error::UnsupportedLargeObjectLength));
+         assert_eq!(take_len(&[0xff]), Err(Error::UnsupportedLargeObjectLength));
++    }
++
++    #[test]
++    fn large_canonical_octet_string_is_bounded_by_input() {
++        let mut input = vec![0x04, 0x83, 0x01, 0x00, 0x00];
++        input.resize(5 + 65536, 0xa5);
++        assert_eq!(OctetString::from_bytes(&input).unwrap().as_octets().len(), 65536);
++        assert_eq!(OctetString::from_bytes(&input[..input.len() - 1]).unwrap_err(), Error::UnexpectedEof);
++        input[2] = 0;
++        assert_eq!(OctetString::from_bytes(&input).unwrap_err(), Error::NonCanonicalEncoding);
+     }
+ 
+     #[test]
+     fn test_error_display() {
+         assert_eq!(format!("{}", Error::UnexpectedTag), "unexpected tag");
+         assert_eq!(
+             format!("{}", Error::UnexpectedEof),
+             "unexpected end of input"
+         );
+         assert_eq!(
+             format!("{}", Error::UnexpectedTrailingData),
+             "unexpected trailing data"
+         );
+         assert_eq!(
+             format!("{}", Error::NonCanonicalEncoding),
+             "non-canonical encoding"
+         );
+         assert_eq!(
+             format!("{}", Error::UnhandledEnumValue),
+             "unhandled enum value"
+         );
+         assert_eq!(
+             format!("{}", Error::IntegerOutOfRange),
+             "integer out of range"
+         );
+         assert_eq!(format!("{}", Error::IllegalNull), "illegal null");
+         assert_eq!(
+             format!("{}", Error::UnsupportedLargeObjectId),
+             "unsupported large object identifier"
+         );
+--- a/src/high/oaep.rs
++++ b/src/high/oaep.rs
+@@ -1,35 +1,37 @@
+ // SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+ 
+ use crate::Error;
+ use crate::high::hash::{Hash, HashContext, Sha256, Sha384, Sha512};
+ use crate::high::rsa::{SigningKey, VerifyingKey};
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++use crate::high::rsa::{PublicKey, wide_bytes};
+ use crate::low::{self, Entry, PosInt};
+ use crate::mid::rng::{RandomSource, SystemRandom};
+ use crate::mid::sha3::{Sha3_256Context, Sha3_384Context, Sha3_512Context};
+ use crate::mid::rsa_pub::MAX_PUBLIC_MODULUS_BYTES;
+ use sha1::Digest;
+ use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+ 
+ /// Hashes supported by RSAES-OAEP and MGF1.
+ #[non_exhaustive]
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub enum OaepDigest {
+     /// SHA-1, retained for interoperability with existing OAEP ciphertexts.
+     Sha1,
+     /// SHA-256.
+     Sha256,
+     /// SHA-384.
+     Sha384,
+     /// SHA-512.
+     Sha512,
+     /// SHA3-256.
+     Sha3_256,
+     /// SHA3-384.
+     Sha3_384,
+     /// SHA3-512.
+     Sha3_512,
+ }
+ 
+ impl OaepDigest {
+     pub(super) fn size(self) -> usize {
+         match self {
+@@ -82,132 +84,163 @@
+                 for part in parts { ctx.update(part); }
+                 let mut digest = ctx.finish();
+                 output[..48].copy_from_slice(&digest);
+                 low::zeroise(&mut digest);
+             }
+             Self::Sha3_512 => {
+                 let mut ctx = Sha3_512Context::new();
+                 for part in parts { ctx.update(part); }
+                 let mut digest = ctx.finish();
+                 output.copy_from_slice(&digest);
+                 low::zeroise(&mut digest);
+             }
+         }
+     }
+ }
+ 
+ /// OAEP's message hash and independently selected MGF1 hash.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct OaepParameters {
+     /// Hash used for the label and seed length.
+     pub digest: OaepDigest,
+     /// Hash used by MGF1.
+     pub mgf1_digest: OaepDigest,
+ }
+ 
+ struct SecretBytes<const N: usize>([u8; N]);
+ impl<const N: usize> Drop for SecretBytes<N> {
+     fn drop(&mut self) { low::zeroise(&mut self.0); }
+ }
+ 
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++struct SecretVec(Vec<u8>);
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++impl Drop for SecretVec {
++    fn drop(&mut self) { low::zeroise(&mut self.0); }
++}
++
+ pub(super) fn mgf1_xor(hash: OaepDigest, seed: &[u8], out: &mut [u8]) {
+     let mut digest = SecretBytes([0; 64]);
+     for (counter, chunk) in out.chunks_mut(hash.size()).enumerate() {
+         hash.hash(&[seed, &(counter as u32).to_be_bytes()], &mut digest.0);
+         for (value, mask) in chunk.iter_mut().zip(&digest.0) { *value ^= *mask; }
+     }
+ }
+ 
+ /// An RSA public key for OAEP encryption.
+ pub struct OaepPublicKey(VerifyingKey);
+ 
+ impl core::fmt::Debug for OaepPublicKey {
+     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.debug_struct("OaepPublicKey").finish_non_exhaustive()
+     }
+ }
+ 
+ impl OaepPublicKey {
+     /// Parse a PKCS#1 DER public key.
+     pub fn from_pkcs1_der(der: &[u8]) -> Result<Self, Error> {
+         VerifyingKey::from_pkcs1_der(der).map(Self)
+     }
+ 
+     /// Parse a SubjectPublicKeyInfo DER public key.
+     pub fn from_spki_der(der: &[u8]) -> Result<Self, Error> {
+         VerifyingKey::from_spki_der(der).map(Self)
+     }
+ 
+     /// Encode the public key as PKCS#1 DER.
+     pub fn to_pkcs1_der<'a>(&self, out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         self.0.to_pkcs1_der(out)
+     }
+ 
+     /// Encode the public key as SubjectPublicKeyInfo DER.
+     pub fn to_spki_der<'a>(&self, out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         self.0.to_spki_der(out)
+     }
+ 
+     /// Borrow the key for RSA signature verification.
+     pub fn verifying_key(&self) -> &VerifyingKey { &self.0 }
+ 
+     /// The ciphertext size in bytes.
+-    pub fn modulus_len_bytes(&self) -> usize { self.0.0.modulus_len_bytes() }
++    pub fn modulus_len_bytes(&self) -> usize { self.0.modulus_len_bytes() }
+ 
+     /// Encrypt one message with a fresh random OAEP seed into `out`.
+     ///
+     /// Returns `WrongLength` if the message or output buffer does not fit.
+     /// Returns `RngFailed` if the system random source fails.
+     pub fn encrypt<'a>(&self, message: &[u8], label: &[u8], params: OaepParameters,
+                        out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
+-        let k = self.modulus_len_bytes();
++        #[cfg(any(test, feature = "experimental-wide-rsa"))]
++        if let PublicKey::Wide(key) = &self.0.0 {
++            let k = self.modulus_len_bytes();
++            let h = params.digest.size();
++            if out.len() < k || message.len() > k.saturating_sub(2 * h + 2) || k < 2 * h + 2 {
++                return Err(Error::WrongLength);
++            }
++            let mut encoded = SecretVec(wide_bytes(k)?);
++            let (_, tail) = encoded.0.split_at_mut(1);
++            let (seed, db) = tail.split_at_mut(h);
++            let mut label_hash = SecretBytes([0u8; 64]);
++            params.digest.hash(&[label], &mut label_hash.0);
++            db[..h].copy_from_slice(&label_hash.0[..h]);
++            let separator = db.len() - message.len() - 1;
++            db[separator] = 1;
++            db[separator + 1..].copy_from_slice(message);
++            SystemRandom.fill(seed)?;
++            mgf1_xor(params.mgf1_digest, seed, db);
++            mgf1_xor(params.mgf1_digest, db, seed);
++            low::ct::secret_slice(&encoded.0);
++            key.public_op(&encoded.0, &mut out[..k])?;
++            return Ok(&out[..k]);
++        }
++        let key = self.0.standard()?;
++        let k = key.modulus_len_bytes();
+         let h = params.digest.size();
+         if out.len() < k || message.len() > k.saturating_sub(2 * h + 2) || k < 2 * h + 2 {
+             return Err(Error::WrongLength);
+         }
+         let mut encoded = SecretBytes([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         let em = &mut encoded.0[..k];
+         let (_, tail) = em.split_at_mut(1);
+         let (seed, db) = tail.split_at_mut(h);
+         let mut label_hash = SecretBytes([0u8; 64]);
+         params.digest.hash(&[label], &mut label_hash.0);
+         db[..h].copy_from_slice(&label_hash.0[..h]);
+         let separator = db.len() - message.len() - 1;
+         db[separator] = 1;
+         db[separator + 1..].copy_from_slice(message);
+         SystemRandom.fill(seed)?;
+         mgf1_xor(params.mgf1_digest, seed, db);
+         mgf1_xor(params.mgf1_digest, db, seed);
+         low::ct::secret_slice(em);
+-        let value = PosInt::from_bytes_at_width(em, &self.0.0.n)?;
+-        let ciphertext = low::ct::into_public(self.0.0.public_op_reduced(value));
++        let value = PosInt::from_bytes_at_width(em, &key.n)?;
++        let ciphertext = low::ct::into_public(key.public_op_reduced(value));
+         let mut encoded_ciphertext = [0u8; MAX_PUBLIC_MODULUS_BYTES];
+         let bytes = ciphertext.to_bytes(&mut encoded_ciphertext)?;
+         out[..k].copy_from_slice(&bytes[bytes.len() - k..]);
+         Ok(&out[..k])
+     }
+ }
+ 
+ /// An RSA private key for OAEP decryption.
+ pub struct OaepPrivateKey(SigningKey);
+ 
+ impl core::fmt::Debug for OaepPrivateKey {
+     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+         f.debug_struct("OaepPrivateKey").finish_non_exhaustive()
+     }
+ }
+ 
+ impl OaepPrivateKey {
+     /// Parse a PKCS#1 DER private key.
+     pub fn from_pkcs1_der(der: &[u8]) -> Result<Self, Error> {
+         SigningKey::from_pkcs1_der(der).map(Self)
+     }
+ 
+     /// Parse a PKCS#8 DER private key.
+     pub fn from_pkcs8_der(der: &[u8]) -> Result<Self, Error> {
+         SigningKey::from_pkcs8_der(der).map(Self)
+     }
+ 
+     /// Encode the private key as PKCS#1 DER.
+     pub fn to_pkcs1_der<'a>(&self, out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         self.0.to_pkcs1_der(out)
+--- a/src/high/rsa.rs
++++ b/src/high/rsa.rs
+@@ -1,315 +1,1198 @@
+ // Written for Graviola by Joe Birr-Pixton, 2024.
+ // SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+ 
+ pub use rsa_priv::KeySize;
+ 
+ use crate::Error;
+ use crate::error::KeyFormatError;
+ use crate::high::asn1::{self, Type, pkix};
+ use crate::high::hash::{self, Hash};
+ use crate::high::{pkcs1, pkcs8};
+ use crate::low::Entry;
+ use crate::low::PosInt;
+ use crate::low::zeroise;
+ use crate::mid::rng::SystemRandom;
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++use crate::mid::rng::RandomSource;
+ use crate::mid::{rsa_priv, rsa_pub};
+ 
++// Keep the existing normal-width key inline so ordinary key imports do not
++// gain an allocation; wide storage is proportional to the requested width.
++#[allow(clippy::large_enum_variant)]
++#[derive(Debug)]
++pub(super) enum PublicKey {
++    Standard(rsa_pub::RsaPublicKey),
++    #[cfg(any(test, feature = "experimental-wide-rsa"))]
++    Wide(WidePublicComponents),
++}
++
++#[derive(Debug)]
+ /// An RSA verification public key.
+-///
+-/// Keys supported by this library have public moduli between
+-/// 2048- and 8192-bits.
++pub struct VerifyingKey(pub(super) PublicKey);
++
++// Request-sized storage for wide public-key operations.
+ #[derive(Debug)]
+-pub struct VerifyingKey(pub(super) rsa_pub::RsaPublicKey);
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++pub(super) struct WidePublicComponents {
++    modulus: Vec<u64>,
++    exponent: u32,
++    modulus_bytes: usize,
++}
++
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++struct WideScratch(Vec<u64>);
++
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++impl WideScratch {
++    fn generate_prime(bits: usize, words: usize, candidates: &mut dyn RandomSource,
++                      witnesses: &mut dyn RandomSource) -> Result<Self, Error> {
++        let bytes = bits.checked_add(7).ok_or(Error::OutOfRange)? / 8;
++        if bytes < 2 || bytes > words.checked_mul(8).ok_or(Error::OutOfRange)? { return Err(Error::OutOfRange); }
++        let mut buffer = WideSecretBytes(wide_bytes(bytes)?);
++        loop {
++            candidates.fill(&mut buffer.0)?;
++            let unused = bytes * 8 - bits;
++            buffer.0[0] &= u8::MAX >> unused;
++            buffer.0[0] |= 0b1100_0000 >> unused;
++            if unused == 7 { buffer.0[1] |= 0x80; }
++            buffer.0[bytes - 1] |= 1;
++            let mut candidate = Self::zero(words)?;
++            for (index, byte) in buffer.0.iter().rev().enumerate() {
++                candidate.0[index / 8] |= u64::from(*byte) << ((index % 8) * 8);
++            }
++            if candidate.probable_prime(6, witnesses)? { return Ok(candidate); }
++        }
++    }
++
++    fn copy(&self) -> Result<Self, Error> {
++        let mut copy = Self::zero(self.0.len())?;
++        copy.0.copy_from_slice(&self.0);
++        Ok(copy)
++    }
++
++    fn word(words: usize, value: u64) -> Result<Self, Error> {
++        let mut result = Self::zero(words)?;
++        *result.0.first_mut().ok_or(Error::OutOfRange)? = value;
++        Ok(result)
++    }
++
++    fn sub(&self, other: &Self) -> Result<Self, Error> {
++        let mut result = Self::zero(self.0.len())?;
++        crate::low::bignum_optsub(&mut result.0, &self.0, &other.0, 1);
++        Ok(result)
++    }
++
++    fn add_mod(&self, other: &Self, modulus: &Self) -> Result<Self, Error> {
++        let mut result = Self::zero(self.0.len())?;
++        crate::low::bignum_modadd(&mut result.0, &self.0, &other.0, &modulus.0);
++        Ok(result)
++    }
++
++    fn shr_one(&self) -> Result<Self, Error> {
++        let mut result = Self::zero(self.0.len())?;
++        crate::low::bignum_shr_small(&mut result.0, &self.0, 1);
++        Ok(result)
++    }
++
++    fn add_shr_one(&self, other: &Self) -> Result<Self, Error> {
++        let mut sum = Self::zero(self.0.len())?;
++        let carry = crate::low::bignum_add(&mut sum.0, &self.0, &other.0);
++        let mut result = sum.shr_one()?;
++        *result.0.last_mut().ok_or(Error::OutOfRange)? |= carry << 63;
++        Ok(result)
++    }
++
++    // Request-sized adaptation of PosInt::invert_vartime; no new inverse
++    // algorithm is introduced. Its variable-time behavior remains gated.
++    fn invert_vartime(&self, modulus: &Self) -> Result<Option<Self>, Error> {
++        if self.0.len() != modulus.0.len() || self.0.is_empty() { return Err(Error::WrongLength); }
++        let words = self.0.len();
++        let zero = Self::zero(words)?;
++        if crate::low::bignum_eq(&self.0, &zero.0) || crate::low::bignum_eq(&modulus.0, &zero.0)
++            || (self.0[0] & 1 == 0 && modulus.0[0] & 1 == 0) { return Ok(None); }
++        let mut u = self.copy()?;
++        let mut v = modulus.copy()?;
++        let mut a = Self::word(words, 1)?;
++        let mut b = Self::zero(words)?;
++        let mut c = Self::zero(words)?;
++        let mut d = Self::word(words, 1)?;
++        loop {
++            if u.0[0] & 1 != 0 && v.0[0] & 1 != 0 {
++                if crate::low::bignum_cmp_lt(&v.0, &u.0) != 0 {
++                    u = u.sub(&v)?;
++                    a = a.add_mod(&c, modulus)?;
++                    b = b.add_mod(&d, self)?;
++                } else {
++                    v = v.sub(&u)?;
++                    c = c.add_mod(&a, modulus)?;
++                    d = d.add_mod(&b, self)?;
++                }
++            }
++            if u.0[0] & 1 == 0 {
++                u = u.shr_one()?;
++                if a.0[0] & 1 != 0 || b.0[0] & 1 != 0 {
++                    a = a.add_shr_one(modulus)?;
++                    b = b.add_shr_one(self)?;
++                } else { a = a.shr_one()?; b = b.shr_one()?; }
++            } else {
++                v = v.shr_one()?;
++                if c.0[0] & 1 != 0 || d.0[0] & 1 != 0 {
++                    c = c.add_shr_one(modulus)?;
++                    d = d.add_shr_one(self)?;
++                } else { c = c.shr_one()?; d = d.shr_one()?; }
++            }
++            if crate::low::bignum_eq(&v.0, &zero.0) {
++                return if crate::low::bignum_bitsize(&u.0) == 1 { Ok(Some(a)) } else { Ok(None) };
++            }
++        }
++    }
++
++}
++
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++impl WideScratch {
++    fn zero(words: usize) -> Result<Self, Error> {
++        let mut buffer = Vec::new();
++        buffer.try_reserve_exact(words).map_err(|_| Error::OutOfRange)?;
++        buffer.resize(words, 0);
++        Ok(Self(buffer))
++    }
++}
++
++pub(super) fn wide_bytes(len: usize) -> Result<Vec<u8>, Error> {
++    let mut buffer = Vec::new();
++    buffer.try_reserve_exact(len).map_err(|_| Error::OutOfRange)?;
++    buffer.resize(len, 0);
++    Ok(buffer)
++}
++
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++impl Drop for WideScratch {
++    fn drop(&mut self) { zeroise(&mut self.0); }
++}
++
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++impl Drop for WidePublicComponents {
++    fn drop(&mut self) { zeroise(&mut self.modulus); }
++}
++
++// This is only an encoding intermediate, not a validated private key.
++// The caller must check all RSA relationships and primality before use.
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++struct WidePrivateComponents {
++    public: WidePublicComponents,
++    d: WideScratch,
++    p: WideScratch,
++    q: WideScratch,
++    dp: WideScratch,
++    dq: WideScratch,
++    iqmp: WideScratch,
++}
++
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++struct WideSecretBytes(Vec<u8>);
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++impl Drop for WideSecretBytes {
++    fn drop(&mut self) { zeroise(&mut self.0); }
++}
++
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++impl WideScratch {
++    fn from_positive_integer(value: &asn1::Integer<'_>, words: usize) -> Result<Self, Error> {
++        if value.is_negative() { return Err(Error::OutOfRange); }
++        let bytes = value.as_ref();
++        let bytes = &bytes[bytes.iter().position(|b| *b != 0).unwrap_or(bytes.len())..];
++        if bytes.is_empty() || bytes.len() > words.checked_mul(8).ok_or(Error::OutOfRange)? {
++            return Err(Error::OutOfRange);
++        }
++        let mut result = Self::zero(words)?;
++        for (index, byte) in bytes.iter().rev().enumerate() {
++            result.0[index / 8] |= u64::from(*byte) << ((index % 8) * 8);
++        }
++        Ok(result)
++    }
++
++    fn as_asn1_bytes(&self) -> Result<WideSecretBytes, Error> {
++        let len = self.0.len().checked_mul(8).and_then(|n| n.checked_add(1)).ok_or(Error::OutOfRange)?;
++        let mut bytes = WideSecretBytes(wide_bytes(len)?);
++        for (index, word) in self.0.iter().enumerate() {
++            let offset = len - (index + 1) * 8;
++            bytes.0[offset..offset + 8].copy_from_slice(&word.to_be_bytes());
++        }
++        Ok(bytes)
++    }
++
++    // Fixed public-width adaptation of PosInt::reduce_even. The caller must
++    // supply a modulus greater than one; this path is not side-channel qualified.
++    fn reduce_even(&self, modulus: &Self) -> Result<Self, Error> {
++        let words = modulus.0.len();
++        let mut result = Self::zero(words)?;
++        let mut next = Self::zero(words)?;
++        let mut addend = Self::zero(words)?;
++        for &word in self.0.iter().rev() {
++            for bit in (0..64).rev() {
++                crate::low::bignum_modadd(&mut next.0, &result.0, &result.0, &modulus.0);
++                addend.0[0] = (word >> bit) & 1;
++                crate::low::bignum_modadd(&mut result.0, &next.0, &addend.0, &modulus.0);
++            }
++        }
++        Ok(result)
++    }
++
++    fn product(&self, other: &Self) -> Result<Self, Error> {
++        let words = self.0.len().checked_add(other.0.len()).ok_or(Error::OutOfRange)?;
++        let mut product = Self::zero(words)?;
++        crate::low::bignum_mul(&mut product.0, &self.0, &other.0);
++        Ok(product)
++    }
++
++    // Montgomery exponentiation with work fixed to the supplied public width.
++    // Inputs must be the same width and self must be reduced modulo modulus.
++    fn mod_pow(&self, exponent: &Self, modulus: &Self) -> Result<Self, Error> {
++        let words = modulus.0.len();
++        if self.0.len() != words || exponent.0.len() != words { return Err(Error::WrongLength); }
++        let mut montifier = Self::zero(words)?;
++        let mut scratch = Self::zero(words)?;
++        crate::low::bignum_montifier(&mut montifier.0, &modulus.0, &mut scratch.0);
++        let mut base = Self::zero(words)?;
++        crate::low::bignum_montmul(&mut base.0, &self.0, &montifier.0, &modulus.0);
++        let mut one = Self::zero(words)?;
++        one.0[0] = 1;
++        let mut accum = Self::zero(words)?;
++        crate::low::bignum_montmul(&mut accum.0, &one.0, &montifier.0, &modulus.0);
++        let mut square = Self::zero(words)?;
++        let mut multiplied = Self::zero(words)?;
++        for &word in exponent.0.iter().rev() {
++            for bit in (0..64).rev() {
++                crate::low::bignum_montmul(&mut square.0, &accum.0, &accum.0, &modulus.0);
++                crate::low::bignum_montmul(&mut multiplied.0, &square.0, &base.0, &modulus.0);
++                crate::low::bignum_mux((word >> bit) & 1, &mut accum.0, &multiplied.0, &square.0);
++            }
++        }
++        crate::low::bignum_demont(&mut scratch.0, &accum.0, &modulus.0);
++        Ok(scratch)
++    }
++
++    fn square_mod(&self, modulus: &Self) -> Result<Self, Error> {
++        let words = modulus.0.len();
++        let mut montifier = Self::zero(words)?;
++        let mut scratch = Self::zero(words)?;
++        crate::low::bignum_montifier(&mut montifier.0, &modulus.0, &mut scratch.0);
++        let mut value = Self::zero(words)?;
++        crate::low::bignum_montmul(&mut value.0, &self.0, &montifier.0, &modulus.0);
++        let mut square = Self::zero(words)?;
++        crate::low::bignum_montmul(&mut square.0, &value.0, &value.0, &modulus.0);
++        crate::low::bignum_demont(&mut scratch.0, &square.0, &modulus.0);
++        Ok(scratch)
++    }
++
++    fn multiply_mod(&self, other: &Self, modulus: &Self) -> Result<Self, Error> {
++        let words = modulus.0.len();
++        if self.0.len() != words || other.0.len() != words { return Err(Error::WrongLength); }
++        let mut montifier = Self::zero(words)?;
++        let mut scratch = Self::zero(words)?;
++        crate::low::bignum_montifier(&mut montifier.0, &modulus.0, &mut scratch.0);
++        let mut left = Self::zero(words)?;
++        let mut right = Self::zero(words)?;
++        crate::low::bignum_montmul(&mut left.0, &self.0, &montifier.0, &modulus.0);
++        crate::low::bignum_montmul(&mut right.0, &other.0, &montifier.0, &modulus.0);
++        let mut product = Self::zero(words)?;
++        crate::low::bignum_montmul(&mut product.0, &left.0, &right.0, &modulus.0);
++        crate::low::bignum_demont(&mut scratch.0, &product.0, &modulus.0);
++        Ok(scratch)
++    }
++
++    // Same small-prime screening and Miller-Rabin procedure as the existing
++    // generator. Candidate-dependent work remains outside release assurance.
++    fn probable_prime(&self, rounds: usize, rng: &mut dyn RandomSource) -> Result<bool, Error> {
++        let words = self.0.len();
++        if rounds == 0 || self.0.first().is_none_or(|word| word & 1 == 0) { return Err(Error::OutOfRange); }
++        if rsa_priv::small_prime_product().len() > words.checked_mul(8).ok_or(Error::OutOfRange)? {
++            return Err(Error::OutOfRange);
++        }
++        let mut small = Self::zero(words)?;
++        for (index, byte) in rsa_priv::small_prime_product().iter().rev().enumerate() {
++            small.0[index / 8] |= u64::from(*byte) << ((index % 8) * 8);
++        }
++        let mut gcd_scratch = Self::zero(words.checked_mul(2).ok_or(Error::OutOfRange)?)?;
++        if !crate::low::bignum_coprime(&self.0, &small.0, &mut gcd_scratch.0) { return Ok(false); }
++        let mut one = Self::zero(words)?;
++        one.0[0] = 1;
++        if crate::low::bignum_cmp_lt(&one.0, &self.0) == 0 { return Err(Error::OutOfRange); }
++        let mut w1 = Self::zero(words)?;
++        crate::low::bignum_optsub(&mut w1.0, &self.0, &one.0, 1);
++        let a = crate::low::bignum_ctz(&w1.0);
++        let mut odd = Self::zero(words)?;
++        crate::low::bignum_shr_small(&mut odd.0, &w1.0[a / 64..], (a % 64) as u8);
++        let bits = crate::low::bignum_bitsize(&self.0);
++        let bytes = bits.checked_add(7).ok_or(Error::OutOfRange)? / 8;
++        let mut random = WideSecretBytes(wide_bytes(bytes)?);
++        let mut remaining = rounds;
++        while remaining > 0 {
++            rng.fill(&mut random.0)?;
++            if bits & 7 != 0 { random.0[0] &= (1u8 << (bits & 7)) - 1; }
++            let mut base = Self::zero(words)?;
++            for (index, byte) in random.0.iter().rev().enumerate() {
++                base.0[index / 8] |= u64::from(*byte) << ((index % 8) * 8);
++            }
++            if crate::low::bignum_cmp_lt(&one.0, &base.0) == 0
++                || crate::low::bignum_cmp_lt(&base.0, &w1.0) == 0 { continue; }
++            let mut z = base.mod_pow(&odd, self)?;
++            if !crate::low::bignum_eq(&z.0, &one.0) && !crate::low::bignum_eq(&z.0, &w1.0) {
++                let mut passes = false;
++                for _ in 1..a {
++                    z = z.square_mod(self)?;
++                    if crate::low::bignum_eq(&z.0, &w1.0) { passes = true; break; }
++                    if crate::low::bignum_eq(&z.0, &one.0) { return Ok(false); }
++                }
++                if !passes { return Ok(false); }
++            }
++            remaining -= 1;
++        }
++        Ok(true)
++    }
++}
++
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++impl WidePrivateComponents {
++    // Experimental only: the caller must validate the key before using it.
++    fn blinded_private_op_unqualified(&self, input: &[u8], output: &mut [u8], rng: &mut dyn RandomSource) -> Result<(), Error> {
++        let k = self.public.modulus_bytes;
++        if input.len() > k || output.len() != k { return Err(Error::WrongLength); }
++        let words = self.public.modulus.len();
++        let mut modulus = WideScratch::zero(words)?;
++        modulus.0.copy_from_slice(&self.public.modulus);
++        let mut message = WideScratch::zero(words)?;
++        for (index, byte) in input.iter().rev().enumerate() {
++            message.0[index / 8] |= u64::from(*byte) << ((index % 8) * 8);
++        }
++        if crate::low::bignum_cmp_lt(&message.0, &modulus.0) == 0 { return Err(Error::OutOfRange); }
++        let mut random = WideSecretBytes(wide_bytes(k)?);
++        let mut factor = WideScratch::zero(words)?;
++        let mut gcd_scratch = WideScratch::zero(words.checked_mul(2).ok_or(Error::OutOfRange)?)?;
++        loop {
++            rng.fill(&mut random.0)?;
++            factor.0.fill(0);
++            for (index, byte) in random.0.iter().rev().enumerate() {
++                factor.0[index / 8] |= u64::from(*byte) << ((index % 8) * 8);
++            }
++            if crate::low::bignum_cmp_lt(&factor.0, &modulus.0) != 0
++                && crate::low::bignum_coprime(&factor.0, &modulus.0, &mut gcd_scratch.0) { break; }
++        }
++        let mut inverse = WideScratch::zero(words)?;
++        let mut inverse_scratch = WideScratch::zero(words.checked_mul(3).ok_or(Error::OutOfRange)?)?;
++        crate::low::bignum_modinv(&mut inverse.0, &factor.0, &modulus.0, &mut inverse_scratch.0);
++        let mut power_bytes = WideSecretBytes(wide_bytes(k)?);
++        self.public.public_op(&random.0, &mut power_bytes.0)?;
++        let mut power = WideScratch::zero(words)?;
++        for (index, byte) in power_bytes.0.iter().rev().enumerate() {
++            power.0[index / 8] |= u64::from(*byte) << ((index % 8) * 8);
++        }
++        let blinded = message.multiply_mod(&power, &modulus)?;
++        let blinded_result = blinded.mod_pow(&self.d, &modulus)?;
++        let result = blinded_result.multiply_mod(&inverse, &modulus)?;
++        let mut result_bytes = WideSecretBytes(wide_bytes(k)?);
++        for (index, byte) in result_bytes.0.iter_mut().rev().enumerate() {
++            *byte = (result.0[index / 8] >> ((index % 8) * 8)) as u8;
++        }
++        let mut checked = WideSecretBytes(wide_bytes(k)?);
++        self.public.public_op(&result_bytes.0, &mut checked.0)?;
++        let mut normalized = WideSecretBytes(wide_bytes(k)?);
++        normalized.0[k - input.len()..].copy_from_slice(input);
++        if !crate::low::ct_equal(&checked.0, &normalized.0) { return Err(Error::DecryptFailed); }
++        output.copy_from_slice(&result_bytes.0);
++        Ok(())
++    }
++
++    // Experimental request-sized adaptation of the existing producer. It is
++    // not exposed as a SigningKey until private-operation assurance is met.
++    fn generate_unqualified(bits: usize, exponent: u32, candidates: &mut dyn RandomSource,
++                            witnesses: &mut dyn RandomSource) -> Result<Self, Error> {
++        if !(2048..=i32::MAX as usize).contains(&bits) || exponent < 3 || exponent & 1 == 0 {
++            return Err(Error::OutOfRange);
++        }
++        let words = bits.checked_add(63).ok_or(Error::OutOfRange)? / 64;
++        loop {
++            let mut p = WideScratch::generate_prime(bits.div_ceil(2), words, candidates, witnesses)?;
++            let mut q = WideScratch::generate_prime(bits / 2, words, candidates, witnesses)?;
++            if crate::low::bignum_eq(&p.0, &q.0) { return Err(Error::RngFailed); }
++            if crate::low::bignum_cmp_lt(&p.0, &q.0) != 0 { core::mem::swap(&mut p, &mut q); }
++            let product = p.product(&q)?;
++            if product.0[words..].iter().any(|&word| word != 0) { return Err(Error::OutOfRange); }
++            let mut n = WideScratch::zero(words)?;
++            n.0.copy_from_slice(&product.0[..words]);
++            let one = WideScratch::word(words, 1)?;
++            let pm1 = p.sub(&one)?;
++            let qm1 = q.sub(&one)?;
++            let phi = pm1.product(&qm1)?;
++            let e = WideScratch::word(phi.0.len(), exponent.into())?;
++            let Some(wide_d) = e.invert_vartime(&phi)? else { continue; };
++            if wide_d.0[words..].iter().any(|&word| word != 0) { return Err(Error::OutOfRange); }
++            let mut d = WideScratch::zero(words)?;
++            d.0.copy_from_slice(&wide_d.0[..words]);
++            let dp = d.reduce_even(&pm1)?;
++            let dq = d.reduce_even(&qm1)?;
++            let mut iqmp = WideScratch::zero(words)?;
++            let mut inverse_scratch = WideScratch::zero(words.checked_mul(3).ok_or(Error::OutOfRange)?)?;
++            crate::low::bignum_modinv(&mut iqmp.0, &q.0, &p.0, &mut inverse_scratch.0);
++            let mut modulus = Vec::new();
++            modulus.try_reserve_exact(words).map_err(|_| Error::OutOfRange)?;
++            modulus.extend_from_slice(&n.0);
++            let modulus_bits = crate::low::bignum_bitsize(&modulus);
++            if modulus_bits != bits { return Err(Error::OutOfRange); }
++            return Ok(Self {
++                public: WidePublicComponents { modulus, exponent, modulus_bytes: modulus_bits.div_ceil(8) },
++                d, p, q, dp, dq, iqmp,
++            });
++        }
++    }
++
++    // For testing the dynamic arithmetic only. This does not validate the key,
++    // blind private operations, or establish side-channel safety.
++    #[cfg(test)]
++    fn private_op_unvalidated(&self, input: &[u8], output: &mut [u8]) -> Result<(), Error> {
++        let k = self.public.modulus_bytes;
++        if input.len() > k || output.len() != k { return Err(Error::WrongLength); }
++        let words = self.public.modulus.len();
++        let mut value = WideScratch::zero(words)?;
++        for (index, byte) in input.iter().rev().enumerate() {
++            value.0[index / 8] |= u64::from(*byte) << ((index % 8) * 8);
++        }
++        if crate::low::bignum_cmp_lt(&value.0, &self.public.modulus) == 0 { return Err(Error::OutOfRange); }
++        let mut modulus = WideScratch::zero(words)?;
++        modulus.0.copy_from_slice(&self.public.modulus);
++        let value = value.mod_pow(&self.d, &modulus)?;
++        let mut result = WideSecretBytes(wide_bytes(k)?);
++        for (index, byte) in result.0.iter_mut().rev().enumerate() {
++            *byte = (value.0[index / 8] >> ((index % 8) * 8)) as u8;
++        }
++        let mut checked = WideSecretBytes(wide_bytes(k)?);
++        self.public.public_op(&result.0, &mut checked.0)?;
++        let mut normalized = WideSecretBytes(wide_bytes(k)?);
++        normalized.0[k - input.len()..].copy_from_slice(input);
++        if !crate::low::ct_equal(&checked.0, &normalized.0) { return Err(Error::DecryptFailed); }
++        output.copy_from_slice(&result.0);
++        Ok(())
++    }
++
++    fn factors_match_modulus(&self) -> Result<bool, Error> {
++        let product = self.p.product(&self.q)?;
++        Ok(crate::low::bignum_eq(&product.0, &self.public.modulus))
++    }
++
++    fn crt_consistent(&self) -> Result<bool, Error> {
++        let words = self.public.modulus.len();
++        let mut one = WideScratch::zero(words)?;
++        one.0[0] = 1;
++        if self.p.0[0] & 1 == 0 || self.q.0[0] & 1 == 0
++            || crate::low::bignum_bitsize(&self.p.0).div_ceil(8) < 128
++            || crate::low::bignum_bitsize(&self.q.0).div_ceil(8) < 128
++            || crate::low::bignum_cmp_lt(&one.0, &self.p.0) == 0
++            || crate::low::bignum_cmp_lt(&one.0, &self.q.0) == 0
++            || crate::low::bignum_eq(&self.p.0, &self.q.0)
++            || !self.factors_match_modulus()?
++            || crate::low::bignum_cmp_lt(&self.d.0, &self.public.modulus) == 0 {
++            return Ok(false);
++        }
++        let mut pm1 = WideScratch::zero(words)?;
++        let mut qm1 = WideScratch::zero(words)?;
++        crate::low::bignum_optsub(&mut pm1.0, &self.p.0, &one.0, 1);
++        crate::low::bignum_optsub(&mut qm1.0, &self.q.0, &one.0, 1);
++        if crate::low::bignum_cmp_lt(&self.dp.0, &pm1.0) == 0
++            || crate::low::bignum_cmp_lt(&self.dq.0, &qm1.0) == 0
++            || crate::low::bignum_cmp_lt(&self.iqmp.0, &self.p.0) == 0
++            || !crate::low::bignum_eq(&self.d.reduce_even(&pm1)?.0, &self.dp.0)
++            || !crate::low::bignum_eq(&self.d.reduce_even(&qm1)?.0, &self.dq.0) {
++            return Ok(false);
++        }
++        let mut e = WideScratch::zero(words)?;
++        e.0[0] = self.public.exponent.into();
++        Ok(crate::low::bignum_eq(&self.dp.product(&e)?.reduce_even(&pm1)?.0, &one.0)
++            && crate::low::bignum_eq(&self.dq.product(&e)?.reduce_even(&qm1)?.0, &one.0)
++            && crate::low::bignum_eq(&self.q.product(&self.iqmp)?.reduce_even(&self.p)?.0, &one.0))
++    }
++
++    fn validate(&self, rng: &mut dyn RandomSource) -> Result<bool, Error> {
++        if !self.crt_consistent()? { return Ok(false); }
++        Ok(self.p.probable_prime(64, rng)? && self.q.probable_prime(64, rng)?)
++    }
++
++    fn decode_unvalidated(decoded: &pkix::RSAPrivateKey<'_>) -> Result<Self, Error> {
++        if !matches!(decoded.version, pkix::Version::two_prime) { return Err(Error::OutOfRange); }
++        let public = WidePublicComponents::decode(&pkix::RSAPublicKey {
++            modulus: decoded.modulus.clone(), publicExponent: decoded.publicExponent.clone(),
++        })?;
++        // Imported factors can be unbalanced, so do not infer a secret factor
++        // width from the modulus. Every private component uses public width.
++        let words = public.modulus.len();
++        Ok(Self {
++            d: WideScratch::from_positive_integer(&decoded.privateExponent, words)?,
++            p: WideScratch::from_positive_integer(&decoded.prime1, words)?,
++            q: WideScratch::from_positive_integer(&decoded.prime2, words)?,
++            dp: WideScratch::from_positive_integer(&decoded.exponent1, words)?,
++            dq: WideScratch::from_positive_integer(&decoded.exponent2, words)?,
++            iqmp: WideScratch::from_positive_integer(&decoded.coefficient, words)?,
++            public,
++        })
++    }
++
++    fn encode_unvalidated<'a>(&self, output: &'a mut [u8]) -> Result<&'a [u8], Error> {
++        let mut n = WideScratch::zero(self.public.modulus.len())?;
++        n.0.copy_from_slice(&self.public.modulus);
++        let n = n.as_asn1_bytes()?;
++        let d = self.d.as_asn1_bytes()?;
++        let p = self.p.as_asn1_bytes()?;
++        let q = self.q.as_asn1_bytes()?;
++        let dp = self.dp.as_asn1_bytes()?;
++        let dq = self.dq.as_asn1_bytes()?;
++        let iqmp = self.iqmp.as_asn1_bytes()?;
++        let exponent = rsa_pub::positive_exponent_bytes(self.public.exponent);
++        let key = pkix::RSAPrivateKey {
++            version: pkix::Version::two_prime,
++            modulus: asn1::Integer::new(&n.0),
++            publicExponent: asn1::Integer::new(&exponent),
++            privateExponent: asn1::Integer::new(&d.0),
++            prime1: asn1::Integer::new(&p.0),
++            prime2: asn1::Integer::new(&q.0),
++            exponent1: asn1::Integer::new(&dp.0),
++            exponent2: asn1::Integer::new(&dq.0),
++            coefficient: asn1::Integer::new(&iqmp.0),
++        };
++        let used = key.encode(&mut asn1::Encoder::new(output)).map_err(Error::Asn1Error)?;
++        Ok(&output[..used])
++    }
++}
++
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++impl WidePublicComponents {
++    fn decode(decoded: &pkix::RSAPublicKey<'_>) -> Result<Self, Error> {
++        if decoded.modulus.is_negative() { return Err(Error::OutOfRange); }
++        let bytes = decoded.modulus.as_ref();
++        let bytes = &bytes[bytes.iter().position(|b| *b != 0).unwrap_or(bytes.len())..];
++        let bits = bytes.len().checked_mul(8)
++            .and_then(|bits| bits.checked_sub(bytes.first()?.leading_zeros() as usize))
++            .ok_or(Error::OutOfRange)?;
++        // Match the signed width used by the Node reference generator; the
++        // decoder must never perform an unchecked or unbounded allocation.
++        if !(2048..=i32::MAX as usize).contains(&bits) || bytes.last().is_none_or(|b| b & 1 == 0) {
++            return Err(Error::OutOfRange);
++        }
++        let exponent: u32 = decoded.publicExponent.as_usize().map_err(Error::Asn1Error)?
++            .try_into().map_err(|_| Error::OutOfRange)?;
++        if exponent < 3 || exponent & 1 == 0 { return Err(Error::OutOfRange); }
++        let words = bytes.len().checked_add(7).ok_or(Error::OutOfRange)? / 8;
++        let mut modulus = Vec::new();
++        modulus.try_reserve_exact(words).map_err(|_| Error::OutOfRange)?;
++        modulus.resize(words, 0u64);
++        for (index, byte) in bytes.iter().rev().enumerate() {
++            modulus[index / 8] |= u64::from(*byte) << ((index % 8) * 8);
++        }
++        Ok(Self { modulus, exponent, modulus_bytes: bytes.len() })
++    }
++
++    pub(super) fn modulus_bits(&self) -> usize {
++        (self.modulus.len() - 1) * 64 + (64 - self.modulus[self.modulus.len() - 1].leading_zeros() as usize)
++    }
++
++    pub(super) fn public_op(&self, input: &[u8], output: &mut [u8]) -> Result<(), Error> {
++        if input.len() > self.modulus_bytes || output.len() != self.modulus_bytes {
++            return Err(Error::WrongLength);
++        }
++        let words = self.modulus.len();
++        let mut value = WideScratch::zero(words)?;
++        for (index, byte) in input.iter().rev().enumerate() {
++            value.0[index / 8] |= u64::from(*byte) << ((index % 8) * 8);
++        }
++        if crate::low::bignum_cmp_lt(&value.0, &self.modulus) == 0 {
++            return Err(Error::OutOfRange);
++        }
++        let mut montifier = WideScratch::zero(words)?;
++        let mut temporary = WideScratch::zero(words)?;
++        crate::low::bignum_montifier(&mut montifier.0, &self.modulus, &mut temporary.0);
++        let mut base = WideScratch::zero(words)?;
++        crate::low::bignum_montmul(&mut base.0, &value.0, &montifier.0, &self.modulus);
++        value.0.fill(0);
++        value.0[0] = 1;
++        let mut accum = WideScratch::zero(words)?;
++        crate::low::bignum_montmul(&mut accum.0, &value.0, &montifier.0, &self.modulus);
++        for bit in (0..=self.exponent.ilog2()).rev() {
++            crate::low::bignum_montmul(&mut temporary.0, &accum.0, &accum.0, &self.modulus);
++            core::mem::swap(&mut accum, &mut temporary);
++            if self.exponent & (1 << bit) != 0 {
++                crate::low::bignum_montmul(&mut temporary.0, &accum.0, &base.0, &self.modulus);
++                core::mem::swap(&mut accum, &mut temporary);
++            }
++        }
++        crate::low::bignum_demont(&mut value.0, &accum.0, &self.modulus);
++        for (index, byte) in output.iter_mut().rev().enumerate() {
++            *byte = (value.0[index / 8] >> ((index % 8) * 8)) as u8;
++        }
++        Ok(())
++    }
++
++    fn encode_pkcs1<'a>(&self, output: &'a mut [u8]) -> Result<&'a [u8], Error> {
++        let len = self.modulus.len().checked_mul(8).and_then(|n| n.checked_add(1)).ok_or(Error::OutOfRange)?;
++        let mut modulus = Vec::new();
++        modulus.try_reserve_exact(len).map_err(|_| Error::OutOfRange)?;
++        modulus.resize(len, 0u8);
++        for (index, word) in self.modulus.iter().enumerate() {
++            let offset = len - (index + 1) * 8;
++            modulus[offset..offset + 8].copy_from_slice(&word.to_be_bytes());
++        }
++        let exponent = rsa_pub::positive_exponent_bytes(self.exponent);
++        let key = pkix::RSAPublicKey {
++            modulus: asn1::Integer::new(&modulus),
++            publicExponent: asn1::Integer::new(&exponent),
++        };
++        let used = key.encode(&mut asn1::Encoder::new(output)).map_err(Error::Asn1Error)?;
++        Ok(&output[..used])
++    }
++}
+ 
+ impl VerifyingKey {
++    pub(super) fn standard(&self) -> Result<&rsa_pub::RsaPublicKey, Error> {
++        match &self.0 {
++            PublicKey::Standard(key) => Ok(key),
++            #[cfg(any(test, feature = "experimental-wide-rsa"))]
++            PublicKey::Wide(_) => Err(Error::OutOfRange),
++        }
++    }
++
++    pub(super) fn modulus_len_bytes(&self) -> usize {
++        match &self.0 {
++            PublicKey::Standard(key) => key.modulus_len_bytes(),
++            #[cfg(any(test, feature = "experimental-wide-rsa"))]
++            PublicKey::Wide(key) => key.modulus_bytes,
++        }
++    }
+     /// Decodes an RSA public verification key from PKCS#1 DER format.
+     ///
+     /// This format is defined in
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#appendix-A.1.1)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn from_pkcs1_der(bytes: &[u8]) -> Result<Self, Error> {
+         let _entry = Entry::new_public();
+         let decoded = pkix::RSAPublicKey::from_bytes(bytes).map_err(Error::Asn1Error)?;
+ 
+         if decoded.modulus.is_negative() {
+             return Err(Error::OutOfRange);
+         }
+ 
++        #[cfg(any(test, feature = "experimental-wide-rsa"))]
++        if decoded.modulus.as_ref().iter().skip_while(|byte| **byte == 0).count() > rsa_pub::MAX_PUBLIC_MODULUS_BYTES {
++            // Wide public keys use request-sized storage and arithmetic.
++            return Ok(Self(PublicKey::Wide(WidePublicComponents::decode(&decoded)?)));
++        }
++
+         let n = PosInt::from_bytes(decoded.modulus.as_ref())?;
+         let e = decoded
+             .publicExponent
+             .as_usize()
+             .map_err(Error::Asn1Error)?;
+         let e = e.try_into().map_err(|_| Error::OutOfRange)?;
+ 
+         let pub_key = rsa_pub::RsaPublicKey::new(n, e)?;
+ 
+-        Ok(Self(pub_key))
++        Ok(Self(PublicKey::Standard(pub_key)))
+     }
+ 
+     /// Decode an RSA `SubjectPublicKeyInfo` DER value.
+     pub fn from_spki_der(bytes: &[u8]) -> Result<Self, Error> {
+         let _entry = Entry::new_public();
+         let decoded = pkix::SubjectPublicKeyInfo::from_bytes(bytes).map_err(Error::Asn1Error)?;
+         if decoded.algorithm.algorithm != asn1::oid::rsaEncryption
+             || !matches!(decoded.algorithm.parameters, None | Some(asn1::Any::Null(asn1::Null))) {
+             return Err(KeyFormatError::MismatchedSpkiAlgorithm.into());
+         }
+         Self::from_pkcs1_der(decoded.subjectPublicKey.as_octets())
+     }
+ 
+     /// Encodes this RSA verification key in SubjectPublicKeyInfo DER format.
+     ///
+     /// The `SubjectPublicKeyInfo.algorithm` identifier is `rsaEncryption`.
+     ///
+     /// `output` is the output buffer, and the encoding is written to the start
+     /// of this buffer.  An error is returned if the encoding is larger than
+     /// the supplied buffer.  Otherwise, on success, the range containing the
+     /// encoding is returned.
+     pub fn to_spki_der<'a>(&self, output: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_public();
+ 
+-        let mut pub_key_buffer = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES + 64];
+-        let pub_key_buffer = self.to_pkcs1_der(&mut pub_key_buffer)?;
++        let mut standard_buffer = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES + 64];
++        #[cfg(any(test, feature = "experimental-wide-rsa"))]
++        let wide_len = self.modulus_len_bytes().checked_add(64).ok_or(Error::OutOfRange)?;
++        #[cfg(any(test, feature = "experimental-wide-rsa"))]
++        let mut wide_buffer = Vec::new();
++        #[cfg(any(test, feature = "experimental-wide-rsa"))]
++        let pub_key_buffer = if matches!(self.0, PublicKey::Wide(_)) {
++            wide_buffer.try_reserve_exact(wide_len).map_err(|_| Error::OutOfRange)?;
++            wide_buffer.resize(wide_len, 0);
++            self.to_pkcs1_der(&mut wide_buffer)?
++        } else {
++            self.to_pkcs1_der(&mut standard_buffer)?
++        };
++        #[cfg(not(any(test, feature = "experimental-wide-rsa")))]
++        let pub_key_buffer = self.to_pkcs1_der(&mut standard_buffer)?;
+ 
+         let spki = pkix::SubjectPublicKeyInfo {
+             algorithm: pkix::AlgorithmIdentifier {
+                 algorithm: asn1::oid::rsaEncryption.clone(),
+                 parameters: Some(asn1::Any::Null(asn1::Null)),
+             },
+             subjectPublicKey: asn1::BitString::new(pub_key_buffer),
+         };
+ 
+         let len = spki
+             .encode(&mut asn1::Encoder::new(output))
+             .map_err(Error::Asn1Error)?;
+         Ok(&output[..len])
+     }
+ 
+     /// Encodes this RSA verification key to PKCS#1 DER format.
+     ///
+     /// `output` is the output buffer, and the encoding is written to the start
+     /// of this buffer.  An error is returned if the encoding is larger than
+     /// the supplied buffer.  Otherwise, on success, the range containing the
+     /// encoding is returned.
+     pub fn to_pkcs1_der<'a>(&self, output: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_public();
+ 
++        #[cfg(any(test, feature = "experimental-wide-rsa"))]
++        let key = match &self.0 {
++            PublicKey::Standard(key) => key,
++            PublicKey::Wide(key) => return key.encode_pkcs1(output),
++        };
++        #[cfg(not(any(test, feature = "experimental-wide-rsa")))]
++        let PublicKey::Standard(key) = &self.0;
+         let mut buffer = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES + 1];
+-        let public_modulus = self.0.n.to_bytes_asn1(&mut buffer)?;
+-        let public_exponent = self.0.e.to_be_bytes();
++        let public_modulus = key.n.to_bytes_asn1(&mut buffer)?;
++        let public_exponent = rsa_pub::positive_exponent_bytes(key.e);
+ 
+         let pub_key = pkix::RSAPublicKey {
+             modulus: asn1::Integer::new(public_modulus),
+             publicExponent: asn1::Integer::new(&public_exponent),
+         };
+         let used = pub_key
+             .encode(&mut asn1::Encoder::new(output))
+             .map_err(Error::Asn1Error)?;
+         Ok(&output[..used])
+     }
+ 
+     /// Verifies `signature`, using RSASSA-PKCS1-v1_5 with SHA-256.
+     ///
+     /// `message` is the (unhashed) signed message.  It is hashed
+     /// using SHA-256 by this function.
+     ///
+     /// [`Error::BadSignature`] is returned if the signature is invalid.
+     pub fn verify_pkcs1_sha256(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+         let _entry = Entry::new_public();
+         let hash = hash::Sha256::hash(message);
+         self._verify_pkcs1(signature, pkcs1::DIGESTINFO_SHA256, hash.as_ref())
+     }
+ 
+     /// Verifies `signature`, using RSASSA-PKCS1-v1_5 with SHA-384.
+     ///
+     /// `message` is the (unhashed) signed message.  It is hashed
+     /// using SHA-384 by this function.
+     ///
+     /// [`Error::BadSignature`] is returned if the signature is invalid.
+     pub fn verify_pkcs1_sha384(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+         let _entry = Entry::new_public();
+         let hash = hash::Sha384::hash(message);
+         self._verify_pkcs1(signature, pkcs1::DIGESTINFO_SHA384, hash.as_ref())
+     }
+ 
+     /// Verifies `signature`, using RSASSA-PKCS1-v1_5 with SHA-512.
+     ///
+     /// `message` is the (unhashed) signed message.  It is hashed
+     /// using SHA-512 by this function.
+     ///
+     /// [`Error::BadSignature`] is returned if the signature is invalid.
+     pub fn verify_pkcs1_sha512(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+         let _entry = Entry::new_public();
+         let hash = hash::Sha512::hash(message);
+         self._verify_pkcs1(signature, pkcs1::DIGESTINFO_SHA512, hash.as_ref())
+     }
+ 
+     fn _verify_pkcs1(
+         &self,
+         signature: &[u8],
+         digest_info: &[u8],
+         hash: &[u8],
+     ) -> Result<(), Error> {
++        #[cfg(any(test, feature = "experimental-wide-rsa"))]
++        if let PublicKey::Wide(key) = &self.0 {
++            if signature.len() != key.modulus_bytes { return Err(Error::BadSignature); }
++            let mut actual = wide_bytes(key.modulus_bytes)?;
++            key.public_op(signature, &mut actual).map_err(|_| Error::BadSignature)?;
++            let mut expected = wide_bytes(key.modulus_bytes)?;
++            pkcs1::encode_pkcs1_sig(&mut expected, digest_info, hash);
++            return if crate::low::ct_equal(&actual, &expected) { Ok(()) } else { Err(Error::BadSignature) };
++        }
+         // RFC8017 8.2.2 step 1: the signature must be exactly `k` octets.
+-        if signature.len() != self.0.modulus_len_bytes() {
++        if signature.len() != self.standard()?.modulus_len_bytes() {
+             return Err(Error::BadSignature);
+         }
+         let c = PosInt::from_bytes(signature).map_err(|_| Error::BadSignature)?;
+-        let m = self.0.public_op(c).map_err(|_| Error::BadSignature)?;
++        let m = self.standard()?.public_op(c).map_err(|_| Error::BadSignature)?;
+ 
+         let mut m_bytes = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES];
+         let m_bytes = m.to_bytes(&mut m_bytes)?;
+ 
+         let mut actual_m = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES];
+-        let actual_m = &mut actual_m[..self.0.modulus_len_bytes()];
++        let actual_m = &mut actual_m[..self.standard()?.modulus_len_bytes()];
+         pkcs1::encode_pkcs1_sig(actual_m, digest_info, hash);
+ 
+-        match actual_m == m_bytes {
++        let k = actual_m.len();
++        if m_bytes.len() < k || m_bytes[..m_bytes.len() - k].iter().any(|&b| b != 0) {
++            return Err(Error::BadSignature);
++        }
++        match actual_m == &m_bytes[m_bytes.len() - k..] {
+             true => Ok(()),
+             false => Err(Error::BadSignature),
+         }
+     }
+ 
+     /// Verifies `signature`, using RSASSA-PSS with SHA-256.
+     ///
+     /// `saltLength` is fixed as 32 bytes; this is the most common
+     /// option when used with SHA-256.
+     ///
+     /// `message` is the (unhashed) signed message.  It is hashed
+     /// using SHA-256 by this function.
+     ///
+     /// [`Error::BadSignature`] is returned if the signature is invalid.
+     ///
+     /// RSASSA-PSS is described in
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#section-8.1)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn verify_pss_sha256(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+         let _entry = Entry::new_public();
++        #[cfg(any(test, feature = "experimental-wide-rsa"))]
++        if matches!(self.0, PublicKey::Wide(_)) {
++            return self.verify_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha256, hash::Sha256::hash(message).as_ref(), signature, super::rsa_prehashed::PssVerifySalt::Digest);
++        }
++        if self.standard()?.n.len_bits() % 64 != 0 {
++            return self.verify_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha256, hash::Sha256::hash(message).as_ref(), signature, super::rsa_prehashed::PssVerifySalt::Digest);
++        }
+         self._verify_pss::<hash::Sha256>(signature, message)
+     }
+ 
+     /// Verifies `signature`, using RSASSA-PSS with SHA-384.
+     ///
+     /// `saltLength` is fixed as 48 bytes; this is the most common
+     /// option when used with SHA-384.
+     ///
+     /// `message` is the (unhashed) signed message.  It is hashed
+     /// using SHA-384 by this function.
+     ///
+     /// [`Error::BadSignature`] is returned if the signature is invalid.
+     ///
+     /// RSASSA-PSS is described in
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#section-8.1)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn verify_pss_sha384(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+         let _entry = Entry::new_public();
++        #[cfg(any(test, feature = "experimental-wide-rsa"))]
++        if matches!(self.0, PublicKey::Wide(_)) {
++            return self.verify_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha384, hash::Sha384::hash(message).as_ref(), signature, super::rsa_prehashed::PssVerifySalt::Digest);
++        }
++        if self.standard()?.n.len_bits() % 64 != 0 {
++            return self.verify_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha384, hash::Sha384::hash(message).as_ref(), signature, super::rsa_prehashed::PssVerifySalt::Digest);
++        }
+         self._verify_pss::<hash::Sha384>(signature, message)
+     }
+ 
+     /// Verifies `signature`, using RSASSA-PSS with SHA-512.
+     ///
+     /// `saltLength` is fixed as 64 bytes; this is the most common
+     /// option when used with SHA-512.
+     ///
+     /// `message` is the (unhashed) signed message.  It is hashed
+     /// using SHA-512 by this function.
+     ///
+     /// [`Error::BadSignature`] is returned if the signature is invalid.
+     ///
+     /// RSASSA-PSS is described in
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#section-8.1)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn verify_pss_sha512(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+         let _entry = Entry::new_public();
++        #[cfg(any(test, feature = "experimental-wide-rsa"))]
++        if matches!(self.0, PublicKey::Wide(_)) {
++            return self.verify_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha512, hash::Sha512::hash(message).as_ref(), signature, super::rsa_prehashed::PssVerifySalt::Digest);
++        }
++        if self.standard()?.n.len_bits() % 64 != 0 {
++            return self.verify_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha512, hash::Sha512::hash(message).as_ref(), signature, super::rsa_prehashed::PssVerifySalt::Digest);
++        }
+         self._verify_pss::<hash::Sha512>(signature, message)
+     }
+ 
+     fn _verify_pss<H: Hash>(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+         let hash = H::hash(message);
+ 
+         // RFC8017 8.1.2 step 1: the signature must be exactly `k` octets.
+-        if signature.len() != self.0.modulus_len_bytes() {
++        if signature.len() != self.standard()?.modulus_len_bytes() {
+             return Err(Error::BadSignature);
+         }
+         let c = PosInt::from_bytes(signature).map_err(|_| Error::BadSignature)?;
+-        let m = self.0.public_op(c).map_err(|_| Error::BadSignature)?;
++        let m = self.standard()?.public_op(c).map_err(|_| Error::BadSignature)?;
+ 
+         let mut m_bytes = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES];
+         let m_bytes_len = m.to_bytes(&mut m_bytes)?.len();
+ 
+         pkcs1::verify_pss_sig::<H>(&mut m_bytes[..m_bytes_len], hash.as_ref())
++    }
++}
++
++/// Experimental request-sized RSA signing key.
++///
++/// This API is not qualified for production: generation and imported-key
++/// validation have secret-dependent behavior, and private operations require
++/// independent side-channel review. Memory and runtime grow with the public
++/// modulus width. Callers must bound untrusted widths before calling this API;
++/// allocation reservation cannot prevent operating-system overcommit failures.
++/// Allocation failures are reported as `OutOfRange`.
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++#[cfg_attr(all(test, not(feature = "experimental-wide-rsa")), allow(unreachable_pub))]
++pub struct WideSigningKey(WidePrivateComponents);
++
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++#[cfg_attr(all(test, not(feature = "experimental-wide-rsa")), allow(unreachable_pub))]
++impl WideSigningKey {
++    /// Generate a key using the requested modulus width and odd public exponent.
++    pub fn generate_with_parameters(bits: usize, exponent: u32) -> Result<Self, Error> {
++        let _entry = Entry::new_secret();
++        let key = WidePrivateComponents::generate_unqualified(bits, exponent, &mut SystemRandom, &mut SystemRandom)?;
++        if !key.crt_consistent()? { return Err(Error::OutOfRange); }
++        Ok(Self(key))
++    }
++
++    /// Decode and validate a two-prime PKCS#1 RSA private key.
++    pub fn from_pkcs1_der(bytes: &[u8]) -> Result<Self, Error> {
++        let _entry = Entry::new_secret();
++        let decoded = pkix::RSAPrivateKey::from_bytes(bytes).map_err(Error::Asn1Error)?;
++        let key = WidePrivateComponents::decode_unvalidated(&decoded)?;
++        if !key.validate(&mut SystemRandom)? { return Err(Error::OutOfRange); }
++        Ok(Self(key))
++    }
++
++    /// Decode and validate a PKCS#8 RSA private key.
++    ///
++    /// Trailing bytes are rejected. If a PKCS#8 v2 public key is present,
++    /// it must match the private key's public components.
++    pub fn from_pkcs8_der(bytes: &[u8]) -> Result<Self, Error> {
++        let _entry = Entry::new_secret();
++        pkix::OneAsymmetricKey::from_bytes(bytes).map_err(Error::Asn1Error)?;
++        let envelope = pkcs8::Key::decode(bytes, &asn1::oid::rsaEncryption, Some(asn1::Any::Null(asn1::Null)))
++            .or_else(|_| pkcs8::Key::decode(bytes, &asn1::oid::rsaEncryption, None))?;
++        if let Some(public) = envelope.public_key() {
++            let public = pkix::RSAPublicKey::from_bytes(public).map_err(Error::Asn1Error)?;
++            let public = WidePublicComponents::decode(&public)?;
++            let private = pkix::RSAPrivateKey::from_bytes(envelope.private_key()).map_err(Error::Asn1Error)?;
++            let private_public = WidePublicComponents::decode(&pkix::RSAPublicKey {
++                modulus: private.modulus.clone(), publicExponent: private.publicExponent.clone(),
++            })?;
++            if public.exponent != private_public.exponent
++                || !crate::low::bignum_eq(&public.modulus, &private_public.modulus) {
++                return Err(KeyFormatError::MismatchedPkcs8PublicKey.into());
++            }
++        }
++        Self::from_pkcs1_der(envelope.private_key())
++    }
++
++    /// Encode the private key as PKCS#1 DER into `output`.
++    pub fn to_pkcs1_der<'a>(&self, output: &'a mut [u8]) -> Result<&'a [u8], Error> {
++        let _entry = Entry::new_secret();
++        let len = match self.0.encode_unvalidated(output) {
++            Ok(encoded) => encoded.len(),
++            Err(error) => { zeroise(output); return Err(error); }
++        };
++        Ok(&output[..len])
++    }
++
++    /// Encode the private key as PKCS#8 DER into `output`.
++    pub fn to_pkcs8_der<'a>(&self, output: &'a mut [u8]) -> Result<&'a [u8], Error> {
++        let _entry = Entry::new_secret();
++        let len = self.0.public.modulus_bytes.checked_mul(8).and_then(|n| n.checked_add(128)).ok_or(Error::OutOfRange)?;
++        let mut inner = WideSecretBytes(wide_bytes(len)?);
++        let encoded = self.0.encode_unvalidated(&mut inner.0)?;
++        let len = match pkcs8::Key::construct(encoded, None, asn1::oid::rsaEncryption.clone(), Some(asn1::Any::Null(asn1::Null))).encode(output) {
++            Ok(encoded) => encoded.len(),
++            Err(error) => { zeroise(output); return Err(error); }
++        };
++        Ok(&output[..len])
++    }
++
++    /// Construct the matching public key, returning an allocation error if it cannot be copied.
++    pub fn try_public_key(&self) -> Result<VerifyingKey, Error> {
++        let _entry = Entry::new_public();
++        let source = &self.0.public;
++        let mut modulus = Vec::new();
++        modulus.try_reserve_exact(source.modulus.len()).map_err(|_| Error::OutOfRange)?;
++        modulus.extend_from_slice(&source.modulus);
++        Ok(VerifyingKey(PublicKey::Wide(WidePublicComponents {
++            modulus, exponent: source.exponent, modulus_bytes: source.modulus_bytes,
++        })))
++    }
++
++    /// Return the modulus length in bytes, which is also the signature length.
++    pub fn modulus_len_bytes(&self) -> usize { self.0.public.modulus_bytes }
++
++    /// Sign a message using RSASSA-PKCS1-v1_5 with SHA-256.
++    ///
++    /// `signature` must have at least [`Self::modulus_len_bytes`] bytes.
++    /// Returns `WrongLength` when the buffer is too small.
++    pub fn sign_pkcs1_sha256<'a>(&self, signature: &'a mut [u8], message: &[u8]) -> Result<&'a [u8], Error> {
++        let _entry = Entry::new_secret();
++        let k = self.0.public.modulus_bytes;
++        if signature.len() < k { return Err(Error::WrongLength); }
++        let mut encoded = WideSecretBytes(wide_bytes(k)?);
++        let digest = hash::Sha256::hash(message);
++        pkcs1::encode_pkcs1_sig(&mut encoded.0, pkcs1::DIGESTINFO_SHA256, digest.as_ref());
++        self.0.blinded_private_op_unqualified(&encoded.0, &mut signature[..k], &mut SystemRandom)?;
++        Ok(&signature[..k])
++    }
++
++    /// Sign a precomputed digest using RSA-PSS and an independently chosen MGF1 hash.
++    ///
++    /// `signature` must have at least [`Self::modulus_len_bytes`] bytes.
++    pub fn sign_pss_prehashed_with_mgf1<'a>(
++        &self, params: super::rsa_prehashed::PssParameters, digest: &[u8],
++        salt: super::rsa_prehashed::PssSignSalt, signature: &'a mut [u8],
++    ) -> Result<&'a [u8], Error> {
++        let _entry = Entry::new_secret();
++        super::rsa_prehashed::validate_hash(params.digest, digest)?;
++        let (k, em_len, mask) = super::rsa_prehashed::modulus_and_em_len(self.0.public.modulus_bits())?;
++        if signature.len() < k { return Err(Error::WrongLength); }
++        let mut encoded = WideSecretBytes(wide_bytes(k)?);
++        super::rsa_prehashed::emsa_pss_encode(params, digest, salt, mask, &mut encoded.0[k - em_len..])?;
++        self.0.blinded_private_op_unqualified(&encoded.0, &mut signature[..k], &mut SystemRandom)?;
++        Ok(&signature[..k])
++    }
++
++    /// Decrypt RSAES-OAEP ciphertext, writing plaintext only after validation.
++    pub fn decrypt_oaep<'a>(
++        &self, ciphertext: &[u8], label: &[u8], params: crate::high::oaep::OaepParameters,
++        output: &'a mut [u8],
++    ) -> Result<&'a [u8], Error> {
++        use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
++        let _entry = Entry::new_secret();
++        let k = self.modulus_len_bytes();
++        let h = params.digest.size();
++        if ciphertext.len() != k || k < 2 * h + 2 { return Err(Error::DecryptFailed); }
++        let mut encoded = WideSecretBytes(wide_bytes(k)?);
++        self.0.blinded_private_op_unqualified(ciphertext, &mut encoded.0, &mut SystemRandom)
++            .map_err(|_| Error::DecryptFailed)?;
++        crate::low::ct::secret_slice(&encoded.0);
++        let (leading, tail) = encoded.0.split_at_mut(1);
++        let (seed, db) = tail.split_at_mut(h);
++        super::oaep::mgf1_xor(params.mgf1_digest, db, seed);
++        super::oaep::mgf1_xor(params.mgf1_digest, seed, db);
++        struct LabelHash([u8; 64]);
++        impl Drop for LabelHash { fn drop(&mut self) { zeroise(&mut self.0); } }
++        let mut label_hash = LabelHash([0u8; 64]);
++        params.digest.hash(&[label], &mut label_hash.0);
++        let mut valid = leading[0].ct_eq(&0) & db[..h].ct_eq(&label_hash.0[..h]);
++        let mut looking = Choice::from(1);
++        let mut start = 0u32;
++        for (index, byte) in db[h..].iter().enumerate() {
++            let zero = byte.ct_eq(&0);
++            let one = byte.ct_eq(&1);
++            valid &= !looking | zero | one;
++            start = u32::conditional_select(&start, &((index + 1) as u32), looking & one);
++            looking &= !one;
++        }
++        valid &= !looking;
++        if !crate::low::ct::into_public(bool::from(valid)) { return Err(Error::DecryptFailed); }
++        let start = crate::low::ct::into_public(start) as usize;
++        let message = &db[h + start..];
++        if output.len() < message.len() { return Err(Error::WrongLength); }
++        output[..message.len()].copy_from_slice(message);
++        crate::low::ct::public_slice(&output[..message.len()]);
++        Ok(&output[..message.len()])
+     }
+ }
+ 
+ /// An RSA signing private key.
+ ///
+ /// Keys supported by this library have public moduli between
+ /// 2048- and 8192-bits.  Only two-prime RSA keys are supported.
+ ///
+ /// You can generate a new key using [`SigningKey::generate()`], and then
+ /// serialize it using [`SigningKey::to_pkcs1_der()`] or [`SigningKey::to_pkcs8_der()`].
+ ///
+ /// ```
+ /// use graviola::signing::rsa::{KeySize, SigningKey};
+ /// use tempfile::TempDir;
+ /// let key = SigningKey::generate(KeySize::Rsa2048)?;
+ /// let mut buffer = [0u8; 2048];
+ /// let buffer = key.to_pkcs8_der(&mut buffer)?;
+ /// let tmp_dir = TempDir::new()?;
+ /// std::fs::write(tmp_dir.path().join("key.der"), buffer)?;
+ /// # Ok::<(), Box<dyn std::error::Error>>(())
+ /// ```
+ ///
+ /// You can decode an existing key using [`SigningKey::from_pkcs1_der()`]
+ /// or [`SigningKey::from_pkcs8_der()`], depending on the format you have it in.
+ pub struct SigningKey(pub(super) rsa_priv::RsaPrivateKey);
+ 
+ impl SigningKey {
+     /// Generates a new RSA signing key.
+     ///
+     /// `size` is the desired key size.  This library supports a selection of common key sizes.
+     ///
+     /// Key generation is a slow process, especially for larger key sizes.  As an indication,
+     /// an 2048-bit key takes about 30 milliseconds, while an 8192-bit key may take 15 seconds or more.
+     /// The time required is non-deterministic, and does not have an upper bound.
+     ///
+     /// # Warning
+     /// Unlike other private key operations in Graviola, RSA key generation is not side-channel safe.
+     /// Avoid generating keys in untrusted multi-tenant or physical environments.
+     pub fn generate(size: KeySize) -> Result<Self, Error> {
+         let _entry = Entry::new_secret();
+         rsa_priv::RsaPrivateKey::generate(size, &mut SystemRandom, &mut SystemRandom)
+             .map(SigningKey)
+     }
+ 
++    /// Generate a key with a 2048 to 8192 bit modulus and an odd exponent of at least 3.
++    ///
++    /// The time required is unbounded. As with [`Self::generate`], this operation is
++    /// not side-channel safe; avoid untrusted multi-tenant or physical environments.
++    pub fn generate_with_parameters(bits: usize, exponent: u32) -> Result<Self, Error> {
++        let _entry = Entry::new_secret();
++        rsa_priv::RsaPrivateKey::generate_with_parameters(
++            bits, exponent, &mut SystemRandom, &mut SystemRandom,
++        ).map(SigningKey)
++    }
++
+     /// Decodes an RSA signing key from PKCS#1 DER format.
+     ///
+     /// This format is defined in
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#appendix-A.1.2)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn from_pkcs1_der(bytes: &[u8]) -> Result<Self, Error> {
+         let _entry = Entry::new_secret();
+         let decoded = pkix::RSAPrivateKey::from_bytes(bytes).map_err(Error::Asn1Error)?;
+ 
+         if !matches!(decoded.version, pkix::Version::two_prime) {
+             return Err(Error::OutOfRange);
+         }
+ 
+         if [&decoded.modulus, &decoded.privateExponent, &decoded.prime1, &decoded.prime2,
+             &decoded.exponent1, &decoded.exponent2, &decoded.coefficient]
+             .iter().any(|integer| integer.is_negative()) {
+             return Err(Error::OutOfRange);
+         }
+ 
+         let n = PosInt::from_bytes(decoded.modulus.as_ref())?;
+         let e = decoded
+             .publicExponent
+             .as_usize()
+             .map_err(Error::Asn1Error)?;
+         let e = e.try_into().map_err(|_| Error::OutOfRange)?;
+ 
+         let p = PosInt::from_bytes(decoded.prime1.as_ref())?;
+         let q = PosInt::from_bytes(decoded.prime2.as_ref())?;
+         let d = PosInt::from_bytes(decoded.privateExponent.as_ref())?;
+         let dp = PosInt::from_bytes(decoded.exponent1.as_ref())?;
+@@ -370,61 +1253,61 @@
+             Some(asn1::Any::Null(asn1::Null)),
+         )
+         .encode(output);
+ 
+         zeroise(&mut pkcs1_buffer);
+ 
+         rc
+     }
+ 
+     /// Decodes an RSA signing key from PKCS#8 DER format.
+     ///
+     /// This format is defined in
+     /// [RFC5208](https://datatracker.ietf.org/doc/html/rfc5208#section-5)
+     /// (and earlier standards, including the original PKCS#8 standard).
+     ///
+     /// `privateKeyAlgorithm` inside this encoding must be `rsaEncryption`.
+     pub fn from_pkcs8_der(bytes: &[u8]) -> Result<Self, Error> {
+         let _entry = Entry::new_secret();
+         pkcs8::Key::decode(
+             bytes,
+             &asn1::oid::rsaEncryption,
+             Some(asn1::Any::Null(asn1::Null)),
+         )
+         .or_else(|_| pkcs8::Key::decode(bytes, &asn1::oid::rsaEncryption, None))
+         .and_then(|k| Self::from_pkcs1_der(k.private_key()))
+     }
+ 
+     /// Returns the matching public key.
+     pub fn public_key(&self) -> VerifyingKey {
+         let _entry = Entry::new_public();
+-        VerifyingKey(self.0.public_key())
++        VerifyingKey(PublicKey::Standard(self.0.public_key()))
+     }
+ 
+     /// Returns the public modulus length, in bytes.
+     pub fn modulus_len_bytes(&self) -> usize {
+         let _entry = Entry::new_public();
+         self.0.public_key().modulus_len_bytes()
+     }
+ 
+     /// Signs `message`, using RSASSA-PKCS1-v1_5 with SHA-256.
+     ///
+     /// The signature is written to the front of `signature`, is
+     /// precisely [`Self::modulus_len_bytes()`] in length, and
+     /// then the written-to slice is returned.
+     ///
+     /// RSASSA-PKCS1-v1_5 is described in
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#section-8.2)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn sign_pkcs1_sha256<'a>(
+         &self,
+         signature: &'a mut [u8],
+         message: &[u8],
+     ) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
+         let hash = hash::Sha256::hash(message);
+         self._sign_pkcs1(signature, pkcs1::DIGESTINFO_SHA256, hash.as_ref())
+     }
+ 
+     /// Signs `message`, using RSASSA-PKCS1-v1_5 with SHA-384.
+     ///
+     /// The signature is written to the front of `signature`, is
+@@ -454,149 +1337,504 @@
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#section-8.2)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn sign_pkcs1_sha512<'a>(
+         &self,
+         signature: &'a mut [u8],
+         message: &[u8],
+     ) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
+         let hash = hash::Sha512::hash(message);
+         self._sign_pkcs1(signature, pkcs1::DIGESTINFO_SHA512, hash.as_ref())
+     }
+ 
+     /// Signs `message`, using RSASSA-PSS with SHA-256.
+     ///
+     /// `saltLength` is fixed as 32 bytes; this is the most common
+     /// option when used with SHA-256.
+     ///
+     /// The signature is written to the front of `signature`, is
+     /// precisely [`Self::modulus_len_bytes()`] in length, and
+     /// then the written-to slice is returned.
+     ///
+     /// RSASSA-PSS is described in
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#section-8.1)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn sign_pss_sha256<'a>(
+         &self,
+         signature: &'a mut [u8],
+         message: &[u8],
+     ) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
++        if self.0.public_key().n.len_bits() % 64 != 0 {
++            return self.sign_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha256, hash::Sha256::hash(message).as_ref(), super::rsa_prehashed::PssSignSalt::Digest, signature);
++        }
+         self._sign_pss::<hash::Sha256>(signature, message)
+     }
+ 
+     /// Signs `message`, using RSASSA-PSS with SHA-384.
+     ///
+     /// `saltLength` is fixed as 48 bytes; this is the most common
+     /// option when used with SHA-384.
+     ///
+     /// The signature is written to the front of `signature`, is
+     /// precisely [`Self::modulus_len_bytes()`] in length, and
+     /// then the written-to slice is returned.
+     ///
+     /// RSASSA-PSS is described in
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#section-8.1)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn sign_pss_sha384<'a>(
+         &self,
+         signature: &'a mut [u8],
+         message: &[u8],
+     ) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
++        if self.0.public_key().n.len_bits() % 64 != 0 {
++            return self.sign_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha384, hash::Sha384::hash(message).as_ref(), super::rsa_prehashed::PssSignSalt::Digest, signature);
++        }
+         self._sign_pss::<hash::Sha384>(signature, message)
+     }
+ 
+     /// Signs `message`, using RSASSA-PSS with SHA-512.
+     ///
+     /// `saltLength` is fixed as 64 bytes; this is the most common
+     /// option when used with SHA-512.
+     ///
+     /// The signature is written to the front of `signature`, is
+     /// precisely [`Self::modulus_len_bytes()`] in length, and
+     /// then the written-to slice is returned.
+     ///
+     /// RSASSA-PSS is described in
+     /// [RFC8017](https://datatracker.ietf.org/doc/html/rfc8017#section-8.1)
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn sign_pss_sha512<'a>(
+         &self,
+         signature: &'a mut [u8],
+         message: &[u8],
+     ) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
++        if self.0.public_key().n.len_bits() % 64 != 0 {
++            return self.sign_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha512, hash::Sha512::hash(message).as_ref(), super::rsa_prehashed::PssSignSalt::Digest, signature);
++        }
+         self._sign_pss::<hash::Sha512>(signature, message)
+     }
+ 
+     fn _sign_pkcs1<'a>(
+         &self,
+         signature: &'a mut [u8],
+         digest_info: &[u8],
+         hash: &[u8],
+     ) -> Result<&'a [u8], Error> {
+         if signature.len() < self.0.modulus_len_bytes() {
+             return Err(Error::OutOfRange);
+         }
+ 
+         let mut m = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES];
+         let m = &mut m[..self.0.modulus_len_bytes()];
+         pkcs1::encode_pkcs1_sig(m, digest_info, hash);
+ 
+         let m = PosInt::from_bytes(m)?;
+         let c = self.0.private_op(&m).map_err(|_| Error::BadSignature)?;
+-        c.to_bytes(signature)
++        let mut bytes = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES];
++        let bytes = c.to_bytes(&mut bytes)?;
++        let k = self.0.modulus_len_bytes();
++        let take = bytes.len().min(k);
++        if bytes[..bytes.len() - take].iter().any(|&b| b != 0) {
++            return Err(Error::BadSignature);
++        }
++        signature[..k - take].fill(0);
++        signature[k - take..k].copy_from_slice(&bytes[bytes.len() - take..]);
++        Ok(&signature[..k])
+     }
+ 
+     fn _sign_pss<'a, H: Hash>(
+         &self,
+         signature: &'a mut [u8],
+         message: &[u8],
+     ) -> Result<&'a [u8], Error> {
+         if signature.len() < self.0.modulus_len_bytes() {
+             return Err(Error::OutOfRange);
+         }
+ 
+         let hash = H::hash(message);
+ 
+         let mut m = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES];
+         let m = &mut m[..self.0.modulus_len_bytes()];
+ 
+         pkcs1::encode_pss_sig::<H>(m, &mut SystemRandom, hash.as_ref())?;
+         let m = PosInt::from_bytes(m)?;
+         let c = self.0.private_op(&m).map_err(|_| Error::BadSignature)?;
+         c.to_bytes(signature)
+     }
+ }
+ 
+ #[cfg(test)]
+ #[cfg_attr(coverage_nightly, coverage(off))]
+ mod tests {
+     use super::*;
++
++    #[test]
++    fn stock_wide_private_components_roundtrip_without_accepting_key() {
++        let stock = include_bytes!("rsa/rsa8256.stock.pkcs1.der");
++        let decoded = pkix::RSAPrivateKey::from_bytes(stock).unwrap();
++        let mut key = WidePrivateComponents::decode_unvalidated(&decoded).unwrap();
++        assert_eq!(key.public.modulus.len(), 129);
++        assert_eq!(key.d.0.len(), 129);
++        assert_eq!(key.p.0.len(), 129);
++        assert!(key.factors_match_modulus().unwrap());
++        assert!(key.crt_consistent().unwrap());
++        let one = WideScratch::word(129, 1).unwrap();
++        let phi = key.p.sub(&one).unwrap().product(&key.q.sub(&one).unwrap()).unwrap();
++        let exponent = WideScratch::word(phi.0.len(), key.public.exponent.into()).unwrap();
++        let inverse = exponent.invert_vartime(&phi).unwrap().unwrap();
++        assert!(crate::low::bignum_eq(&inverse.reduce_even(&key.p.sub(&one).unwrap()).unwrap().0, &key.dp.0));
++        assert!(crate::low::bignum_eq(&inverse.reduce_even(&key.q.sub(&one).unwrap()).unwrap().0, &key.dq.0));
++        assert!(key.p.probable_prime(1, &mut SystemRandom).unwrap());
++        assert!(key.q.probable_prime(1, &mut SystemRandom).unwrap());
++        assert_eq!(key.p.probable_prime(1, &mut crate::mid::rng::SliceRandomSource(&[])), Err(Error::RngFailed));
++        let mut result = [0u8; 1032];
++        key.private_op_unvalidated(&[42], &mut result).unwrap();
++        assert_eq!(&result, include_bytes!("rsa/rsa8256.stock.private-raw.bin"));
++        let mut blinding_factor = [0u8; 1032];
++        blinding_factor[1031] = 2;
++        key.blinded_private_op_unqualified(&[42], &mut result, &mut crate::mid::rng::SliceRandomSource(&blinding_factor)).unwrap();
++        assert_eq!(&result, include_bytes!("rsa/rsa8256.stock.private-raw.bin"));
++        result.fill(0xa5);
++        assert_eq!(key.blinded_private_op_unqualified(&[42], &mut result, &mut crate::mid::rng::SliceRandomSource(&[])), Err(Error::RngFailed));
++        assert!(result.iter().all(|&byte| byte == 0xa5));
++        key.d.0[0] ^= 2;
++        result.fill(0xa5);
++        assert_eq!(key.private_op_unvalidated(&[42], &mut result), Err(Error::DecryptFailed));
++        assert!(result.iter().all(|&byte| byte == 0xa5));
++        assert_eq!(key.blinded_private_op_unqualified(&[42], &mut result, &mut crate::mid::rng::SliceRandomSource(&blinding_factor)), Err(Error::DecryptFailed));
++        assert!(result.iter().all(|&byte| byte == 0xa5));
++        key.d.0[0] ^= 2;
++        let mut encoded = [0u8; 8192];
++        assert_eq!(key.encode_unvalidated(&mut encoded).unwrap(), stock);
++        key.dp.0[0] ^= 2;
++        assert!(!key.crt_consistent().unwrap());
++        key.dp.0[0] ^= 2;
++        key.dq.0[0] ^= 2;
++        assert!(!key.crt_consistent().unwrap());
++        key.dq.0[0] ^= 2;
++        key.iqmp.0[0] ^= 2;
++        assert!(!key.crt_consistent().unwrap());
++        key.iqmp.0[0] ^= 2;
++        key.d.0[0] ^= 2;
++        assert!(!key.crt_consistent().unwrap());
++        key.d.0[0] ^= 2;
++        key.p.0[0] ^= 2;
++        assert!(!key.factors_match_modulus().unwrap());
++        assert!(!key.crt_consistent().unwrap());
++        let invalid = key.encode_unvalidated(&mut encoded).unwrap();
++        assert!(matches!(WideSigningKey::from_pkcs1_der(invalid), Err(Error::OutOfRange)));
++        assert!(matches!(SigningKey::from_pkcs1_der(stock), Err(Error::OutOfRange)));
++    }
++
++    #[test]
++    fn stock_wide_private_components_validate_full_rounds() {
++        let stock = include_bytes!("rsa/rsa8256.stock.pkcs1.der");
++        let key = WideSigningKey::from_pkcs1_der(stock).unwrap();
++        let public = key.try_public_key().unwrap();
++        let mut signature = [0u8; 1032];
++        let signature = key.sign_pkcs1_sha256(&mut signature, b"wide rsa interop").unwrap();
++        assert_eq!(signature, include_bytes!("rsa/rsa8256.stock.pkcs1.sig"));
++        public.verify_pkcs1_sha256(signature, b"wide rsa interop").unwrap();
++        let params = super::super::rsa_prehashed::PssParameters {
++            digest: super::super::rsa_prehashed::SignatureDigest::Sha256,
++            mgf1_digest: crate::high::oaep::OaepDigest::Sha256,
++        };
++        let digest = hash::Sha256::hash(b"wide rsa interop");
++        let mut pss = [0u8; 1032];
++        key.sign_pss_prehashed_with_mgf1(params, digest.as_ref(), super::super::rsa_prehashed::PssSignSalt::Exact(32), &mut pss).unwrap();
++        public.verify_pss_prehashed_with_mgf1(params, digest.as_ref(), &pss, super::super::rsa_prehashed::PssVerifySalt::Exact(32)).unwrap();
++        let oaep = crate::high::oaep::OaepParameters {
++            digest: crate::high::oaep::OaepDigest::Sha256,
++            mgf1_digest: crate::high::oaep::OaepDigest::Sha256,
++        };
++        let ciphertext = include_bytes!("rsa/rsa8256.stock.oaep.bin");
++        let mut plaintext = [0u8; 64];
++        assert_eq!(key.decrypt_oaep(ciphertext, b"wide label", oaep, &mut plaintext).unwrap(), b"wide oaep stock");
++        plaintext.fill(0xa5);
++        assert!(matches!(key.decrypt_oaep(ciphertext, b"wrong label", oaep, &mut plaintext), Err(Error::DecryptFailed)));
++        assert!(plaintext.iter().all(|&byte| byte == 0xa5));
++        let mut short = [0xa5; 2];
++        assert!(matches!(key.decrypt_oaep(ciphertext, b"wide label", oaep, &mut short), Err(Error::WrongLength)));
++        assert_eq!(short, [0xa5; 2]);
++        let mut encoded = [0u8; 8192];
++        assert_eq!(key.to_pkcs1_der(&mut encoded).unwrap(), stock);
++        let mut pkcs8 = [0u8; 8192];
++        let pkcs8 = key.to_pkcs8_der(&mut pkcs8).unwrap();
++        let parsed = pkcs8::Key::decode(pkcs8, &asn1::oid::rsaEncryption, Some(asn1::Any::Null(asn1::Null))).unwrap();
++        assert_eq!(parsed.private_key(), stock);
++    }
++
++    #[test]
++    fn wide_prime_check_rejects_base_two_pseudoprime() {
++        struct BaseThree;
++        impl RandomSource for BaseThree {
++            fn fill(&mut self, output: &mut [u8]) -> Result<(), Error> {
++                output.fill(0);
++                *output.last_mut().ok_or(Error::WrongLength)? = 3;
++                Ok(())
++            }
++        }
++        // 2^67 - 1 is composite but passes a base-two strong probable-prime test.
++        let candidate = asn1::Integer::new(&[0x07, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
++        let candidate = WideScratch::from_positive_integer(&candidate, 16).unwrap();
++        assert_eq!(candidate.probable_prime(1, &mut BaseThree), Ok(false));
++    }
++
++    #[test]
++    fn request_sized_generation_odd_width_and_exponent() {
++        struct PartialFailure;
++        impl RandomSource for PartialFailure {
++            fn fill(&mut self, output: &mut [u8]) -> Result<(), Error> {
++                let half = output.len() / 2;
++                output[..half].fill(0xa5);
++                Err(Error::RngFailed)
++            }
++        }
++        for exponent in [3, 65539, u32::MAX] {
++            let key = WidePrivateComponents::generate_unqualified(2049, exponent, &mut SystemRandom, &mut SystemRandom).unwrap();
++            assert_eq!(key.public.modulus_bits(), 2049);
++            assert_eq!(key.public.exponent, exponent);
++            assert!(key.crt_consistent().unwrap());
++            let mut signature = vec![0u8; key.public.modulus_bytes];
++            key.private_op_unvalidated(&[42], &mut signature).unwrap();
++            let mut checked = vec![0u8; signature.len()];
++            key.public.public_op(&signature, &mut checked).unwrap();
++            assert_eq!(checked.last(), Some(&42));
++            assert!(checked[..checked.len() - 1].iter().all(|&byte| byte == 0));
++            if exponent == u32::MAX {
++                let key = WideSigningKey(key);
++                let mut pkcs1 = [0u8; 4096];
++                let pkcs1 = key.to_pkcs1_der(&mut pkcs1).unwrap();
++                let parsed = pkix::RSAPrivateKey::from_bytes(pkcs1).unwrap();
++                assert_eq!(parsed.publicExponent.as_usize().unwrap(), u32::MAX as usize);
++                let mut pkcs8 = [0u8; 4096];
++                let pkcs8 = key.to_pkcs8_der(&mut pkcs8).unwrap();
++                let inner = pkcs8::Key::decode(pkcs8, &asn1::oid::rsaEncryption, Some(asn1::Any::Null(asn1::Null))).unwrap();
++                assert_eq!(pkix::RSAPrivateKey::from_bytes(inner.private_key()).unwrap().publicExponent.as_usize().unwrap(), u32::MAX as usize);
++                let public = key.try_public_key().unwrap();
++                let mut spki = [0u8; 512];
++                let spki = public.to_spki_der(&mut spki).unwrap();
++                let public_info = pkix::SubjectPublicKeyInfo::from_bytes(spki).unwrap();
++                assert_eq!(pkix::RSAPublicKey::from_bytes(public_info.subjectPublicKey.as_octets()).unwrap().publicExponent.as_usize().unwrap(), u32::MAX as usize);
++                WideSigningKey::from_pkcs1_der(pkcs1).unwrap();
++            }
++        }
++        assert!(matches!(WidePrivateComponents::generate_unqualified(2047, 65537, &mut SystemRandom, &mut SystemRandom), Err(Error::OutOfRange)));
++        assert!(matches!(WidePrivateComponents::generate_unqualified(2049, 2, &mut SystemRandom, &mut SystemRandom), Err(Error::OutOfRange)));
++        assert!(matches!(WidePrivateComponents::generate_unqualified(2049, 3, &mut crate::mid::rng::SliceRandomSource(&[]), &mut SystemRandom), Err(Error::RngFailed)));
++        assert!(matches!(WidePrivateComponents::generate_unqualified(2049, 3, &mut PartialFailure, &mut SystemRandom), Err(Error::RngFailed)));
++        let stock = include_bytes!("rsa/rsa8256.stock.pkcs1.der");
++        let decoded = pkix::RSAPrivateKey::from_bytes(stock).unwrap();
++        let key = WidePrivateComponents::decode_unvalidated(&decoded).unwrap();
++        assert_eq!(key.p.probable_prime(1, &mut PartialFailure), Err(Error::RngFailed));
++    }
++
++    #[test]
++    fn request_sized_signing_api_roundtrip() {
++        let key = WideSigningKey::generate_with_parameters(2049, 3).unwrap();
++        assert_eq!(key.modulus_len_bytes(), 257);
++        let public = key.try_public_key().unwrap();
++        let mut too_short = [0xa5u8; 32];
++        assert!(key.to_pkcs1_der(&mut too_short).is_err());
++        assert!(too_short.iter().all(|&byte| byte == 0));
++        too_short.fill(0xa5);
++        assert!(key.to_pkcs8_der(&mut too_short).is_err());
++        assert!(too_short.iter().all(|&byte| byte == 0));
++        let mut signature = [0u8; 257];
++        key.sign_pkcs1_sha256(&mut signature, b"request-sized key").unwrap();
++        public.verify_pkcs1_sha256(&signature, b"request-sized key").unwrap();
++        assert_eq!(public.verify_pkcs1_sha256(&signature, b"different"), Err(Error::BadSignature));
++        let params = super::super::rsa_prehashed::PssParameters {
++            digest: super::super::rsa_prehashed::SignatureDigest::Sha256,
++            mgf1_digest: crate::high::oaep::OaepDigest::Sha256,
++        };
++        let digest = hash::Sha256::hash(b"request-sized pss");
++        let mut pss = [0u8; 257];
++        key.sign_pss_prehashed_with_mgf1(params, digest.as_ref(), super::super::rsa_prehashed::PssSignSalt::Maximum, &mut pss).unwrap();
++        public.verify_pss_prehashed_with_mgf1(params, digest.as_ref(), &pss, super::super::rsa_prehashed::PssVerifySalt::Auto).unwrap();
++        let mut der = [0u8; 4096];
++        let der = key.to_pkcs8_der(&mut der).unwrap();
++        let imported = WideSigningKey::from_pkcs8_der(der).unwrap();
++        imported.try_public_key().unwrap().verify_pkcs1_sha256(&signature, b"request-sized key").unwrap();
++        let mut trailing = der.to_vec();
++        trailing.push(0);
++        assert!(matches!(WideSigningKey::from_pkcs8_der(&trailing), Err(Error::Asn1Error(asn1::Error::UnexpectedTrailingData))));
++        let mut private_der = [0u8; 4096];
++        let private_der = key.to_pkcs1_der(&mut private_der).unwrap();
++        let mut public_der = [0u8; 512];
++        let public_der = public.to_pkcs1_der(&mut public_der).unwrap();
++        let mut v2 = [0u8; 4096];
++        let envelope = pkcs8::Key::construct(private_der, Some(public_der), asn1::oid::rsaEncryption.clone(), Some(asn1::Any::Null(asn1::Null)));
++        let v2 = envelope.encode(&mut v2).unwrap();
++        WideSigningKey::from_pkcs8_der(v2).unwrap();
++        let mut mismatched_public = public_der.to_vec();
++        *mismatched_public.last_mut().unwrap() = 5;
++        let mut bad_v2 = [0u8; 4096];
++        let bad = pkcs8::Key::construct(private_der, Some(&mismatched_public), asn1::oid::rsaEncryption.clone(), Some(asn1::Any::Null(asn1::Null))).encode(&mut bad_v2).unwrap();
++        assert!(matches!(WideSigningKey::from_pkcs8_der(bad), Err(Error::KeyFormatError(KeyFormatError::MismatchedPkcs8PublicKey))));
++    }
++
++    #[test]
++    fn legacy_high_exponent_encodings_remain_positive() {
++        let key = SigningKey::generate_with_parameters(2048, u32::MAX).unwrap();
++        let mut private = [0u8; 4096];
++        let private = key.to_pkcs1_der(&mut private).unwrap();
++        assert_eq!(pkix::RSAPrivateKey::from_bytes(private).unwrap().publicExponent.as_usize().unwrap(), u32::MAX as usize);
++        let mut public = [0u8; 512];
++        let public = key.public_key().to_spki_der(&mut public).unwrap();
++        let spki = pkix::SubjectPublicKeyInfo::from_bytes(public).unwrap();
++        assert_eq!(pkix::RSAPublicKey::from_bytes(spki.subjectPublicKey.as_octets()).unwrap().publicExponent.as_usize().unwrap(), u32::MAX as usize);
++    }
++
++    #[test]
++    fn large_private_der_and_pkcs8_roundtrip_lengths() {
++        // Exercise the DER representation boundary without generating an
++        // enormous key or treating these synthetic components as a valid key.
++        let mut modulus = vec![0u8; 65537];
++        modulus[1] = 0x80;
++        modulus[65536] = 1;
++        let one = asn1::Integer::new(&[1]);
++        let exponent = asn1::Integer::new(&[3]);
++        let private = pkix::RSAPrivateKey {
++            version: pkix::Version::two_prime,
++            modulus: asn1::Integer::new(&modulus),
++            publicExponent: exponent,
++            privateExponent: one.clone(), prime1: one.clone(), prime2: one.clone(),
++            exponent1: one.clone(), exponent2: one.clone(), coefficient: one,
++        };
++        let mut pkcs1 = vec![0u8; 66000];
++        let len = private.encode(&mut asn1::Encoder::new(&mut pkcs1)).unwrap();
++        pkcs1.truncate(len);
++        let parsed = pkix::RSAPrivateKey::from_bytes(&pkcs1).unwrap();
++        assert_eq!(parsed.modulus.as_ref(), &modulus);
++        let mut wrapped = vec![0u8; 67000];
++        let wrapped = pkcs8::Key::construct(&pkcs1, None, asn1::oid::rsaEncryption.clone(), Some(asn1::Any::Null(asn1::Null))).encode(&mut wrapped).unwrap();
++        let parsed = pkix::OneAsymmetricKey::from_bytes(wrapped).unwrap();
++        assert_eq!(parsed.privateKey.as_octets(), pkcs1);
++    }
++
++    #[test]
++    #[ignore = "large RSA key generation is intentionally exercised separately"]
++    fn request_sized_generation_8256() {
++        let key = WideSigningKey::generate_with_parameters(8256, 65537).unwrap();
++        assert_eq!(key.0.public.modulus_bits(), 8256);
++        assert!(key.0.crt_consistent().unwrap());
++        let mut der = vec![0u8; 16 * 1024];
++        let der = key.to_pkcs1_der(&mut der).unwrap();
++        let decoded = pkix::RSAPrivateKey::from_bytes(der).unwrap();
++        assert!(WidePrivateComponents::decode_unvalidated(&decoded).unwrap().crt_consistent().unwrap());
++        let mut signature = [0u8; 1032];
++        key.sign_pkcs1_sha256(&mut signature, b"wide generation").unwrap();
++        key.try_public_key().unwrap().verify_pkcs1_sha256(&signature, b"wide generation").unwrap();
++    }
++
++    #[test]
++    fn stock_wide_public_components_roundtrip() {
++        // Generated by stock Node 26.14.0; the raw result and both signatures
++        // were produced by that same implementation with this public key.
++        let stock = include_bytes!("rsa/rsa8256.stock.spki.der");
++        let spki = pkix::SubjectPublicKeyInfo::from_bytes(stock).unwrap();
++        let original = spki.subjectPublicKey.as_octets();
++        let decoded = pkix::RSAPublicKey::from_bytes(original).unwrap();
++        let mut key = WidePublicComponents::decode(&decoded).unwrap();
++        assert_eq!(key.modulus.len(), 129);
++        assert_eq!(key.exponent, 65537);
++        let mut encoded = [0u8; 2048];
++        assert_eq!(key.encode_pkcs1(&mut encoded).unwrap(), original);
++        let mut result = [0u8; 1032];
++        key.public_op(&[42], &mut result).unwrap();
++        assert_eq!(&result, include_bytes!("rsa/rsa8256.stock.raw.bin"));
++        key.exponent = 3;
++        key.public_op(&[42], &mut result).unwrap();
++        assert!(result[..1029].iter().all(|&byte| byte == 0));
++        assert_eq!(&result[1029..], &[0x01, 0x21, 0x68]);
++        assert_eq!(key.public_op(&[0; 1033], &mut result), Err(Error::WrongLength));
++        assert_eq!(key.public_op(&[0xff; 1032], &mut result), Err(Error::OutOfRange));
++        let public = VerifyingKey::from_spki_der(stock).unwrap();
++        let mut spki_output = [0u8; 2048];
++        assert_eq!(public.to_spki_der(&mut spki_output).unwrap(), stock);
++        let message = b"wide rsa interop";
++        let signature = include_bytes!("rsa/rsa8256.stock.pkcs1.sig");
++        let pss = include_bytes!("rsa/rsa8256.stock.pss.sig");
++        public.verify_pkcs1_sha256(signature, message).unwrap();
++        public.verify_pkcs1_prehashed(super::super::rsa_prehashed::SignatureDigest::Sha256, hash::Sha256::hash(message).as_ref(), signature).unwrap();
++        assert_eq!(public.verify_pkcs1_sha256(signature, b"different"), Err(Error::BadSignature));
++        public.verify_pss_sha256(pss, message).unwrap();
++        assert_eq!(public.verify_pss_sha256(pss, b"different"), Err(Error::BadSignature));
++        let oaep = crate::high::oaep::OaepPublicKey::from_spki_der(stock).unwrap();
++        let params = crate::high::oaep::OaepParameters {
++            digest: crate::high::oaep::OaepDigest::Sha256,
++            mgf1_digest: crate::high::oaep::OaepDigest::Sha256,
++        };
++        let mut ciphertext = [0u8; 1032];
++        assert_eq!(oaep.encrypt(message, b"test label", params, &mut ciphertext).unwrap().len(), 1032);
++        assert!(matches!(oaep.encrypt(message, b"", params, &mut ciphertext[..1031]), Err(Error::WrongLength)));
++    }
++
++    #[test]
++    fn public_key_dispatches_across_8192_bit_boundary() {
++        for bits in 8192usize..=8199 {
++            let mut modulus = vec![0u8; bits.div_ceil(8) + 1];
++            let significant = bits.div_ceil(8);
++            let offset = modulus.len() - significant;
++            modulus[offset] = 1 << ((bits - 1) % 8);
++            *modulus.last_mut().unwrap() = 1;
++            let e = rsa_pub::positive_exponent_bytes(65537);
++            let key = pkix::RSAPublicKey {
++                modulus: asn1::Integer::new(&modulus),
++                publicExponent: asn1::Integer::new(&e),
++            };
++            let mut encoded = [0u8; 1200];
++            let len = key.encode(&mut asn1::Encoder::new(&mut encoded)).unwrap();
++            let parsed = VerifyingKey::from_pkcs1_der(&encoded[..len]).unwrap();
++            assert_eq!(matches!(parsed.0, PublicKey::Wide(_)), bits > 8192);
++            let mut roundtrip = [0u8; 1200];
++            assert_eq!(parsed.to_pkcs1_der(&mut roundtrip).unwrap(), &encoded[..len]);
++        }
++    }
++
++    #[test]
++    fn wide_pss_maximum_salt_uses_request_sized_buffer() {
++        let params = super::super::rsa_prehashed::PssParameters {
++            digest: super::super::rsa_prehashed::SignatureDigest::Sha256,
++            mgf1_digest: crate::high::oaep::OaepDigest::Sha256,
++        };
++        let digest = hash::Sha256::hash(b"large salt");
++        let mut encoded = vec![0u8; 2048];
++        super::super::rsa_prehashed::emsa_pss_encode(params, digest.as_ref(), super::super::rsa_prehashed::PssSignSalt::Maximum, 0x7f, &mut encoded).unwrap();
++        super::super::rsa_prehashed::emsa_pss_verify(params, digest.as_ref(), super::super::rsa_prehashed::PssVerifySalt::Exact(2014), 0x7f, &mut encoded).unwrap();
++    }
+ 
+     fn check_all_algs(buf: &mut [u8], private: &SigningKey, public: &VerifyingKey) {
+         let sig = private.sign_pkcs1_sha256(buf, b"hello").unwrap();
+         public.verify_pkcs1_sha256(sig, b"hello").unwrap();
+ 
+         let sig = private.sign_pkcs1_sha384(buf, b"hello").unwrap();
+         public.verify_pkcs1_sha384(sig, b"hello").unwrap();
+ 
+         let sig = private.sign_pkcs1_sha512(buf, b"hello").unwrap();
+         public.verify_pkcs1_sha512(sig, b"hello").unwrap();
+ 
+         let sig = private.sign_pss_sha256(buf, b"hello").unwrap();
+         public.verify_pss_sha256(sig, b"hello").unwrap();
+ 
+         let sig = private.sign_pss_sha384(buf, b"hello").unwrap();
+         public.verify_pss_sha384(sig, b"hello").unwrap();
+ 
+         let sig = private.sign_pss_sha512(buf, b"hello").unwrap();
+         public.verify_pss_sha512(sig, b"hello").unwrap();
+     }
+ 
+     #[test]
+     fn pairwise_rsa2048_sign_verify() {
+         let private_key = SigningKey::from_pkcs1_der(include_bytes!("rsa/rsa2048.der")).unwrap();
+ 
+         check_all_algs(&mut [0u8; 256], &private_key, &private_key.public_key());
+     }
+ 
+     #[test]
+     fn signature_must_be_modulus_length() {
+@@ -679,46 +1917,69 @@
+     #[test]
+     fn pairwise_key_formatting() {
+         check_pkcs1(include_bytes!("rsa/rsa2048.der"));
+         check_pkcs1(include_bytes!("rsa/rsa3072.der"));
+         check_pkcs1(include_bytes!("rsa/rsa4096.der"));
+         check_pkcs1(include_bytes!("rsa/rsa6144.der"));
+         check_pkcs1(include_bytes!("rsa/rsa8192.der"));
+ 
+         check_pkcs8(include_bytes!("rsa/rsa2048.pkcs8.der"));
+         check_pkcs8(include_bytes!("rsa/rsa3072.pkcs8.der"));
+         check_pkcs8(include_bytes!("rsa/rsa4096.pkcs8.der"));
+         check_pkcs8(include_bytes!("rsa/rsa6144.pkcs8.der"));
+         check_pkcs8(include_bytes!("rsa/rsa8192.pkcs8.der"));
+     }
+ 
+     fn check_pkcs1(pkcs1_der: &[u8]) {
+         let decoded = SigningKey::from_pkcs1_der(pkcs1_der).unwrap();
+         let mut buffer = [0u8; SigningKey::MAX_PKCS1_BUFFER_LEN];
+         let encoded = decoded.to_pkcs1_der(&mut buffer).unwrap();
+         assert_eq!(encoded, pkcs1_der);
+     }
+ 
+     fn check_pkcs8(pkcs8_der: &[u8]) {
+         let decoded = SigningKey::from_pkcs8_der(pkcs8_der).unwrap();
+         let mut buffer = [0u8; SigningKey::MAX_PKCS1_BUFFER_LEN];
+         let encoded = decoded.to_pkcs8_der(&mut buffer).unwrap();
+         assert_eq!(encoded, pkcs8_der);
+     }
+ 
+     #[test]
++    fn generated_odd_size_key_roundtrips_and_signs() {
++        let key = SigningKey::generate_with_parameters(2049, 65539).unwrap();
++        let mut encoded = [0; SigningKey::MAX_PKCS1_BUFFER_LEN];
++        let der = key.to_pkcs1_der(&mut encoded).unwrap();
++        let reparsed = SigningKey::from_pkcs1_der(der).unwrap();
++        let oaep = crate::high::oaep::OaepPrivateKey::from_pkcs1_der(der).unwrap();
++        let params = crate::high::oaep::OaepParameters {
++            digest: crate::high::oaep::OaepDigest::Sha256,
++            mgf1_digest: crate::high::oaep::OaepDigest::Sha256,
++        };
++        for _ in 0..16 {
++        let mut ciphertext = [0; 1024];
++        let ciphertext = oaep.public_key().encrypt(b"rsa generation", b"", params, &mut ciphertext).unwrap();
++        let mut plaintext = [0; 1024];
++        assert_eq!(oaep.decrypt(ciphertext, b"", params, &mut plaintext).unwrap(), b"rsa generation");
++        }
++        let mut signature = [0; 1024];
++        let sig = reparsed.sign_pkcs1_sha256(&mut signature, b"rsa generation").unwrap();
++        reparsed.public_key().verify_pkcs1_sha256(sig, b"rsa generation").unwrap();
++        check_all_algs(&mut signature, &reparsed, &reparsed.public_key());
++    }
++
++    #[test]
+     fn key_generation_smoke_test() {
+         let mut sizes = vec![2048, 3072];
+ 
+         if std::env::var_os("SLOW_TESTS").is_some() {
+             sizes.extend_from_slice(&[4096, 6144, 8192]);
+         }
+ 
+         for size in sizes {
+             println!("generating {size:?}...");
+             let start = std::time::Instant::now();
+             let key = SigningKey::generate(KeySize::try_from(size).unwrap()).unwrap();
+             println!("generated (took {}ms)", start.elapsed().as_millis());
+             check_all_algs(&mut [0u8; 1024], &key, &key.public_key());
+         }
+     }
+ }
+--- a/src/high/rsa_prehashed.rs
++++ b/src/high/rsa_prehashed.rs
+@@ -1,36 +1,38 @@
+ // SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+ 
+ use crate::Error;
+ use crate::high::oaep::{OaepDigest, mgf1_xor};
+ use crate::high::pkcs1;
+-use crate::high::rsa::{SigningKey, VerifyingKey};
++use crate::high::rsa::{SigningKey, VerifyingKey, wide_bytes};
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++use crate::high::rsa::PublicKey;
+ use crate::low::{self, Entry, PosInt};
+ use crate::mid::rng::{RandomSource, SystemRandom};
+ use crate::mid::rsa_pub::MAX_PUBLIC_MODULUS_BYTES;
+ 
+ /// Hash algorithm used for a prehashed RSA signature.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ #[non_exhaustive]
+ pub enum SignatureDigest {
+     /// SHA-256.
+     Sha256,
+     /// SHA-384.
+     Sha384,
+     /// SHA-512.
+     Sha512,
+     /// SHA3-256.
+     Sha3_256,
+     /// SHA3-384.
+     Sha3_384,
+     /// SHA3-512.
+     Sha3_512,
+ }
+ 
+ impl SignatureDigest {
+     fn hash(self) -> OaepDigest {
+         match self {
+             Self::Sha256 => OaepDigest::Sha256,
+             Self::Sha384 => OaepDigest::Sha384,
+             Self::Sha512 => OaepDigest::Sha512,
+             Self::Sha3_256 => OaepDigest::Sha3_256,
+             Self::Sha3_384 => OaepDigest::Sha3_384,
+@@ -63,97 +65,106 @@
+ }
+ 
+ /// Salt selection for PSS verification.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ #[non_exhaustive]
+ pub enum PssVerifySalt {
+     /// Require a salt as long as the message digest.
+     Digest,
+     /// Accept the salt length encoded in the signature.
+     Auto,
+     /// Require exactly this many bytes.
+     Exact(usize),
+     /// Accept the encoded salt only when it is at least this long.
+     AtLeast(usize),
+ }
+ 
+ /// Hash algorithms for a prehashed PSS signature and its MGF1 mask.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub struct PssParameters {
+     /// Hash algorithm used for the signed message.
+     pub digest: SignatureDigest,
+     /// Hash algorithm used by MGF1.
+     pub mgf1_digest: OaepDigest,
+ }
+ 
+ struct Erased<const N: usize>([u8; N]);
+ impl<const N: usize> Drop for Erased<N> {
+     fn drop(&mut self) { low::zeroise(&mut self.0); }
+ }
+ 
+-fn validate_hash(digest: SignatureDigest, hash: &[u8]) -> Result<(), Error> {
++pub(super) fn validate_hash(digest: SignatureDigest, hash: &[u8]) -> Result<(), Error> {
+     if hash.len() != digest.hash().size() { return Err(Error::WrongLength); }
+     Ok(())
+ }
+ 
+-fn modulus_and_em_len(bits: usize) -> Result<(usize, usize, u8), Error> {
++pub(super) fn modulus_and_em_len(bits: usize) -> Result<(usize, usize, u8), Error> {
+     let em_bits = bits.checked_sub(1).ok_or(Error::OutOfRange)?;
+     let modulus_len = bits.div_ceil(8);
+     let em_len = em_bits.div_ceil(8);
+     let unused = em_len * 8 - em_bits;
+     Ok((modulus_len, em_len, 0xff >> unused))
+ }
+ 
+-fn emsa_pss_encode(params: PssParameters, hash: &[u8], salt: PssSignSalt,
++pub(super) fn emsa_pss_encode(params: PssParameters, hash: &[u8], salt: PssSignSalt,
+                    mask: u8, em: &mut [u8]) -> Result<(), Error> {
+     let h_len = hash.len();
+     let max = em.len().checked_sub(h_len + 2).ok_or(Error::OutOfRange)?;
+     let salt_len = match salt { PssSignSalt::Digest => h_len, PssSignSalt::Maximum => max, PssSignSalt::Exact(n) => n };
+     if salt_len > max { return Err(Error::OutOfRange); }
+-    let mut random = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+-    SystemRandom.fill(&mut random.0[..salt_len])?;
++    struct ErasedVec(Vec<u8>);
++    impl Drop for ErasedVec { fn drop(&mut self) { low::zeroise(&mut self.0); } }
++    let mut fixed = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
++    let mut dynamic = ErasedVec(Vec::new());
++    let random = if salt_len <= fixed.0.len() {
++        &mut fixed.0[..salt_len]
++    } else {
++        dynamic.0 = wide_bytes(salt_len)?;
++        dynamic.0.as_mut_slice()
++    };
++    SystemRandom.fill(random)?;
+     let mut h = Erased([0u8; 64]);
+-    params.digest.hash().hash(&[&[0u8; 8], hash, &random.0[..salt_len]], &mut h.0);
++    params.digest.hash().hash(&[&[0u8; 8], hash, random], &mut h.0);
+     let db_len = em.len() - h_len - 1;
+     let (db, trailer) = em.split_at_mut(db_len);
+     let sep = db_len - salt_len - 1;
+     db.fill(0);
+     db[sep] = 1;
+-    db[sep + 1..].copy_from_slice(&random.0[..salt_len]);
++    db[sep + 1..].copy_from_slice(random);
+     mgf1_xor(params.mgf1_digest, &h.0[..h_len], db);
+     db[0] &= mask;
+     trailer[..h_len].copy_from_slice(&h.0[..h_len]);
+     trailer[h_len] = 0xbc;
+     Ok(())
+ }
+ 
+-fn emsa_pss_verify(params: PssParameters, hash: &[u8], salt: PssVerifySalt,
++pub(super) fn emsa_pss_verify(params: PssParameters, hash: &[u8], salt: PssVerifySalt,
+                    mask: u8, em: &mut [u8]) -> Result<(), Error> {
+     let h_len = hash.len();
+     if em.len() < h_len + 2 { return Err(Error::BadSignature); }
+     let db_len = em.len() - h_len - 1;
+     let (db, trailer) = em.split_at_mut(db_len);
+     if trailer[h_len] != 0xbc || db[0] & !mask != 0 { return Err(Error::BadSignature); }
+     mgf1_xor(params.mgf1_digest, &trailer[..h_len], db);
+     db[0] &= mask;
+     let sep = match salt {
+         PssVerifySalt::Digest => db_len.checked_sub(h_len + 1),
+         PssVerifySalt::Exact(n) => n.checked_add(1).and_then(|n| db_len.checked_sub(n)),
+         PssVerifySalt::Auto | PssVerifySalt::AtLeast(_) => db.iter().position(|&byte| byte != 0),
+     }.ok_or(Error::BadSignature)?;
+     if db[sep] != 1 || db[..sep].iter().any(|&byte| byte != 0) { return Err(Error::BadSignature); }
+     if let PssVerifySalt::AtLeast(minimum) = salt {
+         if db_len - sep - 1 < minimum { return Err(Error::BadSignature); }
+     }
+     let mut expected = Erased([0u8; 64]);
+     params.digest.hash().hash(&[&[0u8; 8], hash, &db[sep + 1..]], &mut expected.0);
+     if !low::ct_equal(&expected.0[..h_len], &trailer[..h_len]) { return Err(Error::BadSignature); }
+     Ok(())
+ }
+ 
+ impl SigningKey {
+     /// Apply the PKCS#1 v1.5 signature encoding to arbitrary caller data and sign it.
+     ///
+     /// The message must be at most the modulus length minus 11 bytes.
+     pub fn sign_pkcs1_message<'a>(&self, message: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
+         let k = self.0.public_key().modulus_len_bytes();
+@@ -189,87 +200,122 @@
+                                             out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
+         validate_hash(params.digest, hash)?;
+         let public = self.0.public_key();
+         let (k, em_len, mask) = modulus_and_em_len(public.n.len_bits())?;
+         if out.len() < k { return Err(Error::WrongLength); }
+         let mut em = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         emsa_pss_encode(params, hash, salt, mask, &mut em.0[k - em_len..k])?;
+         self.sign_encoded(&em.0[..k], k, out)
+     }
+ 
+     fn sign_encoded<'a>(&self, encoded: &[u8], k: usize, out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let message = PosInt::from_bytes(encoded)?;
+         let signature = self.0.private_op(&message).map_err(|_| Error::BadSignature)?;
+         let mut bytes = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         let bytes = signature.to_bytes(&mut bytes.0)?;
+         let take = bytes.len().min(k);
+         if bytes[..bytes.len() - take].iter().any(|&byte| byte != 0) { return Err(Error::BadSignature); }
+         out[..k - take].fill(0);
+         out[k - take..k].copy_from_slice(&bytes[bytes.len() - take..]);
+         Ok(&out[..k])
+     }
+ }
+ 
+ impl VerifyingKey {
+     /// Recover the data from a PKCS#1 v1.5 type-1 encoded signature.
+     ///
+     /// The output is written only after the encoding has been validated.
+     pub fn recover_pkcs1_message<'a>(&self, signature: &[u8], out: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_public();
+-        let k = self.0.modulus_len_bytes();
++        #[cfg(any(test, feature = "experimental-wide-rsa"))]
++        if let PublicKey::Wide(key) = &self.0 {
++            let k = self.modulus_len_bytes();
++            if signature.is_empty() || signature.len() > k { return Err(Error::BadSignature); }
++            let mut encoded = wide_bytes(k)?;
++            key.public_op(signature, &mut encoded).map_err(|_| Error::BadSignature)?;
++            if encoded[0] != 0 || encoded[1] != 1 { return Err(Error::BadSignature); }
++            let Some(end) = encoded[2..].iter().position(|&byte| byte != 0xff).map(|n| n + 2) else {
++                return Err(Error::BadSignature);
++            };
++            if end < 10 || encoded[end] != 0 { return Err(Error::BadSignature); }
++            let message = &encoded[end + 1..];
++            if out.len() < message.len() { return Err(Error::WrongLength); }
++            out[..message.len()].copy_from_slice(message);
++            return Ok(&out[..message.len()]);
++        }
++        let k = self.standard()?.modulus_len_bytes();
+         if signature.is_empty() || signature.len() > k { return Err(Error::BadSignature); }
+         let mut normalized = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         normalized.0[k - signature.len()..k].copy_from_slice(signature);
+         let mut encoded = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         self.decode_signature(&normalized.0[..k], k, &mut encoded.0)?;
+         if encoded.0[0] != 0 || encoded.0[1] != 1 { return Err(Error::BadSignature); }
+         let Some(end) = encoded.0[2..k].iter().position(|&byte| byte != 0xff).map(|n| n + 2) else {
+             return Err(Error::BadSignature);
+         };
+         if end < 10 || encoded.0[end] != 0 { return Err(Error::BadSignature); }
+         let message = &encoded.0[end + 1..k];
+         if out.len() < message.len() { return Err(Error::WrongLength); }
+         out[..message.len()].copy_from_slice(message);
+         Ok(&out[..message.len()])
+     }
+ 
+     /// Verify an RSASSA-PKCS1-v1_5 signature against an already-computed digest.
+     pub fn verify_pkcs1_prehashed(&self, digest: SignatureDigest, hash: &[u8], signature: &[u8]) -> Result<(), Error> {
+         let _entry = Entry::new_public();
+         validate_hash(digest, hash)?;
+-        let k = self.0.modulus_len_bytes();
++        #[cfg(any(test, feature = "experimental-wide-rsa"))]
++        if let PublicKey::Wide(key) = &self.0 {
++            let k = self.modulus_len_bytes();
++            if signature.len() != k { return Err(Error::BadSignature); }
++            let mut actual = wide_bytes(k)?;
++            key.public_op(signature, &mut actual).map_err(|_| Error::BadSignature)?;
++            let mut expected = wide_bytes(k)?;
++            pkcs1::encode_pkcs1_sig(&mut expected, digest.digest_info(), hash);
++            return if low::ct_equal(&actual, &expected) { Ok(()) } else { Err(Error::BadSignature) };
++        }
++        let k = self.standard()?.modulus_len_bytes();
+         let mut actual = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         self.decode_signature(signature, k, &mut actual.0)?;
+         let mut expected = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         pkcs1::encode_pkcs1_sig(&mut expected.0[..k], digest.digest_info(), hash);
+         if !low::ct_equal(&actual.0[..k], &expected.0[..k]) { return Err(Error::BadSignature); }
+         Ok(())
+     }
+ 
+     /// Verify an RSASSA-PSS signature against an already-computed digest.
+     pub fn verify_pss_prehashed(&self, digest: SignatureDigest, hash: &[u8], signature: &[u8], salt: PssVerifySalt) -> Result<(), Error> {
+         self.verify_pss_prehashed_with_mgf1(PssParameters { digest, mgf1_digest: digest.hash() }, hash, signature, salt)
+     }
+ 
+     /// Verify a prehashed PSS signature using an independently selected MGF1 hash.
+     pub fn verify_pss_prehashed_with_mgf1(&self, params: PssParameters, hash: &[u8], signature: &[u8], salt: PssVerifySalt) -> Result<(), Error> {
+         let _entry = Entry::new_public();
+         validate_hash(params.digest, hash)?;
+-        let (k, em_len, mask) = modulus_and_em_len(self.0.n.len_bits())?;
++        #[cfg(any(test, feature = "experimental-wide-rsa"))]
++        if let PublicKey::Wide(key) = &self.0 {
++            let (k, em_len, mask) = modulus_and_em_len(key.modulus_bits())?;
++            if signature.len() != k { return Err(Error::BadSignature); }
++            let mut encoded = wide_bytes(k)?;
++            key.public_op(signature, &mut encoded).map_err(|_| Error::BadSignature)?;
++            if encoded[..k - em_len].iter().any(|&byte| byte != 0) { return Err(Error::BadSignature); }
++            return emsa_pss_verify(params, hash, salt, mask, &mut encoded[k - em_len..]);
++        }
++        let (k, em_len, mask) = modulus_and_em_len(self.standard()?.n.len_bits())?;
+         let mut encoded = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         self.decode_signature(signature, k, &mut encoded.0)?;
+         if encoded.0[..k - em_len].iter().any(|&byte| byte != 0) { return Err(Error::BadSignature); }
+         emsa_pss_verify(params, hash, salt, mask, &mut encoded.0[k - em_len..k])
+     }
+ 
+     fn decode_signature(&self, signature: &[u8], k: usize, out: &mut [u8; MAX_PUBLIC_MODULUS_BYTES]) -> Result<(), Error> {
+         if signature.len() != k { return Err(Error::BadSignature); }
+         let value = PosInt::from_bytes(signature).map_err(|_| Error::BadSignature)?;
+-        let decoded = self.0.public_op(value).map_err(|_| Error::BadSignature)?;
++        let decoded = self.standard()?.public_op(value).map_err(|_| Error::BadSignature)?;
+         let mut bytes = Erased([0u8; MAX_PUBLIC_MODULUS_BYTES]);
+         let bytes = decoded.to_bytes(&mut bytes.0)?;
+         if bytes.len() < k { return Err(Error::BadSignature); }
+         out[..k].copy_from_slice(&bytes[bytes.len() - k..]);
+         Ok(())
+     }
+ }
+--- a/src/low/posint.rs
++++ b/src/low/posint.rs
+@@ -524,71 +524,78 @@
+         result.used = n.used;
+         low::bignum_optsub(result.as_mut_words(), reduced, n.as_words(), carry);
+ 
+         result
+     }
+ 
+     /// Variant of `mont_reduce8` that replaces `self` with the result
+     /// instead of creating a new object.
+     fn mont_reduce8_in_place(&mut self, product: &mut [u64], n: &Self, n0: u64) {
+         let carry = low::bignum_emontredc_8n(product, n.as_words(), n0);
+         let (_, reduced) = product.split_at(product.len() / 2);
+         let carry = carry | low::bignum_cmp_lt(n.as_words(), reduced);
+ 
+         self.used = n.used;
+         low::bignum_optsub(self.as_mut_words(), reduced, n.as_words(), carry);
+     }
+ 
+     #[must_use]
+     fn mont_redc<const M: usize>(&self, n: &PosInt<M>) -> PosInt<M> {
+         let mut tmp = PosInt::<M>::zero();
+         tmp.used = n.used;
+         low::bignum_montredc(
+             tmp.as_mut_words(),
+             self.as_words(),
+             n.as_words(),
+             n.as_words().len() as u64,
+         );
+         tmp
+     }
+ 
+-    /// Reduce `self` mod `n`.
++    /// Reduce `self` mod `n`, given `self < n * other`.
+     ///
+     /// `n` must be odd.
+     /// `n_montifier` is `n.montifier()`.
+     #[must_use]
+-    pub(crate) fn reduce<const M: usize>(
++    pub(crate) fn reduce_product_bounded<const M: usize>(
+         &self,
+         n: &PosInt<M>,
+         n_montifier: &PosInt<M>,
++        other: &PosInt<M>,
+     ) -> PosInt<M> {
+         assert!(M < N);
++        // x < n * other <= n * R only when other fits the n-word radix R.
++        // The factor widths are fixed for a key. The alternative handles
++        // larger or unbalanced other factors without a secret-value check.
++        if other.used > n.used {
++            return self.reduce_even(n);
++        }
+         // do this by montgomery reduction (leaving one inverse-M term) then multiply out M
+         self.mont_redc(n).to_montgomery(n_montifier, n)
+     }
+ 
+     /// Bring `self` out of montgomery domain, self * M^-1 mod n.
+     #[must_use]
+     #[allow(clippy::wrong_self_convention)]
+     pub(crate) fn from_montgomery(&self, n: &Self) -> Self {
+         let mut demont = Self::zero();
+         demont.used = n.used;
+         low::bignum_demont(demont.as_mut_words(), self.as_words(), n.as_words());
+         demont
+     }
+ 
+     /// Returns a * b
+     #[must_use]
+     pub(crate) fn mul<const M: usize>(a: &Self, b: &Self) -> PosInt<M> {
+         assert!(M >= N + N);
+         let mut r = PosInt::<M>::zero();
+         r.used = a.used + b.used;
+         low::bignum_mul(r.as_mut_words(), a.as_words(), b.as_words());
+         r
+     }
+ 
+     /// Computes `self` ^ `e` mod `n`.
+     ///
+     /// `self` is not in the montgomery domain, and neither is the result.
+     ///
+     /// `n_montifier` is `n.montifier()`.
+     /// `n_0` is `n.mont_neg_inverse()`.
+@@ -927,113 +934,168 @@
+ 
+         if self.bit == 0 {
+             self.bit = 63;
+             self.word -= 1;
+         } else {
+             self.bit -= 1;
+         }
+ 
+         Some((self.words[self.word] >> self.bit) & 1)
+     }
+ }
+ 
+ fn trim_leading_zeroes(mut bytes: &[u8]) -> &[u8] {
+     while let Some((first, rest)) = bytes.split_first() {
+         if *first == 0x00 {
+             bytes = rest;
+         } else {
+             return bytes;
+         }
+     }
+ 
+     bytes
+ }
+ 
+ #[cfg(test)]
+ #[cfg_attr(coverage_nightly, coverage(off))]
+ mod tests {
+     use super::*;
+ 
+     #[test]
++    fn montgomery_arithmetic_above_rsa_8192_width() {
++        // n = 2^8255 + 1 and x = n - 1, so x² mod n = 1.
++        let mut bytes = [0u8; 1032];
++        bytes[0] = 0x80;
++        bytes[1031] = 1;
++        let modulus = PosInt::<129>::from_bytes(&bytes).unwrap();
++        bytes[1031] = 0;
++        let value = PosInt::<129>::from_bytes(&bytes).unwrap();
++        let montifier = modulus.montifier();
++        let n0 = modulus.mont_neg_inverse();
++        let mont = value.to_montgomery(&montifier, &modulus);
++        let result = mont.mont_mul(&mont, &modulus, n0).from_montgomery(&modulus);
++        assert!(result.pub_equals(&PosInt::<129>::one()));
++    }
++
++    #[test]
++    fn unbalanced_crt_reduction_above_rsa_8192_width() {
++        // For positive factors p and q, (p*q - 1) mod p is p - 1.
++        // The wider q also exercises the non-Montgomery reduction path.
++        let mut p_bytes = [0u8; 512];
++        p_bytes[0] = 0x80;
++        p_bytes[511] = 1;
++        let p = PosInt::<65>::from_bytes(&p_bytes).unwrap();
++        let mut q_bytes = [0u8; 520];
++        q_bytes[0] = 0x80;
++        q_bytes[519] = 3;
++        let q = PosInt::<65>::from_bytes(&q_bytes).unwrap();
++        let product: PosInt<130> = PosInt::mul(&p, &q);
++        let input = product.sub(&PosInt::<130>::one());
++        let actual = input.reduce_product_bounded(&p, &p.montifier(), &q);
++        assert!(actual.pub_equals(&p.sub(&PosInt::<65>::one())));
++    }
++
++    #[test]
+     fn from_bytes() {
+         // no bytes -> zero
+         assert!(
+             PosInt::<1>::from_bytes(&[])
+                 .unwrap()
+                 .pub_equals(&PosInt::<1>::zero())
+         );
+ 
+         // from single zero byte
+         assert!(
+             PosInt::<1>::from_bytes(&[0])
+                 .unwrap()
+                 .pub_equals(&PosInt::<1>::zero())
+         );
+ 
+         // can parse exactly 8N bytes
+         assert!(
+             PosInt::<1>::from_bytes(&[0; 8])
+                 .unwrap()
+                 .pub_equals(&PosInt::<1>::zero())
+         );
+ 
+         // cannot parse > 8N bytes (excluding leading zeroes)
+         assert_eq!(
+             PosInt::<1>::from_bytes(&[1; 9]).unwrap_err(),
+             Error::OutOfRange
+         );
+         PosInt::<1>::from_bytes(&[0; 9]).unwrap();
+ 
+         // can parse both entire words and remaining bytes
+         assert_eq!(
+             PosInt::<2>::from_bytes(&[1, 0, 0, 0, 0, 0, 0, 0, 2])
+                 .unwrap()
+                 .as_words(),
+             &[2, 1]
+         );
+ 
+         // and remaining bytes that require combining
+         assert_eq!(
+             PosInt::<1>::from_bytes(&[0x11, 0x22, 0x33, 0x44])
+                 .unwrap()
+                 .as_words(),
+             &[0x11223344]
+         );
+ 
+         // multi-word PosInt with leading zeros
+         let p = PosInt::<2>::from_bytes(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44])
+             .unwrap();
+         let mut expected = PosInt::<2>::zero();
+         assert!(expected.push_word(0x11223344).is_ok());
+         assert!(p.pub_equals(&expected));
+         assert!(expected.push_word(0).is_ok());
+         assert!(p.pub_equals(&expected));
++    }
++
++    #[test]
++    fn reduce_input_wider_than_twice_modulus() {
++        // (2^128 + 1234567) mod (2^63 + 5), computed independently.
++        let value = PosInt::<4>::from_bytes(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0xd6, 0x87]).unwrap();
++        let modulus = PosInt::<2>::from_bytes(&[0x80, 0, 0, 0, 0, 0, 0, 5]).unwrap();
++        let expected = PosInt::<2>::from_bytes(&[0x12, 0xd6, 0xeb]).unwrap();
++        let other = PosInt::<2>::from_bytes(&[0xff; 16]).unwrap();
++        assert!(value.reduce_product_bounded(&modulus, &modulus.montifier(), &other).pub_equals(&expected));
++    }
++
++    #[test]
++    fn reduce_two_word_input_with_larger_other_factor() {
++        // Input fits two modulus words but exceeds modulus times its radix.
++        // (2^127 + 1234567) mod (2^62 + 5), computed independently.
++        let value = PosInt::<4>::from_bytes(&[0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0xd6, 0x87]).unwrap();
++        let modulus = PosInt::<2>::from_bytes(&[0x40, 0, 0, 0, 0, 0, 0, 5]).unwrap();
++        let other = PosInt::<2>::from_bytes(&[0xff; 16]).unwrap();
++        let expected = PosInt::<2>::from_bytes(&[0x12, 0xd7, 0x4f]).unwrap();
++        assert!(value.reduce_product_bounded(&modulus, &modulus.montifier(), &other).pub_equals(&expected));
+     }
+ 
+     #[test]
+     fn to_bytes() {
+         let mut buf = [0xff; 8];
+         assert_eq!(PosInt::<2>::zero().to_bytes(&mut buf).unwrap(), &[]);
+ 
+         let all_bits_set = PosInt::<2>::from_bytes(&[0xff; 16]).unwrap();
+         assert_eq!(
+             all_bits_set.to_bytes(&mut buf).unwrap_err(),
+             Error::OutOfRange
+         );
+         assert_eq!(
+             all_bits_set.to_bytes_asn1(&mut buf).unwrap_err(),
+             Error::OutOfRange
+         );
+ 
+         let mut buf16 = [0; 16];
+         all_bits_set.to_bytes(&mut buf16).unwrap();
+         assert_eq!(buf16, [0xff; 16]);
+         let mut buf_asn1 = [0; 17];
+         all_bits_set.to_bytes_asn1(&mut buf_asn1).unwrap();
+         assert_eq!(
+             buf_asn1,
+             [
+                 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+                 0xff, 0xff, 0xff
+             ]
+         );
+     }
+--- a/src/mid/rsa_priv.rs
++++ b/src/mid/rsa_priv.rs
+@@ -1,49 +1,55 @@
+ // Written for Graviola by Joe Birr-Pixton, 2024.
+ // SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+ 
+ use super::rsa_pub::{MAX_PUBLIC_MODULUS_BYTES, RsaPublicKey};
+ use crate::error::Error;
+ use crate::low;
+ use crate::mid::rng::RandomSource;
+ 
+ mod generate;
+ pub use generate::KeySize;
+ 
++#[cfg(any(test, feature = "experimental-wide-rsa"))]
++pub(crate) fn small_prime_product() -> &'static [u8] { generate::PRODUCT_OF_SMALL_PRIMES }
++
+ enum InputOrder {
+     Canonical,
+     Swapped(Box<SecretRsaPosIntModP>),
+ }
+ 
++// Keep the non-secret public key as a prefix so the drop contract can be
++// checked across the entire private portion of this structure.
++#[repr(C)]
+ pub(crate) struct RsaPrivateKey {
++    public: RsaPublicKey,
+     input_order: InputOrder,
+-    public: RsaPublicKey,
+ 
+     p: SecretRsaPosIntModP,
+     q: SecretRsaPosIntModP,
+     d: SecretRsaPosIntD,
+     dp: SecretRsaPosIntModP,
+     dq: SecretRsaPosIntModP,
+     iqmp: SecretRsaPosIntModP,
+ 
+     iqmp_mont: SecretRsaPosIntModP,
+     p_montifier: SecretRsaPosIntModP,
+     q_montifier: SecretRsaPosIntModP,
+     p0: u64,
+     q0: u64,
+ }
+ 
+ impl RsaPrivateKey {
+     pub(crate) fn new(
+         p: RsaPosIntModP,
+         q: RsaPosIntModP,
+         d: RsaPosIntD,
+         dp: RsaPosIntModP,
+         dq: RsaPosIntModP,
+         iqmp: RsaPosIntModP,
+         n: RsaPosIntModN,
+         e: u32,
+     ) -> Result<Self, Error> {
+         let p_len = p.len_bytes();
+         if p.is_even()
+             || q.is_even()
+             || !(MIN_PRIVATE_MODULUS_BYTES..=MAX_PRIVATE_MODULUS_BYTES).contains(&p_len)
+@@ -83,257 +89,280 @@
+     }
+ 
+     pub(crate) fn import(
+         mut p: RsaPosIntModP,
+         mut q: RsaPosIntModP,
+         d: RsaPosIntD,
+         mut dp: RsaPosIntModP,
+         mut dq: RsaPosIntModP,
+         mut iqmp: RsaPosIntModP,
+         n: RsaPosIntModN,
+         e: u32,
+     ) -> Result<Self, Error> {
+         if p.is_even() || q.is_even() || p.equals(&q)
+             || !(MIN_PRIVATE_MODULUS_BYTES..=MAX_PRIVATE_MODULUS_BYTES).contains(&p.len_bytes())
+             || !(MIN_PRIVATE_MODULUS_BYTES..=MAX_PRIVATE_MODULUS_BYTES).contains(&q.len_bytes())
+             || e < 3 || e & 1 == 0 {
+             return Err(Error::OutOfRange);
+         }
+         let product: RsaPosIntModN = low::PosInt::mul(&p, &q);
+         if !product.equals(&n) || !d.less_than(&n) { return Err(Error::OutOfRange); }
+         let one = RsaPosIntModP::one();
+         let pm1 = p.sub(&one);
+         let qm1 = q.sub(&one);
+         if !dp.less_than(&pm1) || !dq.less_than(&qm1) || !iqmp.less_than(&p)
+             || !d.reduce_even(&pm1).equals(&dp) || !d.reduce_even(&qm1).equals(&dq) {
+             return Err(Error::OutOfRange);
+         }
+         let exponent = RsaPosIntModP::word(e.into());
+         let ep: RsaPosIntD = low::PosInt::mul(&dp, &exponent);
+         let eq: RsaPosIntD = low::PosInt::mul(&dq, &exponent);
+-        let inverse_check: RsaPosIntD = low::PosInt::mul(&q, &iqmp);
++        let mut inverse_check: RsaPosIntD = low::PosInt::mul(&q, &iqmp);
++        // q * iqmp < q * p == n. Use the public modulus width so the
++        // reduction path does not depend on the coefficient's encoding width.
++        inverse_check.expand(&n);
+         if !ep.reduce_even(&pm1).equals(&one) || !eq.reduce_even(&qm1).equals(&one)
+-            || !inverse_check.reduce(&p, &p.montifier()).equals(&one) {
++            || !inverse_check.reduce_product_bounded(&p, &p.montifier(), &q).equals(&one) {
+             return Err(Error::OutOfRange);
+         }
+         if !generate::validate_import_prime(&p, &mut super::rng::SystemRandom)?
+             || !generate::validate_import_prime(&q, &mut super::rng::SystemRandom)? {
+             return Err(Error::OutOfRange);
+         }
+         let input_order = if p.less_than(&q) {
+             core::mem::swap(&mut p, &mut q);
+             core::mem::swap(&mut dp, &mut dq);
+             let original = Box::new(iqmp.into());
+             iqmp = q.mod_inverse(&p);
+             InputOrder::Swapped(original)
+         } else {
+             InputOrder::Canonical
+         };
+         let mut key = Self::new(p, q, d, dp, dq, iqmp, n, e)?;
+         key.input_order = input_order;
+         Ok(key)
+     }
+ 
+     pub(crate) fn generate(
+         size: KeySize,
+         candidate_source: &mut dyn RandomSource,
+         witness_source: &mut dyn RandomSource,
+     ) -> Result<Self, Error> {
+         generate::generate_key(size, candidate_source, witness_source)
+     }
+ 
++    pub(crate) fn generate_with_parameters(
++        bits: usize,
++        exponent: u32,
++        candidate_source: &mut dyn RandomSource,
++        witness_source: &mut dyn RandomSource,
++    ) -> Result<Self, Error> {
++        generate::generate_key_with_parameters(bits, exponent, candidate_source, witness_source)
++    }
++
+     pub(crate) fn public_key(&self) -> RsaPublicKey {
+         self.public.clone()
+     }
+ 
+     pub(crate) fn modulus_len_bytes(&self) -> usize {
+         self.public.modulus_len_bytes()
+     }
+ 
+     pub(crate) fn encode_components<'a>(
+         &self,
+         buffer: &'a mut RsaComponentsBuffer,
+     ) -> Result<RsaComponents<'a>, Error> {
+         let (public_modulus, buffer) = buffer.0.split_at_mut(MAX_PUBLIC_MODULUS_BYTES + 1);
+-        let (public_exponent, buffer) = buffer.split_at_mut(4);
++        let (public_exponent, buffer) = buffer.split_at_mut(5);
+         let (p, buffer) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+         let (q, buffer) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+         let (d, buffer) = buffer.split_at_mut(MAX_PUBLIC_MODULUS_BYTES + 1);
+         let (dp, buffer) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+         let (dq, buffer) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+         let (iqmp, _) = buffer.split_at_mut(MAX_PRIVATE_MODULUS_BYTES + 1);
+ 
+         let public_modulus = self.public.n.to_bytes_asn1(public_modulus)?;
+-        public_exponent.copy_from_slice(&self.public.e.to_be_bytes());
++        public_exponent.copy_from_slice(&super::rsa_pub::positive_exponent_bytes(self.public.e));
+ 
+         let (key_p, key_q, key_dp, key_dq, key_iqmp) = match &self.input_order {
+             InputOrder::Canonical => (&self.p, &self.q, &self.dp, &self.dq, &self.iqmp),
+             InputOrder::Swapped(original) => (&self.q, &self.p, &self.dq, &self.dp, original.as_ref()),
+         };
+         let p = key_p.to_bytes_asn1(p)?;
+         let q = key_q.to_bytes_asn1(q)?;
+         let d = self.d.to_bytes_asn1(d)?;
+         let dp = key_dp.to_bytes_asn1(dp)?;
+         let dq = key_dq.to_bytes_asn1(dq)?;
+         let iqmp = key_iqmp.to_bytes_asn1(iqmp)?;
+ 
+         // We are exporting this key; it is leaving the confines of this
+         // library and becoming public data.
+         low::ct::public_slice(p);
+         low::ct::public_slice(q);
+         low::ct::public_slice(d);
+         low::ct::public_slice(dp);
+         low::ct::public_slice(dq);
+         low::ct::public_slice(iqmp);
+ 
+         Ok(RsaComponents {
+             public_modulus,
+             public_exponent,
+             p,
+             q,
+             d,
+             dp,
+             dq,
+             iqmp,
+         })
+     }
+ 
+     pub(crate) fn blinded_private_op(&self, c: &RsaPosIntModN) -> Result<SecretRsaPosIntD, Error> {
+         if !c.less_than(&self.public.n) { return Err(Error::DecryptFailed); }
+         let mut random = [0u8; MAX_PUBLIC_MODULUS_BYTES];
+         let k = self.modulus_len_bytes();
+         let r = loop {
+             if super::rng::SystemRandom.fill(&mut random[..k]).is_err() {
+                 low::zeroise(&mut random);
+                 return Err(Error::DecryptFailed);
+             }
+             let candidate: SecretRsaPosIntD = low::PosInt::from_bytes_at_width(&random[..k], &self.public.n)?.into();
+             if low::ct::into_public(candidate.less_than(&self.public.n))
+                 && low::ct::into_public(candidate.is_coprime(&self.public.n)) { break candidate; }
+         };
+         low::zeroise(&mut random);
+         let inverse: SecretRsaPosIntD = r.mod_inverse(&self.public.n).into();
+         let factor: SecretRsaPosIntD = self.public.public_op_reduced((*r).clone()).into();
+         let blinded: SecretRsaPosIntD = self.public.multiply_reduced(c.clone(), &factor).into();
+         let result = self.private_op_secret(&blinded)?;
+         let message: SecretRsaPosIntD = self.public.multiply_reduced((*result).clone(), &inverse).into();
+         let checked = low::ct::into_public(self.public.public_op_reduced((*message).clone()));
+         if checked.equals(c) { Ok(message) } else { Err(Error::DecryptFailed) }
+     }
+ 
+     pub(crate) fn private_op_secret(&self, c: &RsaPosIntModN) -> Result<SecretRsaPosIntD, Error> {
+         if !low::ct::into_public(c.less_than(&self.public.n)) { return Err(Error::DecryptFailed); }
+-        let cmp: SecretRsaPosIntModP = c.reduce(&self.p, &self.p_montifier).into();
++        let mut fixed: SecretRsaPosIntD = c.clone().into();
++        fixed.expand(&self.public.n);
++        let cmp: SecretRsaPosIntModP = fixed.reduce_product_bounded(&self.p, &self.p_montifier, &self.q).into();
+         let m1: SecretRsaPosIntModP = cmp.mod_exp(&self.dp, &self.p, &self.p_montifier, self.p0).into();
+-        let cmq: SecretRsaPosIntModP = c.reduce(&self.q, &self.q_montifier).into();
+-        let m2: SecretRsaPosIntModP = cmq.mod_exp(&self.dq, &self.q, &self.q_montifier, self.q0).into();
++        let cmq: SecretRsaPosIntModP = fixed.reduce_product_bounded(&self.q, &self.q_montifier, &self.p).into();
++        let mut m2: SecretRsaPosIntModP = cmq.mod_exp(&self.dq, &self.q, &self.q_montifier, self.q0).into();
++        // q < p, so m2 < p. Match p's word width for the CRT subtraction.
++        m2.expand(&self.p);
+         let h: SecretRsaPosIntModP = m1.sub_mod(&m2, &self.p).mont_mul(&self.iqmp_mont, &self.p, self.p0).into();
+         let product: SecretRsaPosIntD = low::PosInt::mul(&self.q, &h).into();
+         let wide: SecretRsaPosIntD = m2.widen().into();
+         let m: SecretRsaPosIntD = wide.add_at_width(&product, &self.public.n).into();
+         let checked = low::ct::into_public(self.public.public_op_reduced((*m).clone()));
+         if low::ct::into_public(checked.equals(c)) { Ok(m) } else { Err(Error::DecryptFailed) }
+     }
+ 
+     /// returns c ^ d mod n
+     ///
+     /// (albeit via CRT)
+     pub(crate) fn private_op(&self, c: &RsaPosIntModN) -> Result<RsaPosIntModN, Error> {
+         if !c.less_than(&self.public.n) {
+             return Err(Error::OutOfRange);
+         }
+ 
+         // A note about blinding:
+         //
+         // In this library, we only perform RSA signatures, where `c` is
+         // public information, there is little use for base blinding.
+         //
+         // Exponent and modulus blinding are _also_ relatively unnecessary,
+         // since our `PosInt::mod_exp` is side-channel silent.
+         // See the commentary there for why I think that is the case.
+ 
+         // i.   Let m_1 = c^dP mod p and m_2 = c^dQ mod q.
+         // (do reductions of c first, so the mod exp can be done at
+         // width of p or q rather than pq.)
+-        let cmp = c.reduce(&self.p, &self.p_montifier);
++        let mut fixed = c.clone();
++        fixed.expand(&self.public.n);
++        let cmp = fixed.reduce_product_bounded(&self.p, &self.p_montifier, &self.q);
+         let m_1 = cmp.mod_exp(&self.dp, &self.p, &self.p_montifier, self.p0);
+-        let cmq = c.reduce(&self.q, &self.q_montifier);
+-        let m_2 = cmq.mod_exp(&self.dq, &self.q, &self.q_montifier, self.q0);
++        let cmq = fixed.reduce_product_bounded(&self.q, &self.q_montifier, &self.p);
++        let mut m_2 = cmq.mod_exp(&self.dq, &self.q, &self.q_montifier, self.q0);
++        // q < p, so m_2 < p. Match p's word width for the CRT subtraction.
++        m_2.expand(&self.p);
+ 
+         // ii. If u > 2, let m_i = c^(d_i) mod r_i, i = 3, ..., u.
+         // (we don't support multiprime rsa)
+ 
+         // iii. Let h = (m_1 - m_2) * qInv mod p.
+         let h = m_1
+             .sub_mod(&m_2, &self.p)
+             .mont_mul(&self.iqmp_mont, &self.p, self.p0);
+ 
+         // iv.  Let m = m_2 + q * h.
+         let m = m_2.widen().add(&low::PosInt::mul(&self.q, &h));
+         let m = low::ct::into_public(m);
+ 
+         // validate the result as a fault attack countermeasure,
+         // at the same time it validates our working above, and
+         // the key halves against each other
+         let c2 = self.public.public_op(m.clone())?;
+         if c2.equals(c) {
+             Ok(m)
+         } else {
+             Err(Error::DecryptFailed)
+         }
+     }
+ }
+ 
+ impl Drop for RsaPrivateKey {
+     fn drop(&mut self) {
++        // Drop and erase the optional saved private coefficient before clearing
++        // its pointer. Automatic field drop still clears the remaining values.
++        self.input_order = InputOrder::Canonical;
+         low::zeroise_value(&mut self.p0);
+         low::zeroise_value(&mut self.q0);
+     }
+ }
+ 
+ pub(crate) struct RsaComponents<'a> {
+     pub(crate) public_modulus: &'a [u8],
+     pub(crate) public_exponent: &'a [u8],
+     pub(crate) p: &'a [u8],
+     pub(crate) q: &'a [u8],
+     pub(crate) d: &'a [u8],
+     pub(crate) dp: &'a [u8],
+     pub(crate) dq: &'a [u8],
+     pub(crate) iqmp: &'a [u8],
+ }
+ 
+ pub(crate) struct RsaComponentsBuffer([u8; Self::LEN]);
+ 
+ impl RsaComponentsBuffer {
+     pub(crate) const LEN: usize =
+         // public modulus and private exponent
+         (MAX_PUBLIC_MODULUS_BYTES + 1) * 2 +
+             // public exponent
+-            4 +
++            5 +
+             // private moduli and crt components
+             (MAX_PRIVATE_MODULUS_BYTES + 1) * 5;
+ }
+ 
+ impl Drop for RsaComponentsBuffer {
+     fn drop(&mut self) {
+         low::zeroise(&mut self.0);
+     }
+ }
+ 
+ impl Default for RsaComponentsBuffer {
+     fn default() -> Self {
+-        Self([0u8; 4619])
++        Self([0u8; Self::LEN])
+     }
+ }
+ 
+ const MAX_PRIVATE_MODULUS_BITS: usize = 4096;
+ const MAX_PRIVATE_MODULUS_WORDS: usize = MAX_PRIVATE_MODULUS_BITS / 64;
+ pub(crate) const MAX_PRIVATE_MODULUS_BYTES: usize = MAX_PRIVATE_MODULUS_BITS / 8;
+ 
+ const MIN_PRIVATE_MODULUS_BITS: usize = 1024;
+ const MIN_PRIVATE_MODULUS_BYTES: usize = MIN_PRIVATE_MODULUS_BITS / 8;
+ 
+ type SecretRsaPosIntModP = low::SecretPosInt<MAX_PRIVATE_MODULUS_WORDS>;
+ pub(crate) type SecretRsaPosIntD = low::SecretPosInt<{ MAX_PRIVATE_MODULUS_WORDS * 2 }>;
+ type RsaPosIntModP = low::PosInt<MAX_PRIVATE_MODULUS_WORDS>;
+ type RsaPosIntD = low::PosInt<{ MAX_PRIVATE_MODULUS_WORDS * 2 }>;
+ type RsaPosIntModN = low::PosInt<{ MAX_PRIVATE_MODULUS_WORDS * 2 }>;
+--- a/src/mid/rsa_priv/generate.rs
++++ b/src/mid/rsa_priv/generate.rs
+@@ -12,193 +12,182 @@
+ 
+ /// Supported RSA key sizes for key generation.
+ ///
+ /// This refers to the public modulus size.
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ #[non_exhaustive]
+ pub enum KeySize {
+     /// Generate a key with a 2048-bit public modulus.
+     Rsa2048,
+     /// Generate a key with a 3072-bit public modulus.
+     Rsa3072,
+     /// Generate a key with a 4096-bit public modulus.
+     Rsa4096,
+     /// Generate a key with a 6144-bit public modulus.
+     Rsa6144,
+     /// Generate a key with a 8192-bit public modulus.
+     Rsa8192,
+ }
+ 
+ impl KeySize {
+     fn public_modulus_size_bits(&self) -> usize {
+         match self {
+             Self::Rsa2048 => 2048,
+             Self::Rsa3072 => 3072,
+             Self::Rsa4096 => 4096,
+             Self::Rsa6144 => 6144,
+             Self::Rsa8192 => 8192,
+         }
+     }
+ 
+-    fn private_prime_size_bits(&self) -> usize {
+-        self.public_modulus_size_bits() / 2
+-    }
+-
+-    fn miller_rabin_rounds(&self) -> usize {
+-        // refer to Table B.1.
+-        match self {
+-            Self::Rsa2048 => 5,
+-            Self::Rsa3072 => 4,
+-            Self::Rsa4096 => 4,
+-            // nb. not included in FIPS186-5.
+-            Self::Rsa6144 | Self::Rsa8192 => 4,
+-        }
+-    }
+ }
+ 
+ impl TryFrom<usize> for KeySize {
+     type Error = Error;
+ 
+     /// Convert an integer number of bits to a `KeySize`.
+     fn try_from(value: usize) -> Result<Self, Self::Error> {
+         match value {
+             2048 => Ok(Self::Rsa2048),
+             3072 => Ok(Self::Rsa3072),
+             4096 => Ok(Self::Rsa4096),
+             6144 => Ok(Self::Rsa6144),
+             8192 => Ok(Self::Rsa8192),
+             _ => Err(Error::OutOfRange),
+         }
+     }
+ }
+ 
+ pub(super) fn generate_key(
+     size: KeySize,
+     candidate_random: &mut dyn RandomSource,
+     checks_random: &mut dyn RandomSource,
+ ) -> Result<super::RsaPrivateKey, Error> {
++    generate_key_with_parameters(size.public_modulus_size_bits(), PUBLIC_EXPONENT, candidate_random, checks_random)
++}
++
++pub(super) fn generate_key_with_parameters(
++    bits: usize,
++    exponent: u32,
++    candidate_random: &mut dyn RandomSource,
++    checks_random: &mut dyn RandomSource,
++) -> Result<super::RsaPrivateKey, Error> {
++    if !(2048..=8192).contains(&bits) || exponent < 3 || exponent & 1 == 0 {
++        return Err(Error::OutOfRange);
++    }
+     loop {
+-        let p = random_prime(size, candidate_random, checks_random)?;
+-        let q = random_prime(size, candidate_random, checks_random)?;
++        let p = random_prime(bits.div_ceil(2), candidate_random, checks_random)?;
++        let q = random_prime(bits / 2, candidate_random, checks_random)?;
+ 
+         if p.equals(&q) {
+             // for the set of `RsaSizes` supported here, choosing p == q
+             // means `random` is hosed.
+             return Err(Error::RngFailed);
+         }
+ 
+         // arrange that q < p
+         let (p, q) = if q.less_than(&p) { (p, q) } else { (q, p) };
+ 
+         let n: super::RsaPosIntModN = PosInt::mul(&p, &q);
+-        let e = PosInt::word(PUBLIC_EXPONENT.into());
++        let e = PosInt::word(exponent.into());
+ 
+         let one = PosInt::one();
+         let p_1: super::RsaPosIntModP = p.sub(&one);
+         let q_1: super::RsaPosIntModP = q.sub(&one);
+         let phi = PosInt::mul(&p_1, &q_1);
+ 
+         let d = match e.invert_vartime(&phi) {
+             Some(d) => d,
+             None => {
+-                // That means e is not coprime with phi; because e is prime, that means
+-                // phi has a factor of e -- p or q are 1 mod e.
+-                //
+-                // We throw away both primes and start again.
++                // e and phi are not coprime; discard both primes and retry.
+                 continue;
+             }
+         };
+ 
+         let iqmp = q.mod_inverse(&p);
+         let dp = d.reduce_even(&p_1);
+         let dq = d.reduce_even(&q_1);
+ 
+-        return super::RsaPrivateKey::new(p, q, d, dp, dq, iqmp, n, PUBLIC_EXPONENT);
++        return super::RsaPrivateKey::new(p, q, d, dp, dq, iqmp, n, exponent);
+     }
+ }
+ 
+ /// We only support F4 for the public exponent.
+ const PUBLIC_EXPONENT: u32 = 0x10001;
+ 
+ fn random_prime(
+-    size: KeySize,
++    bits: usize,
+     candidate_random: &mut dyn RandomSource,
+     checks_random: &mut dyn RandomSource,
+ ) -> Result<super::RsaPosIntModP, Error> {
+     loop {
+-        match random_prime_one(size, candidate_random, checks_random) {
++        match random_prime_one(bits, candidate_random, checks_random) {
+             Ok(Some(candidate)) => return Ok(candidate),
+             Ok(None) => continue,
+             Err(err) => return Err(err),
+         }
+     }
+ }
+ 
+ fn random_prime_one(
+-    size: KeySize,
++    bits: usize,
+     candidate_random: &mut dyn RandomSource,
+     checks_random: &mut dyn RandomSource,
+ ) -> Result<Option<super::RsaPosIntModP>, Error> {
+-    let bytes = size.private_prime_size_bits() / 8;
++    let bytes = bits.div_ceil(8);
+     let mut buffer = [0u8; super::MAX_PRIVATE_MODULUS_BYTES];
+-    candidate_random.fill(&mut buffer[..bytes])?;
+-
+-    // set top two bits to ensure the product of two primes, n, is the right size.
+-    buffer[0] |= 0b1100_0000;
+-
+-    // set bottom bit: an even number (of given `size`) is never prime
+-    buffer[bytes - 1] |= 0b0000_0001;
+-
+-    let candidate = PosInt::from_bytes(&buffer[..bytes])?;
+-
+-    if is_prime(&candidate, size, checks_random)? {
+-        // this is the one we'll use, so it becomes sensitive on return.
+-        zeroise(&mut buffer[..bytes]);
+-
+-        Ok(Some(candidate))
+-    } else {
+-        Ok(None)
+-    }
++    let result = (|| {
++        candidate_random.fill(&mut buffer[..bytes])?;
++        let unused = bytes * 8 - bits;
++        buffer[0] &= u8::MAX >> unused;
++        buffer[0] |= 0b1100_0000 >> unused;
++        if unused == 7 { buffer[1] |= 0x80; }
++        buffer[bytes - 1] |= 1;
++        let candidate = PosInt::from_bytes(&buffer[..bytes])?;
++        if is_prime(&candidate, checks_random)? { Ok(Some(candidate)) } else { Ok(None) }
++    })();
++    zeroise(&mut buffer[..bytes]);
++    result
+ }
+ 
+ fn is_prime(
+     candidate: &MaxPosInt,
+-    size: KeySize,
+     rng: &mut dyn RandomSource,
+ ) -> Result<bool, Error> {
+     let small_primes = PosInt::from_bytes(PRODUCT_OF_SMALL_PRIMES).unwrap();
+ 
+     if !candidate.is_coprime(&small_primes) {
+         return Ok(false);
+     }
+ 
+-    miller_rabin(candidate, size.miller_rabin_rounds() + 1, rng)
++    // Use at least the existing 2048-bit setting for all supported sizes.
++    miller_rabin(candidate, 6, rng)
+ }
+ 
+ pub(super) fn validate_import_prime(candidate: &MaxPosInt, rng: &mut dyn RandomSource) -> Result<bool, Error> {
+     let small_primes = PosInt::from_bytes(PRODUCT_OF_SMALL_PRIMES).unwrap();
+     if !candidate.is_coprime(&small_primes) { return Ok(false); }
+     miller_rabin(candidate, 64, rng)
+ }
+ 
+ fn miller_rabin(w: &MaxPosInt, rounds: usize, rng: &mut dyn RandomSource) -> Result<bool, Error> {
+     // See FIPS186-5 B.3.1:
+     // Steps 1 & 2:
+     let mr = MillerRabinParams::new(w);
+ 
+     // 3. wlen = len(w).
+     let w_len = w.len_bits();
+ 
+     // 4. For i = 1 to iterations do
+     let mut remaining = rounds;
+     loop {
+         // 4.1. Obtain a string b of wlen bits from a DRBG.
+         //      Convert b to an integer using the algorithm in B.2.1.
+         //
+         // We obtain bytes, and then discard the excess high bits.
+         let mut buffer = [0u8; super::MAX_PRIVATE_MODULUS_BYTES];
+         let w_bytes = w_len.div_ceil(8);
+         rng.fill(&mut buffer[..w_bytes])?;
+         if w_len & 7 != 0 {
+             buffer[0] &= (1u8 << (w_len & 7)).saturating_sub(1);
+         }
+         let b = PosInt::from_bytes(&buffer[..w_bytes])?;
+@@ -288,61 +277,61 @@
+                 return MillerRabinResult::PossiblyPrime;
+             }
+ 
+             // 4.5.3 If (z = 1), then go to step 4.6.
+             if z.equals(&self.mont_one) {
+                 return MillerRabinResult::Composite;
+             }
+         }
+ 
+         // 4.6. Return COMPOSITE.
+         MillerRabinResult::Composite
+     }
+ }
+ 
+ #[derive(Debug)]
+ enum MillerRabinResult {
+     UnsuitableBase,
+     PossiblyPrime,
+     Composite,
+ }
+ 
+ /// Product of the primes from 3..743, such that the product fits in 1024-bits
+ /// -- our smallest allowed prime.
+ ///
+ /// If a candidate is coprime to this it does not have any small factors.
+ ///
+ /// It is traditional to do this check instead by trial division, but we'd
+ /// prefer to use the formally verified `bignum_coprime`.  That comes with
+ /// the expense of not being able to early-reject candidates that are (for
+ /// example) a multiple of 3 (which is a significant proportion).
+-const PRODUCT_OF_SMALL_PRIMES: &[u8] = &[
++pub(super) const PRODUCT_OF_SMALL_PRIMES: &[u8] = &[
+     0x02, 0xc8, 0x5f, 0xf8, 0x70, 0xf2, 0x4b, 0xe8, 0x0f, 0x62, 0xb1, 0xba, 0x6c, 0x20, 0xbd, 0x72,
+     0xb8, 0x37, 0xef, 0xdf, 0x12, 0x12, 0x06, 0xd8, 0x7d, 0xb5, 0x6b, 0x7d, 0x69, 0xfa, 0x4c, 0x02,
+     0x1c, 0x10, 0x7c, 0x3c, 0xa2, 0x06, 0xfe, 0x8f, 0xa7, 0x08, 0x0e, 0xf5, 0x76, 0xef, 0xfc, 0x82,
+     0xf9, 0xb1, 0x0f, 0x57, 0x50, 0x65, 0x6b, 0x77, 0x94, 0xb1, 0x6a, 0xfd, 0x70, 0x99, 0x6e, 0x91,
+     0xae, 0xf6, 0xe0, 0xad, 0x15, 0xe9, 0x1b, 0x07, 0x1a, 0xc9, 0xb2, 0x4d, 0x98, 0xb2, 0x33, 0xad,
+     0x86, 0xee, 0x05, 0x55, 0x18, 0xe5, 0x8e, 0x56, 0x63, 0x8e, 0xf1, 0x8b, 0xac, 0x5c, 0x74, 0xcb,
+     0x35, 0xbb, 0xb6, 0xe5, 0xda, 0xe2, 0x78, 0x3d, 0xd1, 0xc0, 0xce, 0x7d, 0xec, 0x4f, 0xc7, 0x0e,
+     0x51, 0x86, 0xd4, 0x11, 0xdf, 0x36, 0x36, 0x8f, 0x06, 0x1a, 0xa3, 0x60, 0x11, 0xf3, 0x01, 0x79,
+ ];
+ 
+ type MaxPosInt = PosInt<{ super::MAX_PRIVATE_MODULUS_WORDS }>;
+ 
+ #[cfg(test)]
+ #[cfg_attr(coverage_nightly, coverage(off))]
+ mod tests {
+     use core::time::Duration;
+     use std::time::Instant;
+ 
+     use super::*;
+     use crate::high::hash::Sha256;
+     use crate::high::hmac_drbg::HmacDrbg;
+     use crate::mid::rng::{ChainRandomSource, SliceRandomSource, SystemRandom};
+ 
+     fn read_hex_from_file(data: &str) -> Vec<u8> {
+         data.split_whitespace()
+             .flat_map(|line| {
+                 (0..line.len())
+                     .step_by(2)
+                     .map(|i| u8::from_str_radix(&line[i..i + 2], 16).unwrap())
+             })
+@@ -408,104 +397,154 @@
+             results.iter().sum::<Duration>().as_nanos() / results.len() as u128,
+             results.iter().max().unwrap().as_nanos(),
+         )
+     }
+ 
+     #[test]
+     fn test_hosed_rng() {
+         // candidate rng
+         assert_eq!(
+             generate_key(
+                 KeySize::Rsa2048,
+                 &mut SliceRandomSource(&[]),
+                 &mut SystemRandom
+             )
+             .err(),
+             Some(Error::RngFailed)
+         );
+         // MR base rng
+         assert_eq!(
+             generate_key(
+                 KeySize::Rsa2048,
+                 &mut SystemRandom,
+                 &mut SliceRandomSource(&[]),
+             )
+             .err(),
+             Some(Error::RngFailed)
+         );
+     }
+ 
+     #[test]
++    fn parameter_boundaries_and_entropy_errors() {
++        for (bits, e) in [(2047, 65537), (8193, 65537), (2048, 0), (2048, 1), (2048, 2), (2048, u32::MAX - 1)] {
++            assert_eq!(generate_key_with_parameters(bits, e, &mut SystemRandom, &mut SystemRandom).err(), Some(Error::OutOfRange));
++        }
++        assert_eq!(generate_key_with_parameters(2049, 3, &mut SliceRandomSource(&[]), &mut SystemRandom).err(), Some(Error::RngFailed));
++        assert_eq!(generate_key_with_parameters(2049, 65539, &mut SystemRandom, &mut SliceRandomSource(&[])).err(), Some(Error::RngFailed));
++    }
++
++    #[test]
++    fn partial_entropy_writes_propagate_failure() {
++        struct PartialFailure;
++        impl RandomSource for PartialFailure {
++            fn fill(&mut self, output: &mut [u8]) -> Result<(), Error> {
++                let half = output.len() / 2;
++                output[..half].fill(0xa5);
++                Err(Error::RngFailed)
++            }
++        }
++
++        assert_eq!(
++            generate_key_with_parameters(2048, 65537, &mut PartialFailure, &mut SystemRandom).err(),
++            Some(Error::RngFailed),
++        );
++        let bytes = read_hex_from_file(include_str!("../../testdata/rsa.phi-not-coprime-e.2048.txt"));
++        assert_eq!(
++            generate_key_with_parameters(2048, 65537, &mut SliceRandomSource(&bytes), &mut PartialFailure).err(),
++            Some(Error::RngFailed),
++        );
++    }
++
++    #[test]
++    fn arbitrary_modulus_and_exponent_roundtrip() {
++        for (bits, exponent) in [(2048, 3), (2049, 65539), (2054, u32::MAX)] {
++            let key = generate_key_with_parameters(bits, exponent, &mut SystemRandom, &mut SystemRandom).unwrap();
++            let public = key.public_key();
++            assert_eq!(public.n.len_bits(), bits);
++            assert_eq!(public.e, exponent);
++        }
++    }
++
++    #[test]
+     fn test_p_q_equal() {
+         // get one prime from this test vector and duplicate it.
+         let mut bytes = read_hex_from_file(include_str!(
+             "../../testdata/rsa.phi-not-coprime-e.2048.txt"
+         ));
+ 
+         assert_eq!(bytes.len(), 256);
+         bytes.drain(128..);
+ 
+         for i in 0..128 {
+             bytes.push(bytes[i]);
+         }
+ 
+         let mut candidate_source = SliceRandomSource(&bytes);
+         assert_eq!(
+             generate_key(KeySize::Rsa2048, &mut candidate_source, &mut SystemRandom).err(),
+             Some(Error::RngFailed),
+         );
+     }
+ 
+     #[test]
+     fn test_key_size_try_from() {
+         assert_eq!(KeySize::try_from(2048), Ok(KeySize::Rsa2048));
+         assert_eq!(KeySize::try_from(3072), Ok(KeySize::Rsa3072));
+         assert_eq!(KeySize::try_from(4096), Ok(KeySize::Rsa4096));
+         assert_eq!(KeySize::try_from(6144), Ok(KeySize::Rsa6144));
+         assert_eq!(KeySize::try_from(8192), Ok(KeySize::Rsa8192));
+         assert_eq!(KeySize::try_from(1024), Err(Error::OutOfRange));
+     }
+ 
+     #[test]
+     fn test_phi_not_coprime_e() {
+         let bytes = read_hex_from_file(include_str!(
+             "../../testdata/rsa.phi-not-coprime-e.2048.txt"
+         ));
+ 
+         let mut fixed_source = SliceRandomSource(&bytes);
+         let mut retry_source = SystemRandom;
+         let mut candidate_source = ChainRandomSource::First(&mut fixed_source, &mut retry_source);
+         let mut witness_source = SystemRandom;
+ 
+         generate_key(KeySize::Rsa2048, &mut candidate_source, &mut witness_source).unwrap();
+     }
+ 
+     #[test]
++    fn non_coprime_exponent_discards_primes_and_propagates_rng_failure() {
++        // Both fixture primes are 1 mod 3, so e=3 cannot invert modulo phi.
++        let bytes = read_hex_from_file(include_str!("../../testdata/rsa.phi-not-coprime-e.2048.txt"));
++        let mut candidates = SliceRandomSource(&bytes);
++        assert_eq!(
++            generate_key_with_parameters(2048, 3, &mut candidates, &mut SystemRandom).err(),
++            Some(Error::RngFailed),
++        );
++    }
++
++    #[test]
+     fn test_valid_primes() {
+         for line in read_hex_lines_from_file(include_str!("../../testdata/valid-primes.txt")) {
+             let candidate = PosInt::from_bytes(&line).unwrap();
+             assert_eq!(
+                 is_prime(
+                     &candidate,
+-                    KeySize::Rsa2048,
+                     &mut HmacDrbg::<Sha256>::new(b"", b"", b"")
+                 ),
+                 Ok(true)
+             );
+         }
+     }
+ 
+     #[test]
+     fn test_invalid_primes() {
+         for line in read_hex_lines_from_file(include_str!("../../testdata/invalid-primes.txt")) {
+             let candidate = PosInt::from_bytes(&line).unwrap();
+             assert_eq!(
+                 is_prime(
+                     &candidate,
+-                    KeySize::Rsa2048,
+                     &mut HmacDrbg::<Sha256>::new(b"", b"", b"")
+                 ),
+                 Ok(false)
+             );
+         }
+     }
+ }
+--- a/src/mid/rsa_pub.rs
++++ b/src/mid/rsa_pub.rs
+@@ -1,35 +1,41 @@
+ // Written for Graviola by Joe Birr-Pixton, 2024.
+ // SPDX-License-Identifier: Apache-2.0 OR ISC OR MIT-0
+ 
+ use crate::error::Error;
+ use crate::low;
++
++pub(crate) fn positive_exponent_bytes(exponent: u32) -> [u8; 5] {
++    let mut bytes = [0u8; 5];
++    bytes[1..].copy_from_slice(&exponent.to_be_bytes());
++    bytes
++}
+ 
+ #[derive(Clone, Debug)]
+ pub(crate) struct RsaPublicKey {
+     pub(crate) n: RsaPosInt,
+     pub(crate) e: u32,
+ 
+     montifier: RsaPosInt,
+     one: RsaPosInt,
+     n0: u64,
+ }
+ 
+ impl RsaPublicKey {
+     pub(crate) fn new(n: RsaPosInt, e: u32) -> Result<Self, Error> {
+         let n_len = n.len_bytes();
+         if n.is_even()
+             || !(MIN_PUBLIC_MODULUS_BYTES..=MAX_PUBLIC_MODULUS_BYTES).contains(&n_len)
+             || e < 3
+             || e & 1 == 0
+         {
+             return Err(Error::OutOfRange);
+         }
+ 
+         // determine M^2 mod n
+         let montifier = n.montifier();
+ 
+         // and its inverse such that n * n0 == -1 (mod 2^64)
+         let n0 = n.mont_neg_inverse();
+ 
+         // and just M
+         let one = n.fixed_one().mont_mul(&montifier, &n, n0);
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -123,60 +123,62 @@
+     /// let alice = PrivateKey::new_random().unwrap();
+     /// let bob = PrivateKey::new_random().unwrap();
+     ///
+     /// let alice_pub = alice.public_key_uncompressed();
+     /// let bob_pub = bob.public_key_uncompressed();
+     ///
+     /// let alice_shared_secret = PublicKey::from_x962_uncompressed(&bob_pub)
+     ///     .and_then(move |bob_pub| alice.diffie_hellman(&bob_pub))
+     ///     .expect("bob gave an invalid public key");
+     ///
+     /// let bob_shared_secret = PublicKey::from_x962_uncompressed(&alice_pub)
+     ///     .and_then(move |alice_pub| bob.diffie_hellman(&alice_pub))
+     ///     .expect("alice gave an invalid public key");
+     ///
+     /// assert_eq!(alice_shared_secret.0, bob_shared_secret.0);
+     /// ```
+     ///
+     /// See [SEC1](https://www.secg.org/sec1-v2.pdf) for one definition.
+     pub mod p384 {
+         pub use crate::mid::p384::{PrivateKey, PublicKey, SharedSecret, StaticPrivateKey};
+     }
+ 
+     pub use crate::mid::mlkem768;
+ }
+ 
+ /// Public key signatures.
+ pub mod signing {
+     /// RSA signatures.
+     pub mod rsa {
+         pub use crate::high::rsa::{KeySize, SigningKey, VerifyingKey};
++        #[cfg(feature = "experimental-wide-rsa")]
++        pub use crate::high::rsa::WideSigningKey;
+         pub use crate::high::rsa_prehashed::{PssParameters, PssSignSalt, PssVerifySalt, SignatureDigest};
+     }
+ 
+     /// ECDSA signatures.
+     pub mod ecdsa {
+         pub use crate::high::curve::{Curve, P256, P384};
+         pub use crate::high::ecdsa::{SigningKey, VerifyingKey};
+     }
+ 
+     /// EdDSA signatures.
+     pub mod eddsa {
+         pub use crate::high::ed25519::{Ed25519SigningKey, Ed25519VerifyingKey};
+     }
+ }
+ 
+ /// Public-key encryption.
+ pub mod public_key_encryption {
+     /// RSAES-OAEP encryption and decryption.
+     pub mod rsa {
+         pub use crate::high::oaep::{OaepDigest, OaepParameters, OaepPrivateKey, OaepPublicKey};
+     }
+ }
+ 
+ /// Cryptographic hash functions.
+ pub mod hashing {
+     pub use super::high::hash::{Hash, HashContext, HashOutput, Sha256, Sha384, Sha512};
+     pub use super::high::hmac;
+     pub use super::mid::sha2;
+     pub use super::mid::sha3;
+ }
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -6,60 +6,61 @@
+ # to registry (e.g., crates.io) dependencies.
+ #
+ # If you are reading this file be aware that the original Cargo.toml
+ # will likely look very different (and much more reasonable).
+ # See Cargo.toml.orig for the original contents.
+ 
+ [package]
+ edition = "2024"
+ rust-version = "1.89"
+ name = "graviola"
+ version = "0.4.4"
+ build = false
+ autolib = false
+ autobins = false
+ autoexamples = false
+ autotests = false
+ autobenches = false
+ description = "graviola is a modern, fast cryptography library"
+ readme = "README.md"
+ categories = [
+     "network-programming",
+     "cryptography",
+ ]
+ license = "Apache-2.0 OR ISC OR MIT-0"
+ repository = "https://github.com/ctz/graviola/"
+ resolver = "2"
+ 
+ [features]
+ __ctgrind = ["dep:crabgrind"]
+ default = []
++experimental-wide-rsa = []
+ 
+ [lib]
+ name = "graviola"
+ path = "src/lib.rs"
+ 
+ [[test]]
+ name = "crosschecks"
+ path = "tests/crosschecks.rs"
+ 
+ [[test]]
+ name = "wycheproof"
+ path = "tests/wycheproof.rs"
+ 
+ [[test]]
+ name = "zeroing"
+ path = "tests/zeroing.rs"
+ 
+ [dependencies.cfg-if]
+ version = "1"
+ 
+ [dependencies.crabgrind]
+ version = "0.4"
+ optional = true
+ 
+ [dependencies.getrandom]
+ version = "0.4"
+ 
+ [dev-dependencies.aws-lc-rs]
+ version = "1.16"
+ features = [

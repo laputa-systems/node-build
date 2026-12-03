@@ -1,0 +1,118 @@
+--- a/src/crypto/crypto_keygen.h
++++ b/src/crypto/crypto_keygen.h
+@@ -118,6 +118,11 @@
+       case KeyGenJobStatus::FAILED: {
+         CryptoErrorStore* errors = CryptoJob<KeyGenTraits>::errors();
+         errors->Capture();
++        if (errors->Empty()) {
++          if constexpr (requires { KeyGenTraits::DescribeOwnedFailure(params, errors); }) {
++            KeyGenTraits::DescribeOwnedFailure(params, errors);
++          }
++        }
+         if (errors->Empty())
+           errors->Insert(NodeCryptoError::KEY_GENERATION_JOB_FAILED);
+       }
+@@ -223,6 +228,12 @@
+       AsyncWrap::PROVIDER_KEYPAIRGENREQUEST;
+   static constexpr const char* JobName = KeyPairAlgorithmTraits::JobName;
+ 
++  static void DescribeOwnedFailure(AdditionalParameters* params, CryptoErrorStore* errors) {
++    if constexpr (requires { KeyPairAlgorithmTraits::DescribeOwnedFailure(params, errors); }) {
++      KeyPairAlgorithmTraits::DescribeOwnedFailure(params, errors);
++    }
++  }
++
+   static v8::Maybe<void> AdditionalConfig(
+       CryptoJobMode mode,
+       const v8::FunctionCallbackInfo<v8::Value>& args,
+@@ -292,6 +303,9 @@
+         return KeyGenJobStatus::OK;
+       }
+     }
++    if constexpr (requires { KeyPairAlgorithmTraits::GenerateOwned(env, params); }) {
++      return KeyPairAlgorithmTraits::GenerateOwned(env, params);
++    }
+     ncrypto::EVPKeyCtxPointer ctx = KeyPairAlgorithmTraits::Setup(params);
+ 
+     if (!ctx)
+--- a/src/crypto/crypto_rsa.h
++++ b/src/crypto/crypto_rsa.h
+@@ -42,6 +42,8 @@
+   static constexpr const char* JobName = "RsaKeyPairGenJob";
+ 
+   static ncrypto::EVPKeyCtxPointer Setup(RsaKeyPairGenConfig* params);
++  static KeyGenJobStatus GenerateOwned(Environment* env, RsaKeyPairGenConfig* params);
++  static void DescribeOwnedFailure(RsaKeyPairGenConfig* params, CryptoErrorStore* errors);
+ 
+   static v8::Maybe<void> AdditionalConfig(
+       CryptoJobMode mode,
+--- a/src/crypto/crypto_rsa.cc
++++ b/src/crypto/crypto_rsa.cc
+@@ -56,6 +56,44 @@
+ #endif
+ }
+ }  // namespace
++
++void RsaKeyGenTraits::DescribeOwnedFailure(RsaKeyPairGenConfig* params, CryptoErrorStore* errors) {
++  const unsigned int exponent = params->params.exponent;
++  if (exponent != 0 && (exponent < 3 || (exponent & 1) == 0)) {
++    errors->Insert(NodeCryptoError::RSA_PUB_EXPONENT_OUT_OF_RANGE);
++    errors->SetNodeErrorCode("ERR_OSSL_RSA_PUB_EXPONENT_OUT_OF_RANGE");
++  }
++}
++
++KeyGenJobStatus RsaKeyGenTraits::GenerateOwned(Environment* env, RsaKeyPairGenConfig* params) {
++  static_cast<void>(env);
++  auto digest_id = [](const Digest& digest) -> int {
++    if (!digest) return 0;
++    switch (EVP_MD_get_type(digest.get())) {
++      case NID_sha1: return GSHIM_SHA1;
++      case NID_sha256: return GSHIM_SHA256;
++      case NID_sha384: return GSHIM_SHA384;
++      case NID_sha512: return GSHIM_SHA512;
++      case NID_sha3_256: return GSHIM_SHA3_256;
++      case NID_sha3_384: return GSHIM_SHA3_384;
++      case NID_sha3_512: return GSHIM_SHA3_512;
++      default: return -1;
++    }
++  };
++  const bool pss = params->params.variant == kKeyVariantRSA_PSS;
++  const int hash = pss ? digest_id(params->params.md) : 0;
++  const int mgf = pss ? digest_id(params->params.mgf1_md) : 0;
++  if (hash < 0 || mgf < 0) return KeyGenJobStatus::FAILED;
++  // Node 26 rounds odd requests down for exponents of at least 65537.
++  const unsigned int bits = params->params.exponent >= 65537
++      ? params->params.modulus_bits & ~1u : params->params.modulus_bits;
++  OwnedRsaKey key(gshim_rsa_generate(bits,
++                                    params->params.exponent,
++                                    pss, hash, mgf, params->params.saltlen));
++  if (!key) return KeyGenJobStatus::FAILED;
++  params->key = KeyObjectData::CreateRsa(KeyType::kKeyTypePrivate, std::move(key));
++  return KeyGenJobStatus::OK;
++}
+ 
+ EVPKeyCtxPointer RsaKeyGenTraits::Setup(RsaKeyPairGenConfig* params) {
+   auto ctx = EVPKeyCtxPointer::NewFromAlgorithm(
+--- a/src/crypto/crypto_util.h
++++ b/src/crypto/crypto_util.h
+@@ -112,6 +112,7 @@
+   V(INVALID_KEY_TYPE, "Invalid key type")                                      \
+   V(KEY_OPERATION_UNSUPPORTED, "error:03000096:digital envelope routines::operation not supported for this keytype") \
+   V(KEY_GENERATION_JOB_FAILED, "Key generation job failed")                    \
++  V(RSA_PUB_EXPONENT_OUT_OF_RANGE, "error:020000B2:rsa routines::pub exponent out of range") \
+   V(KMAC_FAILED, "KMAC derivation failed")                                     \
+   V(OK, "Ok")                                                                  \
+   V(PBKDF2_FAILED, "PBKDF2 derivation failed")                                 \
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -1024,6 +1024,10 @@
+   if (rsa) {
+     const size_t width = gshim_rsa_modulus_len(rsa);
+     if (width == 0) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
++    if (width > 2048 && (recover || (cipher == ncrypto::Cipher::encrypt && operation == PublicKeyCipher::kPublic))) {
++      ERR_raise(ERR_LIB_RSA, RSA_R_MODULUS_TOO_LARGE);
++      return ThrowCryptoError(env, ERR_get_error());
++    }
+     if (padding == RSA_PKCS1_PADDING && (sign || recover)) {
+       auto result = ncrypto::DataPointer::SecureAlloc(width);
+       if (!result) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
