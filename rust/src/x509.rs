@@ -1551,23 +1551,29 @@ mod tests {
     }
 
     #[test]
-    fn raw_fingerprint_ffi_hashes_exact_bytes_and_rejects_invalid_fields() {
-        use super::{fingerprint, gshim_x509_fingerprint, gshim_x509_value_free, X509Value};
+    fn raw_fingerprint_ffi_hashes_exact_bytes_and_checks_buffers() {
+        use super::{fingerprint, gshim_x509_fingerprint};
         use crate::DigestAlg;
         let data = b"not a certificate";
         for (field, algorithm) in [(9, DigestAlg::Sha1), (10, DigestAlg::Sha256), (11, DigestAlg::Sha512)] {
-            let mut value = std::ptr::null_mut::<X509Value>();
-            // SAFETY: data and output slot are live and disjoint.
-            assert_eq!(unsafe { gshim_x509_fingerprint(data.as_ptr(), data.len(), field, &mut value) }, 1);
-            // SAFETY: success returns a live value owned by the caller.
-            assert_eq!(unsafe { &(*value).bytes }, fingerprint(data, algorithm).as_bytes());
-            // SAFETY: value has not been released.
-            unsafe { gshim_x509_value_free(value) };
+            let mut output = [0u8; 191];
+            let mut written = 0;
+            // SAFETY: input, output, and length are live and disjoint.
+            assert_eq!(unsafe { gshim_x509_fingerprint(data.as_ptr(), data.len(), field, output.as_mut_ptr(), output.len(), &mut written) }, 1);
+            assert_eq!(&output[..written], fingerprint(data, algorithm).as_bytes());
         }
-        let mut value = std::ptr::dangling_mut::<X509Value>();
-        // SAFETY: data and output slot are live and disjoint.
-        assert_eq!(unsafe { gshim_x509_fingerprint(data.as_ptr(), data.len(), 99, &mut value) }, -1);
-        assert!(value.is_null());
+        let mut output = [0x55u8; 191];
+        let mut written = 99;
+        // SAFETY: input, output, and length are live and disjoint.
+        assert_eq!(unsafe { gshim_x509_fingerprint(data.as_ptr(), data.len(), 99, output.as_mut_ptr(), output.len(), &mut written) }, -1);
+        assert_eq!(written, 0);
+        // SAFETY: input, output, and length are live and disjoint.
+        assert_eq!(unsafe { gshim_x509_fingerprint(data.as_ptr(), data.len(), 11, output.as_mut_ptr(), 190, &mut written) }, -1);
+        assert_eq!(written, 0);
+        assert!(output.iter().all(|&byte| byte == 0x55));
+        // SAFETY: a zero-length input does not dereference its pointer.
+        assert_eq!(unsafe { gshim_x509_fingerprint(std::ptr::null(), 0, 9, output.as_mut_ptr(), output.len(), &mut written) }, 1);
+        assert_eq!(&output[..written], fingerprint(&[], DigestAlg::Sha1).as_bytes());
     }
 
     #[test]
@@ -1969,33 +1975,46 @@ fn fingerprint_algorithm(field: i32) -> Option<super::DigestAlg> {
     match field { 9 => Some(super::DigestAlg::Sha1), 10 => Some(super::DigestAlg::Sha256), 11 => Some(super::DigestAlg::Sha512), _ => None }
 }
 
-fn fingerprint(data: &[u8], algorithm: super::DigestAlg) -> String {
+fn fingerprint_into(data: &[u8], algorithm: super::DigestAlg, output: &mut [u8]) -> Option<usize> {
+    let size = algorithm.size();
+    let length = size * 3 - 1;
+    if output.len() < length { return None; }
     let mut digest = super::DigestState::new(algorithm);
     digest.update(data);
-    let mut bytes = vec![0; algorithm.size()];
-    digest.finish_into(&mut bytes);
+    let mut bytes = [0u8; 64];
+    digest.finish_into(&mut bytes[..size]);
     super::record_service(algorithm.name());
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut output = String::with_capacity(bytes.len() * 3 - 1);
-    for (i, byte) in bytes.iter().enumerate() {
-        if i != 0 { output.push(':'); }
-        output.push(char::from(HEX[usize::from(byte >> 4)]));
-        output.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    for (i, byte) in bytes[..size].iter().enumerate() {
+        if i != 0 { output[i * 3 - 1] = b':'; }
+        output[i * 3] = HEX[usize::from(byte >> 4)];
+        output[i * 3 + 1] = HEX[usize::from(byte & 0x0f)];
     }
-    output
+    Some(length)
+}
+
+fn fingerprint(data: &[u8], algorithm: super::DigestAlg) -> String {
+    let mut output = [0u8; 191];
+    let length = fingerprint_into(data, algorithm, &mut output).expect("fingerprint buffer is large enough");
+    String::from_utf8(output[..length].to_vec()).expect("fingerprint is ASCII")
 }
 
 /// # Safety
-/// `data` is readable for `len` bytes and `value` is a writable, disjoint slot.
+/// `data` is readable for `len` bytes, `output` is writable for `capacity`
+/// bytes, and `written` is writable; all three spans must be disjoint.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gshim_x509_fingerprint(data: *const u8, len: usize, field: i32, value: *mut *mut X509Value) -> i32 {
-    // SAFETY: the caller provides a writable output slot.
-    let Some(value) = (unsafe { value.as_mut() }) else { return -1 };
-    *value = std::ptr::null_mut();
-    // SAFETY: the caller provides a readable input span disjoint from the slot.
+pub unsafe extern "C" fn gshim_x509_fingerprint(data: *const u8, len: usize, field: i32,
+                                                  output: *mut u8, capacity: usize, written: *mut usize) -> i32 {
+    // SAFETY: the caller provides a writable output length slot.
+    let Some(written) = (unsafe { written.as_mut() }) else { return -1 };
+    *written = 0;
+    // SAFETY: the caller provides a readable input span disjoint from both outputs.
     let Some(data) = (unsafe { super::input(data, len) }) else { return -1 };
+    // SAFETY: the caller provides a writable output span disjoint from the input and length slot.
+    let Some(output) = (unsafe { super::output(output, capacity) }) else { return -1 };
     let Some(algorithm) = fingerprint_algorithm(field) else { return -1 };
-    *value = Box::into_raw(Box::new(X509Value { bytes: fingerprint(data, algorithm).into_bytes() }));
+    let Some(length) = fingerprint_into(data, algorithm, output) else { return -1 };
+    *written = length;
     super::record_service("x509:fingerprint-raw");
     1
 }

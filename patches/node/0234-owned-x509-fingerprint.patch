@@ -18,7 +18,7 @@
  using ncrypto::X509View;
  using v8::Array;
  using v8::ArrayBuffer;
-@@ -257,59 +256,48 @@
+@@ -257,59 +256,47 @@
  namespace {
  enum class MalformedSubjectAltNameMode {
    kThrow,
@@ -37,16 +37,15 @@
 +MaybeLocal<Value> OwnedFingerprint(Environment* env,
 +                                   const X509CertificateSnapshot::DER& der,
 +                                   int field) {
-+  gshim_x509_value* raw = nullptr;
-+  if (gshim_x509_fingerprint(der.data(), der.size(), field, &raw) != GSHIM_X509_PRESENT)
++  std::array<uint8_t, 191> output;
++  size_t length = 0;
++  if (gshim_x509_fingerprint(der.data(), der.size(), field,
++                             output.data(), output.size(), &length) != GSHIM_X509_PRESENT)
      return Undefined(env->isolate());
 -  }
 -  auto& fp = fingerprint.value();
 -  return OneByteString(env->isolate(), fp.data(), fp.length());
-+  std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> value(raw, gshim_x509_value_free);
-+  size_t length = 0;
-+  const uint8_t* data = gshim_x509_value_data(value.get(), &length);
-+  return OneByteString(env->isolate(), reinterpret_cast<const char*>(data), length);
++  return OneByteString(env->isolate(), reinterpret_cast<const char*>(output.data()), length);
  }
  
  MaybeLocal<Value> OwnedCertificateString(Environment* env,
@@ -78,9 +77,8 @@
 -    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
 -    return;
 -  }
--  Local<Value> ret;
+   Local<Value> ret;
 -  if (GetFingerprintDigest(env, algo, cert->view()).ToLocal(&ret)) {
-+  Local<Value> ret;
 +  if (OwnedFingerprint(env, cert->snapshot_der(), field).ToLocal(&ret)) {
      args.GetReturnValue().Set(ret);
    }
@@ -90,7 +88,7 @@
    return String::NewFromUtf8(
        env->isolate(), val.data(), NewStringType::kNormal, val.size());
  }
-@@ -2103,19 +2091,19 @@
+@@ -2103,19 +2090,19 @@
          return Boolean::New(env->isolate(), cert.isCA());
        }(),
        Undefined(env->isolate()),  // modulus
@@ -113,7 +111,7 @@
        field(GSHIM_X509_SERIAL_NUMBER, [&] { return GetSerialNumber(env, cert); }),
        [&]() -> MaybeLocal<Value> {
          bool handled;
-@@ -2190,21 +2178,21 @@
+@@ -2190,21 +2177,21 @@
      SetProtoMethodNoSideEffect(isolate, tmpl, "validFrom", ValidFrom);
      SetProtoMethodNoSideEffect(isolate, tmpl, "validToDate", ValidToDate);
      SetProtoMethodNoSideEffect(isolate, tmpl, "validFromDate", ValidFromDate);
@@ -124,10 +122,11 @@
      SetProtoMethodNoSideEffect(
 -        isolate, tmpl, "fingerprint", Fingerprint<Digest::SHA1>);
 +        isolate, tmpl, "fingerprint", Fingerprint<GSHIM_X509_FINGERPRINT_SHA1>);
-     SetProtoMethodNoSideEffect(
--        isolate, tmpl, "fingerprint256", Fingerprint<Digest::SHA256>);
++    SetProtoMethodNoSideEffect(
 +        isolate, tmpl, "fingerprint256", Fingerprint<GSHIM_X509_FINGERPRINT_SHA256>);
      SetProtoMethodNoSideEffect(
+-        isolate, tmpl, "fingerprint256", Fingerprint<Digest::SHA256>);
+-    SetProtoMethodNoSideEffect(
 -        isolate, tmpl, "fingerprint512", Fingerprint<Digest::SHA512>);
 +        isolate, tmpl, "fingerprint512", Fingerprint<GSHIM_X509_FINGERPRINT_SHA512>);
      SetProtoMethodNoSideEffect(isolate, tmpl, "keyUsage", KeyUsage);
@@ -138,7 +137,7 @@
      SetProtoMethodNoSideEffect(isolate, tmpl, "subjectName", SubjectName);
      SetProtoMethodNoSideEffect(isolate, tmpl, "issuerName", IssuerName);
      SetProtoMethodNoSideEffect(isolate, tmpl, "extensions", Extensions);
-@@ -2753,19 +2741,19 @@
+@@ -2753,19 +2740,19 @@
    registry->Register(InfoAccess);
    registry->Register(Issuer);
    registry->Register(ValidTo);

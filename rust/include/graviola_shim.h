@@ -220,9 +220,12 @@ int gshim_x509_verify_ecdsa(const gshim_x509* cert, int curve, const uint8_t* po
 /* Store issuer lookup permits an issuer without certificate-signing key usage. */
 int gshim_x509_likely_issued_by(const gshim_x509* subject, const gshim_x509* issuer);
 int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
-/* Hash exactly len input bytes without parsing. field is a FINGERPRINT constant;
- * value is a writable slot disjoint from data, cleared on error, and independently owned. */
-int gshim_x509_fingerprint(const uint8_t* data, size_t len, int field, gshim_x509_value** value);
+/* Hash exactly len input bytes without parsing. field is a FINGERPRINT constant.
+ * Output, input, and written spans must be disjoint. Returns PRESENT on success
+ * or ERROR for invalid arguments or insufficient capacity; written is cleared on
+ * error and output is unchanged. The output is not NUL terminated. */
+int gshim_x509_fingerprint(const uint8_t* data, size_t len, int field,
+                           uint8_t* output, size_t capacity, size_t* written);
 /* Name fields are SUBJECT or ISSUER. count returns PRESENT or ERROR. entry
  * returns PRESENT, ABSENT for an out-of-range index, or ERROR. RDN indices
  * start at zero; oid, label, and optional value are independently owned and
