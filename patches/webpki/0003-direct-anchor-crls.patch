@@ -1,0 +1,119 @@
+--- a/src/end_entity.rs
++++ b/src/end_entity.rs
+@@ -116,40 +116,70 @@
+             trust_anchors,
+             intermediate_certs,
+             revocation,
+             distrusted_spkis: verify_cert::DISTRUSTED_SPKIS,
+         }
+         .build_chain(self, time, verify_path)
+     }
+ 
+-    /// Checks server authentication usage on a certificate already matched exactly to a trusted anchor.
+-    pub fn verify_direct_trust_server_usage(
++    /// Verify a certificate the caller has matched exactly to a trusted anchor.
++    #[cfg(feature = "alloc")]
++    pub fn verify_direct_trust_usage(
+         &self,
+         supported_sig_algs: &[&dyn SignatureVerificationAlgorithm],
++        time: UnixTime,
++        client_auth: bool,
++        crls: &[pki_types::CertificateRevocationListDer<'_>],
+     ) -> Result<(), Error> {
+         if !crate::public_values_eq(self.inner.issuer, self.inner.subject) {
+             return Err(Error::UnknownIssuer);
+         }
++        self.inner.validity.read_all(Error::BadDer, |input| verify_cert::check_validity(input, time))?;
++        let mut budget = verify_cert::Budget::default();
+         signed_data::verify_signed_data(
+-            supported_sig_algs, self.inner.spki, &self.inner.signed_data,
+-            &mut verify_cert::Budget::default(),
++            supported_sig_algs, self.inner.spki, &self.inner.signed_data, &mut budget,
+         )?;
++        let usage = if client_auth { crate::KeyUsage::client_auth() } else { crate::KeyUsage::server_auth() };
+         untrusted::read_all_optional(self.inner.eku, Error::BadDer, |input| {
+-            verify_cert::check_eku(input, &crate::KeyUsage::server_auth())
++            verify_cert::check_eku(input, &usage)
+         })?;
+         if let Some(input) = self.inner.key_usage {
+             let bits = input.read_all(Error::BadDer, |reader| {
+                 crate::der::expect_tag(reader, crate::der::Tag::BitString)
+             })?;
+             let flags = crate::der::bit_string_flags(bits)?;
+-            if !flags.bit_set(0) && !flags.bit_set(2) && !flags.bit_set(4) {
++            if !flags.bit_set(0) && (client_auth || (!flags.bit_set(2) && !flags.bit_set(4))) {
+                 #[allow(deprecated)]
+                 return Err(Error::RequiredEkuNotFound);
+             }
++        }
++        let path = verify_cert::PartialPath::new(self);
++        let der = self.inner.der();
++        let anchor = crate::anchor_from_trusted_cert(&der)?;
++        verify_cert::check_signed_chain_name_constraints(&path.node(), &anchor, &mut budget)
++            .map_err(|error| match error {
++                core::ops::ControlFlow::Break(error) | core::ops::ControlFlow::Continue(error) => error,
++            })?;
++        if !crls.is_empty() {
++            let parsed = crls.iter().map(|crl| {
++                crate::BorrowedCertRevocationList::from_der(crl.as_ref()).map(crate::CertRevocationList::Borrowed)
++            }).collect::<Result<alloc::vec::Vec<_>, _>>()?;
++            if parsed.iter().any(|crl| {
++                crl.issuer() == self.inner.subject.as_slice_less_safe()
++                    && crl.issuing_distribution_point().is_some()
++            }) {
++                return Err(Error::UnknownRevocationStatus);
++            }
++            let refs = parsed.iter().collect::<alloc::vec::Vec<_>>();
++            let options = crate::RevocationOptionsBuilder::new(&refs)
++                .map_err(|_| Error::UnknownRevocationStatus)?
++                .with_expiration_policy(crate::ExpirationPolicy::Enforce).build();
++            options.check(&path.node(), self.inner.subject, self.inner.spki,
++                          self.inner.key_usage, supported_sig_algs, &mut budget, time)?;
+         }
+         Ok(())
+     }
+ 
+     /// Verifies that the certificate is valid for the given Subject Name.
+     pub fn verify_is_valid_for_subject_name(
+         &self,
+         server_name: &ServerName<'_>,
+--- a/src/verify_cert.rs
++++ b/src/verify_cert.rs
+@@ -289,17 +289,17 @@
+     fn as_ref(&self) -> &[Option<Cert<'a>>] {
+         match self {
+             Intermediates::Owned { certs, used } => &certs[..*used],
+             Intermediates::Borrowed(certs) => certs,
+         }
+     }
+ }
+ 
+-fn check_signed_chain_name_constraints(
++pub(crate) fn check_signed_chain_name_constraints(
+     path: &PathNode<'_>,
+     trust_anchor: &TrustAnchor<'_>,
+     budget: &mut Budget,
+ ) -> Result<(), ControlFlow<Error, Error>> {
+     let mut name_constraints = trust_anchor
+         .name_constraints
+         .as_ref()
+         .map(|der| untrusted::Input::from(der.as_ref()));
+@@ -407,17 +407,17 @@
+         Some(input) => eku.validate(KeyPurposeIdIter { input }),
+         None => eku.validate(KeyPurposeIdIter {
+             input: &mut untrusted::Reader::new(untrusted::Input::from(&[])),
+         }),
+     }
+ }
+ 
+ // https://tools.ietf.org/html/rfc5280#section-4.1.2.5
+-fn check_validity(input: &mut untrusted::Reader<'_>, time: UnixTime) -> Result<(), Error> {
++pub(crate) fn check_validity(input: &mut untrusted::Reader<'_>, time: UnixTime) -> Result<(), Error> {
+     let not_before = UnixTime::from_der(input)?;
+     let not_after = UnixTime::from_der(input)?;
+ 
+     if not_before > not_after {
+         return Err(Error::InvalidCertValidity);
+     }
+     if time < not_before {
+         return Err(Error::CertNotValidYet { time, not_before });

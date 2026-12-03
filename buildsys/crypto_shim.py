@@ -98,6 +98,11 @@ RUSTLS_FRAGMENT_PATCHED_SHA256 = "c2ea4bad7ffa8ffd56557d2ba9f6108959353900679525
 WEBPKI_CRATE = "rustls-webpki-0.103.17"
 WEBPKI_PATCH = Path("patches/webpki/0001-direct-trust-usage.patch")
 WEBPKI_CRL_PATCH = Path("patches/webpki/0002-crl-selection-and-time.patch")
+WEBPKI_DIRECT_CRL_PATCH = Path("patches/webpki/0003-direct-anchor-crls.patch")
+WEBPKI_DIRECT_CRL_FILES = {
+    "src/end_entity.rs": ("63c8978e1a1bde4107e48eacbc75c1d0db0a96f5373e734f08b6eff55efe842b", "21fc3313634f6ef49847a22f15df0d14dd0d8604ef526fa0e3c0fd220791b89f"),
+    "src/verify_cert.rs": ("5e9068480157f40c7f6fcb824da2a14735a9395347ab6e92473e77e1fb0bf7b5", "b2e9ac25d39447d4b6a7efdd530199e45fa7208791fdc6f53b7f523b0c72f117"),
+}
 WEBPKI_CRL_FILES = {
     "src/crl/mod.rs": ("6b59ca00ed53c0883ce13a36880636a1c41053013c9ced732859b0c1b3d60ff3", "331d683dc7921c03b38be95cf98d9ad3af3c78e3eae42ca5e4e8d434b2c1aa2b"),
     "src/crl/types.rs": ("ea3670be5fcf0baa6903b7438f24c2b578569b81326bc9a0a56d1b2687f1ba52", "628aadd07d9d13e3d21acbe791b598dc8d40a617faf2515643a2cc3ff16dccbb"),
@@ -289,7 +294,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                 raise CryptoShimError(f"patched {label} source does not match its pinned checksum")
         if name == WEBPKI_CRATE and patched:
             files = record.get("files")
-            for source, (_, result) in (WEBPKI_FILES | WEBPKI_CRL_FILES).items():
+            for source, (_, result) in (WEBPKI_FILES | WEBPKI_CRL_FILES | WEBPKI_DIRECT_CRL_FILES).items():
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -683,6 +688,7 @@ def fetch(repo_root: Path) -> Path:
         patch_argon2(repo_root, staging)
         patch_webpki(repo_root, staging, WEBPKI_PATCH, WEBPKI_FILES)
         patch_webpki(repo_root, staging, WEBPKI_CRL_PATCH, WEBPKI_CRL_FILES)
+        patch_webpki(repo_root, staging, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECT_CRL_FILES)
         patch_rustls(repo_root, staging)
         patch_rustls_graviola(repo_root, staging)
         patch_pkcs5(repo_root, staging)
@@ -703,7 +709,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
 
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
-                                  GRAVIOLA_RSA_KEYS_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH,
+                                  GRAVIOLA_RSA_KEYS_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH,
                                   PKCS5_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH,
                                   RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH,
 
