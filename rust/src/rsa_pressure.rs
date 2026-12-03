@@ -2,6 +2,11 @@
 use std::io::Read;
 use std::path::Path;
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn mach_port_deallocate(task: libc::mach_port_t, name: libc::mach_port_t) -> libc::kern_return_t;
+}
+
 fn read_bounded(path: &Path, max: u64) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     let size = usize::try_from(max.checked_add(1)?).ok()?;
@@ -63,10 +68,13 @@ fn host_available() -> Option<u64> {
 fn host_available() -> Option<u64> {
     let mut info = std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
     let mut count = libc::HOST_VM_INFO64_COUNT;
-    // SAFETY: info is aligned and sized for the requested statistics flavor.
-    let result = unsafe { libc::host_statistics64(libc::mach_host_self(), libc::HOST_VM_INFO64,
+    // SAFETY: host is a Mach send right; info has aligned, correctly sized storage.
+    let host = unsafe { libc::mach_host_self() };
+    let result = unsafe { libc::host_statistics64(host, libc::HOST_VM_INFO64,
         info.as_mut_ptr().cast(), &mut count) };
-    if result != libc::KERN_SUCCESS || count < libc::HOST_VM_INFO64_COUNT { return None; }
+    // SAFETY: release the send right returned by mach_host_self, even on failure.
+    let released = unsafe { mach_port_deallocate(libc::mach_task_self(), host) };
+    if result != libc::KERN_SUCCESS || released != libc::KERN_SUCCESS || count < libc::HOST_VM_INFO64_COUNT { return None; }
     // SAFETY: successful host_statistics64 initialized the requested structure.
     let info = unsafe { info.assume_init() };
     // Count only free pages; active and reclaimable pages are not guaranteed free.
