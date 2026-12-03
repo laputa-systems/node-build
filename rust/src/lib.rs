@@ -1,4 +1,5 @@
 mod constant_time;
+mod ec_key;
 mod keys;
 mod mlkem;
 mod pbe;
