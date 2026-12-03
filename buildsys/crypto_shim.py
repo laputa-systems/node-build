@@ -72,7 +72,7 @@ GRAVIOLA_RSA_KEYS_OVERLAY = Path("overlays/graviola/src/high/rsa_prehashed.rs")
 GRAVIOLA_RSA_KEYS_OVERLAY_SHA256 = "cb0c7bfa67a71e0df02c8a700a221e19f267ec9a2f98691aa8961c50ba9c65f2"
 GRAVIOLA_ECDSA_PATCH = Path("patches/graviola/0006-ecdsa-prehashed.patch")
 GRAVIOLA_ECDSA_FILES = {
-    "src/high/ecdsa.rs": ("af417795af2e57af28955d1a4a8f95e1bbe9bba732250819d9c94e2bfc6f8fde", "6e6b681dd8b6245ea4c7b915d68805c198c791d465ad7acf8bcaa00fb1448610"),
+    "src/high/ecdsa.rs": ("af417795af2e57af28955d1a4a8f95e1bbe9bba732250819d9c94e2bfc6f8fde", "a1da8b25b0082c92d765ec42ec7d6beb4aeca3cf43cc212559772130495545fb"),
 }
 GRAVIOLA_MLKEM_PATCH = Path("patches/graviola/0005-mlkem-key-import.patch")
 GRAVIOLA_MLKEM_FILES = {
