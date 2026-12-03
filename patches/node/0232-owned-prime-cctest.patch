@@ -1,0 +1,137 @@
+--- a/test/cctest/test_node_crypto.cc
++++ b/test/cctest/test_node_crypto.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "crypto/crypto_cipher.h"
+ #include "crypto/crypto_context.h"
++#include "graviola_shim.h"
+ #include "gtest/gtest.h"
+ #include "ncrypto.h"
+ #include "node_options.h"
+@@ -425,81 +426,62 @@
+   EXPECT_FALSE(rsa.checkPrimeProduct());
+ }
+ 
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+ namespace {
+-constexpr int kMinimumPrimeChecks = 64;
+-
+-bool CheckMersennePrime(int exponent, int requested_checks) {
+-  auto candidate = ncrypto::BignumPointer::New();
+-  if (!candidate || BN_set_bit(candidate.get(), exponent) != 1 ||
+-      BN_sub_word(candidate.get(), 1) != 1) {
+-    return false;
+-  }
+-
+-  int completed_checks = 0;
+-  const int result = candidate.isPrime(
+-      requested_checks, [&completed_checks](int event, int iteration) {
+-        if (event == 1 && iteration >= 0) completed_checks++;
+-        return true;
+-      });
+-  return result == 1 && completed_checks >= requested_checks;
++std::vector<uint8_t> MersenneCandidate(unsigned int exponent) {
++  std::vector<uint8_t> candidate((exponent + 7) / 8, 0xff);
++  candidate.front() >>= (8 - exponent % 8) % 8;
++  return candidate;
++}
++
++struct PrimeProgress {
++  unsigned int calls = 0;
++  unsigned int stop_at = 0;
++};
++
++int ContinuePrimeCheck(void* context) {
++  auto* progress = static_cast<PrimeProgress*>(context);
++  return ++progress->calls != progress->stop_at;
+ }
+ }  // namespace
+ 
+ TEST(NodeCrypto, BignumPrimeChecksHonorRequestedCount) {
+-  EXPECT_TRUE(CheckMersennePrime(127, kMinimumPrimeChecks + 1));
+-  EXPECT_TRUE(CheckMersennePrime(2203, 129));
++  for (unsigned int exponent : {127u, 2203u}) {
++    const auto candidate = MersenneCandidate(exponent);
++    const unsigned int minimum = exponent > 2048 ? 128 : 64;
++    PrimeProgress progress;
++    ASSERT_EQ(gshim_prime_check(candidate.data(),
++                                candidate.size(),
++                                minimum + 1,
++                                ContinuePrimeCheck,
++                                &progress),
++              1);
++    EXPECT_GE(progress.calls, 1 + 2 * minimum);
++  }
+ }
+ 
+ TEST(NodeCrypto, BignumPrimeCheckCancellation) {
+-  auto candidate = ncrypto::BignumPointer::New();
+-  ASSERT_TRUE(candidate);
+-  ASSERT_EQ(BN_set_bit(candidate.get(), 127), 1);
+-  ASSERT_EQ(BN_sub_word(candidate.get(), 1), 1);
+-
+-  int invocations = 0;
+-  int completed_checks = 0;
+-  bool valid_events = true;
+-  const int result =
+-      candidate.isPrime(kMinimumPrimeChecks + 1, [&](int event, int iteration) {
+-        if (event != 1) {
+-          valid_events = false;
+-          return false;
+-        }
+-        if (iteration == -1) {
+-          invocations++;
+-          return true;
+-        }
+-        if (iteration != completed_checks % kMinimumPrimeChecks) {
+-          valid_events = false;
+-          return false;
+-        }
+-        if (completed_checks == kMinimumPrimeChecks) return false;
+-        completed_checks++;
+-        return true;
+-      });
+-  EXPECT_EQ(result, -1);
+-  EXPECT_TRUE(valid_events);
+-  EXPECT_EQ(invocations, 3);
+-  EXPECT_EQ(completed_checks, kMinimumPrimeChecks);
+-  ERR_clear_error();
++  const auto candidate = MersenneCandidate(127);
++  PrimeProgress progress{0, 66};
++  EXPECT_EQ(gshim_prime_check(candidate.data(),
++                              candidate.size(),
++                              65,
++                              ContinuePrimeCheck,
++                              &progress),
++            -1);
++  EXPECT_EQ(progress.calls, progress.stop_at);
+ }
+ 
+ TEST(NodeCrypto, BignumPrimeCheckCancellationSmallPrime) {
+-  // 311 is resolved by trial division, so OpenSSL never invokes the callback.
+-  auto candidate = ncrypto::BignumPointer::New();
+-  ASSERT_TRUE(candidate);
+-  ASSERT_EQ(BN_set_word(candidate.get(), 311), 1);
+-
+-  int invocations = 0;
+-  const int result = candidate.isPrime(INT_MAX, [&](int, int) {
+-    invocations++;
+-    return false;
+-  });
+-  EXPECT_EQ(result, -1);
+-  EXPECT_EQ(invocations, 1);
+-}
+-#endif
++  const uint8_t candidate[] = {0x01, 0x37};  // 311
++  PrimeProgress progress{0, 1};
++  EXPECT_EQ(gshim_prime_check(candidate,
++                              sizeof(candidate),
++                              INT_MAX,
++                              ContinuePrimeCheck,
++                              &progress),
++            -1);
++  EXPECT_EQ(progress.calls, 1u);
++}
+ 
+ TEST(NodeCrypto, EcKeyComponents) {
+   ncrypto::ClearErrorOnReturn clear_errors;
