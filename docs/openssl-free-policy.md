@@ -342,6 +342,11 @@ The pinned `parallel/test-webcrypto-aes-kw-short-input` requires a working
 AES-KW key before it can test short input. Its separate product proof covers
 rejection of AES-KW generation, import, wrapping and unwrapping, and checks
 that AES-GCM and HMAC still work.
+The pinned TLS key-engine and client-certificate-engine tests each assert only
+OpenSSL-specific engine errors. Their separate retirement checks require the
+exact stock failure and verify that both engine options reject with the owned
+unsupported-operation error, including when the native engine methods are
+absent. Ordinary secure-context creation remains available.
 The stock prime test mixes retired generation with retained primality checks,
 so it remains unresolved. Mixed cases are not qualified.
 

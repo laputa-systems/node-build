@@ -1,0 +1,53 @@
+not ok 383 parallel/test-tls-keyengine-unsupported
+  ---
+  duration_ms: 54.81900
+  severity: fail
+  exitcode: 1
+  stack: |-
+    node:assert:456
+          throw err;
+          ^
+
+    AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+    + actual - expected
+
+      Comparison {
+    +   code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION',
+    +   message: 'TLS engine keys is not supported by this Node.js build'
+    -   code: 'ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED',
+    -   message: 'Custom engines not supported by this OpenSSL'
+      }
+
+        at Object.<anonymous> (/source/test/parallel/test-tls-keyengine-unsupported.js:23:10)
+        at Module._compile (node:internal/modules/cjs/loader:1968:14)
+        at Object..js (node:internal/modules/cjs/loader:2108:10)
+        at Module.load (node:internal/modules/cjs/loader:1690:32)
+        at Module._load (node:internal/modules/cjs/loader:1480:12)
+        at wrapModuleLoad (node:internal/modules/cjs/loader:261:19)
+        at Module.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:173:5)
+        at node:internal/main/run_main_module:33:47 {
+      generatedMessage: true,
+      code: 'ERR_ASSERTION',
+      actual: Error [ERR_CRYPTO_UNSUPPORTED_OPERATION]: TLS engine keys is not supported by this Node.js build
+          at validateContextOptions (node:internal/tls/secure-context:137:11)
+          at configSecureContext (node:internal/tls/secure-context:154:3)
+          at Object.createSecureContext (node:internal/tls/common:115:3)
+          at assert.throws.code (/source/test/parallel/test-tls-keyengine-unsupported.js:25:11)
+          at getActual (node:assert:580:5)
+          at assert.throws (node:assert:728:24)
+          at Object.<anonymous> (/source/test/parallel/test-tls-keyengine-unsupported.js:23:10)
+          at Module._compile (node:internal/modules/cjs/loader:1968:14)
+          at Object..js (node:internal/modules/cjs/loader:2108:10)
+          at Module.load (node:internal/modules/cjs/loader:1690:32) {
+        code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION'
+      },
+      expected: {
+        code: 'ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED',
+        message: 'Custom engines not supported by this OpenSSL'
+      },
+      operator: 'throws',
+      diff: 'simple'
+    }
+
+    Node.js v26.14.0
+  ...
