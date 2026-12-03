@@ -1,0 +1,72 @@
+--- a/src/crypto/crypto_keys.h
++++ b/src/crypto/crypto_keys.h
+@@ -95,6 +95,7 @@
+   static KeyObjectData CreateEd25519(KeyType type, OwnedEd25519Key key);
+   static KeyObjectData CreateRsa(KeyType type, OwnedRsaKey key);
+   const gshim_rsa_key* GetRsa() const;
++  OwnedRsaKey ImportLegacyRsa() const;
+   // Borrowed handle; retain a KeyObjectData reference while using it.
+   const gshim_ed25519_key* GetEd25519() const;
+ 
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -1728,6 +1728,25 @@
+   return key ? key->get() : nullptr;
+ }
+ 
++OwnedRsaKey KeyObjectData::ImportLegacyRsa() const {
++  if (!data_ || GetRsa() || GetEd25519() || key_type_ == kKeyTypeSecret) return {};
++  const auto& key = GetAsymmetricKey();
++  if (!key || key.getAlgorithm() != &KeyAlgorithm::RSA) return {};
++  const bool is_private = key_type_ == kKeyTypePrivate;
++  const int length = is_private ? i2d_PrivateKey(key.get(), nullptr)
++                                : i2d_PUBKEY(key.get(), nullptr);
++  if (length <= 0 || length > 16384) return {};
++  auto encoded = ncrypto::DataPointer::SecureAlloc(length);
++  if (!encoded) return {};
++  unsigned char* output = encoded.get<unsigned char>();
++  const int written = is_private ? i2d_PrivateKey(key.get(), &output)
++                                 : i2d_PUBKEY(key.get(), &output);
++  if (written != length) return {};
++  return OwnedRsaKey(gshim_rsa_import_der(
++      is_private ? GSHIM_RSA_PRIVATE_PKCS1 : GSHIM_RSA_PUBLIC_SPKI,
++      encoded.get<const uint8_t>(), length));
++}
++
+ KeyObjectData KeyObjectData::addRefWithType(KeyType type) const {
+   if (type == kKeyTypePrivate && key_type_ == kKeyTypePublic &&
+       (GetEd25519() || GetRsa())) return {};
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -1006,7 +1006,13 @@
+     if (!mgf1_digest) return THROW_ERR_OSSL_EVP_INVALID_DIGEST(env);
+   }
+ 
+-  if (const auto* rsa = data.GetRsa()) {
++  const auto* rsa = data.GetRsa();
++  OwnedRsaKey imported_rsa;
++  if (!rsa && padding == RSA_PKCS1_OAEP_PADDING) {
++    imported_rsa = data.ImportLegacyRsa();
++    rsa = imported_rsa.get();
++  }
++  if (rsa) {
+     const bool sign = cipher == ncrypto::Cipher::sign && operation == PublicKeyCipher::kPrivate;
+     const bool recover = cipher == ncrypto::Cipher::recover && operation == PublicKeyCipher::kPublic;
+     if (padding == RSA_PKCS1_PADDING && (sign || recover)) {
+--- a/src/crypto/crypto_rsa.cc
++++ b/src/crypto/crypto_rsa.cc
+@@ -236,7 +236,13 @@
+                                  const ByteSource& in,
+                                  ByteSource* out) {
+   CHECK_NE(key_data.GetKeyType(), kKeyTypeSecret);
+-  if (const auto* rsa = key_data.GetRsa()) {
++  const auto* rsa = key_data.GetRsa();
++  OwnedRsaKey imported_rsa;
++  if (!rsa && params.padding == RSA_PKCS1_OAEP_PADDING) {
++    imported_rsa = key_data.ImportLegacyRsa();
++    rsa = imported_rsa.get();
++  }
++  if (rsa) {
+     const int hash = OwnedRsaOaepDigest(params.digest);
+     if (!hash || params.padding != RSA_PKCS1_OAEP_PADDING) return WebCryptoCipherStatus::FAILED;
+     auto data = DataPointer::Alloc(1024);

@@ -57,6 +57,26 @@ class NodeRsaOwnedNativeTest(unittest.TestCase):
                 set(marker.read_text(encoding="utf-8").splitlines())
             ))
 
+    def test_generated_key_oaep_matches_reference(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        fixture = REPO_ROOT / "tests/fixtures/crypto/rsa-generated-oaep.cjs"
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            env = os.environ.copy()
+            env.pop("NODE_OPTIONS", None)
+            env.pop("GRAVIOLA_SHIM_MARKER", None)
+            subprocess.run([reference, str(fixture)], env=env, check=True, timeout=60)
+            marker = Path(directory) / "services"
+            env["GRAVIOLA_SHIM_MARKER"] = str(marker)
+            subprocess.run([str(binary), str(fixture)], env=env, check=True, timeout=60)
+            self.assertGreaterEqual(marker.read_text().splitlines().count("rsa-oaep"), 6)
+
     def test_pss_restrictions_and_stock_interoperability(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
