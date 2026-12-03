@@ -115,6 +115,12 @@ WEBPKI_BLOCKLIST_FILES = {
     "src/end_entity.rs": ("14a67e292987eb8df2e207effdfaac0fe9b56162bdd84868ed05eb4a4170eeec", "c16768e6fc39f129bd9ada0b046b512e86d1eacab4d2cb898af3d97b4e60a414"),
     "src/verify_cert.rs": ("b2e9ac25d39447d4b6a7efdd530199e45fa7208791fdc6f53b7f523b0c72f117", "502d6829a95ea5a69ca5fec21039a31cdc09361192a111a6a73122a835b837b6"),
 }
+WEBPKI_V1_END_ENTITY_PATCH = Path("patches/webpki/0006-v1-end-entity.patch")
+WEBPKI_V1_END_ENTITY_FILES = {
+    "src/cert.rs": ("c5aa439856a92809d1c59f615920254799f29cdfccebf4581442401123f7c911", "c831fc7f46de75653d597f2e5869163ec2e0daa7f528a2c48fdcdcdeb68f0b1c"),
+    "src/end_entity.rs": ("c16768e6fc39f129bd9ada0b046b512e86d1eacab4d2cb898af3d97b4e60a414", "1b82afb9627d466f4faee73a00b3a6350cb5ec56cdfbaa2ffb9fb6646be36179"),
+    "src/subject_name/mod.rs": ("4415187af1bb98ac076d5a0e8b5f224f173bae006629bd35bb465cd0f11e7130", "322721672511e14f1fdcb5883057f33bd2a15ccab5b37be28fea3800286eeeb5"),
+}
 WEBPKI_DIRECTORY_FILES = {
     "src/crl/mod.rs": ("331d683dc7921c03b38be95cf98d9ad3af3c78e3eae42ca5e4e8d434b2c1aa2b", "d070a48652856b17e8b906ed61b99484663ac9e2144fbdb4b5827a4d4de41a7b"),
     "src/crl/types.rs": ("628aadd07d9d13e3d21acbe791b598dc8d40a617faf2515643a2cc3ff16dccbb", "53034fa164fe323bf75571a377bd3ae316befb00c5199e12e7bc1608886bfbb7"),
@@ -392,7 +398,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                     raise CryptoShimError(f"patched rustls signature source {source} does not match its pinned checksum")
         if name == WEBPKI_CRATE and patched:
             files = record.get("files")
-            for source, (_, result) in (WEBPKI_FILES | WEBPKI_CRL_FILES | WEBPKI_DIRECT_CRL_FILES | WEBPKI_DIRECTORY_FILES | WEBPKI_BLOCKLIST_FILES).items():
+            for source, (_, result) in (WEBPKI_FILES | WEBPKI_CRL_FILES | WEBPKI_DIRECT_CRL_FILES | WEBPKI_DIRECTORY_FILES | WEBPKI_BLOCKLIST_FILES | WEBPKI_V1_END_ENTITY_FILES).items():
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -852,6 +858,7 @@ def fetch(repo_root: Path) -> Path:
         patch_webpki(repo_root, staging, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECT_CRL_FILES)
         patch_webpki(repo_root, staging, WEBPKI_DIRECTORY_PATCH, WEBPKI_DIRECTORY_FILES)
         patch_webpki(repo_root, staging, WEBPKI_BLOCKLIST_PATCH, WEBPKI_BLOCKLIST_FILES)
+        patch_webpki(repo_root, staging, WEBPKI_V1_END_ENTITY_PATCH, WEBPKI_V1_END_ENTITY_FILES)
         patch_rustls(repo_root, staging)
         patch_rustls_crl(repo_root, staging)
         patch_rustls_alpn(repo_root, staging)
@@ -882,7 +889,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
 
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
-                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, GRAVIOLA_ECDSA_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH, WEBPKI_BLOCKLIST_PATCH,
+                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, GRAVIOLA_ECDSA_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH, WEBPKI_BLOCKLIST_PATCH, WEBPKI_V1_END_ENTITY_PATCH,
                                   RUSTLS_FFI_BLOCKLIST_PATCH, RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH, RUSTLS_FFI_SIGALG_PATCH, RUSTLS_FFI_KX_PATCH, RUSTLS_FFI_CERT_COMP_PATCH,
                                   *(item[0] for item in RUSTLS_CRL_FILES.values()),
                                   *(item[0] for item in RUSTLS_CERT_FILES.values()),
