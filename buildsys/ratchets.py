@@ -160,6 +160,7 @@ def node_suite(source: Path) -> set[str]:
 
 _DSA_TEST = "parallel/test-crypto-keygen-async-dsa-key-object"
 _DSA_SOURCE_SHA256 = "a75df97334fdb810cb92aeca910392414f80280ba12985a3c5c3eb39bc878227"
+_DSA_PROOF_SHA256 = "6e736b68252493fa7c1b9115347f403d078f9b04218c899de6da57f7fa851f8e"
 _DSA_MESSAGE = "DSA is not supported by this Node.js build"
 _DSA_CODE = "ERR_CRYPTO_UNSUPPORTED_OPERATION"
 _DSA_PROOF = "reviewed-retirement:dsa-async-keygen\n"
@@ -215,11 +216,14 @@ def reviewed_retirements(source: Path, repo_root: Path, suite: SuiteResult) -> t
             return unresolved("direct stock test did not reproduce the reviewed failure")
         if not proof.is_file():
             return unresolved("product retirement proof is missing")
+        if _sha256(proof) != _DSA_PROOF_SHA256:
+            return unresolved("product retirement proof does not match the reviewed hash")
         product = _run_suite_command([str(suite.binary), str(proof)], source, timeout=30)
         if product.returncode != 0 or product.stdout != _DSA_PROOF or product.stderr:
             return unresolved("product retirement proof did not pass cleanly")
-        if _sha256(suite.binary) != suite.binary_sha256 or _sha256(test_file) != _DSA_SOURCE_SHA256:
-            return unresolved("Node binary or stock test changed during qualification")
+        if (_sha256(suite.binary) != suite.binary_sha256 or _sha256(test_file) != _DSA_SOURCE_SHA256
+                or _sha256(proof) != _DSA_PROOF_SHA256):
+            return unresolved("Node binary, stock test or product proof changed during qualification")
     except (RatchetError, OSError, subprocess.SubprocessError) as error:
         return unresolved(f"reviewed retirement check failed: {error}")
     return {_DSA_TEST}, {_DSA_TEST: "reviewed DSA retirement proved"}

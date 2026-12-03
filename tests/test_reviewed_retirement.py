@@ -50,7 +50,7 @@ class ReviewedRetirementTest(unittest.TestCase):
         self.binary.write_bytes(b'test binary')
         self.proof = self.root / 'tests/fixtures/crypto/reviewed-dsa-keygen.cjs'
         self.proof.parent.mkdir(parents=True)
-        self.proof.write_text('proof')
+        shutil.copyfile(ROOT / 'tests/fixtures/crypto/reviewed-dsa-keygen.cjs', self.proof)
         self.suite = ratchets.SuiteResult({NAME}, tap(), '', self.binary, ratchets._sha256(self.binary))
 
     @staticmethod
@@ -72,6 +72,12 @@ class ReviewedRetirementTest(unittest.TestCase):
                 self.assertEqual(ratchets.reviewed_retirements(self.source, self.root, self.suite)[0], set())
             self.proof.unlink()
             self.assertEqual(ratchets.reviewed_retirements(self.source, self.root, self.suite)[0], set())
+
+    def test_marker_only_proof_does_not_qualify(self):
+        self.proof.write_text("console.log('reviewed-retirement:dsa-async-keygen');")
+        with patch.object(ratchets, '_run_suite_command', side_effect=self.command):
+            proved, _ = ratchets.reviewed_retirements(self.source, self.root, self.suite)
+        self.assertEqual(proved, set())
 
     def test_unrelated_failure_and_mixed_or_malformed_tap_do_not_qualify(self):
         variants = [tap(STACK.replace('DSA is not supported', 'other failure')),
@@ -125,7 +131,7 @@ class ReviewedRetirementTest(unittest.TestCase):
             self.assertEqual(result, 2)
             self.assertIn(NAME, stdout)
             self.assertIn('proof is missing', stderr)
-            self.proof.write_text('proof')
+            shutil.copyfile(ROOT / 'tests/fixtures/crypto/reviewed-dsa-keygen.cjs', self.proof)
             mixed = tap().replace('1..1', '1..2') + 'not ok 2 parallel/test-crypto-unrelated\n'
             runner.stdout = mixed
             result, stdout, stderr = run()
