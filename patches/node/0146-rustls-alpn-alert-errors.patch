@@ -1,0 +1,14 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -736,7 +736,10 @@
+   Context::Scope context_scope(env()->context());
+   Local<Value> err = Exception::Error(OneByteString(env()->isolate(), error.message));
+   const char* code = nullptr;
+-  if (error.code == RUSTLS_RESULT_ALERT_NO_APPLICATION_PROTOCOL) code = "EPROTO";
++  if (error.code == RUSTLS_RESULT_NO_APPLICATION_PROTOCOL)
++    code = "ERR_SSL_NO_APPLICATION_PROTOCOL";
++  if (error.code == RUSTLS_RESULT_ALERT_NO_APPLICATION_PROTOCOL)
++    code = "ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL";
+   if (error.code == RUSTLS_RESULT_NO_SHARED_SIGNATURE_ALGORITHMS)
+     code = "ERR_SSL_NO_SHARED_SIGNATURE_ALGORITHMS";
+   if (error.code == RUSTLS_RESULT_NO_SHARED_CIPHER) code = "ERR_SSL_NO_SHARED_CIPHER";
