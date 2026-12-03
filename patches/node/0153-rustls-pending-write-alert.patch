@@ -1,0 +1,16 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -1162,7 +1162,12 @@
+     if (!rustls_session_) return;
+     if (error) {
+       EncOut();
+-      RustlsError(*error);
++      if (current_write_) {
++        flags_.write_callback_scheduled = true;
++        InvokeQueued(UV_EPROTO, error->message.c_str());
++      } else {
++        RustlsError(*error);
++      }
+       return;
+     }
+     data = enc_in_->Peek(&available);
