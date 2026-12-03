@@ -65,7 +65,7 @@
 -
  const EVP_MD* getDigestByName(const char* name) {
    // Historically, "dss1" and "DSS1" were DSA aliases for SHA-1
-@@ -4359,12 +4344,4 @@
+@@ -4359,13 +4344,5 @@
  }
  
 -int Cipher::bytesToKey(const Digest& digest,
@@ -78,3 +78,4 @@
 -
  // ============================================================================
  
+ CipherCtxPointer CipherCtxPointer::New() {
