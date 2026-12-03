@@ -1,0 +1,61 @@
+--- a/src/crypto/crypto_common.h
++++ b/src/crypto/crypto_common.h
+@@ -21,9 +21,6 @@
+ 
+ v8::MaybeLocal<v8::Value> GetValidationErrorCode(Environment* env, int err);
+ 
+-v8::MaybeLocal<v8::Value> GetCert(Environment* env,
+-                                  const ncrypto::SSLPointer& ssl);
+-
+ v8::MaybeLocal<v8::Object> GetEphemeralKey(Environment* env,
+                                            const ncrypto::SSLPointer& ssl);
+ 
+--- a/src/crypto/crypto_common.cc
++++ b/src/crypto/crypto_common.cc
+@@ -1,7 +1,6 @@
+ #include "crypto/crypto_common.h"
+ #include "base_object-inl.h"
+ #include "crypto/crypto_util.h"
+-#include "crypto/crypto_x509.h"
+ #include "env-inl.h"
+ #include "memory_tracker-inl.h"
+ #include "nbytes.h"
+@@ -73,13 +72,6 @@
+   if (err == 0) return Undefined(env->isolate());
+   auto error = X509Pointer::ErrorCode(err);
+   return OneByteString(env->isolate(), error);
+-}
+-
+-MaybeLocal<Value> GetCert(Environment* env, const SSLPointer& ssl) {
+-  if (auto cert = ssl.getCertificate()) {
+-    return X509Certificate::toObject(env, cert);
+-  }
+-  return Undefined(env->isolate());
+ }
+ 
+ MaybeLocal<Object> GetEphemeralKey(Environment* env, const SSLPointer& ssl) {
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -1399,7 +1399,6 @@
+   void reset(SSL* ssl = nullptr);
+   SSL* release();
+ 
+-  X509View getCertificate() const;
+   EVPKeyPointer getPeerTempKey() const;
+   std::optional<std::string_view> getNegotiatedGroup() const;
+   const SSL_CIPHER* getCipher() const;
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -3819,12 +3819,6 @@
+   return std::nullopt;
+ }
+ 
+-X509View SSLPointer::getCertificate() const {
+-  if (!ssl_) return {};
+-  ClearErrorOnReturn clear_error_on_return;
+-  return ncrypto::X509View(SSL_get_certificate(get()));
+-}
+-
+ const SSL_CIPHER* SSLPointer::getCipher() const {
+   if (!ssl_) return nullptr;
+   return SSL_get_current_cipher(get());
