@@ -20,7 +20,10 @@ class NodeTlsNativeTest(unittest.TestCase):
             self.skipTest("native Node artifact not built")
         fixtures = REPO_ROOT / "tests/fixtures/tls/crl"
         for mode in ("server", "server-record", "client-record", "client-required"):
+            direct = "direct" if mode.startswith("server") else "direct-client"
             for name, crl, expected in (
+                (direct, "direct-clean-crl.pem", "ok"),
+                (direct, "direct-revoked-crl.pem", "CERT_REVOKED"),
                 ("good", "revoked-crl.pem", "ok"),
                 ("revoked", "revoked-crl.pem", "CERT_REVOKED"),
                 ("chain", "intermediate-crl.pem", "UNABLE_TO_GET_CRL"),

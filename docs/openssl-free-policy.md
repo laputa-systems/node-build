@@ -229,7 +229,7 @@ Ambiguous PEM and unsupported inputs use eager conversion. `checkIP()` uses owne
 inspection for supported IP alternative names and delegates ambiguous encodings to OpenSSL.
 Self-issued error classification compares exact subject and issuer encodings
 first and uses OpenSSL for other comparisons.
-The client refuses CRLs and auxiliary CA trust restrictions. With `requestOCSP`
+The client refuses auxiliary CA trust restrictions. With `requestOCSP`
 enabled, it emits the raw staple or null before `secureConnect`. The caller
 validates the staple. Both rustls roles export TLS keying
 material. Both roles throw `ERR_CRYPTO_OPERATION_FAILED` from `getFinished()`
@@ -254,20 +254,26 @@ reports errors. Certificate chains returned to
 JavaScript currently contain the certificates sent by the peer; completing
 issuer chains from the trust store remains part of T5b.
 
-The standalone CRL verifier checks signatures, issue and expiry times, and
-revocation along the certificate chain. For signed CRLs with the same scope
-it selects the newest valid issue time. Ambiguous scopes, equal issue times
-and invalid signatures fail closed. The verifier requires version 2 CRLs with
-a next-update time. Delta and indirect CRLs, some scoped CRLs, empty root
-stores with CRLs and exact end-entity direct trust with CRLs remain unsupported.
-Node's SecureContext still rejects CRLs pending the native handoff.
+Both TLS roles check configured CRLs against peer certificates using webpki.
+With `--use-openssl-ca` and an empty `SSL_CERT_DIR`, the context takes a
+snapshot of the default CA file when it acquires its root store. Adding an
+explicit CRL activates revocation checks using both the file's CRLs and the
+configured lists. Identical lists count once. An active CRL and a nonempty
+default CA directory still cause the handshake to fail during configuration.
+Revocation checks cover the chain, including a self-issued certificate that
+exactly matches a configured trust anchor. The verifier checks CRL signatures
+and validity periods. Among applicable lists of the same scope, it uses the
+newest valid list. Conflicting scopes, distinct lists with equal issue times,
+and invalid signatures fail closed. Lists must be version 2 and carry a
+next-update time. Delta and indirect CRLs, some scoped CRLs, and empty root
+stores with CRLs remain unsupported.
 
-An exact trusted CA certificate may also serve as the server certificate when
-it is self-issued, its self-signature verifies, and its time, server usage and
-hostname checks pass. This is stricter than Node's OpenSSL verifier, which
+An exact trusted CA certificate may serve as a peer when it is self-issued,
+its signature verifies, and its validity, name constraints and role-specific
+key usages pass. Server authentication also checks the hostname. Stock Node
 accepts a directly trusted self-signed certificate with a bad self-signature.
-A CA certificate issued by another trusted CA is still rejected when presented
-as a server leaf; webpki does not support that Node/OpenSSL behavior.
+The owned verifier rejects it. Webpki also rejects a CA issued by another
+trusted CA when presented as a server leaf.
 
 The server TLSWrap also uses rustls for the handshake and records. It copies
 the configured certificate chain and private key from SecureContext, clears the

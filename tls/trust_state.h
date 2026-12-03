@@ -24,7 +24,18 @@ class ContextTrust {
     }
   }
 
-  void AddCrl(std::string pem) { crls_.push_back(std::move(pem)); }
+  void SetDefaultCrls(std::optional<std::vector<std::string>> crls) {
+    default_crls_ = std::move(crls);
+  }
+  void AddCrl(std::string pem) {
+    if (!default_crls_) {
+      FailEncoding();
+      return;
+    }
+    if (crls_.empty()) crls_ = std::move(*default_crls_);
+    if (std::find(crls_.begin(), crls_.end(), pem) == crls_.end())
+      crls_.push_back(std::move(pem));
+  }
   void SetOpenSslPaths(std::string directories) { openssl_directories_ = std::move(directories); }
   void FailEncoding() { encoding_failed_ = true; }
   const std::optional<std::string>& openssl_directories() const { return openssl_directories_; }
@@ -49,6 +60,7 @@ class ContextTrust {
     CertificateTrust trust;
   };
   std::vector<Certificate> certificates_;
+  std::optional<std::vector<std::string>> default_crls_{std::in_place};
   std::vector<std::string> crls_;
   std::optional<std::string> openssl_directories_;
   bool encoding_failed_ = false;
