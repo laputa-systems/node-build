@@ -147,6 +147,9 @@ RUSTLS_FFI_KX_PATCH = Path("patches/rustls-ffi/0024-kx-groups.patch")
 RUSTLS_FFI_SIGALG_PATCH = Path("patches/rustls-ffi/0023-signature-schemes.patch")
 RUSTLS_FFI_ALPN_PATCH = Path("patches/rustls-ffi/0021-tls12-alpn-selection.patch")
 RUSTLS_SIGALG_PATCH = Path("patches/rustls/0010-signature-schemes.patch")
+RUSTLS_TLS12_ALERT_PATCH = Path("patches/rustls/0015-tls12-empty-client-cert-alert.patch")
+RUSTLS_TLS12_ALERT_FILE = "src/server/tls12.rs"
+RUSTLS_TLS12_ALERT_SHA256 = "5e85bdb8161f27d682f3ebc97d5b6f73e83b02d5f8d9d19f55b1460cbeaa69ae"
 RUSTLS_KX_PATCH = Path("patches/rustls/0011-server-kx-preference.patch")
 RUSTLS_KX_FILE = "src/server/hs.rs"
 RUSTLS_KX_SHA256 = "ca5aa09d7a20cc2685d2d0a7afc464a5408ceb90dd4be148a9a20004b84ed5f3"
@@ -373,6 +376,8 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                 result = RUSTLS_SIGALG_FILES[source][1]
             if name == RUSTLS_CRATE and source == RUSTLS_KX_FILE:
                 result = RUSTLS_KX_SHA256
+            if name == RUSTLS_CRATE and source == RUSTLS_TLS12_ALERT_FILE:
+                result = RUSTLS_TLS12_ALERT_SHA256
             try:
                 actual = hashing.sha256_file(vendor / name / source)
             except OSError as error:
@@ -389,6 +394,8 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                     result = RUSTLS_SIGALG_FILES[source][1]
                 if source == RUSTLS_KX_FILE:
                     result = RUSTLS_KX_SHA256
+                if source == RUSTLS_TLS12_ALERT_FILE:
+                    result = RUSTLS_TLS12_ALERT_SHA256
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -400,6 +407,8 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             for source, (_, result) in RUSTLS_SIGALG_FILES.items():
                 if source == RUSTLS_KX_FILE:
                     result = RUSTLS_KX_SHA256
+                if source == RUSTLS_TLS12_ALERT_FILE:
+                    result = RUSTLS_TLS12_ALERT_SHA256
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -879,6 +888,9 @@ def fetch(repo_root: Path) -> Path:
         patch_crate(repo_root, staging, crate_name=RUSTLS_CRATE, source=RUSTLS_KX_FILE,
                     patch=RUSTLS_KX_PATCH, original=RUSTLS_SIGALG_FILES[RUSTLS_KX_FILE][1],
                     result=RUSTLS_KX_SHA256, label="rustls key exchange preference")
+        patch_crate(repo_root, staging, crate_name=RUSTLS_CRATE, source=RUSTLS_TLS12_ALERT_FILE,
+                    patch=RUSTLS_TLS12_ALERT_PATCH, original=RUSTLS_SIGALG_FILES[RUSTLS_TLS12_ALERT_FILE][1],
+                    result=RUSTLS_TLS12_ALERT_SHA256, label="rustls TLS 1.2 client alert")
         for source, (patch, original, result) in RUSTLS_CERT_FILES.items():
             patch_crate(repo_root, staging, crate_name=RUSTLS_CRATE, source=source,
                         patch=patch, original=original, result=result, label="rustls certificate size")
@@ -907,7 +919,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                                   *(item[0] for item in RUSTLS_CERT_FILES.values()),
                                   *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
                                   PKCS5_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH,
-                                  RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH, RUSTLS_ALPN_PATCH, RUSTLS_ALPN_FRAGMENT_PATCH, RUSTLS_SIGALG_PATCH, RUSTLS_KX_PATCH,
+                                  RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH, RUSTLS_ALPN_PATCH, RUSTLS_ALPN_FRAGMENT_PATCH, RUSTLS_SIGALG_PATCH, RUSTLS_KX_PATCH, RUSTLS_TLS12_ALERT_PATCH,
 
                                   *(entry[2] for entry in PBE_SECRET_PATCHES)))
     except OSError as error:

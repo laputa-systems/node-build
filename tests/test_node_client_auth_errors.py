@@ -35,8 +35,31 @@ class ClientAuthErrorTest(unittest.TestCase):
                 self.assertEqual(product[version, 'untrusted']['client'], 'received fatal alert: UnknownCA')
                 self.assertNotEqual(product[version, 'server-untrusted']['client'], 'ECONNRESET')
         self.assertEqual(product['TLSv1.3', 'missing']['client'], stock['TLSv1.3', 'missing']['client'])
-        # Rustls actually sends CertificateRequired in TLS 1.2; do not relabel it as stock's HandshakeFailure.
-        self.assertEqual(product['TLSv1.2', 'missing']['client'], 'received fatal alert: CertificateRequired')
+        self.assertEqual(product['TLSv1.2', 'missing']['client'], stock['TLSv1.2', 'missing']['client'])
+
+    def test_wire_alerts_with_stock_peer_and_unrelated_handshake_failure(self):
+        reference = os.environ.get('NODE_REFERENCE')
+        binary = Path(os.environ.get('NODE_BUILD_TEST_BINARY', ROOT / 'build/src/node-v26.14.0/out/Release/node'))
+        if not reference or not binary.is_file():
+            self.skipTest('native Node and NODE_REFERENCE are required')
+        fixture = str(FIXTURES / 'client-auth-wire.cjs')
+        env = os.environ.copy()
+        env.pop('NODE_OPTIONS', None)
+        def run(server, client, version, scenario):
+            output = subprocess.run([str(server), fixture, str(FIXTURES), 'server', version, scenario, str(client)],
+                                    capture_output=True, text=True, check=True, timeout=15, env=env)
+            return json.loads(output.stdout)
+        for version in ('TLSv1.2', 'TLSv1.3'):
+            for scenario in ('strict', 'relaxed'):
+                with self.subTest(version=version, scenario=scenario):
+                    stock = run(reference, reference, version, scenario)
+                    product_server = run(binary, reference, version, scenario)
+                    product_client = run(reference, binary, version, scenario)
+                    self.assertEqual(product_server, stock)
+                    self.assertEqual(product_client['client'], stock['client'])
+        stock = run(reference, reference, 'TLSv1.2', 'cipher')
+        self.assertEqual(stock['client']['error'], 'ERR_SSL_SSL/TLS_ALERT_HANDSHAKE_FAILURE')
+        self.assertEqual(run(reference, binary, 'TLSv1.2', 'cipher')['client'], stock['client'])
 
     def test_v1_peer_diagnostics_with_owned_v1_admission(self):
         if os.environ.get('NODE_BUILD_TEST_V1_ADMISSION') != '1':
