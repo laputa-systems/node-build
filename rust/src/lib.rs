@@ -1,5 +1,6 @@
 mod constant_time;
 mod ec_key;
+mod hpke;
 mod keys;
 mod mlkem;
 mod x25519_key;

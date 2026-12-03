@@ -138,6 +138,22 @@ impl EcKey {
         Some(Zeroizing::new(secret))
     }
 
+    fn encapsulate(&self) -> Option<(Vec<u8>, Zeroizing<Vec<u8>>)> {
+        let ephemeral = Self::generate(self.curve())?;
+        let ciphertext = ephemeral.public();
+        let recipient = self.public();
+        let dh = ephemeral.derive(&recipient)?;
+        let id = if self.curve() == 256 { 0x0010 } else { 0x0011 };
+        let secret = crate::hpke::extract_and_expand(id, &dh, &ciphertext, &recipient)?;
+        Some((ciphertext, secret))
+    }
+
+    fn decapsulate(&self, ciphertext: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+        let dh = self.derive(ciphertext)?;
+        let id = if self.curve() == 256 { 0x0010 } else { 0x0011 };
+        crate::hpke::extract_and_expand(id, &dh, ciphertext, &self.public())
+    }
+
     fn sign_prehashed(&self, digest: &[u8], out: &mut [u8]) -> Option<usize> {
         match self {
             Self::P256(key) => key
@@ -431,7 +447,75 @@ pub unsafe extern "C" fn gshim_ec_verify_digest(
     let Some(signature) = (unsafe { crate::input(signature, signature_len) }) else {
         return false;
     };
+    crate::record_service("ec-verify-digest");
     key.verify_prehashed(digest, signature)
+}
+
+/// # Safety
+/// `key` is live; outputs are writable, disjoint, and have their supplied capacities.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_ec_encapsulate(
+    key: *const EcKey,
+    ciphertext: *mut u8,
+    ciphertext_len: usize,
+    secret: *mut u8,
+    secret_len: usize,
+) -> bool {
+    // SAFETY: the caller supplies a live handle or null.
+    let Some(key) = (unsafe { crate::shared(key) }) else {
+        return false;
+    };
+    let Some((enc, shared)) = key.encapsulate() else {
+        return false;
+    };
+    if ciphertext_len != enc.len() || secret_len != shared.len() {
+        return false;
+    }
+    // SAFETY: the caller provides a writable disjoint output buffer.
+    let Some(ciphertext) = (unsafe { crate::output(ciphertext, ciphertext_len) }) else {
+        return false;
+    };
+    // SAFETY: the caller provides a writable disjoint output buffer.
+    let Some(secret) = (unsafe { crate::output(secret, secret_len) }) else {
+        return false;
+    };
+    ciphertext.copy_from_slice(&enc);
+    secret.copy_from_slice(&shared);
+    crate::record_service("ec-kem-encapsulate");
+    true
+}
+
+/// # Safety
+/// `key` is live, ciphertext is readable, and secret is writable and disjoint for their lengths.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_ec_decapsulate(
+    key: *const EcKey,
+    ciphertext: *const u8,
+    ciphertext_len: usize,
+    secret: *mut u8,
+    secret_len: usize,
+) -> bool {
+    // SAFETY: the caller supplies a live handle or null.
+    let Some(key) = (unsafe { crate::shared(key) }) else {
+        return false;
+    };
+    // SAFETY: the caller provides a readable input buffer.
+    let Some(ciphertext) = (unsafe { crate::input(ciphertext, ciphertext_len) }) else {
+        return false;
+    };
+    let Some(shared) = key.decapsulate(ciphertext) else {
+        return false;
+    };
+    if secret_len != shared.len() {
+        return false;
+    }
+    // SAFETY: the caller provides a writable disjoint output buffer.
+    let Some(secret) = (unsafe { crate::output(secret, secret_len) }) else {
+        return false;
+    };
+    secret.copy_from_slice(&shared);
+    crate::record_service("ec-kem-decapsulate");
+    true
 }
 
 /// # Safety
@@ -461,6 +545,10 @@ mod tests {
             assert_eq!(&*public.export(2).unwrap(), &*a.export(2).unwrap());
             assert!(public.export(0).is_none());
             assert!(public.derive(&b.public()).is_none());
+            let (ciphertext, shared) = public.encapsulate().unwrap();
+            assert_eq!(&*shared, &*a.decapsulate(&ciphertext).unwrap());
+            assert!(public.decapsulate(&ciphertext).is_none());
+            assert!(a.decapsulate(&ciphertext[..ciphertext.len() - 1]).is_none());
             for kind in [0, 1] {
                 let imported =
                     EcKey::import_private(curve, kind, &a.export(kind).unwrap()).unwrap();
@@ -575,10 +663,11 @@ mod tests {
         }
 
         let hex = |bytes: &[u8]| bytes.iter().map(|v| format!("{v:02x}")).collect::<String>();
-        let js = r#"const c=require('crypto'); const [pkcs8,sec1,spki,signature,curve,algorithm]=require('fs').readFileSync(0,'utf8').split('\n'); const der=x=>Buffer.from(x,'hex'); const priv=c.createPrivateKey({key:der(pkcs8),format:'der',type:'pkcs8'}); const sec=c.createPrivateKey({key:der(sec1),format:'der',type:'sec1'}); const pub=c.createPublicKey({key:der(spki),format:'der',type:'spki'}); if(!c.verify(algorithm,Buffer.from('message'),pub,der(signature)))throw Error('signature'); const verifier=c.createVerify(algorithm);verifier.update('mes');verifier.update('sage');if(!verifier.verify(pub,der(signature)))throw Error('stream signature'); if(c.verify(algorithm,Buffer.from('bad'),pub,der(signature)))throw Error('accepted bad message'); if(!c.createPublicKey(sec).export({format:'der',type:'spki'}).equals(c.createPublicKey(priv).export({format:'der',type:'spki'})))throw Error('sec1'); const peer=c.generateKeyPairSync('ec',{namedCurve:curve}); const jwk=peer.publicKey.export({format:'jwk'}); const point=Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,'base64url'),Buffer.from(jwk.y,'base64url')]); const secret=c.diffieHellman({privateKey:peer.privateKey,publicKey:pub}); console.log(point.toString('hex'));console.log(secret.toString('hex'));const signer=c.createSign(algorithm);signer.update('mes');signer.update('sage');console.log(signer.sign(priv).toString('hex'));console.log(c.sign(algorithm,Buffer.from('message'),priv).toString('hex'));"#;
+        let js = r#"const c=require('crypto'); const [pkcs8,sec1,spki,signature,curve,algorithm,ownedKem]=require('fs').readFileSync(0,'utf8').split('\n'); const der=x=>Buffer.from(x,'hex'); const priv=c.createPrivateKey({key:der(pkcs8),format:'der',type:'pkcs8'}); const sec=c.createPrivateKey({key:der(sec1),format:'der',type:'sec1'}); const pub=c.createPublicKey({key:der(spki),format:'der',type:'spki'}); if(!c.verify(algorithm,Buffer.from('message'),pub,der(signature)))throw Error('signature'); const verifier=c.createVerify(algorithm);verifier.update('mes');verifier.update('sage');if(!verifier.verify(pub,der(signature)))throw Error('stream signature'); if(c.verify(algorithm,Buffer.from('bad'),pub,der(signature)))throw Error('accepted bad message'); if(!c.createPublicKey(sec).export({format:'der',type:'spki'}).equals(c.createPublicKey(priv).export({format:'der',type:'spki'})))throw Error('sec1'); const peer=c.generateKeyPairSync('ec',{namedCurve:curve}); const jwk=peer.publicKey.export({format:'jwk'}); const point=Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,'base64url'),Buffer.from(jwk.y,'base64url')]); const secret=c.diffieHellman({privateKey:peer.privateKey,publicKey:pub}); console.log(point.toString('hex'));console.log(secret.toString('hex'));const signer=c.createSign(algorithm);signer.update('mes');signer.update('sage');console.log(signer.sign(priv).toString('hex'));console.log(c.sign(algorithm,Buffer.from('message'),priv).toString('hex'));console.log(c.decapsulate(priv,der(ownedKem)).toString('hex'));const kem=c.encapsulate(pub);console.log(kem.ciphertext.toString('hex'));console.log(kem.sharedKey.toString('hex'));"#;
         for (curve, name) in [(256, "prime256v1"), (384, "secp384r1")] {
             let key = EcKey::generate(curve).unwrap();
             for algorithm in ["sha256", "sha384", "sha512"] {
+                let (owned_kem, owned_secret) = key.encapsulate().unwrap();
                 let mut signature = [0; 160];
                 let digest = match algorithm {
                     "sha256" => <sha2::Sha256 as sha2::Digest>::digest(b"message").to_vec(),
@@ -604,13 +693,14 @@ mod tests {
                 let pkcs8 = Zeroizing::new(hex(&key.export(0).unwrap()));
                 let sec1 = Zeroizing::new(hex(&key.export(1).unwrap()));
                 let input = Zeroizing::new(format!(
-                    "{}\n{}\n{}\n{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}\n{}\n{}\n{}",
                     *pkcs8,
                     *sec1,
                     hex(&key.export(2).unwrap()),
                     hex(&signature[..len]),
                     name,
-                    algorithm
+                    algorithm,
+                    hex(&owned_kem)
                 ));
                 child
                     .0
@@ -641,8 +731,8 @@ mod tests {
                     .collect::<Vec<_>>();
                 assert_eq!(hex(&key.derive(&bytes).unwrap()), lines.next().unwrap());
                 let stock_signatures = lines.collect::<Vec<_>>();
-                assert_eq!(stock_signatures.len(), 2);
-                for encoded in stock_signatures {
+                assert_eq!(stock_signatures.len(), 5);
+                for encoded in &stock_signatures[..2] {
                     let sig = (0..encoded.len())
                         .step_by(2)
                         .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16).unwrap())
@@ -650,6 +740,13 @@ mod tests {
                     assert!(key.verify_prehashed(&digest, &sig));
                     assert!(!key.verify_prehashed(&[1; 32], &sig));
                 }
+                assert_eq!(hex(&owned_secret), stock_signatures[2]);
+                let ct = stock_signatures[3];
+                let bytes = (0..ct.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&ct[i..i + 2], 16).unwrap())
+                    .collect::<Vec<_>>();
+                assert_eq!(hex(&key.decapsulate(&bytes).unwrap()), stock_signatures[4]);
             }
         }
     }

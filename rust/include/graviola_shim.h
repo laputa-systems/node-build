@@ -487,6 +487,8 @@ size_t gshim_ec_public(const gshim_ec_key* key, uint8_t* out, size_t len);
 size_t gshim_ec_derive(const gshim_ec_key* key, const uint8_t* peer, size_t peer_len, uint8_t* out, size_t out_len);
 size_t gshim_ec_sign_digest(const gshim_ec_key* key, const uint8_t* digest, size_t len, uint8_t* out, size_t out_len);
 bool gshim_ec_verify_digest(const gshim_ec_key* key, const uint8_t* digest, size_t len, const uint8_t* signature, size_t signature_len);
+bool gshim_ec_encapsulate(const gshim_ec_key* key, uint8_t* ciphertext, size_t ciphertext_len, uint8_t* secret, size_t secret_len);
+bool gshim_ec_decapsulate(const gshim_ec_key* key, const uint8_t* ciphertext, size_t ciphertext_len, uint8_t* secret, size_t secret_len);
 void gshim_ec_free(gshim_ec_key* key);
 
 #ifdef __cplusplus

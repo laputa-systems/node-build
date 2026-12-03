@@ -93,15 +93,8 @@ impl X25519Key {
 
     fn kem_secret(&self, peer: &Self, ciphertext: &[u8; 32], recipient: &[u8; 32]) -> Option<Zeroizing<[u8; 32]>> {
         let dh = self.agree(peer)?;
-        let mut ikm = Zeroizing::new(Vec::from(&b"HPKE-v1KEM\x00\x20eae_prk"[..]));
-        ikm.extend_from_slice(&*dh);
-        let hkdf = hkdf::Hkdf::<sha2::Sha256>::new(None, &ikm);
-        let mut info = Vec::from(&b"\x00\x20HPKE-v1KEM\x00\x20shared_secret"[..]);
-        info.extend_from_slice(ciphertext);
-        info.extend_from_slice(recipient);
-        let mut secret = Zeroizing::new([0; 32]);
-        hkdf.expand(&info, &mut *secret).ok()?;
-        Some(secret)
+        let secret = crate::hpke::extract_and_expand(0x0020, &*dh, ciphertext, recipient)?;
+        Some(Zeroizing::new(secret.as_slice().try_into().ok()?))
     }
 
     pub(crate) fn encapsulate(&self) -> Option<([u8; 32], Zeroizing<[u8; 32]>)> {
