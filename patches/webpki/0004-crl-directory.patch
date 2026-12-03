@@ -1,18 +1,32 @@
 --- a/src/crl/mod.rs
 +++ b/src/crl/mod.rs
-@@ -20,6 +20,11 @@
+@@ -20,6 +20,25 @@
  
  use core::fmt::Debug;
  
++/// Whether a CRL for the issuer is already present in the store.
++#[cfg(feature = "alloc")]
++#[derive(Clone, Copy, Debug)]
++pub enum IssuerCacheState {
++    /// A CRL for the issuer is already present.
++    Present,
++    /// No CRL for the issuer is present.
++    Absent,
++}
++
++/// Store-scoped CRL lookup for the DER contents of an X.509 issuer name.
 +#[cfg(feature = "alloc")]
 +pub trait CrlLookup: Debug + Send + Sync {
-+    fn lookup(&self, issuer: &[u8], has_cached_issuer: bool) -> Result<alloc::vec::Vec<alloc::vec::Vec<u8>>, Error>;
++    /// Return matching DER-encoded CRLs, or fail verification on lookup errors.
++    fn lookup(&self, issuer: &[u8], cached: IssuerCacheState) -> Result<alloc::vec::Vec<alloc::vec::Vec<u8>>, Error>;
++    /// Compare DER name contents using the store's name matching rules.
++    fn same_issuer(&self, first: &[u8], second: &[u8]) -> bool;
 +}
 +
  mod types;
  pub use types::{
      BorrowedCertRevocationList, BorrowedRevokedCert, CertRevocationList, RevocationReason,
-@@ -31,6 +36,8 @@
+@@ -31,6 +50,8 @@
  #[derive(Debug, Copy, Clone)]
  pub struct RevocationOptionsBuilder<'a> {
      crls: &'a [&'a CertRevocationList<'a>],
@@ -21,7 +35,7 @@
  
      depth: RevocationCheckDepth,
  
-@@ -63,6 +70,8 @@
+@@ -63,6 +84,8 @@
  
          Ok(Self {
              crls,
@@ -30,10 +44,11 @@
              depth: RevocationCheckDepth::Chain,
              status_policy: UnknownStatusPolicy::Deny,
              expiration_policy: ExpirationPolicy::Ignore,
-@@ -89,10 +98,18 @@
+@@ -89,10 +112,19 @@
          self
      }
  
++    /// Use the supplied store-scoped CRL lookup during issuer verification.
 +    #[cfg(feature = "alloc")]
 +    pub fn with_crl_lookup(mut self, lookup: Option<&'a dyn CrlLookup>) -> Self {
 +        self.lookup = lookup;
@@ -49,7 +64,7 @@
              depth: self.depth,
              status_policy: self.status_policy,
              expiration_policy: self.expiration_policy,
-@@ -105,6 +122,8 @@
+@@ -105,6 +137,8 @@
  #[derive(Debug, Copy, Clone)]
  pub struct RevocationOptions<'a> {
      pub(crate) crls: &'a [&'a CertRevocationList<'a>],
@@ -58,15 +73,18 @@
      pub(crate) depth: RevocationCheckDepth,
      pub(crate) status_policy: UnknownStatusPolicy,
      pub(crate) expiration_policy: ExpirationPolicy,
-@@ -133,10 +152,28 @@
+@@ -133,10 +167,38 @@
          // OpenSSL prefers a valid, newer CRL for equal scope. Only compare
          // CRLs with the same issuing distribution point; distinct applicable
          // scopes or equally recent CRLs are ambiguous and fail closed.
 -        let mut selected: Option<&&CertRevocationList<'_>> = None;
 +        #[cfg(feature = "alloc")]
 +        let dynamic_der = match self.lookup {
-+            Some(lookup) => lookup.lookup(issuer_subject.as_slice_less_safe(),
-+                self.crls.iter().any(|crl| crl.issuer() == issuer_subject.as_slice_less_safe()))?,
++            Some(lookup) => {
++                let present = self.crls.iter().any(|crl| lookup.same_issuer(crl.issuer(), issuer_subject.as_slice_less_safe()));
++                let cached = if present { IssuerCacheState::Present } else { IssuerCacheState::Absent };
++                lookup.lookup(issuer_subject.as_slice_less_safe(), cached)?
++            },
 +            None => alloc::vec::Vec::new(),
 +        };
 +        #[cfg(feature = "alloc")]
@@ -85,11 +103,18 @@
          let mut invalid_time = None;
          let mut scope = None;
 -        for candidate in self.crls.iter().filter(|crl| crl.authoritative(path)) {
-+        for candidate in candidates.filter(|crl| crl.authoritative(path)) {
++        for candidate in candidates.filter(|crl| {
++            if crl.authoritative(path) { return true; }
++            #[cfg(feature = "alloc")]
++            { self.lookup.is_some_and(|lookup| lookup.same_issuer(crl.issuer(), issuer_subject.as_slice_less_safe())
++                && crl.authoritative_scope(path)) }
++            #[cfg(not(feature = "alloc"))]
++            { false }
++        }) {
              let candidate_scope = candidate.issuing_distribution_point();
              if let Some(previous_scope) = scope {
                  if previous_scope != candidate_scope {
-@@ -157,6 +194,7 @@
+@@ -157,6 +219,7 @@
              if let Some(previous) = selected {
                  match candidate.this_update().cmp(&previous.this_update()) {
                      core::cmp::Ordering::Greater => selected = Some(candidate),
@@ -125,6 +150,17 @@
      /// Return the DER encoded issuer of the CRL.
      pub fn issuer(&self) -> &[u8] {
          match self {
+@@ -100,6 +119,10 @@
+             return false;
+         }
+ 
++        self.authoritative_scope(path)
++    }
++
++    pub(crate) fn authoritative_scope(&self, path: &PathNode<'_>) -> bool {
+         let crl_idp = match self.issuing_distribution_point() {
+             // If the CRL has an issuing distribution point, parse it so we can consider its scope
+             // and compare against the cert CRL distribution points, if present.
 --- a/src/end_entity.rs
 +++ b/src/end_entity.rs
 @@ -129,6 +129,7 @@
@@ -135,7 +171,17 @@
      ) -> Result<(), Error> {
          if !crate::public_values_eq(self.inner.issuer, self.inner.subject) {
              return Err(Error::UnknownIssuer);
-@@ -172,6 +173,7 @@
+@@ -164,7 +165,8 @@
+                 crate::BorrowedCertRevocationList::from_der(crl.as_ref()).map(crate::CertRevocationList::Borrowed)
+             }).collect::<Result<alloc::vec::Vec<_>, _>>()?;
+             if parsed.iter().any(|crl| {
+-                crl.issuer() == self.inner.subject.as_slice_less_safe()
++                (crl.issuer() == self.inner.subject.as_slice_less_safe()
++                    || lookup.is_some_and(|source| source.same_issuer(crl.issuer(), self.inner.subject.as_slice_less_safe())))
+                     && crl.issuing_distribution_point().is_some()
+             }) {
+                 return Err(Error::UnknownRevocationStatus);
+@@ -172,6 +174,7 @@
              let refs = parsed.iter().collect::<alloc::vec::Vec<_>>();
              let options = crate::RevocationOptionsBuilder::new(&refs)
                  .map_err(|_| Error::UnknownRevocationStatus)?
@@ -151,7 +197,7 @@
  pub(crate) mod test_utils;
 +
 +#[cfg(feature = "alloc")]
-+pub use crl::CrlLookup;
++pub use crl::{CrlLookup, IssuerCacheState};
  
  pub use {
      cert::Cert,

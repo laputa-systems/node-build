@@ -101,10 +101,10 @@ RUSTLS_CRL_FILES = {
 }
 WEBPKI_DIRECTORY_PATCH = Path("patches/webpki/0004-crl-directory.patch")
 WEBPKI_DIRECTORY_FILES = {
-    "src/crl/mod.rs": ("331d683dc7921c03b38be95cf98d9ad3af3c78e3eae42ca5e4e8d434b2c1aa2b", "168f2e9e18656f78405a285bdd1373502d2926cb833f81b0eeed0a2446f2b2cd"),
-    "src/crl/types.rs": ("628aadd07d9d13e3d21acbe791b598dc8d40a617faf2515643a2cc3ff16dccbb", "b49a44846b32095baf600f1c039fba11b5d80b9d52eac83533b2e6e979f2b3a3"),
-    "src/end_entity.rs": ("21fc3313634f6ef49847a22f15df0d14dd0d8604ef526fa0e3c0fd220791b89f", "33ff7421ec1079628064fadac4e502ad06fd42dd6df9e2ed928e10d5759749df"),
-    "src/lib.rs": ("15886ab5354f3dfc5a2298b442e588f718af989cfd13e3ec7e55b0cb5fdd87da", "5e96094fe84af09d98bebcb165c9b655eeb115caeecd7c9d6d94c46a8c749cca"),
+    "src/crl/mod.rs": ("331d683dc7921c03b38be95cf98d9ad3af3c78e3eae42ca5e4e8d434b2c1aa2b", "d070a48652856b17e8b906ed61b99484663ac9e2144fbdb4b5827a4d4de41a7b"),
+    "src/crl/types.rs": ("628aadd07d9d13e3d21acbe791b598dc8d40a617faf2515643a2cc3ff16dccbb", "53034fa164fe323bf75571a377bd3ae316befb00c5199e12e7bc1608886bfbb7"),
+    "src/end_entity.rs": ("21fc3313634f6ef49847a22f15df0d14dd0d8604ef526fa0e3c0fd220791b89f", "14a67e292987eb8df2e207effdfaac0fe9b56162bdd84868ed05eb4a4170eeec"),
+    "src/lib.rs": ("15886ab5354f3dfc5a2298b442e588f718af989cfd13e3ec7e55b0cb5fdd87da", "297d38fb9312ef29b22e4b93d747bd76b44e43a46a99e9e734d822a797113558"),
 }
 WEBPKI_CRATE = "rustls-webpki-0.103.17"
 WEBPKI_PATCH = Path("patches/webpki/0001-direct-trust-usage.patch")
