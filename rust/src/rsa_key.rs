@@ -80,17 +80,20 @@ pub extern "C" fn gshim_rsa_generate(bits: u32, exponent: u32, pss: i32,
         _ => return core::ptr::null_mut(),
     };
     let material = if bits > 8192 {
-        WideSigningKey::generate_with_parameters(bits as usize, exponent).ok().map(|key| RsaMaterial::Wide(Box::new(key)))
+        WideSigningKey::generate_with_parameters(bits as usize, exponent).ok()
+            .and_then(crate::rsa_box::try_box).map(RsaMaterial::Wide)
     } else {
         let Ok(key) = graviola::signing::rsa::SigningKey::generate_with_parameters(bits as usize, exponent) else { return core::ptr::null_mut() };
         let Some(cap) = (bits as usize).div_ceil(8).checked_mul(8).and_then(|value| value.checked_add(256)) else { return core::ptr::null_mut() };
         let Some(mut der) = rsa_output_buffer(cap) else { return core::ptr::null_mut() };
         let Ok(der) = key.to_pkcs1_der(&mut der) else { return core::ptr::null_mut() };
-        OaepPrivateKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Private(Box::new(key)))
+        OaepPrivateKey::from_pkcs1_der(der).ok()
+            .and_then(crate::rsa_box::try_box).map(RsaMaterial::Private)
     };
     let Some(material) = material else { return core::ptr::null_mut() };
     super::record_service("rsa-keygen");
-    Box::into_raw(Box::new(RsaKey { material, algorithm }))
+    crate::rsa_box::try_box(RsaKey { material, algorithm })
+        .map_or(core::ptr::null_mut(), Box::into_raw)
 }
 
 /// # Safety
