@@ -1,0 +1,189 @@
+--- a/src/crypto/crypto_keys.h
++++ b/src/crypto/crypto_keys.h
+@@ -150,11 +150,12 @@
+ 
+   static v8::Maybe<ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig>
+   GetPrivateKeyEncodingFromJs(const v8::FunctionCallbackInfo<v8::Value>& args,
+                               unsigned int* offset,
+                               KeyEncodingContext context,
+-                              OwnedPbeCipher* owned_cipher);
++                              OwnedPbeCipher* owned_cipher,
++                              bool allow_legacy_cipher = false);
+   static v8::Maybe<ncrypto::EVPKeyPointer::PrivateKeyEncodingConfig>
+   GetPrivateKeyEncodingFromJs(const v8::FunctionCallbackInfo<v8::Value>& args,
+                               unsigned int* offset,
+                               KeyEncodingContext context);
+ 
+--- a/src/crypto/crypto_keygen.h
++++ b/src/crypto/crypto_keygen.h
+@@ -239,20 +239,27 @@
+     }
+ 
+     if (mode == kCryptoJobWebCrypto) return v8::JustVoid();
+ 
+     OwnedPbeCipher* owned_cipher = nullptr;
++    bool allow_legacy_cipher = false;
+     if constexpr (std::is_same_v<KeyPairAlgorithmTraits, NamedKeyPairGenTraits>) {
+       if (params->params.algorithm == &ncrypto::KeyAlgorithm::ED25519 ||
+           params->params.algorithm == &ncrypto::KeyAlgorithm::X25519)
+         owned_cipher = &params->owned_pbe_cipher;
+     }
++    if constexpr (std::is_same_v<KeyPairAlgorithmTraits, EcKeyGenTraits>) {
++      if (params->params.owned_curve != 0) {
++        owned_cipher = &params->owned_pbe_cipher;
++        allow_legacy_cipher = true;
++      }
++    }
+     if (!KeyObjectData::GetPublicKeyEncodingFromJs(
+              args, offset, kKeyContextGenerate)
+              .To(&params->public_key_encoding) ||
+         !KeyObjectData::GetPrivateKeyEncodingFromJs(
+-             args, offset, kKeyContextGenerate, owned_cipher)
++             args, offset, kKeyContextGenerate, owned_cipher, allow_legacy_cipher)
+              .To(&params->private_key_encoding)) {
+       return v8::Nothing<void>();
+     }
+ 
+     return v8::JustVoid();
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -472,21 +472,25 @@
+   THROW_ERR_CRYPTO_INVALID_KEYTYPE(env);
+   return false;
+ }
+ 
+ MaybeLocal<Value> EncodeKeyPem(Environment* env, const uint8_t* bytes,
+-                               size_t size, const char* label) {
++                               size_t size, const char* label, std::string_view header = {}) {
+   static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+   const size_t encoded_size = ((size + 2) / 3) * 4;
+-  const size_t capacity = encoded_size + encoded_size / 64 + 128;
++  const size_t capacity = encoded_size + encoded_size / 64 + header.size() + 128;
+   auto pem = ncrypto::DataPointer::SecureAlloc(capacity);
+   if (!pem) return {};
+   char* output = pem.get<char>();
+   size_t position = 0;
+   const std::string prefix = std::string("-----BEGIN ") + label + "-----\n";
+   memcpy(output + position, prefix.data(), prefix.size());
+   position += prefix.size();
++  if (!header.empty()) {
++    memcpy(output + position, header.data(), header.size());
++    position += header.size();
++  }
+   size_t column = 0;
+   const auto append = [&](char ch) {
+     output[position++] = ch;
+     if (++column == 64) { output[position++] = '\n'; column = 0; }
+   };
+@@ -679,24 +683,47 @@
+     return {};
+   }
+   const uint8_t* bytes = encoded.get<const uint8_t>();
+   std::unique_ptr<gshim_pbe_encrypted_key, decltype(&gshim_pbe_encrypted_free)> encrypted(nullptr, gshim_pbe_encrypted_free);
+   if (cipher != OwnedPbeCipher::None) {
+-    if (kind != 0 || !private_config || !private_config->passphrase.has_value()) {
++    if (!private_config || !private_config->passphrase.has_value()) {
+       THROW_ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(env);
+       return {};
+     }
+     const auto& password = *private_config->passphrase;
+-    encrypted.reset(gshim_pbe_encrypt_pkcs8(bytes, size, static_cast<int>(cipher),
+-                                             password.get<const uint8_t>(), password.size()));
+-    if (!encrypted) return {};
+-    bytes = gshim_pbe_encrypted_data(encrypted.get(), &size);
+-    if (!bytes) return {};
+-    label = "ENCRYPTED PRIVATE KEY";
++    if (kind == 0) {
++      encrypted.reset(gshim_pbe_encrypt_pkcs8(bytes, size, static_cast<int>(cipher),
++                                              password.get<const uint8_t>(), password.size()));
++      if (!encrypted) return {};
++      bytes = gshim_pbe_encrypted_data(encrypted.get(), &size);
++      if (!bytes) return {};
++      label = "ENCRYPTED PRIVATE KEY";
++    } else if (kind == 1 && config.format == EVPKeyPointer::PKFormatType::PEM) {
++      encrypted.reset(gshim_pbe_encrypt_traditional(bytes, size, static_cast<int>(cipher),
++                                                     password.get<const uint8_t>(), password.size()));
++      if (!encrypted) {
++        THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to encrypt private key");
++        return {};
++      }
++      bytes = gshim_pbe_encrypted_data(encrypted.get(), &size);
++      if (!bytes || size < 16) {
++        THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to encrypt private key");
++        return {};
++      }
++      static constexpr char hex[] = "0123456789ABCDEF";
++      const char* name = cipher == OwnedPbeCipher::Aes128Cbc ? "AES-128-CBC" :
++                         cipher == OwnedPbeCipher::Aes192Cbc ? "AES-192-CBC" : "AES-256-CBC";
++      std::string header = std::string("Proc-Type: 4,ENCRYPTED\nDEK-Info: ") + name + ",";
++      for (size_t i = 0; i < 16; i++) { header.push_back(hex[bytes[i] >> 4]); header.push_back(hex[bytes[i] & 15]); }
++      header += "\n\n";
++      return EncodeKeyPem(env, bytes + 16, size - 16, label, header);
++    } else {
++      THROW_ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(env);
++      return {};
++    }
+   } else if (private_config && private_config->cipher) {
+-    // Preserve provider-supported traditional PEM ciphers for encoding. The
+-    // temporary EVP key never becomes the KeyObject's stored representation.
++    // Preserve other key-encoding ciphers through the existing provider.
+     EVPKeyPointer::PrivateKeyEncodingConfig input;
+     input.format = EVPKeyPointer::PKFormatType::DER;
+     input.type = kind == 1 ? EVPKeyPointer::PKEncodingType::SEC1 : EVPKeyPointer::PKEncodingType::PKCS8;
+     auto parsed = EVPKeyPointer::TryParsePrivateKey(input, {bytes, size});
+     if (!parsed) {
+@@ -1664,11 +1691,12 @@
+ Maybe<EVPKeyPointer::PrivateKeyEncodingConfig>
+ KeyObjectData::GetPrivateKeyEncodingFromJs(
+     const FunctionCallbackInfo<Value>& args,
+     unsigned int* offset,
+     KeyEncodingContext context,
+-    OwnedPbeCipher* owned_cipher) {
++    OwnedPbeCipher* owned_cipher,
++    bool allow_legacy_cipher) {
+   Environment* env = Environment::GetCurrent(args);
+   if (owned_cipher) *owned_cipher = OwnedPbeCipher::None;
+ 
+   EVPKeyPointer::PrivateKeyEncodingConfig config;
+   if (!GetKeyFormatAndTypeFromJs(args, offset, context).To(&config)) {
+@@ -1691,15 +1719,22 @@
+     if (context != kKeyContextInput) {
+       if (args[*offset]->IsString()) {
+         Utf8Value cipher_name(env->isolate(), args[*offset]);
+         if (owned_cipher) {
+           auto cipher = OwnedPbeCipherFromName(std::string_view(*cipher_name, cipher_name.length()));
+-          if (!cipher) {
++          if (cipher) {
++            *owned_cipher = *cipher;
++          } else if (allow_legacy_cipher) {
++            config.cipher = ncrypto::Cipher::FromNameForKeyEncoding(*cipher_name);
++            if (!config.cipher) {
++              THROW_ERR_CRYPTO_UNKNOWN_CIPHER(env);
++              return Nothing<EVPKeyPointer::PrivateKeyEncodingConfig>();
++            }
++          } else {
+             THROW_ERR_CRYPTO_UNKNOWN_CIPHER(env);
+             return Nothing<EVPKeyPointer::PrivateKeyEncodingConfig>();
+           }
+-          *owned_cipher = *cipher;
+         } else {
+           config.cipher = ncrypto::Cipher::FromNameForKeyEncoding(*cipher_name);
+           if (!config.cipher) {
+             THROW_ERR_CRYPTO_UNKNOWN_CIPHER(env);
+             return Nothing<EVPKeyPointer::PrivateKeyEncodingConfig>();
+@@ -2818,13 +2853,13 @@
+   }
+ 
+   CHECK_EQ(type, kKeyTypePrivate);
+   EVPKeyPointer::PrivateKeyEncodingConfig config;
+   OwnedPbeCipher owned_cipher = OwnedPbeCipher::None;
+-  OwnedPbeCipher* owned_cipher_out = (key->Data().GetEd25519() || key->Data().GetX25519() || key->Data().GetRsa() || key->Data().GetMlkem()) ? &owned_cipher : nullptr;
++  OwnedPbeCipher* owned_cipher_out = (key->Data().GetEd25519() || key->Data().GetX25519() || key->Data().GetRsa() || key->Data().GetMlkem() || key->Data().GetEc()) ? &owned_cipher : nullptr;
+   if (!KeyObjectData::GetPrivateKeyEncodingFromJs(
+-           args, &offset, kKeyContextExport, owned_cipher_out)
++           args, &offset, kKeyContextExport, owned_cipher_out, key->Data().GetEc() != nullptr)
+            .To(&config)) {
+     return;
+   }
+   CHECK_EQ(offset, static_cast<unsigned int>(args.Length()));
+   if (key->ExportPrivateKey(config, owned_cipher).ToLocal(&result)) [[likely]] {
