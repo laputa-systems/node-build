@@ -1,0 +1,16 @@
+'use strict';
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const key = crypto.createPrivateKey(fs.readFileSync(path.join(__dirname, '../test-key.pem')));
+const ed = crypto.generateKeyPairSync('ed25519');
+const input = Buffer.from('signature error ordering');
+assert.throws(() => crypto.sign('not-a-digest', input, {}), { code: 'ERR_INVALID_ARG_TYPE' });
+assert.throws(() => crypto.sign('sha1', input, key), { code: 'ERR_CRYPTO_INVALID_DIGEST', message: 'Invalid digest: sha1' });
+assert.throws(() => crypto.sign('not-a-digest', input, key), { code: 'ERR_CRYPTO_INVALID_DIGEST', message: 'Invalid digest: not-a-digest' });
+assert.throws(() => crypto.createSign('sha1'), { code: 'ERR_CRYPTO_INVALID_DIGEST' });
+assert.throws(() => crypto.createSign('not-a-digest'), { code: 'ERR_CRYPTO_INVALID_DIGEST' });
+assert.throws(() => crypto.sign('sha256', input, ed.privateKey), { code: 'ERR_CRYPTO_OPERATION_FAILED' });
+assert.throws(() => crypto.createSign('sha256').update(input).sign(ed.privateKey), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
+console.log('signature digest errors passed');

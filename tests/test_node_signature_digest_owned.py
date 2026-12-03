@@ -30,3 +30,12 @@ class OwnedSignatureDigestTest(unittest.TestCase):
             services = marker.read_text().splitlines()
             for service in ('rsa-signature', 'ec-sign-digest', 'ec-verify-digest', 'sha256'):
                 self.assertIn(service, services)
+
+    def test_retired_and_invalid_digest_errors(self):
+        binary = os.environ.get('NODE_BUILD_TEST_BINARY')
+        if not binary:
+            self.skipTest('native Node is required')
+        fixture = ROOT / 'tests/fixtures/crypto/owned-signature-errors.cjs'
+        result = subprocess.run([binary, str(fixture)], capture_output=True, text=True,
+                                check=True, timeout=30)
+        self.assertEqual(result.stdout, 'signature digest errors passed\n')
