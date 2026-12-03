@@ -8,8 +8,8 @@
 /*
  * C ABI of the graviola-node-shim static library.
  *
- * Int-returning functions return 1 on success and 0 on failure, except
- * gshim_cbc_final and gshim_x509_get as documented below. A pointer argument
+ * Int-returning functions return 1 on success and 0 on failure, except where
+ * documented below. A pointer argument
  * paired with a zero length may be NULL. Handles come from the matching
  * *_new function and are released with the matching *_free function, which
  * accepts NULL.
@@ -478,6 +478,25 @@ int gshim_scrypt(const uint8_t* pass,
 
 typedef struct gshim_slh_key gshim_slh_key;
 
+/* SLH algorithm IDs 0 through 11, in order, are SHA2-128f, SHA2-128s,
+ * SHA2-192f, SHA2-192s, SHA2-256f, SHA2-256s, SHAKE-128f, SHAKE-128s,
+ * SHAKE-192f, SHAKE-192s, SHAKE-256f and SHAKE-256s. Import and generation
+ * return owned handles, or NULL on invalid input, allocation or entropy failure.
+ * An optional public_key passed to import must match the public portion of raw.
+ * public_only returns a newly owned public handle. free accepts NULL.
+ *
+ * DER import returns 1 for success, 0 for an unrecognized algorithm, and -1
+ * for malformed input or allocation failure. Its initialized output slot is
+ * set to NULL on failure and must not overlap the input. Private DER is PKCS#8;
+ * public DER is SPKI. DER import accepts trailing bytes after the first object.
+ * Exports return the number of bytes written or 0 on failure. Use the size
+ * functions to allocate outputs. Export buffers must not overlap the key.
+ *
+ * sign returns 1 on success or -1 on invalid input or entropy failure. verify
+ * returns 1 for a valid signature, 0 for a mismatch and -1 for invalid input.
+ * The signing output must have exactly signature_size bytes and must not alias
+ * the key, data or context. Context length is at most 255 bytes. Handles must
+ * remain live for each call and must not be freed concurrently with a call. */
 gshim_slh_key* gshim_slh_import(uint8_t algorithm, bool private_key, const uint8_t* raw, size_t len, const uint8_t* public_key, size_t public_len);
 gshim_slh_key* gshim_slh_generate(uint8_t algorithm);
 void gshim_slh_free(gshim_slh_key* key);
