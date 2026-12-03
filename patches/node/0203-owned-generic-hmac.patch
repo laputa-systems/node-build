@@ -1,0 +1,194 @@
+--- a/src/crypto/crypto_hmac.h
++++ b/src/crypto/crypto_hmac.h
+@@ -13,6 +13,9 @@
+ 
+ namespace node {
+ namespace crypto {
++struct OwnedDigestName;
++const OwnedDigestName* FindOwnedHmacDigest(const char* name);
++
+ class Hmac : public BaseObject {
+  public:
+   static void Initialize(Environment* env, v8::Local<v8::Object> target);
+--- a/src/crypto/crypto_hmac.cc
++++ b/src/crypto/crypto_hmac.cc
+@@ -32,7 +32,6 @@
+ using v8::Value;
+ 
+ namespace crypto {
+-namespace {
+ const OwnedDigestName* FindOwnedHmacDigest(const char* name) {
+   const auto* digest = FindOwnedDigest(name);
+   if (digest == nullptr) return nullptr;
+@@ -47,7 +46,6 @@
+       return nullptr;
+   }
+ }
+-}  // namespace
+ 
+ Hmac::Hmac(Environment* env, Local<Object> wrap) : BaseObject(env, wrap) {
+   MakeWeak();
+--- a/src/crypto/crypto_mac.h
++++ b/src/crypto/crypto_mac.h
+@@ -5,6 +5,7 @@
+ 
+ #include "base_object.h"
+ #include "crypto/crypto_util.h"
++#include "graviola_shim.h"
+ #include "env.h"
+ #include "memory_tracker.h"
+ #include "v8.h"
+@@ -32,11 +33,13 @@
+   Mac(Environment* env,
+       v8::Local<v8::Object> wrap,
+       ncrypto::EVPMacCtxPointer&& context,
++      ncrypto::DeleteFnPtr<gshim_hmac, gshim_hmac_free>&& owned,
+       size_t output_size,
+       bool has_output_length);
+   bool MacUpdate(const char* data, size_t length);
+ 
+   ncrypto::EVPMacCtxPointer context_;
++  ncrypto::DeleteFnPtr<gshim_hmac, gshim_hmac_free> owned_{};
+   size_t output_size_ = 0;
+   bool has_output_length_ = false;
+ #else
+--- a/src/crypto/crypto_mac.cc
++++ b/src/crypto/crypto_mac.cc
+@@ -1,4 +1,6 @@
+ #include "crypto/crypto_mac.h"
++#include "crypto/crypto_hash.h"
++#include "crypto/crypto_hmac.h"
+ #include "base_object-inl.h"
+ #include "env-inl.h"
+ #include "memory_tracker-inl.h"
+@@ -42,6 +44,26 @@
+ #if OPENSSL_WITH_EVP_MAC
+ namespace {
+ 
++const OwnedDigestName* FindGenericHmacDigest(const char* name) {
++  static constexpr std::pair<const char*, const char*> names[] = {
++      {"sha1", "sha1"}, {"sha-1", "sha1"}, {"ssl3-sha1", "sha1"},
++      {"1.3.14.3.2.26", "sha1"},
++      {"md5", "md5"}, {"ssl3-md5", "md5"},
++      {"1.2.840.113549.2.5", "md5"},
++      {"sha256", "sha256"}, {"sha-256", "sha256"}, {"sha2-256", "sha256"},
++      {"2.16.840.1.101.3.4.2.1", "sha256"},
++      {"sha384", "sha384"}, {"sha-384", "sha384"}, {"sha2-384", "sha384"},
++      {"2.16.840.1.101.3.4.2.2", "sha384"},
++      {"sha512", "sha512"}, {"sha-512", "sha512"}, {"sha2-512", "sha512"},
++      {"2.16.840.1.101.3.4.2.3", "sha512"},
++  };
++  ncrypto::CaseInsensitiveNameEqual equal;
++  for (const auto& [alias, canonical] : names) {
++    if (equal(name, alias)) return FindOwnedHmacDigest(canonical);
++  }
++  return nullptr;
++}
++
+ bool IsRetiredMac(EVP_MAC* mac) {
+   return EVP_MAC_is_a(mac, OSSL_MAC_NAME_KMAC128) ||
+          EVP_MAC_is_a(mac, OSSL_MAC_NAME_KMAC256);
+@@ -49,6 +71,7 @@
+ 
+ struct InitializedMac final {
+   ncrypto::EVPMacCtxPointer context;
++  ncrypto::DeleteFnPtr<gshim_hmac, gshim_hmac_free> owned{};
+   size_t output_size = 0;
+   bool has_output_length = false;
+ };
+@@ -225,6 +248,31 @@
+     output_length = args[9].As<Uint32>()->Value();
+   }
+ 
++  Utf8Value algorithm(isolate, args[0]);
++  const OwnedDigestName* owned_digest = digest.has_value() &&
++          ncrypto::CaseInsensitiveNameEqual{}(*algorithm, "HMAC")
++      ? FindGenericHmacDigest(digest->out())
++      : nullptr;
++  if (owned_digest != nullptr) {
++    const char* unsupported = cipher.has_value() ? "cipher" : has_iv ? "iv" :
++        has_customization ? "customization" : has_salt ? "salt" :
++        has_output_length ? "outputLength" : nullptr;
++    if (unsupported != nullptr) {
++      THROW_ERR_INVALID_ARG_VALUE(env,
++          "The property 'options.%s' is not supported by MAC %s",
++          unsupported, *algorithm);
++      return false;
++    }
++    output->owned.reset(gshim_hmac_new(
++        owned_digest->algorithm, key.data<unsigned char>(), key.size()));
++    if (!output->owned) {
++      THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to initialize MAC");
++      return false;
++    }
++    output->output_size = owned_digest->size;
++    return true;
++  }
++
+   ncrypto::EVPMacPointer mac_owner;
+   ncrypto::MacKind kind = ncrypto::MacKind::kOther;
+   EVP_MAC* mac =
+@@ -468,6 +516,13 @@
+ 
+ #if OPENSSL_WITH_EVP_MAC
+ bool Mac::MacUpdate(const char* data, size_t length) {
++  if (owned_) {
++    if (gshim_hmac_update(owned_.get(),
++                          reinterpret_cast<const uint8_t*>(data), length) == 1)
++      return true;
++    owned_.reset();
++    return false;
++  }
+   if (!context_) return false;
+   if (length == 0) return true;
+   if (EVP_MAC_update(context_.get(),
+@@ -483,10 +538,12 @@
+ Mac::Mac(Environment* env,
+          Local<Object> wrap,
+          ncrypto::EVPMacCtxPointer&& context,
++         ncrypto::DeleteFnPtr<gshim_hmac, gshim_hmac_free>&& owned,
+          size_t output_size,
+          bool has_output_length)
+     : BaseObject(env, wrap),
+       context_(std::move(context)),
++      owned_(std::move(owned)),
+       output_size_(output_size),
+       has_output_length_(has_output_length) {
+   MakeWeak();
+@@ -537,6 +594,7 @@
+   new Mac(env,
+           args.This(),
+           std::move(initialized.context),
++          std::move(initialized.owned),
+           initialized.output_size,
+           initialized.has_output_length);
+ #else
+@@ -565,13 +623,27 @@
+   Mac* mac;
+   ASSIGN_OR_RETURN_UNWRAP(&mac, args.This());
+   Environment* env = mac->env();
+-  if (!mac->context_) {
++  if (!mac->context_ && !mac->owned_) {
+     THROW_ERR_CRYPTO_OPERATION_FAILED(env, "MAC context is not initialized");
+     return;
+   }
+   enum encoding encoding = BUFFER;
+   if (args.Length() >= 1) {
+     encoding = ParseEncoding(env->isolate(), args[0], BUFFER);
++  }
++  if (mac->owned_) {
++    unsigned char bytes[64];
++    const bool ok = gshim_hmac_final(mac->owned_.get(), bytes, mac->output_size_) == 1;
++    mac->owned_.reset();
++    if (!ok) {
++      THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to finalize MAC");
++      return;
++    }
++    Local<Value> result;
++    if (StringBytes::Encode(env->isolate(), reinterpret_cast<const char*>(bytes),
++                            mac->output_size_, encoding).ToLocal(&result))
++      args.GetReturnValue().Set(result);
++    return;
+   }
+   Local<Value> result;
+   if (FinalizeMac(env,
