@@ -66,6 +66,7 @@ async function check(reference, initial, replacement, version, options = {}) {
       events.push('alpn');
       assert.equal(info.servername, options.sni ? 'localhost' : false);
       calls++;
+      if (options.fragment) assert.equal(this.setMaxSendFragment(calls === 1 ? 512 : 16384), true);
       if (options.destroy) {
         this.destroy();
         return info.protocols[0];
@@ -163,6 +164,7 @@ async function main() {
   });
   await check(reference, 'rsa', 'rsa', 'TLSv1.2', { destroy: true, expected: [false] });
   await check(reference, 'ec', 'ec', 'TLSv1.2', { resume: true, clientAuth: true, expected: [true, true] });
+  await check(reference, 'ec', null, 'TLSv1.2', { resume: true, fragment: true, expected: [true, true] });
 }
 
 main().catch((error) => { console.error(error); process.exitCode = 1; });
