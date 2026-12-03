@@ -1,0 +1,224 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -22,17 +22,16 @@
+ #include <vector>
+ 
+ namespace node {
+ 
+ using ncrypto::BignumPointer;
+ using ncrypto::BIOPointer;
+ using ncrypto::ClearErrorOnReturn;
+ using ncrypto::DataPointer;
+-using ncrypto::Digest;
+ using ncrypto::MarkPopErrorOnReturn;
+ using ncrypto::SSLPointer;
+ using ncrypto::X509Name;
+ using ncrypto::X509NameInspection;
+ using ncrypto::X509Pointer;
+ using ncrypto::X509View;
+ using v8::Array;
+ using v8::ArrayBuffer;
+@@ -257,59 +256,47 @@
+ namespace {
+ enum class MalformedSubjectAltNameMode {
+   kThrow,
+   kReturnLegacySentinel,
+ };
+ 
+ constexpr std::string_view kMalformedSubjectAltName = "DNS:";
+ 
+-MaybeLocal<Value> GetFingerprintDigest(Environment* env,
+-                                       const Digest& method,
+-                                       const X509View& cert) {
+-  auto fingerprint = cert.getFingerprint(method);
+-  // Returning an empty string indicates that the digest failed for
+-  // some reason.
+-  if (!fingerprint.has_value()) [[unlikely]] {
++MaybeLocal<Value> OwnedFingerprint(Environment* env,
++                                   const X509CertificateSnapshot::DER& der,
++                                   int field) {
++  std::array<uint8_t, 191> output{};
++  size_t length = 0;
++  if (gshim_x509_fingerprint(der.data(), der.size(), field,
++                             output.data(), output.size(), &length) != GSHIM_X509_PRESENT)
+     return Undefined(env->isolate());
+-  }
+-  auto& fp = fingerprint.value();
+-  return OneByteString(env->isolate(), fp.data(), fp.length());
++  return OneByteString(env->isolate(), reinterpret_cast<const char*>(output.data()), length);
+ }
+ 
+ MaybeLocal<Value> OwnedCertificateString(Environment* env,
+                                          X509Certificate* cert,
+                                          int field,
+                                          bool* handled);
+ 
+ MaybeLocal<Value> OwnedRaw(Environment* env, const gshim_x509* cert, bool* handled);
+ MaybeLocal<Value> OwnedDate(Environment* env, const gshim_x509* cert, int field, bool* handled);
+ MaybeLocal<Value> OwnedUsages(Environment* env, const gshim_x509* cert, bool* handled);
+ const gshim_x509* OwnedCertificate(X509Certificate* cert);
+ 
+ MaybeLocal<Value> OwnedExtensions(Environment* env, const gshim_x509* cert, bool* handled);
+ MaybeLocal<Value> OwnedTbs(Environment* env, const gshim_x509* cert, bool* handled);
+ 
+-template <const ncrypto::Digest& algo>
++template <int field>
+ void Fingerprint(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   X509Certificate* cert;
+   ASSIGN_OR_RETURN_UNWRAP(&cert, args.This());
+-  const int field = &algo == &Digest::SHA1 ? GSHIM_X509_FINGERPRINT_SHA1 :
+-                    &algo == &Digest::SHA256 ? GSHIM_X509_FINGERPRINT_SHA256 :
+-                                               GSHIM_X509_FINGERPRINT_SHA512;
+-  bool handled;
+-  auto owned = OwnedCertificateString(env, cert, field, &handled);
+-  if (handled) {
+-    Local<Value> result;
+-    if (owned.ToLocal(&result)) args.GetReturnValue().Set(result);
+-    return;
+-  }
+   Local<Value> ret;
+-  if (GetFingerprintDigest(env, algo, cert->view()).ToLocal(&ret)) {
++  if (OwnedFingerprint(env, cert->snapshot_der(), field).ToLocal(&ret)) {
+     args.GetReturnValue().Set(ret);
+   }
+ }
+ 
+ MaybeLocal<String> ToV8Value(Environment* env, std::string_view val) {
+   return String::NewFromUtf8(
+       env->isolate(), val.data(), NewStringType::kNormal, val.size());
+ }
+@@ -2103,19 +2090,19 @@
+         return Boolean::New(env->isolate(), cert.isCA());
+       }(),
+       Undefined(env->isolate()),  // modulus
+       Undefined(env->isolate()),  // exponent
+       Undefined(env->isolate()),  // pubkey
+       Undefined(env->isolate()),  // bits
+       field(GSHIM_X509_VALID_FROM, [&] { return GetValidFrom(env, cert); }),
+       field(GSHIM_X509_VALID_TO, [&] { return GetValidTo(env, cert); }),
+-      field(GSHIM_X509_FINGERPRINT_SHA1, [&] { return GetFingerprintDigest(env, Digest::SHA1, cert); }),
+-      field(GSHIM_X509_FINGERPRINT_SHA256, [&] { return GetFingerprintDigest(env, Digest::SHA256, cert); }),
+-      field(GSHIM_X509_FINGERPRINT_SHA512, [&] { return GetFingerprintDigest(env, Digest::SHA512, cert); }),
++      der ? OwnedFingerprint(env, *der, GSHIM_X509_FINGERPRINT_SHA1) : MaybeLocal<Value>(Undefined(env->isolate())),
++      der ? OwnedFingerprint(env, *der, GSHIM_X509_FINGERPRINT_SHA256) : MaybeLocal<Value>(Undefined(env->isolate())),
++      der ? OwnedFingerprint(env, *der, GSHIM_X509_FINGERPRINT_SHA512) : MaybeLocal<Value>(Undefined(env->isolate())),
+       [&]() -> MaybeLocal<Value> {
+         bool handled;
+         auto result = OwnedUsages(env, owned.get(), &handled);
+         return handled ? result : GetKeyUsage(env, cert);
+       }(),
+       field(GSHIM_X509_SERIAL_NUMBER, [&] { return GetSerialNumber(env, cert); }),
+       [&]() -> MaybeLocal<Value> {
+         bool handled;
+@@ -2190,21 +2177,21 @@
+     SetProtoMethodNoSideEffect(isolate, tmpl, "validFrom", ValidFrom);
+     SetProtoMethodNoSideEffect(isolate, tmpl, "validToDate", ValidToDate);
+     SetProtoMethodNoSideEffect(isolate, tmpl, "validFromDate", ValidFromDate);
+     SetProtoMethodNoSideEffect(
+         isolate, tmpl, "signatureAlgorithm", SignatureAlgorithm);
+     SetProtoMethodNoSideEffect(
+         isolate, tmpl, "signatureAlgorithmOid", SignatureAlgorithmOID);
+     SetProtoMethodNoSideEffect(
+-        isolate, tmpl, "fingerprint", Fingerprint<Digest::SHA1>);
++        isolate, tmpl, "fingerprint", Fingerprint<GSHIM_X509_FINGERPRINT_SHA1>);
++    SetProtoMethodNoSideEffect(
++        isolate, tmpl, "fingerprint256", Fingerprint<GSHIM_X509_FINGERPRINT_SHA256>);
+     SetProtoMethodNoSideEffect(
+-        isolate, tmpl, "fingerprint256", Fingerprint<Digest::SHA256>);
+-    SetProtoMethodNoSideEffect(
+-        isolate, tmpl, "fingerprint512", Fingerprint<Digest::SHA512>);
++        isolate, tmpl, "fingerprint512", Fingerprint<GSHIM_X509_FINGERPRINT_SHA512>);
+     SetProtoMethodNoSideEffect(isolate, tmpl, "keyUsage", KeyUsage);
+     SetProtoMethodNoSideEffect(isolate, tmpl, "serialNumber", SerialNumber);
+     SetProtoMethodNoSideEffect(isolate, tmpl, "pem", Pem);
+     SetProtoMethodNoSideEffect(isolate, tmpl, "raw", Der);
+     SetProtoMethodNoSideEffect(isolate, tmpl, "version", Version);
+     SetProtoMethodNoSideEffect(isolate, tmpl, "subjectName", SubjectName);
+     SetProtoMethodNoSideEffect(isolate, tmpl, "issuerName", IssuerName);
+     SetProtoMethodNoSideEffect(isolate, tmpl, "extensions", Extensions);
+@@ -2753,19 +2740,19 @@
+   registry->Register(InfoAccess);
+   registry->Register(Issuer);
+   registry->Register(ValidTo);
+   registry->Register(ValidFrom);
+   registry->Register(ValidToDate);
+   registry->Register(ValidFromDate);
+   registry->Register(SignatureAlgorithm);
+   registry->Register(SignatureAlgorithmOID);
+-  registry->Register(Fingerprint<Digest::SHA1>);
+-  registry->Register(Fingerprint<Digest::SHA256>);
+-  registry->Register(Fingerprint<Digest::SHA512>);
++  registry->Register(Fingerprint<GSHIM_X509_FINGERPRINT_SHA1>);
++  registry->Register(Fingerprint<GSHIM_X509_FINGERPRINT_SHA256>);
++  registry->Register(Fingerprint<GSHIM_X509_FINGERPRINT_SHA512>);
+   registry->Register(KeyUsage);
+   registry->Register(SerialNumber);
+   registry->Register(Pem);
+   registry->Register(Der);
+   registry->Register(Version);
+   registry->Register(SubjectName);
+   registry->Register(IssuerName);
+   registry->Register(Extensions);
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -1500,39 +1500,16 @@
+ #if !defined(NCRYPTO_OMIT_SSL_CONNECTION_HELPERS)
+ X509View X509View::From(const SSLPointer& ssl) {
+   ClearErrorOnReturn clear_error_on_return;
+   if (!ssl) return {};
+   return X509View(SSL_get_certificate(ssl.get()));
+ }
+ #endif  // !defined(NCRYPTO_OMIT_SSL_CONNECTION_HELPERS)
+ 
+-std::optional<std::string> X509View::getFingerprint(
+-    const Digest& method) const {
+-  unsigned int md_size;
+-  unsigned char md[EVP_MAX_MD_SIZE];
+-  static constexpr char hex[] = "0123456789ABCDEF";
+-
+-  if (X509_digest(get(), method, md, &md_size)) {
+-    if (md_size == 0) return std::nullopt;
+-    std::string fingerprint((md_size * 3) - 1, 0);
+-    for (unsigned int i = 0; i < md_size; i++) {
+-      auto idx = 3 * i;
+-      fingerprint[idx] = hex[(md[i] & 0xf0) >> 4];
+-      fingerprint[idx + 1] = hex[(md[i] & 0x0f)];
+-      if (i == md_size - 1) break;
+-      fingerprint[idx + 2] = ':';
+-    }
+-
+-    return fingerprint;
+-  }
+-
+-  return std::nullopt;
+-}
+-
+ X509Pointer X509View::clone() const {
+   ClearErrorOnReturn clear_error_on_return;
+   if (!cert_) return {};
+   return X509Pointer(X509_dup(const_cast<X509*>(cert_)));
+ }
+ 
+ Result<X509Pointer, int> X509Pointer::Parse(
+     Buffer<const unsigned char> buffer) {
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -1428,17 +1428,16 @@
+   std::optional<X509NameInspection> inspectIssuerName() const;
+   std::optional<std::vector<X509RawExtension>> inspectExtensions() const;
+ 
+   bool isCA() const;
+   bool isIssuedBy(const X509View& other) const;
+   bool checkPrivateKey(const EVPKeyPointer& pkey) const;
+   bool checkPublicKey(const EVPKeyPointer& pkey) const;
+ 
+-  std::optional<std::string> getFingerprint(const Digest& method) const;
+ 
+   X509Pointer clone() const;
+ 
+   enum class CheckMatch {
+     NO_MATCH,
+     MATCH,
+     INVALID_NAME,
+     OPERATION_FAILED,
