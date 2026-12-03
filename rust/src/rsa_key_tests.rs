@@ -495,3 +495,22 @@ fn full_exponent_details_are_exact_and_tls_constructor_stays_strict() {
     // SAFETY: both handles are distinct and freed once.
     unsafe { gshim_rsa_free(public); gshim_rsa_free(private); }
 }
+
+#[test]
+fn wide_exponent_tls_constructor_boundary_at_supported_modulus_size() {
+    use crate::rsa_key::gshim_rsa_import_der;
+    use graviola::signing::rsa::{SigningKey, VerifyingKey};
+    let private = include_bytes!("../../tests/fixtures/crypto/rsa-wide-exponent-tls.pkcs8.der");
+    let public = include_bytes!("../../tests/fixtures/crypto/rsa-wide-exponent-tls.spki.der");
+    assert!(SigningKey::from_pkcs8_der(private).is_err());
+    assert!(VerifyingKey::from_spki_der(public).is_err());
+    assert!(SigningKey::from_pkcs1_der(include_bytes!("../../tests/fixtures/oaep-rsa-private.der")).is_ok());
+    assert!(VerifyingKey::from_pkcs1_der(include_bytes!("../../tests/fixtures/oaep-rsa-public.der")).is_ok());
+    // SAFETY: both fixture buffers are readable during these calls.
+    let private = unsafe { gshim_rsa_import_der(3, private.as_ptr(), private.len()) };
+    // SAFETY: the public fixture buffer is readable during this call.
+    let public = unsafe { gshim_rsa_import_der(1, public.as_ptr(), public.len()) };
+    assert!(!private.is_null() && !public.is_null());
+    // SAFETY: handles are separately owned and released once.
+    unsafe { gshim_rsa_free(private); gshim_rsa_free(public); }
+}

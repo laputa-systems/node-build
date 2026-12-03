@@ -76,3 +76,38 @@ const bad={...k,dp:k.dq};assert.throws(()=>c.createPrivateKey({key:bad,format:'j
 const wrongExponent={...k,e:'AQAAAAM'};assert.throws(()=>c.createPrivateKey({key:wrongExponent,format:'jwk'}));
 """
             subprocess.run([str(binary), "-e", invalid], cwd=ROOT, env=env, check=True, timeout=30)
+
+    def test_tls_keeps_strict_wide_exponent_boundary(self):
+        binary = Path(os.environ.get("NODE_BUILD_TEST_BINARY", ROOT / "build/src/node-v26.14.0/out/Release/node"))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixture = ROOT / "tests/fixtures/crypto/rsa-wide-exponent-tls.cjs"
+        env = os.environ.copy()
+        env.pop("NODE_OPTIONS", None)
+        env.pop("GRAVIOLA_SHIM_MARKER", None)
+        env["TLS_SERVER_NODE"] = reference
+        result = subprocess.run([reference, str(fixture)], capture_output=True, text=True,
+                                check=True, env=env, timeout=30)
+        self.assertIn("CLIENT_ACCEPT true", result.stdout)
+        self.assertIn("SERVER_SECURE", result.stderr)
+        scratch = ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            marker = Path(directory) / "services"
+            for insecure in (False, True):
+                test_env = env | {"GRAVIOLA_SHIM_MARKER": str(marker)}
+                if insecure:
+                    test_env["TLS_INSECURE"] = "1"
+                result = subprocess.run([str(binary), str(fixture)], capture_output=True, text=True,
+                                        check=True, env=test_env, timeout=30)
+                self.assertIn("invalid peer certificate: BadSignature", result.stdout)
+                self.assertNotIn("CLIENT_ACCEPT", result.stdout)
+            services = marker.read_text().splitlines()
+            self.assertIn("rsa-key", services)
+            self.assertGreaterEqual(services.count("x509:verify-rsa"), 4)
+        env["TLS_SERVER_NODE"] = str(binary)
+        result = subprocess.run([reference, str(fixture)], capture_output=True, text=True,
+                                check=True, env=env, timeout=30)
+        self.assertIn("CLIENT_REJECT ECONNRESET", result.stdout)
+        self.assertIn("SERVER_ERROR", result.stderr)
