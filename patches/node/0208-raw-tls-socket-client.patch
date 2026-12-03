@@ -1,0 +1,11 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -1066,2 +1066,8 @@
++  // A directly constructed TLSSocket can write without an explicit start.
++  if (is_client() && !flags_.started) {
++    flags_.started = true;
++    if (!StartRustls()) return UV_EPROTO;
++  }
++
+   size_t length = 0;
+   for (size_t i = 0; i < count; i++) length += bufs[i].len;
