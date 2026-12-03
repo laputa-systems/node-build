@@ -4,7 +4,7 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-Active 2026-12-03 on `product/crypto-port`. Use its existing worktree, or recreate it from `main` with `git worktree add .work/wt/crypto-port product/crypto-port`.
+Winding down 2026-12-03 for vacation. Freeze campaign work and preserve branch tips and bounded qualification attempts.
 
 - The development branch advanced to `cfc3d5756c9`. Its macOS ARM64 controller passed all 457 tests. The frozen upstream run recorded 377 raw failures across 928 cases. Of 331 failures outside the baseline, four passed independent retirement proofs and 327 remain unresolved. The TLS alert and engine argument-type tests recovered compared with the preceding macOS run, with no new raw failures. The archive passed all 19 smoke checks and both size budgets (23,092,044 compressed bytes, 184,793,581 payload bytes, SHA-256 `bd155e5b73b1d3fb19930be2cb9e3020825f897a5eeb67828026b93eb9e468d6`). Node objects reference 422 distinct OpenSSL symbols; the packaged executable and its OpenSSL archive still share 10,002 global text symbols.
 - On ARM64 Linux at `27c8924f31b`, the Node objects reference 414 distinct OpenSSL symbols, down from 423 at `9ed38322ee3`. The nine removed names cover primality callbacks, HMAC state and provider configuration. No names were added. The linked executable still defines 9,998 global text symbols found in its matching OpenSSL archive. Reproduce with `build.py openssl-census --target aarch64-unknown-linux-musl --record` and intersect the distinct global `T` names from `nm -g --defined-only` on the linked executable and its matching `libopenssl.a`.
