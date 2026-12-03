@@ -1,0 +1,201 @@
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -1,4 +1,5 @@
+ #include "crypto/crypto_cipher.h"
++#include "crypto/crypto_hash.h"
+ #include "base_object-inl.h"
+ #include "crypto/crypto_util.h"
+ #include "crypto/rustls/cipher_config.h"
+@@ -322,18 +323,28 @@
+   return false;
+ }
+-
++
+-int OwnedOaepDigest(const Digest& digest) {
+-  if (digest.get() == nullptr) return 1;
+-  switch (EVP_MD_get_type(digest.get())) {
+-    case NID_sha1: return 1;
+-    case NID_sha256: return 2;
+-    case NID_sha384: return 3;
+-    case NID_sha512: return 4;
+-    case NID_sha3_256: return 5;
+-    case NID_sha3_512: return 6;
+-    case NID_sha3_384: return 7;
+-    default: return 0;
+-  }
++int OwnedOaepDigest(const char* name) {
++  if (ncrypto::CaseInsensitiveNameEqual{}(name, "dss1") &&
++      strcmp(name, "dss1") != 0 && strcmp(name, "DSS1") != 0) return -1;
++  if (const auto* digest = FindOwnedHashDigest(name)) {
++    switch (digest->algorithm) {
++      case GSHIM_SHA1: return 1;
++      case GSHIM_SHA256: return 2;
++      case GSHIM_SHA384: return 3;
++      case GSHIM_SHA512: return 4;
++      case GSHIM_SHA3_256: return 5;
++      case GSHIM_SHA3_512: return 6;
++      case GSHIM_SHA3_384: return 7;
++      default: return 0;
++    }
++  }
++  static constexpr std::string_view legacy[] = {
++      "md4", "RSA-MD4", "md4WithRSAEncryption", "1.2.840.113549.2.4",
++      "mdc2", "RSA-MDC2", "mdc2WithRSA", "2.5.8.3.101",
++      "whirlpool", "1.0.10118.3.0.55",
++  };
++  if (IsKnownUnservedDigest(name) || HasCipherName(name, legacy)) return 0;
++  return -1;
+ }
+-
++
+ // Collects and returns information on the given cipher
+@@ -1321,12 +1332,32 @@
+           env, "PKCS#1 v1.5 encryption is not supported by this Node.js build");
+   }
+-
++
++  const bool sign = cipher == ncrypto::Cipher::sign && operation == PublicKeyCipher::kPrivate;
++  const bool recover = cipher == ncrypto::Cipher::recover && operation == PublicKeyCipher::kPublic;
++  const auto* rsa = data.GetRsa();
++  OwnedRsaKey imported_rsa;
++  if (!rsa && (padding == RSA_PKCS1_OAEP_PADDING ||
++               (padding == RSA_PKCS1_PADDING && (sign || recover)))) {
++    imported_rsa = data.ImportLegacyRsa();
++    rsa = imported_rsa.get();
++  }
++  std::optional<std::string> digest_name;
++  std::optional<std::string> mgf1_name;
++  int hash = 1;
++  int mgf = 1;
+   Digest digest;
+   if (args[offset + 2]->IsString()) {
+-    Utf8Value oaep_str(env->isolate(), args[offset + 2]);
+-    digest = Digest::FromName(*oaep_str);
+-    if (!digest) return THROW_ERR_OSSL_EVP_INVALID_DIGEST(env);
+-  }
++    Utf8Value name(env->isolate(), args[offset + 2]);
++    digest_name.emplace(*name);
++    if (rsa) {
++      hash = OwnedOaepDigest(digest_name->c_str());
++      if (hash < 0) return THROW_ERR_OSSL_EVP_INVALID_DIGEST(env);
++    } else {
++      digest = Digest::FromName(digest_name->c_str());
++      if (!digest) return THROW_ERR_OSSL_EVP_INVALID_DIGEST(env);
++    }
++  }
++  mgf = hash;
+-
++
+   ArrayBufferOrViewContents<unsigned char> oaep_label(
+       !args[offset + 3]->IsUndefined() ? args[offset + 3] : Local<Value>());
+@@ -1336,25 +1367,26 @@
+-
++
+   Digest mgf1_digest;
+   if (args[offset + 4]->IsString()) {
+-    Utf8Value mgf1_str(env->isolate(), args[offset + 4]);
+-    mgf1_digest = Digest::FromName(*mgf1_str);
+-    if (!mgf1_digest) return THROW_ERR_OSSL_EVP_INVALID_DIGEST(env);
+-  }
+-
+-  const auto* rsa = data.GetRsa();
+-  OwnedRsaKey imported_rsa;
+-  const bool sign = cipher == ncrypto::Cipher::sign && operation == PublicKeyCipher::kPrivate;
+-  const bool recover = cipher == ncrypto::Cipher::recover && operation == PublicKeyCipher::kPublic;
+-  if (!rsa && (padding == RSA_PKCS1_OAEP_PADDING ||
+-               (padding == RSA_PKCS1_PADDING && (sign || recover)))) {
+-    imported_rsa = data.ImportLegacyRsa();
+-    rsa = imported_rsa.get();
++    Utf8Value name(env->isolate(), args[offset + 4]);
++    mgf1_name.emplace(*name);
++    if (rsa) {
++      mgf = OwnedOaepDigest(mgf1_name->c_str());
++      if (mgf < 0) return THROW_ERR_OSSL_EVP_INVALID_DIGEST(env);
++    } else {
++      mgf1_digest = Digest::FromName(mgf1_name->c_str());
++      if (!mgf1_digest) return THROW_ERR_OSSL_EVP_INVALID_DIGEST(env);
++    }
+   }
+   if (rsa) {
+     const size_t width = gshim_rsa_modulus_len(rsa);
+     if (width == 0) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
+     if (GetOwnedRsaPssInfo(rsa).kind == 0 &&
+         (recover || (cipher == ncrypto::Cipher::encrypt && operation == PublicKeyCipher::kPublic))) {
++      if (!recover && padding == RSA_PKCS1_PSS_PADDING) {
++        env->isolate()->ThrowException(v8::Exception::Error(
++            OneByteString(env->isolate(), "error:00000000:lib(0)::reason(0)")));
++        return;
++      }
+       if (recover && padding != RSA_PKCS1_PADDING && padding != RSA_NO_PADDING) {
+         const bool x931 = padding == RSA_X931_PADDING;
+         return ThrowOwnedRsaError(
+@@ -1366,12 +1398,33 @@
+             x931 ? "ERR_OSSL_INVALID_X931_DIGEST" : "ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE",
+             false);
+       }
++      if (recover && digest_name)
++        return ThrowOwnedRsaError(env, "error:03000094:digital envelope routines::invalid operation",
++                                  "digital envelope routines", "invalid operation", "ERR_OSSL_EVP_INVALID_OPERATION", false);
++      if (recover && mgf1_name)
++        return ThrowOwnedRsaError(env, "error:1C8000A7:Provider routines::invalid mgf1 md",
++                                  "Provider routines", "invalid mgf1 md", "ERR_OSSL_INVALID_MGF1_MD", false);
++      if (recover && oaep_label.size() != 0)
++        return ThrowOwnedRsaError(env, "error:03000093:digital envelope routines::command not supported",
++                                  "digital envelope routines", "command not supported", "ERR_OSSL_EVP_COMMAND_NOT_SUPPORTED", false);
+       const int guard = gshim_rsa_public_operation_guard(rsa);
+       if (guard == 2 || guard == 3) {
+         return ThrowOwnedRsaPublicBound(env, guard, recover);
+       }
+       if (guard != 1) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
+     }
++    if (sign && GetOwnedRsaPssInfo(rsa).kind == 0 &&
++        (padding == RSA_PKCS1_PADDING || padding == RSA_NO_PADDING) && digest_name)
++      return ThrowOwnedRsaError(env, "error:03000094:digital envelope routines::invalid operation",
++                                "digital envelope routines", "invalid operation", "ERR_OSSL_EVP_INVALID_OPERATION", false);
++    if (sign && GetOwnedRsaPssInfo(rsa).kind == 0 &&
++        (padding == RSA_PKCS1_PADDING || padding == RSA_NO_PADDING) && mgf1_name)
++      return ThrowOwnedRsaError(env, "error:1C8000A7:Provider routines::invalid mgf1 md",
++                                "Provider routines", "invalid mgf1 md", "ERR_OSSL_INVALID_MGF1_MD", false);
++    if (sign && GetOwnedRsaPssInfo(rsa).kind == 0 &&
++        (padding == RSA_PKCS1_PADDING || padding == RSA_NO_PADDING) && oaep_label.size() != 0)
++      return ThrowOwnedRsaError(env, "error:03000093:digital envelope routines::command not supported",
++                                "digital envelope routines", "command not supported", "ERR_OSSL_EVP_COMMAND_NOT_SUPPORTED", false);
+     if (padding == RSA_PKCS1_PADDING && (sign || recover)) {
+       auto result = ncrypto::DataPointer::SecureAlloc(width);
+       if (!result) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
+@@ -1382,8 +1435,11 @@
+         // Preserve their diagnostics for converted legacy keys until it can
+         // report the underlying failure precisely.
+         if (recover && imported_rsa) goto legacy_cipher;
+-        ERR_raise(ERR_LIB_RSA, sign ? RSA_R_DATA_TOO_LARGE_FOR_KEY_SIZE : RSA_R_INVALID_PADDING);
+-        return ThrowCryptoError(env, ERR_get_error());
++        return ThrowOwnedRsaError(env,
++            sign ? "error:0200006E:rsa routines::data too large for key size" : "error:0200008A:rsa routines::invalid padding",
++            "rsa routines", sign ? "data too large for key size" : "invalid padding",
++            sign ? "ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE" : "ERR_OSSL_RSA_INVALID_PADDING",
++            sign && (width <= 11 || buf.size() > width - 11));
+       }
+       Local<Value> value;
+       if (Buffer::Copy(env, result.get<const char>(), length).ToLocal(&value))
+@@ -1392,8 +1448,6 @@
+     }
+     const bool encrypt = cipher == ncrypto::Cipher::encrypt && operation == PublicKeyCipher::kPublic;
+     const bool decrypt = cipher == ncrypto::Cipher::decrypt && operation == PublicKeyCipher::kPrivate;
+-    const int hash = OwnedOaepDigest(digest);
+-    const int mgf = mgf1_digest.get() == nullptr ? hash : OwnedOaepDigest(mgf1_digest);
+     if (padding != RSA_PKCS1_OAEP_PADDING || (!encrypt && !decrypt) || !hash || !mgf)
+       return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+     auto result = ncrypto::DataPointer::SecureAlloc(width);
+@@ -1402,8 +1456,10 @@
+     if (!gshim_rsa_oaep_key(rsa, encrypt ? 1 : 0, hash, mgf,
+         oaep_label.data(), oaep_label.size(), buf.data(), buf.size(),
+         result.get<uint8_t>(), result.size(), &length)) {
+-      ERR_raise(ERR_LIB_RSA, encrypt ? RSA_R_DATA_TOO_LARGE_FOR_KEY_SIZE : RSA_R_OAEP_DECODING_ERROR);
+-      return ThrowCryptoError(env, ERR_get_error());
++      return ThrowOwnedRsaError(env,
++          encrypt ? "error:0200006E:rsa routines::data too large for key size" : "error:02000079:rsa routines::oaep decoding error",
++          "rsa routines", encrypt ? "data too large for key size" : "oaep decoding error",
++          encrypt ? "ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE" : "ERR_OSSL_RSA_OAEP_DECODING_ERROR", false);
+     }
+     Local<Value> value;
+     if (Buffer::Copy(env, result.get<const char>(), length).ToLocal(&value))
