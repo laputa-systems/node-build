@@ -1,0 +1,125 @@
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -172,10 +172,13 @@
+     TrailingData(DerTypeId),
+ 
+     /// A valid issuer for the certificate could not be found.
+     UnknownIssuer,
+ 
++    /// The attempted path reaches a self-signed peer issuer which is not trusted.
++    UntrustedSelfSignedIssuer,
++
+     /// The certificate's revocation status could not be determined.
+     UnknownRevocationStatus,
+ 
+     /// The certificate is not a v3 X.509 certificate.
+     ///
+@@ -334,11 +337,11 @@
+             Self::UnsupportedCrlSignatureAlgorithm
+             | Self::UnsupportedCrlSignatureAlgorithmContext(_)
+             | Self::UnsupportedSignatureAlgorithm
+             | Self::UnsupportedSignatureAlgorithmContext(_) => 140,
+             Self::UnsupportedCriticalExtension => 130,
+-            Self::UnsupportedCertVersion => 130,
++            Self::UnsupportedCertVersion | Self::UntrustedSelfSignedIssuer => 130,
+             Self::UnsupportedCrlVersion => 120,
+             Self::UnsupportedDeltaCrl => 110,
+             Self::UnsupportedIndirectCrl => 100,
+             Self::UnsupportedNameType => 95,
+             Self::UnsupportedRevocationReason => 90,
+--- a/src/verify_cert.rs
++++ b/src/verify_cert.rs
+@@ -47,11 +47,12 @@
+         end_entity: &'p EndEntityCert<'p>,
+         time: UnixTime,
+         verify_path: Option<&dyn Fn(&VerifiedPath<'_>) -> Result<(), Error>>,
+     ) -> Result<VerifiedPath<'p>, Error> {
+         let mut path = PartialPath::new(end_entity);
+-        match self.build_chain_inner(&mut path, time, verify_path, 0, &mut Budget::default()) {
++        let mut diagnostic_budget = Budget { signatures: 16, build_chain_calls: 16, name_constraint_comparisons: 4096 };
++        match self.build_chain_inner(&mut path, time, verify_path, 0, &mut Budget::default(), &mut diagnostic_budget) {
+             Ok(anchor) => Ok(VerifiedPath::new(end_entity, anchor, path)),
+             Err(ControlFlow::Break(err)) | Err(ControlFlow::Continue(err)) => Err(err),
+         }
+     }
+ 
+@@ -60,10 +61,11 @@
+         path: &mut PartialPath<'p>,
+         time: UnixTime,
+         verify_path: Option<&dyn Fn(&VerifiedPath<'_>) -> Result<(), Error>>,
+         sub_ca_count: usize,
+         budget: &mut Budget,
++        diagnostic_budget: &mut Budget,
+     ) -> Result<&'p TrustAnchor<'p>, ControlFlow<Error, Error>> {
+         if self
+             .distrusted_spkis
+             .contains(&path.head().spki.as_slice_less_safe())
+         {
+@@ -120,11 +122,41 @@
+             // options have been exhausted.
+             Err(ControlFlow::Continue(err)) => err,
+         };
+ 
+         loop_while_non_fatal_error(err, self.intermediate_certs, |cert_der| {
+-            let potential_issuer = Cert::from_der(untrusted::Input::from(cert_der))?;
++            let potential_issuer = match Cert::from_der(untrusted::Input::from(cert_der)) {
++                Ok(cert) => cert,
++                Err(Error::UnsupportedCertVersion) => {
++                    // Diagnostic only: inspect this exact attempted path, never trust the peer
++                    // issuer. CRL lookups and user callbacks may have side effects, so keep
++                    // their original failure unchanged. A shared budget bounds extra work.
++                    if self.revocation.is_none() && verify_path.is_none() && diagnostic_budget.consume_build_chain_call().is_ok() {
++                        if let Ok(candidate) = Cert::from_end_entity_der(untrusted::Input::from(cert_der)) {
++                            if candidate.is_v1 && public_values_eq(candidate.subject, candidate.issuer)
++                                && public_values_eq(candidate.subject, path.head().issuer)
++                                && !self.distrusted_spkis.contains(&candidate.spki.as_slice_less_safe())
++                                && candidate.validity.read_all(Error::BadDer, |v| check_validity(v, time)).is_ok()
++                                && signed_data::verify_signed_data(self.supported_sig_algs, candidate.spki, &candidate.signed_data, diagnostic_budget).is_ok()
++                            {
++                                let anchor = TrustAnchor {
++                                    subject: candidate.subject.as_slice_less_safe().into(),
++                                    subject_public_key_info: candidate.spki.as_slice_less_safe().into(),
++                                    name_constraints: None,
++                                };
++                                if self.check_signed_chain(&path.node(), time, &anchor, diagnostic_budget).is_ok()
++                                    && check_signed_chain_name_constraints(&path.node(), &anchor, diagnostic_budget).is_ok()
++                                {
++                                    return Err(Error::UntrustedSelfSignedIssuer.into());
++                                }
++                            }
++                        }
++                    }
++                    return Err(Error::UnsupportedCertVersion.into());
++                }
++                Err(error) => return Err(error.into()),
++            };
+             if !public_values_eq(potential_issuer.subject, path.head().issuer) {
+                 return Err(Error::UnknownIssuer.into());
+             }
+ 
+             // Prevent loops; see RFC 4158 section 5.2.
+@@ -140,11 +172,11 @@
+                 Role::Issuer => sub_ca_count + 1,
+             };
+ 
+             budget.consume_build_chain_call()?;
+             path.push(potential_issuer)?;
+-            let result = self.build_chain_inner(path, time, verify_path, next_sub_ca_count, budget);
++            let result = self.build_chain_inner(path, time, verify_path, next_sub_ca_count, budget, diagnostic_budget);
+             if result.is_err() {
+                 path.pop();
+             }
+ 
+             result
+@@ -1554,10 +1586,11 @@
+             &mut path,
+             time,
+             verify_path,
+             0,
+             &mut budget.unwrap_or_default(),
++            &mut Budget::default(),
+         ) {
+             Ok(anchor) => Ok(VerifiedPath::new(ee_cert, anchor, path)),
+             Err(err) => Err(err),
+         }
+     }
