@@ -73,7 +73,7 @@ int main(int argc, char** argv) {
   auto identity = node_rustls::CertifiedIdentity::Create({cert, key}, &error);
   assert(identity);
   node_rustls::ServerContextOptions server_options{
-      *identity, {"http/1.1"}, node_rustls::ProtocolVersions::kTls13, std::vector<uint16_t>{0x1302}};
+      identity.get(), {"http/1.1"}, node_rustls::ProtocolVersions::kTls13, std::vector<uint16_t>{0x1302}};
   server_options.key_logging = node_rustls::KeyLogging::kEnabled;
   auto server_config = node_rustls::ServerContext::Create(server_options, &error);
   assert(client_config && server_config);
@@ -185,7 +185,7 @@ int main(int argc, char** argv) {
   auto client_roots = node_rustls::TrustStore::Build(client_sources, &error);
   assert(client_roots);
   node_rustls::ServerContextOptions strict_options{
-      *identity, {}, node_rustls::ProtocolVersions::kTls12And13, std::nullopt,
+      identity.get(), {}, node_rustls::ProtocolVersions::kTls12And13, std::nullopt,
       node_rustls::ClientAuthentication{*client_roots,
                                         node_rustls::ClientCertificateRequirement::kRequired}};
   auto strict_server = node_rustls::ServerContext::Create(strict_options, &error);

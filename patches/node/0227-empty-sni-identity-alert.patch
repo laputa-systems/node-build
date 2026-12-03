@@ -1,0 +1,40 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -569,14 +569,14 @@
+   node_rustls::Error error;
+   if (key_cert_context_) trust_owner = key_cert_context_.get();
+   peer_trust_owner_ = BaseObjectPtr<SecureContext>(trust_owner);
+-  if (!local_identity_) {
+-    auto* selected = key_cert_context_ ? key_cert_context_.get() : identity_owner;
+-    if (selected->HasSelectedCertificate()) local_identity_ = selected->GetRustlsIdentity(&error);
+-  }
++  auto* selected = key_cert_context_ ? key_cert_context_.get() : identity_owner;
++  const bool has_identity_certificate = selected->HasSelectedCertificate();
++  if (!local_identity_ && has_identity_certificate)
++    local_identity_ = selected->GetRustlsIdentity(&error);
+   auto* identity = local_identity_.get();
+   if (include_all_identities) rustls_server_identities_ = identity_owner->GetRustlsServerIdentities(&error);
+   if (include_all_identities && rustls_server_identities_.empty()) identity = nullptr;
+-  if (!identity) {
++  if (!identity && (has_identity_certificate || error.code || !rustls_server_identities_.empty())) {
+     RustlsError(error.code ? error : node_rustls::Error{
+         RUSTLS_RESULT_INVALID_PARAMETER, "Cannot encode TLS server identity", false});
+     return false;
+@@ -616,7 +616,7 @@
+   std::optional<uint32_t> session_timeout;
+   if (!rustls_request_cert_ || !sc_->session_id_context().empty())
+     session_timeout = identity_owner->session_timeout_seconds();
+-  std::string certificate_key = identity->certificate_chain();
++  std::string certificate_key = identity ? identity->certificate_chain() : std::string();
+   std::vector<const node_rustls::CertifiedIdentity*> additional_identities;
+   for (const auto& candidate : rustls_server_identities_) {
+     if (!include_all_identities) break;
+@@ -636,7 +636,7 @@
+   rustls_server_context_ = cache ? sc_->FindRustlsServerContext(cache_key) : nullptr;
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+-        {*identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
++        {identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
+          client_auth, keylog, session_timeout, ocsp_response,
+          identity_owner->prefer_server_cipher_order(), additional_identities,
+          identity_owner->rustls_signature_schemes(), identity_owner->rustls_kx_groups(), identity_owner->rustls_cert_compression()}, &error);

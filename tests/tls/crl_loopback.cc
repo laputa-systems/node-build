@@ -53,7 +53,7 @@ int Run(int argc, char** argv, const rustls_crl_directory* directory) {
       {verify_server ? selected_cert : good_cert, verify_server ? selected_key : good_key}, &error);
   if (!identity) { std::cout << "config " << error.code << '\n'; return 0; }
   node_rustls::ServerContextOptions server_options{
-      *identity, {},
+      identity.get(), {},
       node_rustls::ProtocolVersions::kTls12And13, std::nullopt};
   if (const char* version = std::getenv("NODE_CRL_TLS_VERSION")) {
     auto selected = std::string(version) == "TLSv1.2"

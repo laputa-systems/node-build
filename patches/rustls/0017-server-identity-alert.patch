@@ -1,0 +1,25 @@
+--- a/src/server/hs.rs
++++ b/src/server/hs.rs
+@@ -482,17 +482,10 @@
+         } else {
+             let key = self.config.cert_resolver.resolve(hello).ok_or_else(|| {
+-                if self.config.signature_schemes.is_some() {
+-                    let error = if version == ProtocolVersion::TLSv1_2 {
+-                        PeerIncompatible::NoCipherSuitesInCommon
+-                    } else {
+-                        PeerIncompatible::NoSuitableConfiguredSignatureScheme
+-                    };
+-                    cx.common.send_fatal_alert(AlertDescription::HandshakeFailure, error)
++                let error = if version == ProtocolVersion::TLSv1_2 {
++                    PeerIncompatible::NoCipherSuitesInCommon
+                 } else {
+-                    cx.common.send_fatal_alert(
+-                        AlertDescription::AccessDenied,
+-                        Error::General("no server certificate chain resolved".to_owned()),
+-                    )
+-                }
++                    PeerIncompatible::NoSuitableConfiguredSignatureScheme
++                };
++                cx.common.send_fatal_alert(AlertDescription::HandshakeFailure, error)
+             })?;
+             let (suite, group) = self.choose_suite_and_kx_group(

@@ -107,7 +107,8 @@ ServerContext::~ServerContext() { rustls_server_config_free(config_); }
 
 std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions& options,
                                                       Error* error) {
-  std::vector<const rustls_certified_key*> keys{options.identity.get()};
+  std::vector<const rustls_certified_key*> keys;
+  if (options.identity) keys.push_back(options.identity->get());
   for (const auto* identity : options.additional_identities) keys.push_back(identity->get());
   rustls_result result;
   std::vector<const rustls_certified_key*> stapled_keys;
@@ -148,8 +149,10 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
   }
   result = rustls_server_config_builder_set_ignore_client_order(
       builder, options.prefer_server_cipher_order);
+  const rustls_certified_key* empty_key = nullptr;
   if (result == RUSTLS_RESULT_OK)
-    result = rustls_server_config_builder_set_certified_keys(builder, keys.data(), keys.size());
+    result = rustls_server_config_builder_set_certified_keys(
+        builder, keys.empty() ? &empty_key : keys.data(), keys.size());
   for (const auto* stapled : stapled_keys) rustls_certified_key_free(stapled);
   if (result == RUSTLS_RESULT_OK)
     result = options.session_timeout_seconds
