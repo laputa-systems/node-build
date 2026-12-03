@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -77,3 +78,56 @@ class NodeMlkemImportNativeTest(unittest.TestCase):
             result = subprocess.run([str(binary), str(fixture), "reject-retired"], input=retired, env=env,
                                     capture_output=True, text=True, check=True, timeout=60)
             self.assertEqual(result.stdout, "other legacy-encrypted keys rejected\n")
+
+    def test_generation_formats_and_cross_provider_exchange(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixture = REPO_ROOT / "tests/fixtures/crypto/mlkem-generation.cjs"
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            env = os.environ.copy()
+            env.pop("NODE_OPTIONS", None)
+            env.pop("GRAVIOLA_SHIM_MARKER", None)
+            for node in (reference, str(binary)):
+                result = subprocess.run([node, str(fixture), "contract"], env=env,
+                                        capture_output=True, text=True, check=True, timeout=60)
+                self.assertEqual(result.stdout, "generated ML-KEM contract passed\n")
+            result = subprocess.run([str(binary), str(fixture), "retired"], env=env,
+                                    capture_output=True, text=True, check=True, timeout=60)
+            self.assertEqual(result.stdout, "retired PQC generators rejected\n")
+            marker = Path(directory) / "services"
+            env["GRAVIOLA_SHIM_MARKER"] = str(marker)
+            subprocess.run([str(binary), str(fixture), "generate-only"], env=env,
+                           capture_output=True, text=True, check=True, timeout=60)
+            self.assertEqual(marker.read_text().splitlines().count("mlkem-import-private"), 3)
+            for producer, verifier in ((reference, str(binary)), (str(binary), reference)):
+                data = subprocess.run([producer, str(fixture), "produce"], env=env,
+                                      capture_output=True, text=True, check=True, timeout=60).stdout
+                result = subprocess.run([verifier, str(fixture), "verify"], input=data, env=env,
+                                        capture_output=True, text=True, check=True, timeout=60)
+                self.assertEqual(result.stdout, "generated ML-KEM exchange passed\n")
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS entropy interposition")
+    def test_generation_surfaces_entropy_failure(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
+        ))
+        if not binary.is_file():
+            self.skipTest("native Node artifact not built")
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            library = Path(directory) / "deny-entropy.dylib"
+            source = REPO_ROOT / "tests/fixtures/crypto/deny-mlkem-entropy.c"
+            subprocess.run(["cc", "-dynamiclib", str(source), "-o", str(library)], check=True, timeout=30)
+            env = {**os.environ, "DYLD_INSERT_LIBRARIES": str(library)}
+            env.pop("NODE_TEST_DENY_MLKEM_ENTROPY", None)
+            fixture = REPO_ROOT / "tests/fixtures/crypto/mlkem-generation.cjs"
+            result = subprocess.run([str(binary), str(fixture), "deny-entropy"], env=env,
+                                    capture_output=True, text=True, check=True, timeout=60)
+            self.assertEqual(result.stdout, "ML-KEM entropy failures surfaced\n")
