@@ -1,6 +1,7 @@
 #ifndef GRAVIOLA_SHIM_H_
 #define GRAVIOLA_SHIM_H_
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -311,6 +312,7 @@ enum {
   GSHIM_KEY_ALGORITHM_RSA_PSS = 2,
   GSHIM_KEY_ALGORITHM_ED25519 = 3,
   GSHIM_KEY_ENCRYPTED_PKCS8 = 4,
+  GSHIM_KEY_ALGORITHM_MLKEM768 = 5,
 };
 /* Classifies the algorithm identifier in SPKI (format 1) or PKCS#8 (format 3).
  * Encrypted PKCS#8 is classified before password handling or algorithm selection.
@@ -411,6 +413,23 @@ int gshim_scrypt(const uint8_t* pass,
                  uint64_t maxmem,
                  uint8_t* out,
                  size_t out_len);
+
+typedef struct gshim_mlkem_key gshim_mlkem_key;
+/* DER import returns 1 on success, -1 for malformed data, and -2 for an invalid
+ * expanded private key. The output slot is initialized even on failure.
+ * Private DER is PKCS#8; public DER is SPKI. Raw private input and output are
+ * 64-byte seeds; raw public keys are 1184 bytes. Export with a null output
+ * returns the required DER length. Output buffers must not alias the key or
+ * any input. Encapsulation writes 1088 ciphertext bytes and 32 secret bytes;
+ * decapsulation requires 1088 ciphertext bytes and writes 32 secret bytes. */
+int gshim_mlkem_import_der(bool private_key, const uint8_t* der, size_t len, gshim_mlkem_key** out);
+gshim_mlkem_key* gshim_mlkem_import_raw(bool private_key, const uint8_t* bytes, size_t len);
+bool gshim_mlkem_export_raw(const gshim_mlkem_key* key, bool private_key, uint8_t* out, size_t len);
+gshim_mlkem_key* gshim_mlkem_public_only(const gshim_mlkem_key* key);
+size_t gshim_mlkem_export(const gshim_mlkem_key* key, bool private_key, uint8_t* out, size_t len);
+bool gshim_mlkem_encapsulate(const gshim_mlkem_key* key, uint8_t* ciphertext, uint8_t* secret);
+bool gshim_mlkem_decapsulate(const gshim_mlkem_key* key, const uint8_t* ciphertext, size_t len, uint8_t* secret);
+void gshim_mlkem_free(gshim_mlkem_key* key);
 
 #ifdef __cplusplus
 }
