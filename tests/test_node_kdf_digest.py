@@ -31,3 +31,15 @@ class KdfDigestTest(unittest.TestCase):
                 expected = json.loads(subprocess.check_output([reference, str(fixture), "--reference"],
                                                               env=env, text=True, timeout=60))
                 self.assertEqual(actual, expected)
+
+    def test_dss1_does_not_change_generic_hash_or_hmac(self):
+        binary = os.environ.get("NODE_BUILD_TEST_BINARY")
+        baseline = os.environ.get("NODE_BUILD_BASELINE_BINARY")
+        if not binary or not baseline:
+            self.skipTest("candidate and baseline native Node binaries are required")
+        fixture = ROOT / "tests/fixtures/crypto/kdf-dss1-generic.cjs"
+        env = os.environ.copy()
+        env.pop("NODE_OPTIONS", None)
+        outputs = [subprocess.check_output([runtime, str(fixture)], text=True, timeout=15, env=env)
+                   for runtime in (baseline, binary)]
+        self.assertEqual(outputs[0], outputs[1])
