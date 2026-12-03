@@ -42,6 +42,7 @@ enum {
 };
 
 typedef struct gshim_ed25519_key gshim_ed25519_key;
+typedef struct gshim_x25519_key gshim_x25519_key;
 typedef struct gshim_pbe_encrypted_key gshim_pbe_encrypted_key;
 typedef struct gshim_pbe_decrypted_key gshim_pbe_decrypted_key;
 
@@ -56,6 +57,13 @@ enum {
   GSHIM_ED25519_PRIVATE_RAW = 2,
   GSHIM_ED25519_PUBLIC_SPKI = 3,
   GSHIM_ED25519_PRIVATE_PKCS8 = 4,
+};
+
+enum {
+  GSHIM_X25519_PUBLIC_RAW = 1,
+  GSHIM_X25519_PRIVATE_RAW = 2,
+  GSHIM_X25519_PUBLIC_SPKI = 3,
+  GSHIM_X25519_PRIVATE_PKCS8 = 4,
 };
 
 /* DER inputs use PKCS#8 for private keys and SPKI for public keys. Raw inputs
@@ -82,6 +90,22 @@ int gshim_ed25519_export(const gshim_ed25519_key* key, int format, uint8_t* out,
 int gshim_ed25519_sign(const gshim_ed25519_key* key, const uint8_t* message, size_t len, uint8_t* signature);
 int gshim_ed25519_verify(const gshim_ed25519_key* key, const uint8_t* message, size_t len, const uint8_t* signature, size_t signature_len);
 void gshim_ed25519_free(gshim_ed25519_key* key);
+/* Raw keys and agreement outputs are 32 bytes; SPKI and PKCS#8 exports are
+ * 44 and 48 bytes. Live handles and non-overlapping readable or writable
+ * buffers are required. Free each handle once after its last use. */
+gshim_x25519_key* gshim_x25519_generate(void);
+gshim_x25519_key* gshim_x25519_private_raw(const uint8_t* raw);
+gshim_x25519_key* gshim_x25519_public_raw(const uint8_t* raw);
+/* SPKI import returns 1 for X25519, 0 for another algorithm and -1 for invalid data.
+ * PKCS#8 import returns 1 for X25519, -2 for an invalid version and -1 for invalid data. */
+int gshim_x25519_public_spki(const uint8_t* der, size_t len, gshim_x25519_key** key);
+int gshim_x25519_private_pkcs8(const uint8_t* der, size_t len, gshim_x25519_key** key);
+gshim_x25519_key* gshim_x25519_public_only(const gshim_x25519_key* key);
+int gshim_x25519_export(const gshim_x25519_key* key, int format, uint8_t* out, size_t out_len);
+int gshim_x25519_agree(const gshim_x25519_key* key, const gshim_x25519_key* peer, uint8_t* out);
+int gshim_x25519_encapsulate(const gshim_x25519_key* key, uint8_t* ciphertext, uint8_t* secret);
+int gshim_x25519_decapsulate(const gshim_x25519_key* key, const uint8_t* ciphertext, size_t len, uint8_t* secret);
+void gshim_x25519_free(gshim_x25519_key* key);
 /* The encrypted DER span belongs to its handle and remains valid until freed.
  * Passwords are byte strings and may be empty or contain zero bytes.
  * Encrypted import returns 1 for an Ed25519 key, 0 for another key type,
@@ -98,6 +122,7 @@ void gshim_pbe_decrypted_free(gshim_pbe_decrypted_key* decoded);
  * Returned ciphertext uses the encrypted-data/free functions below. */
 gshim_pbe_encrypted_key* gshim_pbe_encrypt_pkcs8(const uint8_t* der, size_t der_len, int cipher, const uint8_t* password, size_t password_len);
 gshim_pbe_encrypted_key* gshim_ed25519_export_encrypted(const gshim_ed25519_key* key, int cipher, const uint8_t* password, size_t password_len);
+gshim_pbe_encrypted_key* gshim_x25519_export_encrypted(const gshim_x25519_key* key, int cipher, const uint8_t* password, size_t password_len);
 const uint8_t* gshim_pbe_encrypted_data(const gshim_pbe_encrypted_key* encoded, size_t* length);
 void gshim_pbe_encrypted_free(gshim_pbe_encrypted_key* encoded);
 
@@ -307,6 +332,7 @@ enum {
   GSHIM_KEY_ALGORITHM_RSA = 1,
   GSHIM_KEY_ALGORITHM_RSA_PSS = 2,
   GSHIM_KEY_ALGORITHM_ED25519 = 3,
+  GSHIM_KEY_ALGORITHM_X25519 = 6,
   GSHIM_KEY_ENCRYPTED_PKCS8 = 4,
 };
 /* Classifies the algorithm identifier in SPKI (format 1) or PKCS#8 (format 3).
