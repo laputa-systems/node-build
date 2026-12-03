@@ -245,12 +245,13 @@ int gshim_x509_ca(const gshim_x509* cert, int* ca);
 /* check_ip returns 1 for a match, 0 for no match, and -1 when arguments or
  * SAN decoding require the caller's fallback. ip is len readable bytes. */
 int gshim_x509_check_ip(const gshim_x509* cert, const uint8_t* ip, size_t len);
-/* check_email has the same return contract as check_ip. */
-int gshim_x509_check_email(const gshim_x509* cert, const uint8_t* email, size_t len);
-/* check_host has the same return contract as check_ip. On match, the output
- * slots receive the matching SAN bytes, borrowed for the certificate lifetime.
+/* check_email and check_host return -2 for an invalid name. Flags use the
+ * X509_CHECK_FLAG_* bit assignments exposed by Node. Other failures return -1. */
+int gshim_x509_check_email(const gshim_x509* cert, const uint8_t* email, size_t len, uint32_t flags);
+/* On a host match, the output
+ * slots receive matching SAN or subject bytes, borrowed for the certificate lifetime.
  * The slots must be writable and must not alias each other or cert. */
-int gshim_x509_check_host(const gshim_x509* cert, const uint8_t* host, size_t len,
+int gshim_x509_check_host(const gshim_x509* cert, const uint8_t* host, size_t len, uint32_t flags,
                           const uint8_t** matched, size_t* matched_len);
 /* peer_eligible returns PRESENT only for the supported peer-inspection
  * subset, ABSENT for other certificates, or ERROR for an invalid handle. It

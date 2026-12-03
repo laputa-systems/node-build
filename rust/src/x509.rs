@@ -1227,26 +1227,26 @@ mod tests {
         let mut cert = super::certificate_envelope(&pem.contents).unwrap();
         let extension = cert.extensions.iter_mut().find(|entry| entry.oid == "2.5.29.17").unwrap();
         extension.value = super::der_sequence(&super::der_value(0x81, b"Alice@example.test"));
-        assert_eq!(super::check_email(&cert, b"Alice@EXAMPLE.TEST"), Ok(true));
-        assert_eq!(super::check_email(&cert, b"alice@example.test"), Ok(false));
-        assert_eq!(super::check_email(&cert, b"Alice@example.test\0"), Err(()));
+        assert_eq!(super::check_email(&cert, b"Alice@EXAMPLE.TEST", 0), Ok(true));
+        assert_eq!(super::check_email(&cert, b"alice@example.test", 0), Ok(false));
+        assert_eq!(super::checked_name_input(b"Alice@example.test\0"), Some(&b"Alice@example.test"[..]));
         let extension = cert.extensions.iter().find(|entry| entry.oid == "2.5.29.17").unwrap();
         cert.extensions.push(super::CertificateExtension { oid: extension.oid.clone(), critical: extension.critical, value: extension.value.clone() });
-        assert_eq!(super::check_email(&cert, b"Alice@example.test"), Err(()));
+        assert_eq!(super::check_email(&cert, b"Alice@example.test", 0), Err(()));
     }
 
     #[test]
-    fn host_matching_returns_san_and_rejects_complex_patterns() {
+    fn host_matching_returns_san_for_wildcards_and_subdomains() {
         let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/test-cert.pem")).next().unwrap().unwrap();
         let mut cert = super::certificate_envelope(&pem.contents).unwrap();
         let extension = cert.extensions.iter_mut().find(|entry| entry.oid == "2.5.29.17").unwrap();
         extension.value = super::der_sequence(&super::der_value(0x82, b"Example.test"));
-        assert_eq!(super::check_host(&cert, b"example.TEST"), Ok(Some(&b"Example.test"[..])));
-        assert_eq!(super::check_host(&cert, b"other.test"), Ok(None));
-        assert_eq!(super::check_host(&cert, b".test"), Err(()));
+        assert_eq!(super::check_host(&cert, b"example.TEST", 0), Ok(Some(&b"Example.test"[..])));
+        assert_eq!(super::check_host(&cert, b"other.test", 0), Ok(None));
+        assert_eq!(super::check_host(&cert, b".test", 0), Ok(Some(&b"Example.test"[..])));
         let extension = cert.extensions.iter_mut().find(|entry| entry.oid == "2.5.29.17").unwrap();
         extension.value = super::der_sequence(&super::der_value(0x82, b"*.example.test"));
-        assert_eq!(super::check_host(&cert, b"www.example.test"), Err(()));
+        assert_eq!(super::check_host(&cert, b"www.example.test", 0), Ok(Some(&b"*.example.test"[..])));
     }
 
     #[test]
@@ -2537,97 +2537,152 @@ fn check_ip(cert: &X509Handle, ip: &[u8]) -> Result<bool, ()> {
     let mut extensions = cert.extensions.iter().filter(|extension| extension.oid == "2.5.29.17");
     let Some(extension) = extensions.next() else { return Ok(false) };
     if extensions.next().is_some() || subject_alt_name(&extension.value).is_none() { return Err(()); }
-    let mut encoded = content(&extension.value, 0x30).ok_or(())?;
-    while !encoded.is_empty() {
-        let tag = *encoded.first().ok_or(())?;
-        if !matches!(tag, 0x81 | 0x82 | 0x86 | 0x87) { return Err(()); }
-        take(&mut encoded, tag).ok_or(())?;
-    }
     let (rest, names) = x509_parser::extensions::SubjectAlternativeName::from_der(&extension.value).map_err(|_| ())?;
     if !rest.is_empty() { return Err(()); }
     Ok(names.general_names.iter().any(|name| matches!(name, GeneralName::IPAddress(value) if *value == ip)))
 }
 
-fn check_email(cert: &X509Handle, email: &[u8]) -> Result<bool, ()> {
-    if email.is_empty() || !email.is_ascii() || email.contains(&0) { return Err(()); }
-    let mut extensions = cert.extensions.iter().filter(|extension| extension.oid == "2.5.29.17");
-    let Some(extension) = extensions.next() else { return Err(()) };
-    if extensions.next().is_some() || subject_alt_name(&extension.value).is_none() { return Err(()); }
-    let mut encoded = content(&extension.value, 0x30).ok_or(())?;
-    while !encoded.is_empty() {
-        let tag = *encoded.first().ok_or(())?;
-        if !matches!(tag, 0x81 | 0x82 | 0x86 | 0x87) { return Err(()); }
-        take(&mut encoded, tag).ok_or(())?;
+const ALWAYS_SUBJECT: u32 = 0x01;
+const NO_WILDCARDS: u32 = 0x02;
+const NO_PARTIAL: u32 = 0x04;
+const MULTI_LABEL: u32 = 0x08;
+const SINGLE_SUBDOMAIN: u32 = 0x10;
+const NEVER_SUBJECT: u32 = 0x20;
+
+fn equal_email(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() { return false; }
+    let split = a.iter().zip(b).rposition(|(a, b)| *a == b'@' || *b == b'@').unwrap_or(0);
+    if split == 0 { return a == b; }
+    a[..split] == b[..split] && a[split..].eq_ignore_ascii_case(&b[split..]) && !a[split..].contains(&0)
+}
+
+// Mirrors OpenSSL's hostname wildcard grammar: one wildcard in the first
+// label, at its edge, followed by at least two further labels.
+fn wildcard_position(pattern: &[u8], flags: u32) -> Option<usize> {
+    let mut star = None;
+    let mut dots = 0;
+    let mut start = true;
+    let mut hyphen = false;
+    let mut idna = false;
+    for (i, &c) in pattern.iter().enumerate() {
+        if c == b'*' {
+            let end = i + 1 == pattern.len() || pattern[i + 1] == b'.';
+            if star.is_some() || idna || dots != 0 || (!start && !end) ||
+                (flags & NO_PARTIAL != 0 && (!start || !end)) { return None; }
+            star = Some(i);
+            start = false;
+        } else if c.is_ascii_alphanumeric() {
+            if start && pattern[i..].get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"xn--")) { idna = true; }
+            hyphen = false;
+            start = false;
+        } else if c == b'.' {
+            if start || hyphen { return None; }
+            start = true;
+            idna = false;
+            dots += 1;
+        } else if c == b'-' {
+            if start { return None; }
+            hyphen = true;
+        } else { return None; }
     }
-    let (rest, names) = x509_parser::extensions::SubjectAlternativeName::from_der(&extension.value).map_err(|_| ())?;
-    if !rest.is_empty() { return Err(()); }
+    if start || hyphen || dots < 2 { return None; }
+    star
+}
+
+fn equal_host(pattern: &[u8], host: &[u8], flags: u32) -> bool {
+    let dot = host.len() > 1 && host[0] == b'.';
+    if dot {
+        if pattern.len() < host.len() || pattern.contains(&0) { return false; }
+        let prefix = &pattern[..pattern.len() - host.len()];
+        return (flags & SINGLE_SUBDOMAIN == 0 || !prefix.contains(&b'.')) &&
+            pattern[pattern.len() - host.len()..].eq_ignore_ascii_case(host);
+    }
+    let star = if flags & NO_WILDCARDS == 0 { wildcard_position(pattern, flags) } else { None };
+    let Some(star) = star else { return !pattern.contains(&0) && pattern.eq_ignore_ascii_case(host) };
+    let prefix = &pattern[..star];
+    let suffix = &pattern[star + 1..];
+    if host.len() < prefix.len() + suffix.len() || !host[..prefix.len()].eq_ignore_ascii_case(prefix) ||
+        !host[host.len() - suffix.len()..].eq_ignore_ascii_case(suffix) { return false; }
+    let wildcard = &host[prefix.len()..host.len() - suffix.len()];
+    let full = prefix.is_empty() && suffix.first() == Some(&b'.');
+    if full && wildcard.is_empty() { return false; }
+    if !full && host.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(b"xn--")) { return false; }
+    if wildcard == b"*" { return true; }
+    wildcard.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-' ||
+        (full && flags & MULTI_LABEL != 0 && *c == b'.'))
+}
+
+fn matching_name<'a>(cert: &'a X509Handle, input: &[u8], flags: u32, email: bool) -> Result<Option<&'a [u8]>, ()> {
+    let mut extensions = cert.extensions.iter().filter(|extension| extension.oid == "2.5.29.17");
     let mut present = false;
-    let mut matched = false;
-    for name in names.general_names {
-        if let GeneralName::RFC822Name(value) = name {
-            let value = value.as_bytes();
-            if !value.is_ascii() || value.contains(&0) { return Err(()); }
+    if let Some(extension) = extensions.next() {
+        if extensions.next().is_some() || subject_alt_name(&extension.value).is_none() { return Err(()); }
+        let (rest, names) = x509_parser::extensions::SubjectAlternativeName::from_der(&extension.value).map_err(|_| ())?;
+        if !rest.is_empty() { return Err(()); }
+        for name in names.general_names {
+            let value = match name {
+                GeneralName::DNSName(value) if !email => value.as_bytes(),
+                GeneralName::RFC822Name(value) if email => value.as_bytes(),
+                GeneralName::OtherName(_, _) if email => return Err(()),
+                _ => continue,
+            };
             present = true;
-            if value.is_empty() || value.len() != email.len() { continue; }
-            let split = value.iter().zip(email).rposition(|(a, b)| *a == b'@' || *b == b'@').unwrap_or(value.len());
-            matched |= value[..split] == email[..split] && value[split..].eq_ignore_ascii_case(&email[split..]);
+            if !value.is_empty() && if email { equal_email(value, input) } else { equal_host(value, input, flags) } {
+                return Ok(Some(value));
+            }
         }
     }
-    if !present { return Err(()); }
-    Ok(matched)
+    if flags & NEVER_SUBJECT != 0 || (present && flags & ALWAYS_SUBJECT == 0) { return Ok(None); }
+    let entries = cert.subject_entries.get_or_init(|| name_entries(&cert.subject)).as_ref().ok_or(())?;
+    let oid = if email { "1.2.840.113549.1.9.1" } else { "2.5.4.3" };
+    for entry in entries.iter().filter(|entry| entry.oid == oid) {
+        let value = entry.value.as_deref().ok_or(())?;
+        if !value.is_empty() && if email { equal_email(value, input) } else { equal_host(value, input, flags) } {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
+}
+
+fn check_email(cert: &X509Handle, email: &[u8], flags: u32) -> Result<bool, ()> {
+    Ok(matching_name(cert, email, flags, true)?.is_some())
 }
 
 /// # Safety
 /// `cert` is live and `email` is `len` readable bytes for this call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gshim_x509_check_email(cert: *const X509Handle, email: *const u8, len: usize) -> i32 {
+pub unsafe extern "C" fn gshim_x509_check_email(cert: *const X509Handle, email: *const u8, len: usize, flags: u32) -> i32 {
     // SAFETY: caller supplies null or a live handle.
     let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
     // SAFETY: the input is readable under the caller's contract.
     let Some(email) = (unsafe { super::input(email, len) }) else { return -1 };
-    let Ok(matched) = check_email(cert, email) else { return -1 };
+    let Some(email) = checked_name_input(email) else { return -2 };
+    let Ok(matched) = check_email(cert, email, flags) else { return -1 };
     super::record_service("x509:check-email");
     i32::from(matched)
 }
 
-fn check_host<'a>(cert: &'a X509Handle, host: &[u8]) -> Result<Option<&'a [u8]>, ()> {
-    if host.is_empty() || !host.is_ascii() || host.contains(&0) || host.contains(&b'*') || host[0] == b'.' { return Err(()); }
-    let mut extensions = cert.extensions.iter().filter(|extension| extension.oid == "2.5.29.17");
-    let Some(extension) = extensions.next() else { return Err(()) };
-    if extensions.next().is_some() || subject_alt_name(&extension.value).is_none() { return Err(()); }
-    let mut encoded = content(&extension.value, 0x30).ok_or(())?;
-    while !encoded.is_empty() {
-        let tag = *encoded.first().ok_or(())?;
-        if !matches!(tag, 0x81 | 0x82 | 0x86 | 0x87) { return Err(()); }
-        take(&mut encoded, tag).ok_or(())?;
-    }
-    let (rest, names) = x509_parser::extensions::SubjectAlternativeName::from_der(&extension.value).map_err(|_| ())?;
-    if !rest.is_empty() { return Err(()); }
-    let mut present = false;
-    let mut matched = None;
-    for name in names.general_names {
-        if let GeneralName::DNSName(value) = name {
-            let value = value.as_bytes();
-            if !value.is_ascii() || value.contains(&0) || value.contains(&b'*') { return Err(()); }
-            present = true;
-            if !value.is_empty() && matched.is_none() && value.eq_ignore_ascii_case(host) { matched = Some(value); }
-        }
-    }
-    if !present { return Err(()); }
-    Ok(matched)
+fn checked_name_input(input: &[u8]) -> Option<&[u8]> {
+    let input = if input.len() > 1 && input.last() == Some(&0) { &input[..input.len() - 1] } else { input };
+    (!input.contains(&0)).then_some(input)
+}
+
+fn check_host<'a>(cert: &'a X509Handle, host: &[u8], flags: u32) -> Result<Option<&'a [u8]>, ()> {
+    matching_name(cert, host, flags, false)
 }
 
 /// # Safety
 /// `cert` is live, `host` is `len` readable bytes, and both output slots are
 /// writable and do not alias the certificate or each other.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn gshim_x509_check_host(cert: *const X509Handle, host: *const u8, len: usize, matched: *mut *const u8, matched_len: *mut usize) -> i32 {
+pub unsafe extern "C" fn gshim_x509_check_host(cert: *const X509Handle, host: *const u8, len: usize, flags: u32, matched: *mut *const u8, matched_len: *mut usize) -> i32 {
     // SAFETY: caller supplies null or a live handle.
     let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
     // SAFETY: the input is readable under the caller's contract.
     let Some(host) = (unsafe { super::input(host, len) }) else { return -1 };
     if matched.is_null() || matched_len.is_null() { return -1; }
-    let Ok(result) = check_host(cert, host) else { return -1 };
+    let Some(host) = checked_name_input(host) else { return -2 };
+    let Ok(result) = check_host(cert, host, flags) else { return -1 };
     super::record_service("x509:check-host");
     if let Some(value) = result {
         // SAFETY: both slots are writable and do not alias the certificate.
