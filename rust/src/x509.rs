@@ -2065,14 +2065,38 @@ fn issuer_match(subject: &X509Handle, issuer: &X509Handle, require_signing_usage
     let key = parent.public_key().algorithm.algorithm.to_id_string();
     let compatible = match signature.as_str() {
         "1.2.840.113549.1.1.5" | "1.2.840.113549.1.1.11" | "1.2.840.113549.1.1.12" |
-        "1.2.840.113549.1.1.13" | "1.2.840.113549.1.1.14" => key == "1.2.840.113549.1.1.1",
+        "1.2.840.113549.1.1.13" | "1.2.840.113549.1.1.14" |
+        "2.16.840.1.101.3.4.3.13" | "2.16.840.1.101.3.4.3.14" |
+        "2.16.840.1.101.3.4.3.15" | "2.16.840.1.101.3.4.3.16" => key == "1.2.840.113549.1.1.1",
         "1.2.840.113549.1.1.10" => key == "1.2.840.113549.1.1.1" || key == "1.2.840.113549.1.1.10",
         "1.2.840.10045.4.1" | "1.2.840.10045.4.3.1" | "1.2.840.10045.4.3.2" |
-        "1.2.840.10045.4.3.3" | "1.2.840.10045.4.3.4" => key == "1.2.840.10045.2.1",
+        "1.2.840.10045.4.3.3" | "1.2.840.10045.4.3.4" |
+        "2.16.840.1.101.3.4.3.9" | "2.16.840.1.101.3.4.3.10" |
+        "2.16.840.1.101.3.4.3.11" | "2.16.840.1.101.3.4.3.12" => key == "1.2.840.10045.2.1",
         "1.3.101.112" | "1.3.101.113" => key == signature,
         _ => return None,
     };
     if !compatible { return Some(false); }
+    let cached = ["2.5.29.19", "2.5.29.15", "2.5.29.37", "2.5.29.14", "2.5.29.35",
+                  "2.5.29.17", "2.5.29.30", "2.5.29.31"];
+    for cert in [&child, &parent] {
+        let mut seen = Vec::new();
+        for extension in cert.extensions() {
+            let oid = extension.oid.to_id_string();
+            if oid == "1.3.6.1.5.5.7.1.14" || oid == "2.16.840.1.113730.1.1" ||
+               oid == "1.3.6.1.5.5.7.1.7" || oid == "1.3.6.1.5.5.7.1.8" { return None; }
+            if cached.contains(&oid.as_str()) {
+                if seen.contains(&oid) || extension.parsed_extension().error().is_some() { return None; }
+                seen.push(oid);
+            }
+            if matches!(extension.parsed_extension(), ParsedExtension::KeyUsage(value) if value.flags == 0) {
+                return None;
+            }
+            if let ParsedExtension::CRLDistributionPoints(points) = extension.parsed_extension()
+                && points.iter().any(|point| point.distribution_point.is_none() &&
+                    point.crl_issuer.as_ref().is_none_or(Vec::is_empty)) { return None; }
+        }
+    }
     let mut authority = None;
     let mut identifier = None;
     let mut usage = None;
@@ -2081,8 +2105,6 @@ fn issuer_match(subject: &X509Handle, issuer: &X509Handle, require_signing_usage
             ParsedExtension::AuthorityKeyIdentifier(value) => {
                 if authority.replace(value).is_some() { return None; }
             }
-            ParsedExtension::ParseError { .. } => return None,
-            _ if extension.oid.to_id_string() == "1.3.6.1.5.5.7.1.14" => return None,
             _ => (),
         }
     }
@@ -2094,7 +2116,6 @@ fn issuer_match(subject: &X509Handle, issuer: &X509Handle, require_signing_usage
             ParsedExtension::KeyUsage(value) => {
                 if usage.replace(value).is_some() { return None; }
             }
-            ParsedExtension::ParseError { .. } => return None,
             _ => (),
         }
     }
@@ -2124,7 +2145,10 @@ fn issuer_match(subject: &X509Handle, issuer: &X509Handle, require_signing_usage
 pub unsafe extern "C" fn gshim_x509_issued_by(subject: *const X509Handle, issuer: *const X509Handle) -> i32 {
     // SAFETY: both pointers are live handles under the caller contract.
     let (Some(subject), Some(issuer)) = (unsafe { subject.as_ref() }, unsafe { issuer.as_ref() }) else { return -1 };
-    issuer_match(subject, issuer, true).map_or(-1, i32::from)
+    match issuer_match(subject, issuer, true) {
+        Some(result) => { super::record_service("x509:check-issued"); i32::from(result) }
+        None => -1,
+    }
 }
 
 /// # Safety
@@ -2641,4 +2665,33 @@ mod issuer_tests {
         assert_eq!(issuer_match(&chain[0], &root, true), Some(false));
         assert_eq!(issuer_match(&root, &root, true), Some(true));
     }
+    #[test]
+    fn rsa_sha3_and_uncached_malformed_extensions_are_classified() {
+        let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/tls/crl/sha3-self.pem"))
+            .next().unwrap().unwrap();
+        let oid = [0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x0e];
+        for value in 0x0d..=0x10 {
+            let mut der = pem.contents.clone();
+            let offsets = der.windows(oid.len()).enumerate().filter_map(|(index, bytes)|
+                (bytes == oid).then_some(index)).collect::<Vec<_>>();
+            assert_eq!(offsets.len(), 2);
+            for offset in offsets { der[offset + oid.len() - 1] = value; }
+            let cert = certificate_envelope(&der).unwrap();
+            assert_eq!(issuer_match(&cert, &cert, true), Some(true));
+        }
+        let chain = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/tls/crl/chain.pem"))
+            .map(|pem| pem.unwrap().contents).collect::<Vec<_>>();
+        let mut malformed = chain[0].clone();
+        let authority = [0x06, 0x03, 0x55, 0x1d, 0x23];
+        let offset = malformed.windows(authority.len()).position(|bytes| bytes == authority).unwrap();
+        malformed[offset + authority.len() - 1] = 0x24;
+        let subject = certificate_envelope(&malformed).unwrap();
+        let issuer = certificate_envelope(&chain[1]).unwrap();
+        assert_eq!(issuer_match(&subject, &issuer, true), Some(true));
+        malformed[offset + authority.len() - 1] = 0x23;
+        malformed[offset + authority.len() + 2] = 0x31;
+        let subject = certificate_envelope(&malformed).unwrap();
+        assert_eq!(issuer_match(&subject, &issuer, true), None);
+    }
+
 }

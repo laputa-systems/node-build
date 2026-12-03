@@ -6,10 +6,12 @@
 #include "ncrypto.h"
 #include "util-inl.h"
 
+#include <climits>
 #include <cstring>
 #include <ctime>
 #include <limits>
 #include <memory>
+#include <optional>
 
 namespace node::crypto {
 
@@ -77,6 +79,38 @@ int RustlsUnknownIssuerError(const std::vector<std::span<const uint8_t>>& chain)
                            : X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY;
 }
 
+enum class IssuerSource { kPeer, kStore };
+
+static std::optional<bool> MatchesIssuer(
+    const gshim_x509* subject,
+    const gshim_x509* issuer,
+    const std::vector<uint8_t>& subject_der,
+    const std::vector<uint8_t>& issuer_der,
+    IssuerSource source) {
+  if (subject && issuer) {
+    int result = source == IssuerSource::kPeer ? gshim_x509_issued_by(subject, issuer)
+                                               : gshim_x509_likely_issued_by(subject, issuer);
+    if (result >= 0) return result == 1;
+  }
+  ncrypto::ClearErrorOnReturn clear_error_on_return;
+  const unsigned char* subject_cursor = subject_der.data();
+  const unsigned char* issuer_cursor = issuer_der.data();
+  ncrypto::X509Pointer parsed_subject(d2i_X509(nullptr, &subject_cursor, subject_der.size()));
+  ncrypto::X509Pointer parsed_issuer(d2i_X509(nullptr, &issuer_cursor, issuer_der.size()));
+  if (!parsed_subject || !parsed_issuer || subject_cursor != subject_der.data() + subject_der.size() ||
+      issuer_cursor != issuer_der.data() + issuer_der.size()) return std::nullopt;
+  if (source == IssuerSource::kPeer) return parsed_subject.view().isIssuedBy(parsed_issuer.view());
+  std::unique_ptr<X509_STORE, decltype(&X509_STORE_free)> store(X509_STORE_new(), X509_STORE_free);
+  std::unique_ptr<X509_STORE_CTX, decltype(&X509_STORE_CTX_free)> context(X509_STORE_CTX_new(), X509_STORE_CTX_free);
+  if (!store || !context || X509_STORE_add_cert(store.get(), parsed_issuer.get()) != 1 ||
+      X509_STORE_CTX_init(context.get(), store.get(), nullptr, nullptr) != 1) return std::nullopt;
+  X509* found = nullptr;
+  int result = X509_STORE_CTX_get1_issuer(&found, context.get(), parsed_subject.get());
+  ncrypto::X509Pointer owned(found);
+  if (result < 0) return std::nullopt;
+  return result == 1;
+}
+
 v8::MaybeLocal<v8::Value> RustlsPeerCertificate(
     Environment* env,
     const std::vector<std::span<const uint8_t>>& chain,
@@ -94,13 +128,37 @@ v8::MaybeLocal<v8::Value> RustlsPeerCertificate(
     for (const auto& pem : roots) {
       OwnedCertificate cert(gshim_x509_new_trust(
           reinterpret_cast<const uint8_t*>(pem.data()), pem.size()), gshim_x509_free);
-      if (!cert) continue;
-      gshim_x509_value* raw = nullptr;
-      if (gshim_x509_get(cert.get(), GSHIM_X509_RAW_DER, &raw) != GSHIM_X509_PRESENT)
+      if (!cert) {
+        ncrypto::ClearErrorOnReturn clear_error_on_return;
+        ncrypto::BIOPointer bio(pem.size() <= INT_MAX ? BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())) : nullptr);
+        ncrypto::X509Pointer parsed(bio ? PEM_read_bio_X509_AUX(bio.get(), nullptr, nullptr, nullptr) : nullptr);
+        int length = parsed ? i2d_X509(parsed.get(), nullptr) : 0;
+        if (length <= 0) {
+          THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Cannot decode CA certificate");
+          return {};
+        }
+        std::vector<uint8_t> der(static_cast<size_t>(length));
+        unsigned char* cursor = der.data();
+        if (i2d_X509(parsed.get(), &cursor) != length || cursor != der.data() + der.size()) {
+          THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Cannot encode CA certificate");
+          return {};
+        }
+        encoded.push_back(std::move(der));
+        candidates.push_back(std::move(cert));
         continue;
+      }
+      gshim_x509_value* raw = nullptr;
+      if (gshim_x509_get(cert.get(), GSHIM_X509_RAW_DER, &raw) != GSHIM_X509_PRESENT) {
+        THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Cannot encode CA certificate");
+        return {};
+      }
       std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> der(raw, gshim_x509_value_free);
       size_t length = 0;
       const uint8_t* data = gshim_x509_value_data(der.get(), &length);
+      if (!data || length == 0) {
+        THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Cannot encode CA certificate");
+        return {};
+      }
       encoded.emplace_back(data, data + length);
       candidates.push_back(std::move(cert));
     }
@@ -109,34 +167,55 @@ v8::MaybeLocal<v8::Value> RustlsPeerCertificate(
   }
   std::vector<size_t> order{0};
   bool self_issued = false;
-  if (detailed && candidates[0]) {
+  if (detailed) {
     std::vector<bool> used(candidates.size(), false);
     used[0] = true;
     size_t current = 0;
     for (;;) {
       size_t next = candidates.size();
       for (size_t i = 1; i < chain.size(); i++) {
-        if (!used[i] && candidates[i] &&
-            gshim_x509_issued_by(candidates[current].get(), candidates[i].get()) == 1) {
-          next = i;
-          break;
+        if (used[i]) continue;
+        auto matched = MatchesIssuer(candidates[current].get(), candidates[i].get(),
+                                     encoded[current], encoded[i], IssuerSource::kPeer);
+        if (!matched) {
+          THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Cannot compare certificate issuer");
+          return {};
         }
+        if (*matched) { next = i; break; }
       }
       if (next == candidates.size()) {
-        if (gshim_x509_issued_by(candidates[current].get(), candidates[current].get()) == 1) {
-          self_issued = true;
-          break;
+        auto self = MatchesIssuer(candidates[current].get(), candidates[current].get(),
+                                  encoded[current], encoded[current], IssuerSource::kPeer);
+        if (!self) {
+          THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Cannot compare certificate issuer");
+          return {};
         }
+        if (*self) { self_issued = true; break; }
         int64_t best_expiration = std::numeric_limits<int64_t>::min();
         const int64_t now = std::time(nullptr);
         for (size_t i = chain.size(); i < candidates.size(); i++) {
-          if (used[i] || !candidates[i] ||
-              gshim_x509_likely_issued_by(candidates[current].get(), candidates[i].get()) != 1)
-            continue;
+          if (used[i]) continue;
+          auto matched = MatchesIssuer(candidates[current].get(), candidates[i].get(),
+                                       encoded[current], encoded[i], IssuerSource::kStore);
+          if (!matched) {
+            THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Cannot compare certificate issuer");
+            return {};
+          }
+          if (!*matched) continue;
           int64_t valid_from = 0;
           int64_t valid_to = 0;
           bool has_start = gshim_x509_time(candidates[i].get(), GSHIM_X509_VALID_FROM, &valid_from) == 1;
           bool has_end = gshim_x509_time(candidates[i].get(), GSHIM_X509_VALID_TO, &valid_to) == 1;
+          if (!candidates[i]) {
+            ncrypto::ClearErrorOnReturn clear_error_on_return;
+            const unsigned char* cursor = encoded[i].data();
+            ncrypto::X509Pointer cert(d2i_X509(nullptr, &cursor, encoded[i].size()));
+            std::tm from = {}, to = {};
+            has_start = cert && ASN1_TIME_to_tm(X509_get0_notBefore(cert.get()), &from) == 1;
+            has_end = cert && ASN1_TIME_to_tm(X509_get0_notAfter(cert.get()), &to) == 1;
+            if (has_start) valid_from = timegm(&from);
+            if (has_end) valid_to = timegm(&to);
+          }
           if (has_start && has_end && valid_from <= now && now <= valid_to) {
             next = i;
             break;
@@ -158,7 +237,10 @@ v8::MaybeLocal<v8::Value> RustlsPeerCertificate(
     const auto& der = encoded[order[i - 1]];
     bool handled = false;
     v8::Local<v8::Value> value;
-    auto owned = X509Certificate::OwnedToObject(env, der.data(), der.size(), &handled);
+    auto owned = detailed && candidates[order[i - 1]]
+        ? X509Certificate::OwnedToObject(env, candidates[order[i - 1]].get(),
+                                         der.data(), der.size(), &handled)
+        : X509Certificate::OwnedToObject(env, der.data(), der.size(), &handled);
     if (handled) {
       if (!owned.ToLocal(&value)) return {};
     } else {

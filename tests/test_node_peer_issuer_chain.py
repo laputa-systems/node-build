@@ -29,6 +29,10 @@ class PeerIssuerChainTest(unittest.TestCase):
             "unknown": ["localhost"],
             "direct": ["localhost"],
             "self-signed": ["localhost", "self"],
+            "sha3-self-signed": ["localhost", "self"],
+            "unsupported-self-signed": ["localhost", "self"],
+            "malformed-unrelated": ["localhost", "CRL Test Intermediate", "CRL Test CA", "self"],
+            "malformed-authority": ["localhost"],
             "add-root-after-handshake": ["localhost", "CRL Test Intermediate", "CRL Test CA", "self"],
         }
         expected = [[name, role, False, chain] for role in ("server", "client")
