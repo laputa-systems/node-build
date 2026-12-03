@@ -1,0 +1,13 @@
+--- a/src/node.cc
++++ b/src/node.cc
+@@ -1248,8 +1248,8 @@
+     }
+     crypto::InstallFipsIndicatorCallback();
+ 
+-    // Ensure CSPRNG is properly seeded.
+-    CHECK(ncrypto::CSPRNG(nullptr, 0));
++    unsigned char entropy_probe;
++    CHECK(ncrypto::CSPRNG(&entropy_probe, sizeof(entropy_probe)));
+ 
+     V8::SetEntropySource([](unsigned char* buffer, size_t length) {
+       // V8 falls back to very weak entropy when this function fails
