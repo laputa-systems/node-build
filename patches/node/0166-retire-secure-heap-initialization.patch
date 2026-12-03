@@ -1,0 +1,152 @@
+--- a/src/node_options.h
++++ b/src/node_options.h
+@@ -422,10 +422,6 @@
+   std::vector<std::string> cmdline;
+ 
+   int64_t v8_thread_pool_size = 4;
+-#if HAVE_OPENSSL
+-  int64_t secure_heap = 0;
+-  int64_t secure_heap_min = 2;
+-#endif  // HAVE_OPENSSL
+ 
+   DEFINE_BOOL_FIELD(zero_fill_all_buffers) = false;
+   DEFINE_BOOL_FIELD(debug_arraybuffer_allocations) = false;
+--- a/src/node_options.cc
++++ b/src/node_options.cc
+@@ -152,22 +152,6 @@
+   }
+ #endif
+ 
+-  // Any value less than 2 disables use of the secure heap.
+-#ifndef V8_ENABLE_SANDBOX
+-  // The secure heap is not supported when V8_ENABLE_SANDBOX is enabled.
+-  if (secure_heap >= 2) {
+-    if ((secure_heap & (secure_heap - 1)) != 0)
+-      errors->push_back("--secure-heap must be a power of 2");
+-    secure_heap_min =
+-        std::min({
+-            secure_heap,
+-            secure_heap_min,
+-            static_cast<int64_t>(std::numeric_limits<int>::max())});
+-    secure_heap_min = std::max(static_cast<int64_t>(2), secure_heap_min);
+-    if ((secure_heap_min & (secure_heap_min - 1)) != 0)
+-      errors->push_back("--secure-heap-min must be a power of 2");
+-  }
+-#endif  // V8_ENABLE_SANDBOX
+ #endif  // HAVE_OPENSSL
+ 
+   if (!build_sea.empty()) {
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -358,24 +358,6 @@
+   memset(ptr, 0, len);
+   return DataPointer(ptr, len);
+ #endif
+-}
+-
+-size_t DataPointer::GetSecureHeapUsed() {
+-  return CRYPTO_secure_malloc_initialized() ? CRYPTO_secure_used() : 0;
+-}
+-
+-DataPointer::InitSecureHeapResult DataPointer::TryInitSecureHeap(size_t amount,
+-                                                                 size_t min) {
+-  switch (CRYPTO_secure_malloc_init(amount, min)) {
+-    case 0:
+-      return InitSecureHeapResult::FAILED;
+-    case 2:
+-      return InitSecureHeapResult::UNABLE_TO_MEMORY_MAP;
+-    case 1:
+-      return InitSecureHeapResult::OK;
+-    default:
+-      return InitSecureHeapResult::FAILED;
+-  }
+ }
+ 
+ DataPointer DataPointer::Copy(const Buffer<const void>& buffer) {
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -773,21 +773,6 @@
+   // will fail if there is not enough free space remaining in the
+   // secure heap space.
+   static DataPointer SecureAlloc(size_t len);
+-
+-  // If the secure heap is enabled, returns the amount of data that
+-  // has been allocated from the heap.
+-  static size_t GetSecureHeapUsed();
+-
+-  enum class InitSecureHeapResult {
+-    FAILED,
+-    UNABLE_TO_MEMORY_MAP,
+-    OK,
+-  };
+-
+-  // Attempt to initialize the secure heap. The secure heap is not
+-  // supported on all operating systems and whenever boringssl is
+-  // used.
+-  static InitSecureHeapResult TryInitSecureHeap(size_t amount, size_t min);
+ 
+   DataPointer() = default;
+   explicit DataPointer(void* data, size_t len, bool secure = false);
+--- a/src/crypto/crypto_util.cc
++++ b/src/crypto/crypto_util.cc
+@@ -34,7 +34,6 @@
+ using v8::ArrayBuffer;
+ using v8::ArrayBufferView;
+ using v8::BackingStore;
+-using v8::BigInt;
+ using v8::Context;
+ using v8::EscapableHandleScope;
+ using v8::Exception;
+@@ -243,25 +242,6 @@
+   ncrypto::ConfigurePqcEncoding();
+   OPENSSL_INIT_free(settings);
+   settings = nullptr;
+-
+-#ifndef _WIN32
+-  if (per_process::cli_options->secure_heap != 0) {
+-    switch (DataPointer::TryInitSecureHeap(
+-        per_process::cli_options->secure_heap,
+-        per_process::cli_options->secure_heap_min)) {
+-      case DataPointer::InitSecureHeapResult::FAILED:
+-        fprintf(stderr, "Unable to initialize openssl secure heap.\n");
+-        break;
+-      case DataPointer::InitSecureHeapResult::UNABLE_TO_MEMORY_MAP:
+-        // Not a fatal error but worthy of a warning.
+-        fprintf(stderr, "Unable to memory map openssl secure heap.\n");
+-        break;
+-      case DataPointer::InitSecureHeapResult::OK:
+-        // OK!
+-        break;
+-    }
+-  }
+-#endif
+ 
+ #endif  // OPENSSL_IS_BORINGSSL
+ 
+@@ -861,10 +841,6 @@
+   args.GetReturnValue().Set(Uint8Array::New(buffer, 0, len));
+ }
+ 
+-void SecureHeapUsed(const FunctionCallbackInfo<Value>& args) {
+-  args.GetReturnValue().Set(
+-      BigInt::New(args.GetIsolate(), DataPointer::GetSecureHeapUsed()));
+-}
+ }  // namespace
+ 
+ namespace Util {
+@@ -878,7 +854,6 @@
+   NODE_DEFINE_CONSTANT(target, kCryptoJobWebCrypto);
+ 
+   SetMethod(context, target, "secureBuffer", SecureBuffer);
+-  SetMethodNoSideEffect(context, target, "secureHeapUsed", SecureHeapUsed);
+ 
+   SetMethodNoSideEffect(
+       context, target, "getOpenSSLSecLevelCrypto", GetOpenSSLSecLevelCrypto);
+@@ -887,7 +862,6 @@
+ 
+   registry->Register(GetFipsCrypto);
+   registry->Register(SecureBuffer);
+-  registry->Register(SecureHeapUsed);
+   registry->Register(GetOpenSSLSecLevelCrypto);
+ }
+ 
