@@ -18,3 +18,20 @@ The small-ICU filter removes the break iterator's data, and V8 dereferences the 
 iterator. The revised filter retains break rules and dictionaries; qualify a rebuilt package before
 using its output as a reference. The external ICU data used to diagnose the failure is not a
 replacement baseline.
+
+
+To inspect the filtered data before the Node link, run these commands from the
+extracted Node source directory after its ICU data target has built:
+
+```sh
+pkg=out/Release/obj/gen/icutmp/icusmdt78.dat
+out/Release/icupkg --auto_toc_prefix -l "$pkg" | grep '^brkitr/'
+sha256sum "$pkg"
+```
+
+The native x86-64 musl build at `4f054903` generated a 7,712,320-byte archive
+with SHA-256 `4f939e58eea13e25a04627e1c630a25dfd5cac8ef219a165cc7a4d5e3b5fc294`.
+It contains the grapheme, word and sentence rules, root and English resources,
+and dictionaries for Burmese, Chinese/Japanese, Khmer, Lao and Thai.
+Run the staged Node executable with `NODE_ICU_DATA` and `NODE_OPTIONS` unset
+to capture the embedded-data reference.
