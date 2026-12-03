@@ -371,6 +371,13 @@ accepts a directly trusted self-signed certificate with a bad self-signature.
 The owned verifier rejects it. Webpki also rejects a CA issued by another
 trusted CA when presented as a server leaf.
 
+For an untrusted self-signed v1 issuer reached by the verifier, a bounded
+diagnostic validates the attempted chain and reports `SELF_SIGNED_CERT_IN_CHAIN`
+without trusting the issuer. The diagnostic is inactive with CRLs or custom
+path callbacks, and unsupported proofs retain the original error. The older
+unknown-issuer display heuristic can still misclassify an unrelated self-issued
+certificate at the end of the peer-supplied chain.
+
 The server TLSWrap also uses rustls for the handshake and records. It copies
 the configured certificate chain and private key from SecureContext, clears the
 transient key encoding, and enforces the configured TLS versions and cipher

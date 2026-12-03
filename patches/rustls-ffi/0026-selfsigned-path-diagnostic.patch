@@ -1,0 +1,80 @@
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -101,11 +101,12 @@
+     CertApplicationVerificationFailure = 7130,
+     CertOtherError = 7131,
+     CertUnknownRevocationStatus = 7154,
+     CertExpiredRevocationList = 7156,
+     CertUnsupportedSignatureAlgorithm = 7157,
+-    CertCrlNotYetValid = 7158, // Last added.
++    CertCrlNotYetValid = 7158,
++    CertSelfSignedInChain = 7162,
+ 
+     // From InvalidMessage, with fields that get flattened.
+     // https://docs.rs/rustls/0.21.0/rustls/enum.Error.html#variant.InvalidMessage
+     MessageHandshakePayloadTooLarge = 7133,
+     MessageInvalidCcs = 7134,
+@@ -260,10 +261,11 @@
+                 | CertUnhandledCriticalExtension
+                 | CertUnknownIssuer
+                 | CertUnknownRevocationStatus
+                 | CertExpiredRevocationList
+                 | CertCrlNotYetValid
++                | CertSelfSignedInChain
+                 | CertBadSignature
+                 | CertNotValidForName
+                 | CertInvalidPurpose
+                 | CertApplicationVerificationFailure
+                 | CertOtherError
+@@ -364,10 +366,11 @@
+             }
+             CertExpiredRevocationList => {
+                 Error::InvalidCertificate(CertificateError::ExpiredRevocationList).fmt(f)
+             }
+             CertCrlNotYetValid => write!(f, "CRL is not yet valid"),
++            CertSelfSignedInChain => write!(f, "self-signed certificate in chain"),
+             CertOtherError => write!(f, "unknown certificate error"),
+ 
+             // These variants correspond to a rustls::Error variant with a field,
+             // where generating an arbitrary field would produce a confusing error
+             // message. So we reproduce a simplified error string.
+@@ -627,10 +630,11 @@
+         CertInvalidPurpose => InvalidCertificate(CertificateError::InvalidPurpose),
+         CertApplicationVerificationFailure => {
+             InvalidCertificate(CertificateError::ApplicationVerificationFailure)
+         }
+         CertExpiredRevocationList => InvalidCertificate(CertificateError::ExpiredRevocationList),
++        CertSelfSignedInChain => InvalidCertificate(CertificateError::Other(OtherError(Arc::new(webpki::Error::UntrustedSelfSignedIssuer)))),
+         CertOtherError => InvalidCertificate(CertificateError::Other(OtherError(Arc::from(
+             Box::from(""),
+         )))),
+         _ => Error::General("".into()),
+     }
+@@ -760,10 +764,13 @@
+         CertificateError::UnknownIssuer => CertUnknownIssuer,
+         CertificateError::UnknownRevocationStatus => CertUnknownRevocationStatus,
+         CertificateError::Other(ref other)
+             if matches!(other.0.downcast_ref::<webpki::Error>(),
+                         Some(webpki::Error::CrlNotYetValid { .. })) => CertCrlNotYetValid,
++        CertificateError::Other(ref other)
++            if matches!(other.0.downcast_ref::<webpki::Error>(),
++                        Some(webpki::Error::UntrustedSelfSignedIssuer)) => CertSelfSignedInChain,
+         CertificateError::ExpiredRevocationList
+         | CertificateError::ExpiredRevocationListContext { .. } => CertExpiredRevocationList,
+         CertificateError::BadSignature => CertBadSignature,
+         CertificateError::UnsupportedSignatureAlgorithmContext { .. } => {
+             CertUnsupportedSignatureAlgorithm
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -80,10 +80,11 @@
+   RUSTLS_RESULT_CERT_OTHER_ERROR = 7131,
+   RUSTLS_RESULT_CERT_UNKNOWN_REVOCATION_STATUS = 7154,
+   RUSTLS_RESULT_CERT_EXPIRED_REVOCATION_LIST = 7156,
+   RUSTLS_RESULT_CERT_UNSUPPORTED_SIGNATURE_ALGORITHM = 7157,
+   RUSTLS_RESULT_CERT_CRL_NOT_YET_VALID = 7158,
++  RUSTLS_RESULT_CERT_SELF_SIGNED_IN_CHAIN = 7162,
+   RUSTLS_RESULT_MESSAGE_HANDSHAKE_PAYLOAD_TOO_LARGE = 7133,
+   RUSTLS_RESULT_MESSAGE_INVALID_CCS = 7134,
+   RUSTLS_RESULT_MESSAGE_INVALID_CONTENT_TYPE = 7135,
+   RUSTLS_RESULT_MESSAGE_INVALID_CERT_STATUS_TYPE = 7136,
+   RUSTLS_RESULT_MESSAGE_INVALID_CERT_REQUEST = 7137,

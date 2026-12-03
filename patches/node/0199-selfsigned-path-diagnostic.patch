@@ -1,0 +1,26 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -740,9 +740,10 @@
+       error.code == RUSTLS_RESULT_NO_CERTIFICATES_PRESENTED)
+     code = "ERR_SSL_PEER_DID_NOT_RETURN_A_CERTIFICATE";
+   if (source == RustlsErrorSource::kSession && !is_client() &&
+       rustls_request_cert_ && rustls_reject_unauthorized_ &&
+-      error.code == RUSTLS_RESULT_CERT_UNKNOWN_ISSUER)
++      (error.code == RUSTLS_RESULT_CERT_UNKNOWN_ISSUER ||
++       error.code == RUSTLS_RESULT_CERT_SELF_SIGNED_IN_CHAIN))
+     code = "ECONNRESET";
+   if (source == RustlsErrorSource::kSession && is_client() && rustls_session_ &&
+       rustls_session_->ProtocolVersion() == 0x0304 &&
+       error.code == RUSTLS_RESULT_ALERT_CERTIFICATE_REQUIRED)
+@@ -1666,8 +1667,11 @@
+             x509_verify_error = X509_V_ERR_CRL_SIGNATURE_FAILURE;
+             break;
+           case RUSTLS_RESULT_CERT_REVOKED: x509_verify_error = X509_V_ERR_CERT_REVOKED; break;
+           case RUSTLS_RESULT_CERT_BAD_SIGNATURE: x509_verify_error = X509_V_ERR_CERT_SIGNATURE_FAILURE; break;
++          case RUSTLS_RESULT_CERT_SELF_SIGNED_IN_CHAIN:
++            x509_verify_error = X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN;
++            break;
+           case RUSTLS_RESULT_CERT_UNKNOWN_ISSUER:
+             x509_verify_error = RustlsUnknownIssuerError(w->rustls_session_->PeerCertificates());
+             break;
+           case RUSTLS_RESULT_CERT_INVALID_PURPOSE: x509_verify_error = X509_V_ERR_INVALID_PURPOSE; break;
