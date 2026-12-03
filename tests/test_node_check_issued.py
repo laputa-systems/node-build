@@ -16,7 +16,7 @@ class CheckIssuedTest(unittest.TestCase):
         reference = os.environ.get("NODE_REFERENCE")
         if not binary.is_file() or not reference:
             self.skipTest("native Node and NODE_REFERENCE are required")
-        expected = [True, True, True, False, False, False, False, True, True, True, False, True, "ERR_INVALID_ARG_TYPE"]
+        expected = [True, True, True, False, False, False, False, True, True, True, True, False, True, "ERR_INVALID_ARG_TYPE"]
         scratch = ROOT / ".work/tmp"
         scratch.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=scratch) as directory:
@@ -28,7 +28,7 @@ class CheckIssuedTest(unittest.TestCase):
                                             check=True, capture_output=True, text=True, timeout=15)
                     self.assertEqual(json.loads(result.stdout), expected)
             self.assertIn("x509:check-issued", marker.read_text().splitlines())
-            for case in ("sha3", "unrelated"):
+            for case in ("sha3", "md5", "unrelated"):
                 with self.subTest(owned_case=case):
                     marker.unlink(missing_ok=True)
                     result = subprocess.run([str(binary), str(SCRIPT), str(FIXTURES), case], env=env,
