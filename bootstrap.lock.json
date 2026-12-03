@@ -51,8 +51,8 @@
     "clang": "21.0.0",
     "host_machine": "arm64",
     "kind": "native Apple Xcode toolchain, no LLVM archive",
-    "provenance": "observed on build host 2026-10-26 via xcodebuild, xcrun, clang --version",
-    "sdk": "27.0",
-    "xcode": "27.1"
+    "provenance": "observed on build host 2026-12-02 via xcodebuild, xcrun, clang --version",
+    "sdk": "27.2",
+    "xcode": "27.2"
   }
 }
