@@ -562,6 +562,22 @@ class NodeTlsNativeTest(unittest.TestCase):
                                 tag = "rustls-server-handshake" if server_binary == binary else "rustls-client-handshake"
                                 self.assertIn(tag, marker.read_text().splitlines())
 
+    def test_bundled_roots_load_like_reference(self):
+        binary = os.environ.get("NODE_BUILD_TEST_BINARY")
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary or not reference:
+            self.skipTest("native Node and pinned reference are required")
+        script = ("const tls=require('node:tls'), crypto=require('node:crypto');"
+                  "const ctx=tls.createSecureContext({ca:[]});ctx.context.addRootCerts();"
+                  "const roots=tls.getCACertificates('bundled');"
+                  "console.log(roots.length,crypto.createHash('sha256').update(roots.join('')).digest('hex'));")
+        env = os.environ.copy()
+        for name in ("NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA"):
+            env.pop(name, None)
+        results = [subprocess.check_output([node, '--use-bundled-ca', '-e', script], env=env, text=True, timeout=30)
+                   for node in (reference, binary)]
+        self.assertEqual(results[0], results[1])
+
     def test_ca_context_snapshots_and_additions(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
