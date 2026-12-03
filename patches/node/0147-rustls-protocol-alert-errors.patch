@@ -1,0 +1,11 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -739,6 +739,8 @@
+     code = "ERR_SSL_NO_APPLICATION_PROTOCOL";
+   if (error.code == RUSTLS_RESULT_ALERT_NO_APPLICATION_PROTOCOL)
+     code = "ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL";
++  if (error.code == RUSTLS_RESULT_ALERT_PROTOCOL_VERSION)
++    code = "ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION";
+   if (error.code == RUSTLS_RESULT_NO_SHARED_SIGNATURE_ALGORITHMS)
+     code = "ERR_SSL_NO_SHARED_SIGNATURE_ALGORITHMS";
+   if (error.code == RUSTLS_RESULT_NO_SHARED_CIPHER) code = "ERR_SSL_NO_SHARED_CIPHER";
