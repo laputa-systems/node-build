@@ -251,9 +251,25 @@ def main(argv: list[str] | None = None) -> int:
                 baseline = REPO_ROOT / "baselines" / f"openssl-census-{args.target}.json"
                 regressions = set() if args.record else ratchets.compare_census(observed, ratchets.load_baseline(baseline))
             else:
-                observed = ratchets.node_suite(source)
+                import tempfile
+
+                raw_parent = REPO_ROOT / ".work" / "node-suite"
+                try:
+                    raw_parent.mkdir(parents=True, exist_ok=True)
+                    raw_dir = Path(tempfile.mkdtemp(prefix=f"{args.target}-", dir=raw_parent))
+                except OSError as error:
+                    raise ratchets.RatchetError(f"cannot create raw suite output: {error}") from error
+                print(f"node-suite raw output: {raw_dir}", file=sys.stderr)
+                suite = ratchets.run_node_suite(source, raw_dir)
+                observed = suite.failures
+                print(f"node-suite raw failures: {json.dumps(sorted(observed))}", file=sys.stderr)
                 baseline = REPO_ROOT / "baselines" / f"node-suite-{args.target}.json"
                 regressions = set() if args.record else ratchets.compare_suite(observed, ratchets.load_baseline(baseline))
+                if not args.record:
+                    reviewed, details = ratchets.reviewed_retirements(source, REPO_ROOT, suite)
+                    regressions -= reviewed
+                    for name, detail in details.items():
+                        print(f"node-suite {name}: {detail}", file=sys.stderr)
         except ratchets.RatchetError as error:
             return _fail(str(error))
         print(json.dumps(sorted(observed) if args.record else sorted(regressions), indent=2))
