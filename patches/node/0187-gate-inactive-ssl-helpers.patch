@@ -1,0 +1,317 @@
+--- a/deps/ncrypto/ncrypto.gyp
++++ b/deps/ncrypto/ncrypto.gyp
+@@ -39,6 +39,9 @@
+       },
+       'sources': [ '<@(ncrypto_sources)' ],
+       'conditions': [
++        ['node_use_quic!="true" and node_use_dtls!="true"', {
++          'defines': [ 'NCRYPTO_OMIT_SSL_CONNECTION_HELPERS=1' ],
++        }],
+         ['openssl_is_boringssl=="false" and openssl_version >= 0x3000000f', {
+           'defines!': [ '<@(ncrypto_legacy_openssl_defines)' ],
+           'defines': [ '<@(ncrypto_strict_defines)' ],
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -1543,11 +1543,13 @@
+   }
+ }
+ 
++#if !defined(NCRYPTO_OMIT_SSL_CONNECTION_HELPERS)
+ X509View X509View::From(const SSLPointer& ssl) {
+   ClearErrorOnReturn clear_error_on_return;
+   if (!ssl) return {};
+   return X509View(SSL_get_certificate(ssl.get()));
+ }
++#endif  // !defined(NCRYPTO_OMIT_SSL_CONNECTION_HELPERS)
+ 
+ std::optional<std::string> X509View::getFingerprint(
+     const Digest& method) const {
+@@ -1668,10 +1670,12 @@
+   return true;
+ }
+ 
++#if !defined(NCRYPTO_OMIT_SSL_CONNECTION_HELPERS)
+ X509Pointer X509Pointer::IssuerFrom(const SSLPointer& ssl,
+                                     const X509View& view) {
+   return IssuerFrom(SSL_get_SSL_CTX(ssl.get()), view);
+ }
++#endif  // !defined(NCRYPTO_OMIT_SSL_CONNECTION_HELPERS)
+ 
+ X509Pointer X509Pointer::IssuerFrom(const SSL_CTX* ctx, const X509View& cert) {
+   X509_STORE* store = SSL_CTX_get_cert_store(ctx);
+@@ -1687,6 +1691,7 @@
+   return result;
+ }
+ 
++#if !defined(NCRYPTO_OMIT_SSL_CONNECTION_HELPERS)
+ X509Pointer X509Pointer::PeerFrom(const SSLPointer& ssl) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   return X509Pointer(SSL_get1_peer_certificate(ssl.get()));
+@@ -1694,6 +1699,7 @@
+   return X509Pointer(SSL_get_peer_certificate(ssl.get()));
+ #endif
+ }
++#endif  // !defined(NCRYPTO_OMIT_SSL_CONNECTION_HELPERS)
+ 
+ // When adding or removing errors below, please also update the list in the API
+ // documentation. See the "OpenSSL Error Codes" section of doc/api/errors.md
+@@ -3619,6 +3625,7 @@
+ 
+ // ============================================================================
+ 
++#if !defined(NCRYPTO_OMIT_SSL_CONNECTION_HELPERS)
+ SSLPointer::SSLPointer(SSL* ssl) : ssl_(ssl) {}
+ 
+ SSLPointer::SSLPointer(SSLPointer&& other) noexcept : ssl_(other.release()) {}
+@@ -3705,6 +3712,7 @@
+   if (cipher == nullptr) return std::nullopt;
+   return SSL_CIPHER_get_version(cipher);
+ }
++#endif  // !defined(NCRYPTO_OMIT_SSL_CONNECTION_HELPERS)
+ 
+ SSLCtxPointer::SSLCtxPointer(SSL_CTX* ctx) : ctx_(ctx) {}
+ 
+--- a/src/crypto/crypto_common.cc
++++ b/src/crypto/crypto_common.cc
+@@ -43,10 +43,6 @@
+ 
+ namespace crypto {
+ 
+-SSLSessionPointer GetTLSSession(const unsigned char* buf, size_t length) {
+-  return SSLSessionPointer(d2i_SSL_SESSION(nullptr, &buf, length));
+-}
+-
+ MaybeLocal<Value> GetValidationErrorReason(Environment* env, int err) {
+   auto reason = std::string(X509Pointer::ErrorReason(err).value_or(""));
+   if (reason == "") return Undefined(env->isolate());
+@@ -72,59 +68,6 @@
+   if (err == 0) return Undefined(env->isolate());
+   auto error = X509Pointer::ErrorCode(err);
+   return OneByteString(env->isolate(), error);
+-}
+-
+-MaybeLocal<Object> GetEphemeralKey(Environment* env, const SSLPointer& ssl) {
+-  CHECK(!ssl.isServer());
+-
+-  EscapableHandleScope scope(env->isolate());
+-
+-  auto tmpl = env->ephemeral_key_template();
+-  if (tmpl.IsEmpty()) {
+-    static constexpr std::string_view names[] = {"type", "name", "size"};
+-    tmpl = DictionaryTemplate::New(env->isolate(), names);
+-    env->set_ephemeral_key_template(tmpl);
+-  }
+-
+-  MaybeLocal<Value> values[] = {
+-      Undefined(env->isolate()),  // type
+-      Undefined(env->isolate()),  // name
+-      Undefined(env->isolate()),  // size
+-  };
+-
+-  bool found = false;
+-  if (EVPKeyPointer key = ssl.getPeerTempKey()) {
+-    const auto* algorithm = key.getAlgorithm();
+-    if (algorithm == &KeyAlgorithm::DH) {
+-      values[0] = env->dh_string();
+-      values[2] = Integer::New(env->isolate(), key.bits());
+-      found = true;
+-    } else if (algorithm == &KeyAlgorithm::EC ||
+-               algorithm == &KeyAlgorithm::X25519 ||
+-               algorithm == &KeyAlgorithm::X448) {
+-      const char* curve_name = nullptr;
+-      if (algorithm == &KeyAlgorithm::EC) {
+-        const int nid = ncrypto::Ec::GetCurveId(key);
+-        if (nid != NID_undef) curve_name = OBJ_nid2sn(nid);
+-      } else {
+-        curve_name = algorithm->name();
+-      }
+-      if (curve_name != nullptr) {
+-        values[0] = env->ecdh_string();
+-        values[1] = OneByteString(env->isolate(), curve_name);
+-        values[2] = Integer::New(env->isolate(), key.bits());
+-        found = true;
+-      }
+-    }
+-  }
+-  if (!found) {
+-    if (auto name = ssl.getNegotiatedGroup()) {
+-      values[0] = env->tls_group_string();
+-      values[1] = OneByteString(env->isolate(), name.value());
+-    }
+-  }
+-
+-  return scope.EscapeMaybe(NewDictionaryInstance(env->context(), tmpl, values));
+ }
+ 
+ MaybeLocal<Object> ECPointToBuffer(Environment* env,
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -2490,43 +2490,6 @@
+     issuer = object;
+   }
+   return scope.Escape(issuer);
+-}
+-
+-MaybeLocal<Object> X509Certificate::GetCert(Environment* env,
+-                                            const SSLPointer& ssl) {
+-  auto cert = X509View::From(ssl);
+-  if (!cert) [[unlikely]]
+-    return {};
+-  return New(env, cert.clone());
+-}
+-
+-MaybeLocal<Object> X509Certificate::GetPeerCert(Environment* env,
+-                                                const SSLPointer& ssl,
+-                                                GetPeerCertificateFlag flag) {
+-  ClearErrorOnReturn clear_error_on_return;
+-
+-  // The peer chain is owned by the SSL session and must not be modified. Its
+-  // first entry is the peer certificate on the client but not on the server.
+-  const STACK_OF(X509)* ssl_certs = SSL_get_peer_cert_chain(ssl.get());
+-  OPENSSL_SIZE_T issuers_start = 0;
+-
+-  X509Pointer cert;
+-  if ((flag & GetPeerCertificateFlag::SERVER) ==
+-      GetPeerCertificateFlag::SERVER) {
+-    cert = X509Pointer::PeerFrom(ssl);
+-  }
+-
+-  if (!cert && (ssl_certs == nullptr || sk_X509_num(ssl_certs) == 0))
+-    return MaybeLocal<Object>();
+-
+-  if (!cert) {
+-    const X509* leaf = sk_X509_value(ssl_certs, 0);
+-    if (leaf != nullptr) cert = X509View(leaf).clone();
+-    issuers_start = 1;
+-  }
+-
+-  if (!cert) return {};
+-  return New(env, std::move(cert), ssl_certs, issuers_start);
+ }
+ 
+ v8::MaybeLocal<v8::Value> X509Certificate::OwnedToObject(Environment* env,
+--- a/src/crypto/crypto_client_hello.cc
++++ b/src/crypto/crypto_client_hello.cc
+@@ -1,8 +1,122 @@
+ #include "crypto/crypto_client_hello.h"
++#include "crypto/crypto_common.h"
++#include "crypto/crypto_util.h"
++#include "crypto/crypto_x509.h"
++#include "env-inl.h"
++#include "node_internals.h"
++#include "util-inl.h"
+ 
+ #include <algorithm>
+ 
+ namespace node::crypto {
++
++using ncrypto::ClearErrorOnReturn;
++using ncrypto::EVPKeyPointer;
++using ncrypto::KeyAlgorithm;
++using ncrypto::SSLPointer;
++using ncrypto::SSLSessionPointer;
++using ncrypto::X509Pointer;
++using ncrypto::X509View;
++using v8::DictionaryTemplate;
++using v8::EscapableHandleScope;
++using v8::Integer;
++using v8::MaybeLocal;
++using v8::Object;
++using v8::Undefined;
++using v8::Value;
++
++SSLSessionPointer GetTLSSession(const unsigned char* buf, size_t length) {
++  return SSLSessionPointer(d2i_SSL_SESSION(nullptr, &buf, length));
++}
++MaybeLocal<Object> GetEphemeralKey(Environment* env, const SSLPointer& ssl) {
++  CHECK(!ssl.isServer());
++
++  EscapableHandleScope scope(env->isolate());
++
++  auto tmpl = env->ephemeral_key_template();
++  if (tmpl.IsEmpty()) {
++    static constexpr std::string_view names[] = {"type", "name", "size"};
++    tmpl = DictionaryTemplate::New(env->isolate(), names);
++    env->set_ephemeral_key_template(tmpl);
++  }
++
++  MaybeLocal<Value> values[] = {
++      Undefined(env->isolate()),  // type
++      Undefined(env->isolate()),  // name
++      Undefined(env->isolate()),  // size
++  };
++
++  bool found = false;
++  if (EVPKeyPointer key = ssl.getPeerTempKey()) {
++    const auto* algorithm = key.getAlgorithm();
++    if (algorithm == &KeyAlgorithm::DH) {
++      values[0] = env->dh_string();
++      values[2] = Integer::New(env->isolate(), key.bits());
++      found = true;
++    } else if (algorithm == &KeyAlgorithm::EC ||
++               algorithm == &KeyAlgorithm::X25519 ||
++               algorithm == &KeyAlgorithm::X448) {
++      const char* curve_name = nullptr;
++      if (algorithm == &KeyAlgorithm::EC) {
++        const int nid = ncrypto::Ec::GetCurveId(key);
++        if (nid != NID_undef) curve_name = OBJ_nid2sn(nid);
++      } else {
++        curve_name = algorithm->name();
++      }
++      if (curve_name != nullptr) {
++        values[0] = env->ecdh_string();
++        values[1] = OneByteString(env->isolate(), curve_name);
++        values[2] = Integer::New(env->isolate(), key.bits());
++        found = true;
++      }
++    }
++  }
++  if (!found) {
++    if (auto name = ssl.getNegotiatedGroup()) {
++      values[0] = env->tls_group_string();
++      values[1] = OneByteString(env->isolate(), name.value());
++    }
++  }
++
++  return scope.EscapeMaybe(NewDictionaryInstance(env->context(), tmpl, values));
++}
++MaybeLocal<Object> X509Certificate::GetCert(Environment* env,
++                                            const SSLPointer& ssl) {
++  auto cert = X509View::From(ssl);
++  if (!cert) [[unlikely]]
++    return {};
++  return New(env, cert.clone());
++}
++
++MaybeLocal<Object> X509Certificate::GetPeerCert(Environment* env,
++                                                const SSLPointer& ssl,
++                                                GetPeerCertificateFlag flag) {
++  ClearErrorOnReturn clear_error_on_return;
++
++  // The peer chain is owned by the SSL session and must not be modified. Its
++  // first entry is the peer certificate on the client but not on the server.
++  const STACK_OF(X509)* ssl_certs = SSL_get_peer_cert_chain(ssl.get());
++  OPENSSL_SIZE_T issuers_start = 0;
++
++  X509Pointer cert;
++  if ((flag & GetPeerCertificateFlag::SERVER) ==
++      GetPeerCertificateFlag::SERVER) {
++    cert = X509Pointer::PeerFrom(ssl);
++  }
++
++  if (!cert && (ssl_certs == nullptr || sk_X509_num(ssl_certs) == 0))
++    return MaybeLocal<Object>();
++
++  if (!cert) {
++    const X509* leaf = sk_X509_value(ssl_certs, 0);
++    if (leaf != nullptr) cert = X509View(leaf).clone();
++    issuers_start = 1;
++  }
++
++  if (!cert) return {};
++  return New(env, std::move(cert), ssl_certs, issuers_start);
++}
++
+ 
+ SSL* ClientHelloContext::ssl() const {
+ #ifdef OPENSSL_IS_BORINGSSL
