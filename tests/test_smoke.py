@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import select
 import subprocess
 import tempfile
 import time
@@ -309,8 +310,13 @@ class InspectorSmokeTest(unittest.TestCase):
             popen = subprocess.Popen
 
             def capture(*args, **kwargs):
+                nonlocal started
                 process = popen(*args, **kwargs)
                 spawned.append(process)
+                assert process.stderr is not None
+                self.assertTrue(select.select([process.stderr], [], [], 10)[0],
+                                "inspector fixture did not produce stderr")
+                started = time.monotonic()
                 return process
 
             with (
