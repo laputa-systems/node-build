@@ -25,6 +25,21 @@ class NodeTlsNativeTest(unittest.TestCase):
                 subprocess.run([node, str(script), str(REPO_ROOT / "tests/fixtures"), reference],
                                check=True, timeout=60)
 
+    def test_alpn_mismatch_reports_local_and_peer_alerts(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixtures = REPO_ROOT / "tests/fixtures"
+        script = fixtures / "tls/node-alpn-alert.cjs"
+        for server in (reference, str(binary)):
+            with self.subTest(server=server):
+                subprocess.run([server, str(script), str(fixtures), reference, str(binary)],
+                               check=True, timeout=30)
+
     def test_configured_signature_schemes_and_shared_results(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",
