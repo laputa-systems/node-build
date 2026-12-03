@@ -379,7 +379,15 @@ and validity periods. Among applicable lists of the same scope, it uses the
 newest valid list. Conflicting scopes, distinct lists with equal issue times,
 and invalid signatures fail closed. Lists must be version 2 and carry a
 next-update time. Delta and indirect CRLs, some scoped CRLs, and empty root
-stores with CRLs remain unsupported.
+stores with CRLs remain unsupported. With partial-chain trust enabled, a
+non-self-issued, directly trusted leaf can use an issuer-backed CRL when the
+issuer certificate is configured in the trust store or is a peer-supplied,
+verified self-signed issuer. Issuer usage, validity, name constraints, leaf
+signature and CRL checks must pass. The search considers at most 64 subject-matching configured and peer
+certificates, with configured entries first. A peer-supplied
+non-self-issued issuer without a configured authenticated issuer is rejected
+when revocation is enabled; stock can accept it. Missing issuer diagnostics
+can also differ from stock.
 
 An exact trusted CA certificate may serve as a peer when it is self-issued,
 its signature verifies, and its validity, name constraints and role-specific

@@ -1,0 +1,129 @@
+--- a/src/end_entity.rs
++++ b/src/end_entity.rs
+@@ -130,4 +130,6 @@
+         client_auth: bool,
+         allow_non_self_issued: bool,
++        issuer_candidates: &[pki_types::CertificateDer<'_>],
++        store_candidates: &[pki_types::CertificateDer<'_>],
+         crls: &[pki_types::CertificateRevocationListDer<'_>],
+         lookup: Option<&dyn crate::CrlLookup>,
+@@ -137,7 +139,4 @@
+             return Err(Error::UnknownIssuer);
+         }
+-        if !self_issued && (!crls.is_empty() || lookup.is_some()) {
+-            return Err(Error::UnknownRevocationStatus);
+-        }
+         self.inner.validity.read_all(Error::BadDer, |input| verify_cert::check_validity(input, time))?;
+         let mut budget = verify_cert::Budget::default();
+@@ -168,11 +167,68 @@
+                 core::ops::ControlFlow::Break(error) | core::ops::ControlFlow::Continue(error) => error,
+             })?;
+-        if !crls.is_empty() {
++        if !crls.is_empty() || (!self_issued && lookup.is_some()) {
++            // A peer-supplied issuer is only evidence for checking this exact trusted
++            // leaf: require it to have signed the leaf before accepting its CRL.
++            let issuer = if self_issued {
++                None
++            } else {
++                let mut found = None;
++                // Configured certificates are authenticated by the store. A peer
++                // certificate may describe this issuer only if its own signature
++                // authenticates its metadata under the same issuer key.
++                let candidates = store_candidates.iter().map(|der| (der, true))
++                    .chain(issuer_candidates.iter().map(|der| (der, false)));
++                let mut matching = 0;
++                for (der, configured) in candidates {
++                    let Ok(cert) = crate::cert::Cert::from_der(untrusted::Input::from(der.as_ref())) else { continue };
++                    if !crate::public_values_eq(self.inner.issuer, cert.subject) { continue; }
++                    matching += 1;
++                    if matching > 64 { return Err(Error::UnknownRevocationStatus); }
++                    if !configured && (!crate::public_values_eq(cert.issuer, cert.subject)
++                        || signed_data::verify_signed_data(
++                            supported_sig_algs, cert.spki, &cert.signed_data, &mut budget,
++                        ).is_err()) {
++                        continue;
++                    }
++                    if signed_data::verify_signed_data(
++                        supported_sig_algs, cert.spki, &self.inner.signed_data, &mut budget,
++                    ).is_ok() {
++                        found = Some(cert);
++                        break;
++                    }
++                }
++                let cert = found.ok_or(Error::UnknownRevocationStatus)?;
++                if Self::is_distrusted_spki(cert.spki.as_slice_less_safe()) {
++                    return Err(Error::CertDistrusted);
++                }
++                verify_cert::check_issuer_independent_properties(
++                    &cert, time, verify_cert::Role::Issuer, 0, &usage,
++                )?;
++                if let Some(input) = cert.key_usage {
++                    let flags = input.read_all(Error::BadDer, |reader| {
++                        crate::der::bit_string_flags(crate::der::expect_tag(reader, crate::der::Tag::BitString)?)
++                    })?;
++                    if !flags.bit_set(5) { return Err(Error::UnknownRevocationStatus); }
++                }
++                Some(cert)
++            };
++            let (issuer_subject, issuer_spki, issuer_ku) = match &issuer {
++                Some(cert) => {
++                    let issuer_der = cert.der();
++                    let issuer_anchor = crate::anchor_from_trusted_cert(&issuer_der)?;
++                    verify_cert::check_signed_chain_name_constraints(&path.node(), &issuer_anchor, &mut budget)
++                        .map_err(|error| match error {
++                            core::ops::ControlFlow::Break(error) | core::ops::ControlFlow::Continue(error) => error,
++                        })?;
++                    (cert.subject, cert.spki, cert.key_usage)
++                },
++                None => (self.inner.subject, self.inner.spki, self.inner.key_usage),
++            };
+             let parsed = crls.iter().map(|crl| {
+                 crate::BorrowedCertRevocationList::from_der(crl.as_ref()).map(crate::CertRevocationList::Borrowed)
+             }).collect::<Result<alloc::vec::Vec<_>, _>>()?;
+             if parsed.iter().any(|crl| {
+-                (crl.issuer() == self.inner.subject.as_slice_less_safe()
+-                    || lookup.is_some_and(|source| source.same_issuer(crl.issuer(), self.inner.subject.as_slice_less_safe())))
++                (crl.issuer() == issuer_subject.as_slice_less_safe()
++                    || lookup.is_some_and(|source| source.same_issuer(crl.issuer(), issuer_subject.as_slice_less_safe())))
+                     && crl.issuing_distribution_point().is_some()
+             }) {
+@@ -180,14 +236,22 @@
+             }
+             let refs = parsed.iter().collect::<alloc::vec::Vec<_>>();
+-            let options = crate::RevocationOptionsBuilder::new(&refs)
+-                .map_err(|_| Error::UnknownRevocationStatus)?
+-                .with_crl_lookup(lookup)
+-                .with_expiration_policy(crate::ExpirationPolicy::Enforce).build();
+-            options.check(&path.node(), self.inner.subject, self.inner.spki,
+-                          self.inner.key_usage, supported_sig_algs, &mut budget, time)?;
++            let options = crate::crl::RevocationOptions {
++                crls: &refs,
++                lookup,
++                depth: crate::RevocationCheckDepth::Chain,
++                status_policy: crate::UnknownStatusPolicy::Deny,
++                expiration_policy: crate::ExpirationPolicy::Enforce,
++            };
++            options.check(&path.node(), issuer_subject, issuer_spki,
++                          issuer_ku, supported_sig_algs, &mut budget, time)?;
+         }
+         Ok(())
+     }
+-
++
++    /// Returns whether the subject and issuer names are identical.
++    pub fn is_self_issued(&self) -> bool {
++        crate::public_values_eq(self.inner.issuer, self.inner.subject)
++    }
++
+     /// Returns whether the certificate's public key is in the built-in distrust list.
+     pub fn is_distrusted(&self) -> bool {
+--- a/src/verify_cert.rs
++++ b/src/verify_cert.rs
+@@ -403,5 +403,5 @@
+ }
+-
++
+-fn check_issuer_independent_properties(
++pub(crate) fn check_issuer_independent_properties(
+     cert: &Cert<'_>,
+     time: UnixTime,

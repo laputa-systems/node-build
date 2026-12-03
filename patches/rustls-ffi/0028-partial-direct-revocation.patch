@@ -1,0 +1,69 @@
+--- a/src/verdict.rs
++++ b/src/verdict.rs
+@@ -108,10 +108,13 @@
+     client_auth: bool,
+     allow_partial_chain: bool,
++    restriction_only: bool,
++    issuer_candidates: &[CertificateDer<'_>],
++    store_candidates: &[CertificateDer<'_>],
+     crls: &[CertificateRevocationListDer<'_>],
+     lookup: Option<&CrlDirectory>,
+ ) -> Result<(), Error> {
+     webpki::EndEntityCert::try_from(cert)
+-        .and_then(|parsed| if parsed.is_distrusted() { Err(webpki::Error::CertRevoked) } else {
+-            parsed.verify_direct_trust_usage(algorithms, now, client_auth, allow_partial_chain, crls, lookup.map(|x| x as &dyn webpki::CrlLookup))
++        .and_then(|parsed| if parsed.is_distrusted() { Err(webpki::Error::CertRevoked) } else if restriction_only && parsed.is_self_issued() { Ok(()) } else {
++            parsed.verify_direct_trust_usage(algorithms, now, client_auth, allow_partial_chain, issuer_candidates, store_candidates, crls, lookup.map(|x| x as &dyn webpki::CrlLookup))
+         })
+         .map_err(direct_trust_error)
+@@ -194,5 +197,17 @@
+             now,
+         ) {
++            Ok(_) if self.allow_partial_chain && (!self.direct_trust_crls.is_empty() || self.lookup.is_some())
++                && self.direct_trust_anchors.iter().any(|anchor| anchor == end_entity) => {
++                verify_direct_anchor(end_entity, self.signature_algorithms, now, false, true, true,
++                    &candidates, &self.direct_trust_anchors, &self.direct_trust_crls, self.lookup.as_deref())
++            }
+             Ok(_) => Ok(()),
++            Err(Error::InvalidCertificate(
++                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
++            )) if self.allow_partial_chain && (!self.direct_trust_crls.is_empty() || self.lookup.is_some())
++                && self.direct_trust_anchors.iter().any(|anchor| anchor == end_entity) => {
++                verify_direct_anchor(end_entity, self.signature_algorithms, now, false, true, true,
++                    &candidates, &self.direct_trust_anchors, &self.direct_trust_crls, self.lookup.as_deref())
++            }
+             Err(Error::InvalidCertificate(
+                 CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+@@ -201,9 +216,9 @@
+                 if matches!(other.0.downcast_ref::<webpki::Error>(), Some(webpki::Error::CaUsedAsEndEntity))
+                     && self.direct_trust_anchors.iter().any(|anchor| anchor == end_entity) => {
+-                verify_direct_anchor(end_entity, self.signature_algorithms, now, false, self.allow_partial_chain, &self.direct_trust_crls, self.lookup.as_deref())
++                verify_direct_anchor(end_entity, self.signature_algorithms, now, false, self.allow_partial_chain, false, &candidates, &self.direct_trust_anchors, &self.direct_trust_crls, self.lookup.as_deref())
+             },
+             Err(Error::InvalidCertificate(CertificateError::UnknownIssuer))
+                 if self.allow_partial_chain && self.direct_trust_anchors.iter().any(|anchor| anchor == end_entity) => {
+-                verify_direct_anchor(end_entity, self.signature_algorithms, now, false, true, &self.direct_trust_crls, self.lookup.as_deref())
++                verify_direct_anchor(end_entity, self.signature_algorithms, now, false, true, false, &candidates, &self.direct_trust_anchors, &self.direct_trust_crls, self.lookup.as_deref())
+             },
+             Err(error) => Err(error),
+@@ -335,13 +350,18 @@
+         }
+         let result = match self.inner.verify_client_cert(cert, &candidates, now) {
++            Ok(verified) if self.allow_partial_chain && (!self.crls.is_empty() || self.lookup.is_some())
++                && self.anchors.iter().any(|anchor| anchor == cert) => {
++                verify_direct_anchor(cert, self.algorithms, now, true, true, true,
++                    &candidates, &self.anchors, &self.crls, self.lookup.as_deref()).map(|()| verified)
++            }
+             Err(Error::InvalidCertificate(CertificateError::Other(ref other)))
+                 if matches!(other.0.downcast_ref::<webpki::Error>(), Some(webpki::Error::CaUsedAsEndEntity))
+                     && self.anchors.iter().any(|anchor| anchor == cert) => {
+-                verify_direct_anchor(cert, self.algorithms, now, true, self.allow_partial_chain, &self.crls, self.lookup.as_deref())
++                verify_direct_anchor(cert, self.algorithms, now, true, self.allow_partial_chain, false, &candidates, &self.anchors, &self.crls, self.lookup.as_deref())
+                     .map(|()| rustls::server::danger::ClientCertVerified::assertion())
+             }
+             Err(Error::InvalidCertificate(CertificateError::UnknownIssuer))
+                 if self.allow_partial_chain && self.anchors.iter().any(|anchor| anchor == cert) => {
+-                verify_direct_anchor(cert, self.algorithms, now, true, true, &self.crls, self.lookup.as_deref())
++                verify_direct_anchor(cert, self.algorithms, now, true, true, false, &candidates, &self.anchors, &self.crls, self.lookup.as_deref())
+                     .map(|()| rustls::server::danger::ClientCertVerified::assertion())
+             }
