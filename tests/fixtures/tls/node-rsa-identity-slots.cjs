@@ -10,6 +10,10 @@ const tls = require('node:tls');
 const read = (name) => fs.readFileSync(path.join(__dirname, name));
 const rsa = { cert: read('../test-cert.pem'), key: read('../test-key.pem') };
 const ec = { cert: read('server.pem'), key: read('server-key.pem') };
+const keyMismatch = {
+  message: 'error:05800074:x509 certificate routines::key values mismatch',
+  library: 'x509 certificate routines', reason: 'key values mismatch', code: 'ERR_OSSL_X509_KEY_VALUES_MISMATCH',
+};
 
 async function expectPeer(context, identity, issuer, defaultIdentity = identity === rsa ? ec : rsa) {
   const server = tls.createServer({
@@ -80,7 +84,7 @@ async function run() {
   assert.throws(() => ecContext.context.setCert(Buffer.from('invalid certificate')));
   await expectPeer(ecContext, ec, issuer);
   assert.throws(() => ecContext.context.setKey(read('rogue-server-key.pem')),
-    { code: 'ERR_OSSL_X509_KEY_VALUES_MISMATCH' });
+    keyMismatch);
   await expectPeer(ecContext, ec, issuer);
   ecContext.context.setCert(read('rogue-server.pem'));
   ecContext.context.setCert(ec.cert);
@@ -90,7 +94,7 @@ async function run() {
 
   const other = { cert: read('client.pem'), key: read('client-key.pem') };
   const kept = tls.createSecureContext(rsa);
-  assert.throws(() => kept.context.setKey(other.key), { code: 'ERR_OSSL_X509_KEY_VALUES_MISMATCH' });
+  assert.throws(() => kept.context.setKey(other.key), keyMismatch);
   await expectPeer(kept, rsa);
   kept.context.setCert(other.cert);
   kept.context.setCert(rsa.cert);

@@ -1,0 +1,164 @@
+--- a/src/crypto/crypto_util.h
++++ b/src/crypto/crypto_util.h
+@@ -681,6 +681,13 @@
+                       unsigned long err,  // NOLINT(runtime/int)
+                       const char* message = nullptr);
+ 
++void ThrowCryptoErrorWithDetails(Environment* env,
++                                 const char* message,
++                                 const char* library,
++                                 const char* reason,
++                                 const char* code,
++                                 v8::Local<v8::Array> error_stack = {});
++
+ void ThrowKeyOperationUnsupported(Environment* env);
+ 
+ // WebIDL AllowSharedBufferSource.
+--- a/src/crypto/crypto_util.cc
++++ b/src/crypto/crypto_util.cc
+@@ -609,6 +609,27 @@
+ }
+ }  // namespace error
+ 
++void ThrowCryptoErrorWithDetails(Environment* env,
++                                 const char* message,
++                                 const char* library,
++                                 const char* reason,
++                                 const char* code,
++                                 Local<Array> error_stack) {
++  auto* isolate = env->isolate();
++  Local<Value> error = Exception::Error(OneByteString(isolate, message));
++  Local<Object> object = error.As<Object>();
++  if (!error_stack.IsEmpty() &&
++      object->Set(env->context(), env->openssl_error_stack(), error_stack)
++          .IsNothing()) return;
++  if (object->Set(env->context(), env->library_string(),
++                  OneByteString(isolate, library)).IsNothing() ||
++      object->Set(env->context(), env->reason_string(),
++                  OneByteString(isolate, reason)).IsNothing() ||
++      object->Set(env->context(), env->code_string(),
++                  OneByteString(isolate, code)).IsNothing()) return;
++  isolate->ThrowException(error);
++}
++
+ void ThrowKeyOperationUnsupported(Environment* env) {
+   CryptoErrorStore errors;
+   errors.Insert(NodeCryptoError::KEY_OPERATION_UNSUPPORTED);
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -1266,22 +1266,14 @@
+                                const char* reason,
+                                const char* code,
+                                bool recover) {
+-  Local<Value> exception = v8::Exception::Error(OneByteString(env->isolate(), message));
+-  Local<Object> object = exception.As<Object>();
++  Local<Array> stack;
+   if (recover) {
+     Local<Value> values[] = {
+         OneByteString(env->isolate(), "error:030000EA:digital envelope routines::provider signature failure"),
+         OneByteString(env->isolate(), "error:1C880004:Provider routines::RSA lib")};
+-    Local<Array> stack = Array::New(env->isolate(), values, 2);
+-    if (object->Set(env->context(), env->openssl_error_stack(), stack).IsNothing()) return;
+-  }
+-  if (object->Set(env->context(), OneByteString(env->isolate(), "library"),
+-                  OneByteString(env->isolate(), library)).IsNothing() ||
+-      object->Set(env->context(), OneByteString(env->isolate(), "reason"),
+-                  OneByteString(env->isolate(), reason)).IsNothing() ||
+-      object->Set(env->context(), env->code_string(),
+-                  OneByteString(env->isolate(), code)).IsNothing()) return;
+-  env->isolate()->ThrowException(exception);
++    stack = Array::New(env->isolate(), values, 2);
++  }
++  ThrowCryptoErrorWithDetails(env, message, library, reason, code, stack);
+ }
+ 
+ static void ThrowOwnedRsaPublicBound(Environment* env, int guard, bool recover) {
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -2215,6 +2215,14 @@
+          actual == expected;
+ }
+ 
++static void ThrowKeyValuesMismatch(Environment* env) {
++  ThrowCryptoErrorWithDetails(env,
++                              "error:05800074:x509 certificate routines::key values mismatch",
++                              "x509 certificate routines",
++                              "key values mismatch",
++                              "ERR_OSSL_X509_KEY_VALUES_MISMATCH");
++}
++
+ Maybe<void> SecureContext::UseKey(Environment* env, const KeyObjectData& key) {
+   ClearIdentitySnapshots();
+   rustls_identity_.reset();
+@@ -2235,8 +2243,7 @@
+     if (ec_certificate_.leaf) {
+       auto identity = node_rustls::CertifiedIdentity::Bind(ec_certificate_.chain, std::move(signing_key));
+       if (!identity) {
+-        ERR_raise(ERR_LIB_X509, X509_R_KEY_VALUES_MISMATCH);
+-        ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_PrivateKey");
++        ThrowKeyValuesMismatch(env);
+         return Nothing<void>();
+       }
+       if (!SelectCertificate(env, ec_certificate_.leaf.get())) return Nothing<void>();
+@@ -2254,8 +2261,7 @@
+   }
+   if (const auto* owned = key.GetEd25519()) {
+     if (!OwnedEd25519MatchesCertificate(ctx_.get(), owned)) {
+-      ERR_raise(ERR_LIB_X509, X509_R_KEY_VALUES_MISMATCH);
+-      ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_PrivateKey");
++      ThrowKeyValuesMismatch(env);
+       return Nothing<void>();
+     }
+     pending_ec_selected_ = false;
+@@ -2271,8 +2277,7 @@
+     auto* cert = rsa_certificate_.leaf.get();
+     if (!cert) cert = SelectedCertificate();
+     if (cert && !RsaMatchesCertificate(cert, key.GetRsa())) {
+-      ERR_raise(ERR_LIB_X509, X509_R_KEY_VALUES_MISMATCH);
+-      ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_PrivateKey");
++      ThrowKeyValuesMismatch(env);
+       return Nothing<void>();
+     }
+     if (!SelectCertificate(env, cert)) return Nothing<void>();
+@@ -2330,8 +2335,7 @@
+       if (sc->ec_certificate_.leaf) {
+         auto identity = node_rustls::CertifiedIdentity::Bind(sc->ec_certificate_.chain, std::move(*ec));
+         if (!identity) {
+-          ERR_raise(ERR_LIB_X509, X509_R_KEY_VALUES_MISMATCH);
+-          return ThrowCryptoError(env, ERR_get_error(), "SSL_CTX_use_PrivateKey");
++          return ThrowKeyValuesMismatch(env);
+         }
+         if (!sc->SelectCertificate(env, sc->ec_certificate_.leaf.get())) return;
+         sc->ec_identity_ = std::move(identity);
+@@ -2398,11 +2402,15 @@
+ 
+   auto validity = node_rustls::ValidateStockSignatureList(
+       std::string_view(*sigalgs, sigalgs.length()));
+-  if (validity == node_rustls::SignatureListValidity::kInvalid)
+-    return ThrowCryptoError(env, 0);
++  if (validity == node_rustls::SignatureListValidity::kInvalid) {
++    env->isolate()->ThrowException(Exception::Error(
++        OneByteString(env->isolate(), "error:00000000:lib(0)::reason(0)")));
++    return;
++  }
+   if (validity == node_rustls::SignatureListValidity::kNoAlgorithms) {
+-    ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+-    return ThrowCryptoError(env, ERR_get_error());
++    return ThrowCryptoErrorWithDetails(env,
++        "error:0A080106:SSL routines::passed invalid argument",
++        "SSL routines", "passed invalid argument", "ERR_SSL_PASSED_INVALID_ARGUMENT");
+   }
+   auto schemes = node_rustls::ParseSignatureSchemes(std::string_view(*sigalgs, sigalgs.length()));
+   if (!schemes) return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env, "Unsupported TLS signature scheme");
+@@ -2631,8 +2639,9 @@
+   if (!owned.SetTls12(*ciphers, &stock_match))
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Unsupported TLS cipher expression");
+   if (!stock_match) {
+-    ERR_raise(ERR_LIB_SSL, SSL_R_NO_CIPHER_MATCH);
+-    return ThrowCryptoError(env, ERR_get_error(), "Failed to set ciphers");
++    return ThrowCryptoErrorWithDetails(env,
++        "error:0A0000B9:SSL routines::no cipher match",
++        "SSL routines", "no cipher match", "ERR_SSL_NO_CIPHER_MATCH");
+   }
+   sc->rustls_ciphers_ = std::move(owned);
+ }
