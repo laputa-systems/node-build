@@ -34,6 +34,25 @@ if (mode === 'produce') {
       format: 'der', type: 'pkcs8', passphrase: 'pw' }), { code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION' });
   }
   console.log('other legacy-encrypted keys rejected');
+} else if (mode === 'diagnostics') {
+  const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
+  const results = [];
+  for (const { suffix, format, encrypted } of cases) {
+    if (suffix !== 'private_seed_only') continue;
+    for (const method of ['createPrivateKey', 'createPublicKey']) {
+      for (const passphrase of ['wrong', undefined]) {
+        try {
+          const options = { key: Buffer.from(encrypted, 'base64'), format, type: 'pkcs8' };
+          if (passphrase !== undefined) options.passphrase = passphrase;
+          crypto[method](options);
+          results.push([format, method, passphrase ?? 'missing', 'ok']);
+        } catch (error) {
+          results.push([format, method, passphrase ?? 'missing', error.name, error.code, error.message]);
+        }
+      }
+    }
+  }
+  console.log(JSON.stringify(results));
 } else if (mode === 'consume') {
   const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
   for (const { suffix, format, encrypted, plain } of cases) {

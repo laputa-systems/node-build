@@ -72,7 +72,7 @@
        const auto* bytes = gshim_pbe_decrypted_data(plaintext.get(), &size);
        if (!bytes) return KeyObjectData();
        der = {bytes, size};
-@@ -1381,25 +1391,59 @@
+@@ -1381,27 +1391,62 @@
    if (!data) THROW_ERR_INVALID_ARG_VALUE(env, "Invalid key data");
    return data;
  }
@@ -121,15 +121,19 @@
 +      return KeyObjectData::CreateMlkem(kKeyTypePrivate, std::move(key));
 +    }
      return ImportParsedKey(env, KeyType::kKeyTypePrivate, std::move(res.value));
-+  }
-+  if (legacy_mlkem_only) {
+   }
+-
++  if (legacy_mlkem_only &&
++      (ERR_GET_LIB(res.openssl_error.value_or(0)) != ERR_LIB_PROV ||
++       ERR_GET_REASON(res.openssl_error.value_or(0)) != PROV_R_BAD_DECRYPT)) {
 +    THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
 +    return {};
-   }
- 
++  }
    if (res.error.value() == EVPKeyPointer::PKParseError::NEED_PASSPHRASE) {
      THROW_ERR_MISSING_PASSPHRASE(env, "Passphrase required for encrypted key");
    } else {
      ThrowCryptoError(
          env, res.openssl_error.value_or(0), "Failed to read private key");
    }
+   return {};
+ }
