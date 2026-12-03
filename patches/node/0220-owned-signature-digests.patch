@@ -1,0 +1,345 @@
+--- a/src/crypto/crypto_sig.cc
++++ b/src/crypto/crypto_sig.cc
+@@ -71,6 +71,24 @@
+   }
+ }
+ 
++const OwnedDigestName* FindOwnedSignatureDigest(const char* name) {
++  if (const auto* digest = FindOwnedDigest(name)) return digest;
++  if (const auto* digest = FindOwnedKdfDigest(name)) return digest;
++  if (strcmp(name, "2.16.840.1.101.3.4.2.8") == 0) return FindOwnedDigest("sha3-256");
++  if (strcmp(name, "2.16.840.1.101.3.4.2.9") == 0) return FindOwnedDigest("sha3-384");
++  if (strcmp(name, "2.16.840.1.101.3.4.2.10") == 0) return FindOwnedDigest("sha3-512");
++  return nullptr;
++}
++
++DataPointer OwnedSignatureHash(const OwnedDigestName& digest, const ByteSource& data) {
++  ncrypto::DeleteFnPtr<gshim_digest, gshim_digest_free> context(gshim_digest_new(digest.algorithm));
++  auto output = DataPointer::Alloc(digest.size);
++  if (!context || !output ||
++      !gshim_digest_update(context.get(), data.data<const uint8_t>(), data.size()) ||
++      !gshim_digest_final(context.get(), output.get<uint8_t>(), digest.size)) return {};
++  return output;
++}
++
+ int GetPaddingFromJS(const EVPKeyPointer& key, Local<Value> val) {
+   if (!val->IsUndefined()) [[likely]] {
+     CHECK(val->IsInt32());
+@@ -109,10 +127,10 @@
+ 
+ std::unique_ptr<BackingStore> Node_SignFinal(Environment* env,
+                                              EVPMDCtxPointer&& mdctx,
++                                             DataPointer&& data,
+                                              const EVPKeyPointer& pkey,
+                                              int padding,
+                                              std::optional<int> pss_salt_len) {
+-  auto data = mdctx.digestFinal(mdctx.getExpectedSize());
+   if (!data) [[unlikely]]
+     return nullptr;
+ 
+@@ -370,7 +388,16 @@
+ }
+ 
+ SignBase::Error SignBase::Init(const char* digest) {
+-  CHECK_NULL(mdctx_);
++  CHECK(!Initialized());
++  owned_digest_ = FindOwnedSignatureDigest(digest);
++  if (owned_digest_) {
++    if (owned_digest_->algorithm == GSHIM_SHA1 || owned_digest_->algorithm == GSHIM_MD5) {
++      owned_digest_ = nullptr;
++      return Error::UnknownDigest;
++    }
++    owned_.reset(gshim_digest_new(owned_digest_->algorithm));
++    return owned_ ? Error::Ok : Error::Init;
++  }
+   auto md = GetDigest(env(), digest);
+   if (!IsSignatureDigest(md)) [[unlikely]]
+     return Error::UnknownDigest;
+@@ -386,8 +413,11 @@
+ }
+ 
+ SignBase::Error SignBase::Update(const char* data, size_t len) {
+-  if (mdctx_ == nullptr) [[unlikely]]
++  if (!Initialized()) [[unlikely]]
+     return Error::NotInitialised;
++  if (owned_)
++    return gshim_digest_update(owned_.get(), reinterpret_cast<const uint8_t*>(data), len)
++        ? Error::Ok : Error::Update;
+ 
+   ncrypto::Buffer<const void> buf{
+       .data = data,
+@@ -397,6 +427,14 @@
+   return mdctx_.digestUpdate(buf) ? Error::Ok : Error::Update;
+ }
+ 
++DataPointer SignBase::FinishOwnedDigest() {
++  auto owned = std::move(owned_);
++  auto output = DataPointer::Alloc(owned_digest_->size);
++  if (!owned || !output ||
++      !gshim_digest_final(owned.get(), output.get<uint8_t>(), owned_digest_->size)) return {};
++  return output;
++}
++
+ SignBase::SignBase(Environment* env, Local<Object> wrap)
+     : BaseObject(env, wrap) {
+   MakeWeak();
+@@ -474,14 +512,24 @@
+                                  int padding,
+                                  std::optional<int> salt_len,
+                                  DSASigEnc dsa_sig_enc) {
+-  if (!mdctx_) [[unlikely]] {
++  if (!Initialized()) [[unlikely]] {
+     return SignResult(Error::NotInitialised);
+   }
+ 
+-  EVPMDCtxPointer mdctx = std::move(mdctx_);
++  EVPMDCtxPointer mdctx;
++  DataPointer hash;
++  if (owned_) {
++    auto md = GetDigest(env(), owned_digest_->name);
++    mdctx = EVPMDCtxPointer::New();
++    hash = FinishOwnedDigest();
++    if (!md || !mdctx || !mdctx.digestInit(md)) return SignResult(Error::PrivateKey);
++  } else {
++    mdctx = std::move(mdctx_);
++    hash = mdctx.digestFinal(mdctx.getExpectedSize());
++  }
+ 
+   auto buffer =
+-      Node_SignFinal(env(), std::move(mdctx), pkey, padding, salt_len);
++      Node_SignFinal(env(), std::move(mdctx), std::move(hash), pkey, padding, salt_len);
+   Error error = buffer ? Error::Ok : Error::PrivateKey;
+   if (error == Error::Ok && dsa_sig_enc == DSASigEnc::P1363) {
+     buffer = ConvertSignatureToP1363(env(), pkey, std::move(buffer));
+@@ -504,9 +552,13 @@
+   if (data.GetMlkem() || data.GetX25519()) return ThrowKeyOperationUnsupported(env);
+   if (data.GetEd25519()) return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+   if (const auto* ec = data.GetEc()) {
+-    if (!sign->mdctx_) return crypto::CheckThrow(env, Error::NotInitialised);
+-    EVPMDCtxPointer mdctx = std::move(sign->mdctx_);
+-    auto hash = mdctx.digestFinal(mdctx.getExpectedSize());
++    if (!sign->Initialized()) return crypto::CheckThrow(env, Error::NotInitialised);
++    DataPointer hash;
++    if (sign->owned_) hash = sign->FinishOwnedDigest();
++    else {
++      EVPMDCtxPointer mdctx = std::move(sign->mdctx_);
++      hash = mdctx.digestFinal(mdctx.getExpectedSize());
++    }
+     if (!hash) return crypto::CheckThrow(env, Error::PrivateKey);
+     uint8_t signature[160];
+     size_t length = gshim_ec_sign_digest(ec, hash.get<const uint8_t>(), hash.size(), signature, sizeof(signature));
+@@ -527,10 +579,17 @@
+     return;
+   }
+   if (const auto* rsa = data.GetRsa()) {
+-    if (!sign->mdctx_) return crypto::CheckThrow(env, Error::NotInitialised);
+-    EVPMDCtxPointer mdctx = std::move(sign->mdctx_);
+-    const int digest = OwnedRsaDigest(mdctx.getDigest());
+-    auto hash = mdctx.digestFinal(mdctx.getExpectedSize());
++    if (!sign->Initialized()) return crypto::CheckThrow(env, Error::NotInitialised);
++    int digest = 0;
++    DataPointer hash;
++    if (sign->owned_) {
++      digest = sign->owned_digest_->algorithm;
++      hash = sign->FinishOwnedDigest();
++    } else {
++      EVPMDCtxPointer mdctx = std::move(sign->mdctx_);
++      digest = OwnedRsaDigest(mdctx.getDigest());
++      hash = mdctx.digestFinal(mdctx.getExpectedSize());
++    }
+     const int padding = args[offset]->IsUndefined()
+         ? (GetOwnedRsaPssInfo(rsa).kind == 0 ? RSA_PKCS1_PADDING : RSA_PKCS1_PSS_PADDING)
+         : args[offset].As<Int32>()->Value();
+@@ -636,13 +695,21 @@
+                                     int padding,
+                                     std::optional<int> saltlen,
+                                     bool* verify_result) {
+-  if (!mdctx_) [[unlikely]]
++  if (!Initialized()) [[unlikely]]
+     return Error::NotInitialised;
+ 
+   *verify_result = false;
+-  EVPMDCtxPointer mdctx = std::move(mdctx_);
+-
+-  auto data = mdctx.digestFinal(mdctx.getExpectedSize());
++  EVPMDCtxPointer mdctx;
++  DataPointer data;
++  if (owned_) {
++    auto md = GetDigest(env(), owned_digest_->name);
++    mdctx = EVPMDCtxPointer::New();
++    data = FinishOwnedDigest();
++    if (!md || !mdctx || !mdctx.digestInit(md)) return Error::PublicKey;
++  } else {
++    mdctx = std::move(mdctx_);
++    data = mdctx.digestFinal(mdctx.getExpectedSize());
++  }
+   if (!data) [[unlikely]]
+     return Error::PublicKey;
+ 
+@@ -691,7 +758,7 @@
+   if (data.GetMlkem() || data.GetX25519()) return ThrowKeyOperationUnsupported(env);
+   if (data.GetEd25519()) return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+   if (const auto* ec = data.GetEc()) {
+-    if (!verify->mdctx_) return crypto::CheckThrow(env, Error::NotInitialised);
++    if (!verify->Initialized()) return crypto::CheckThrow(env, Error::NotInitialised);
+     ArrayBufferOrViewContents<char> signature(args[offset]);
+     if (!signature.CheckSizeInt32()) return THROW_ERR_OUT_OF_RANGE(env, "buffer is too big");
+     auto encoded = signature.ToByteSource();
+@@ -701,20 +768,31 @@
+       encoded = OwnedEcSignatureToDer(ec, std::move(encoded));
+       if (!encoded.data()) return crypto::CheckThrow(env, Error::MalformedSignature);
+     }
+-    EVPMDCtxPointer mdctx = std::move(verify->mdctx_);
+-    auto hash = mdctx.digestFinal(mdctx.getExpectedSize());
++    DataPointer hash;
++    if (verify->owned_) hash = verify->FinishOwnedDigest();
++    else {
++      EVPMDCtxPointer mdctx = std::move(verify->mdctx_);
++      hash = mdctx.digestFinal(mdctx.getExpectedSize());
++    }
+     if (!hash) return crypto::CheckThrow(env, Error::PublicKey);
+     args.GetReturnValue().Set(gshim_ec_verify_digest(ec, hash.get<const uint8_t>(), hash.size(),
+         encoded.data<const uint8_t>(), encoded.size()));
+     return;
+   }
+   if (const auto* rsa = data.GetRsa()) {
+-    if (!verify->mdctx_) return crypto::CheckThrow(env, Error::NotInitialised);
++    if (!verify->Initialized()) return crypto::CheckThrow(env, Error::NotInitialised);
+     ArrayBufferOrViewContents<char> signature(args[offset]);
+     if (!signature.CheckSizeInt32()) return THROW_ERR_OUT_OF_RANGE(env, "buffer is too big");
+-    EVPMDCtxPointer mdctx = std::move(verify->mdctx_);
+-    const int digest = OwnedRsaDigest(mdctx.getDigest());
+-    auto hash = mdctx.digestFinal(mdctx.getExpectedSize());
++    int digest = 0;
++    DataPointer hash;
++    if (verify->owned_) {
++      digest = verify->owned_digest_->algorithm;
++      hash = verify->FinishOwnedDigest();
++    } else {
++      EVPMDCtxPointer mdctx = std::move(verify->mdctx_);
++      digest = OwnedRsaDigest(mdctx.getDigest());
++      hash = mdctx.digestFinal(mdctx.getExpectedSize());
++    }
+     const int padding = args[offset + 1]->IsUndefined()
+         ? (GetOwnedRsaPssInfo(rsa).kind == 0 ? RSA_PKCS1_PADDING : RSA_PKCS1_PSS_PADDING)
+         : args[offset + 1].As<Int32>()->Value();
+@@ -772,6 +850,7 @@
+       data(std::move(other.data)),
+       signature(std::move(other.signature)),
+       digest(other.digest),
++      owned_digest(other.owned_digest),
+       flags(other.flags),
+       padding(other.padding),
+       salt_length(other.salt_length),
+@@ -826,8 +905,17 @@
+ 
+   if (args[offset + 7]->IsString()) {
+     Utf8Value digest(env->isolate(), args[offset + 7]);
+-    params->digest = GetDigestForJob(env, mode, *digest);
+-    if (!IsSignatureDigest(params->digest)) [[unlikely]] {
++    if (params->key.GetRsa() || params->key.GetEc() || params->key.GetEd25519())
++      params->owned_digest = FindOwnedSignatureDigest(*digest);
++    if (params->owned_digest) {
++      if (params->owned_digest->algorithm == GSHIM_SHA1 || params->owned_digest->algorithm == GSHIM_MD5) {
++        THROW_ERR_CRYPTO_INVALID_DIGEST(env, "Invalid digest: %s", digest);
++        return Nothing<void>();
++      }
++    } else {
++      params->digest = GetDigestForJob(env, mode, *digest);
++    }
++    if (!params->owned_digest && !IsSignatureDigest(params->digest)) [[unlikely]] {
+       THROW_ERR_CRYPTO_INVALID_DIGEST(env, "Invalid digest: %s", digest);
+       return Nothing<void>();
+     }
+@@ -902,11 +990,16 @@
+   }
+   if (const auto* ec = params.key.GetEc()) {
+     if (params.flags & SignConfiguration::kHasContextString && params.context_string.size() > 0) return false;
+-    Digest selected = params.digest;
+-    if (!selected) selected = Digest::FromName("sha256");
+-    auto context = EVPMDCtxPointer::New();
+-    if (!selected || !context || !context.digestInit(selected) || !context.digestUpdate(params.data)) return false;
+-    auto hash = context.digestFinal(context.getExpectedSize());
++    auto owned = params.owned_digest;
++    if (!owned && !params.digest) owned = FindOwnedDigest("sha256");
++    DataPointer hash;
++    if (owned) {
++      hash = OwnedSignatureHash(*owned, params.data);
++    } else {
++      auto context = EVPMDCtxPointer::New();
++      if (!context || !context.digestInit(params.digest) || !context.digestUpdate(params.data)) return false;
++      hash = context.digestFinal(context.getExpectedSize());
++    }
+     if (!hash) return false;
+     if (params.mode == SignConfiguration::Mode::Sign) {
+       auto result = DataPointer::Alloc(160);
+@@ -934,17 +1027,22 @@
+     if (params.flags & SignConfiguration::kHasContextString && params.context_string.size() > 0) return false;
+     const auto pss = GetOwnedRsaPssInfo(rsa);
+     if (pss.kind < 0) return false;
+-    Digest selected = params.digest;
+-    if (!selected) {
++    auto owned = params.owned_digest;
++    if (!owned && !params.digest) {
+       const char* name = OwnedRsaDigestName(pss.kind == 2 ? pss.hash : GSHIM_SHA256);
+       if (!name) return false;
+-      selected = Digest::FromName(name);
++      owned = FindOwnedDigest(name);
+     }
+-    const int digest = OwnedRsaDigest(selected.get());
+-    auto context = EVPMDCtxPointer::New();
+-    if (!digest || !context || !context.digestInit(selected) ||
+-        !context.digestUpdate(params.data)) return false;
+-    auto hash = context.digestFinal(context.getExpectedSize());
++    const int digest = owned ? owned->algorithm : OwnedRsaDigest(params.digest.get());
++    DataPointer hash;
++    if (owned) {
++      hash = OwnedSignatureHash(*owned, params.data);
++    } else {
++      auto context = EVPMDCtxPointer::New();
++      if (!digest || !context || !context.digestInit(params.digest) ||
++          !context.digestUpdate(params.data)) return false;
++      hash = context.digestFinal(context.getExpectedSize());
++    }
+     if (!hash) return false;
+     const int padding = params.flags & SignConfiguration::kHasPadding ? params.padding :
+         (pss.kind == 0 ? RSA_PKCS1_PADDING : RSA_PKCS1_PSS_PADDING);
+@@ -979,7 +1077,7 @@
+     return true;
+   }
+   if (const auto* key = params.key.GetEd25519()) {
+-    if (params.digest) {
++    if (params.digest || params.owned_digest) {
+       errors->SetNodeErrorCode("ERR_CRYPTO_UNSUPPORTED_OPERATION");
+       return false;
+     }
+--- a/src/crypto/crypto_sig.h
++++ b/src/crypto/crypto_sig.h
+@@ -11,6 +11,7 @@
+ 
+ namespace node {
+ namespace crypto {
++struct OwnedDigestName;
+ static const unsigned int kNoDsaSignature = static_cast<unsigned int>(-1);
+ 
+ enum class DSASigEnc { DER, P1363, Invalid };
+@@ -40,7 +41,11 @@
+   SET_SELF_SIZE(SignBase)
+ 
+  protected:
++  bool Initialized() const { return owned_ || mdctx_; }
++  ncrypto::DataPointer FinishOwnedDigest();
+   ncrypto::EVPMDCtxPointer mdctx_;
++  ncrypto::DeleteFnPtr<gshim_digest, gshim_digest_free> owned_;
++  const OwnedDigestName* owned_digest_ = nullptr;
+ };
+ 
+ class Sign final : public SignBase {
+@@ -109,6 +114,7 @@
+   ByteSource data;
+   ByteSource signature;
+   ncrypto::Digest digest;
++  const OwnedDigestName* owned_digest = nullptr;
+   int flags = SignConfiguration::kHasNone;
+   int padding = 0;
+   int salt_length = 0;
