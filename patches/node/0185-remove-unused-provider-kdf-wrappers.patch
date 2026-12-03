@@ -1,0 +1,80 @@
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -8,5 +8,4 @@
+ #include <openssl/evp.h>
+ #include <openssl/hmac.h>
+-#include <openssl/kdf.h>
+ #include <openssl/rsa.h>
+ #include <openssl/ssl.h>
+@@ -543,9 +542,4 @@
+ 
+   bool isSupportedAuthenticatedMode() const;
+-
+-  int bytesToKey(const Digest& digest,
+-                 const Buffer<const unsigned char>& input,
+-                 unsigned char* key,
+-                 unsigned char* iv) const;
+ 
+   static const Cipher FromName(const char* name, CipherCache* cache = nullptr);
+@@ -1962,26 +1956,4 @@
+ // KDF
+ 
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-class KDF final {
+- public:
+-  KDF() = default;
+-  KDF(KDF&&) noexcept = default;
+-  KDF& operator=(KDF&&) noexcept = default;
+-  NCRYPTO_DISALLOW_COPY(KDF)
+-
+-  inline operator bool() const { return kdf_ != nullptr; }
+-
+-  static KDF Fetch(const char* algorithm, OSSL_LIB_CTX* libctx = nullptr);
+-
+-  // Each derivation uses a fresh context. A null output can be used for
+-  // parameter validation by KDFs that support it, such as scrypt.
+-  bool derive(const Buffer<unsigned char>& out, const OSSL_PARAM* params) const;
+-
+- private:
+-  explicit KDF(EVP_KDF* kdf);
+-  DeleteFnPtr<EVP_KDF, EVP_KDF_free> kdf_;
+-};
+-#endif
+-
+ const EVP_MD* getDigestByName(const char* name);
+ 
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -1863,19 +1863,4 @@
+ // KDF
+ 
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-KDF::KDF(EVP_KDF* kdf) : kdf_(kdf) {}
+-
+-KDF KDF::Fetch(const char* algorithm, OSSL_LIB_CTX* libctx) {
+-  return KDF(EVP_KDF_fetch(libctx, algorithm, nullptr));
+-}
+-
+-bool KDF::derive(const Buffer<unsigned char>& out,
+-                 const OSSL_PARAM* params) const {
+-  if (!kdf_) return false;
+-  DeleteFnPtr<EVP_KDF_CTX, EVP_KDF_CTX_free> ctx(EVP_KDF_CTX_new(kdf_.get()));
+-  return ctx && EVP_KDF_derive(ctx.get(), out.data, out.len, params) == 1;
+-}
+-#endif
+-
+ const EVP_MD* getDigestByName(const char* name) {
+   // Historically, "dss1" and "DSS1" were DSA aliases for SHA-1
+@@ -4359,12 +4344,4 @@
+ }
+ 
+-int Cipher::bytesToKey(const Digest& digest,
+-                       const Buffer<const unsigned char>& input,
+-                       unsigned char* key,
+-                       unsigned char* iv) const {
+-  return EVP_BytesToKey(
+-      *this, Digest::MD5, nullptr, input.data, input.len, 1, key, iv);
+-}
+-
+ // ============================================================================
+ 
