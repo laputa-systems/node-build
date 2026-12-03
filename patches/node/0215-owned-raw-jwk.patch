@@ -1,0 +1,95 @@
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -265,8 +265,10 @@
+                  name_value->IsString() ? name_value.As<String>()
+                                         : String::Empty(env->isolate()));
+   const auto* algorithm = KeyAlgorithm::FromName(*name);
++  const bool is_slh_dsa = *name != nullptr && strncmp(*name, "SLH-DSA-", 8) == 0;
+   if (algorithm == nullptr ||
+-      (is_akp ? !algorithm->isPqc() || (!algorithm->isAvailable() && strcmp(*name, "ML-KEM-768") != 0)
++      (is_akp ? !algorithm->isPqc() ||
++                    (is_slh_dsa && !algorithm->isAvailable())
+               : !algorithm->isOkp()) ||
+       strcmp(*name, algorithm->name()) != 0) {
+     THROW_ERR_CRYPTO_INVALID_JWK(
+@@ -335,15 +337,52 @@
+     }
+     return KeyObjectData::CreateEd25519(type, std::move(owned));
+   }
+-  auto pkey = EVPKeyPointer::NewRawJwk(
+-      *algorithm,
+-      {public_bytes.data<const unsigned char>(), public_bytes.size()},
+-      private_key);
+-  if (!pkey) {
+-    THROW_ERR_CRYPTO_INVALID_JWK(env, invalid_key);
++  // SLH-DSA remains supported by the provider until an owned implementation
++  // is available. Its importer also checks private/public consistency.
++  if (is_slh_dsa) {
++    auto pkey = EVPKeyPointer::NewRawJwk(
++        *algorithm,
++        {public_bytes.data<const unsigned char>(), public_bytes.size()},
++        private_key);
++    if (!pkey) {
++      THROW_ERR_CRYPTO_INVALID_JWK(env, invalid_key);
++      return {};
++    }
++    return KeyObjectData::CreateAsymmetric(type, std::move(pkey));
++  }
++  // These algorithms are retired, but distinguish structurally valid keys
++  // from malformed JWKs without asking an OpenSSL provider to import them.
++  size_t public_size = 0;
++  size_t private_size = 0;
++  if (strcmp(*name, "Ed448") == 0) {
++    public_size = private_size = 57;
++  } else if (strcmp(*name, "X448") == 0) {
++    public_size = private_size = 56;
++  } else if (strcmp(*name, "ML-KEM-512") == 0) {
++    public_size = 800;
++    private_size = 64;
++  } else if (strcmp(*name, "ML-KEM-1024") == 0) {
++    public_size = 1568;
++    private_size = 64;
++  } else if (strcmp(*name, "ML-DSA-44") == 0) {
++    public_size = 1312;
++    private_size = 32;
++  } else if (strcmp(*name, "ML-DSA-65") == 0) {
++    public_size = 1952;
++    private_size = 32;
++  } else if (strcmp(*name, "ML-DSA-87") == 0) {
++    public_size = 2592;
++    private_size = 32;
++
++  }
++  if (public_size != 0 && public_bytes.size() == public_size &&
++      (type == kKeyTypePublic || private_bytes.size() == private_size)) {
++    THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
++        env, "key algorithm is not supported by this Node.js build");
+     return {};
+   }
+-  return KeyObjectData::CreateAsymmetric(type, std::move(pkey));
++  THROW_ERR_CRYPTO_INVALID_JWK(env, invalid_key);
++  return {};
+ }
+ 
+ bool ExportJWKAsymmetricKey(Environment* env,
+--- a/src/crypto/README.md
++++ b/src/crypto/README.md
+@@ -170,12 +170,12 @@
+ 
+ `key.rawSeed()` validates seed support and extracts the seed in one operation.
+ Its result distinguishes an unsupported key type from an unavailable seed.
+-OKP and AKP JWKs share ncrypto's `key.exportRawJwk()` and
+-`EVPKeyPointer::NewRawJwk()` operations. Export returns the recognized algorithm
+-and public/private bytes, selecting seed versus raw private material internally.
+-Import checks that public bytes match the supplied private material. Node.js
+-handles the distinct JWK field names, input-name validation, base64url encoding,
+-JavaScript objects, and errors. RSA and EC retain their component and coordinate
++OKP and AKP JWK export uses ncrypto's `key.exportRawJwk()` for provider keys.
++Ed25519, X25519, and ML-KEM-768 imports use owned implementations, while
++SLH-DSA imports use `EVPKeyPointer::NewRawJwk()`. Each checks that public bytes
++match supplied private material. Node.js handles the distinct JWK
++field names, input-name validation, base64url encoding, JavaScript objects, and
++errors. RSA and EC retain their component and coordinate
+ representations; ncrypto handles prime-product validation and affine-coordinate
+ extraction through `Rsa` and `Ec`.
+ 
