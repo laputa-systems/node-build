@@ -215,7 +215,10 @@ accepts Node's default expression, the supported suite names, `HIGH`, `ALL`,
 other expressions, including `@STRENGTH` and `@SECLEVEL`, instead of widening
 the configured suites. A certificate-bearing SNI context supplies its own
 cipher and protocol restrictions; this differs from stock Node when the selected
-context conflicts with the original server context.
+context conflicts with the original server context. `tls.getCiphers()` reports
+the configured suite names available from the rustls provider, lowercased and
+sorted as in Node. OpenSSL-only suites, including CBC, PSK, static RSA and
+TLS 1.3 CCM suites, are omitted.
 
 The client TLSWrap uses rustls for handshakes and records. During the transition,
 SecureContext supplies its captured CA state to rustls. Legacy peer details

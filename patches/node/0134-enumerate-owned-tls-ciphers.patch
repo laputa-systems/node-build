@@ -1,0 +1,106 @@
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -3,2 +3,4 @@
+ #include "crypto/crypto_util.h"
++#include "crypto/rustls/cipher_config.h"
++#include "crypto/rustls/rustls_ffi.h"
+ #include "env-inl.h"
+@@ -18,3 +20,2 @@
+ using ncrypto::CipherCtxPointer;
+-using ncrypto::ClearErrorOnReturn;
+ using ncrypto::Digest;
+@@ -23,4 +24,2 @@
+ using ncrypto::MarkPopErrorOnReturn;
+-using ncrypto::SSLCtxPointer;
+-using ncrypto::SSLPointer;
+ using v8::Array;
+@@ -184,21 +183,30 @@
+ void CipherBase::GetSSLCiphers(const FunctionCallbackInfo<Value>& args) {
+-  ClearErrorOnReturn clear_error_on_return;
+   Environment* env = Environment::GetCurrent(args);
+-
+-  auto ctx = SSLCtxPointer::New();
+-  if (!ctx) {
+-    return ThrowCryptoError(
+-        env, clear_error_on_return.peekError(), "SSL_CTX_new");
+-  }
+-
+-  auto ssl = SSLPointer::New(ctx);
+-  if (!ssl) {
+-    return ThrowCryptoError(env, clear_error_on_return.peekError(), "SSL_new");
+-  }
+-
++  size_t available = rustls_default_crypto_provider_ciphersuites_len();
++  if (available == 0) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "No TLS cipher provider");
+   LocalVector<Value> arr(env->isolate());
+-  ssl.getCiphers([&](const std::string_view name) {
++  for (uint16_t wanted : node_rustls::CipherConfig().suites()) {
++    const rustls_supported_ciphersuite* suite = nullptr;
++    for (size_t i = 0; i < available; i++) {
++      auto* candidate = rustls_default_crypto_provider_ciphersuites_get(i);
++      if (candidate && rustls_supported_ciphersuite_get_suite(candidate) == wanted) {
++        suite = candidate;
++        break;
++      }
++    }
++    if (!suite) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Configured TLS cipher is unavailable");
++    std::string name;
++    if (rustls_supported_ciphersuite_protocol_version(suite) == RUSTLS_TLS_VERSION_TLSV1_3) {
++      rustls_str standard = rustls_supported_ciphersuite_get_name(suite);
++      if (!standard.data) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Unknown TLS cipher name");
++      name.assign(standard.data, standard.len);
++      if (!name.starts_with("TLS13_"))
++        return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Unknown TLS cipher name");
++      name.replace(0, 6, "TLS_");
++    } else {
++      name = node_rustls::CipherConfig::Tls12Name(wanted);
++      if (name.empty()) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Unknown TLS cipher name");
++    }
+     arr.push_back(OneByteString(env->isolate(), name.data(), name.length()));
+-  });
+-
++  }
+   args.GetReturnValue().Set(Array::New(env->isolate(), arr.data(), arr.size()));
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -4969,30 +4969,3 @@
+ }
+-
+-void SSLPointer::getCiphers(std::function<void(const char*)> cb) const {
+-  if (!ssl_) return;
+-  STACK_OF(SSL_CIPHER)* ciphers = SSL_get_ciphers(get());
+-
+-  // TLSv1.3 ciphers aren't listed by EVP. There are only 5, we could just
+-  // document them, but since there are only 5, easier to just add them manually
+-  // and not have to explain their absence in the API docs. They are lower-cased
+-  // because the docs say they will be.
+-  static constexpr const char* TLS13_CIPHERS[] = {
+-      "tls_aes_256_gcm_sha384",
+-      "tls_chacha20_poly1305_sha256",
+-      "tls_aes_128_gcm_sha256",
+-      "tls_aes_128_ccm_8_sha256",
+-      "tls_aes_128_ccm_sha256"};
+-
+-  const int n = sk_SSL_CIPHER_num(ciphers);
+-
+-  for (int i = 0; i < n; ++i) {
+-    const SSL_CIPHER* cipher = sk_SSL_CIPHER_value(ciphers, i);
+-    cb(SSL_CIPHER_get_name(cipher));
+-  }
+-
+-  for (unsigned i = 0; i < 5; ++i) {
+-    cb(TLS13_CIPHERS[i]);
+-  }
+-}
+-
++
+ bool SSLPointer::setSession(const SSLSessionPointer& session) {
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -1610,5 +1610,3 @@
+   static std::optional<int> getSecurityLevel();
+-
+-  void getCiphers(std::function<void(const char*)> cb) const;
+-
++
+   static SSLPointer New(const SSLCtxPointer& ctx);
