@@ -25,16 +25,8 @@ const authority = Buffer.from('0603551d23', 'hex');
 const authorityIndex = malformedUnrelated.indexOf(authority);
 if (authorityIndex < 0) throw new Error('authority identifier missing');
 malformedUnrelated[authorityIndex + authority.length - 1] = 0x24;
-const unsupported = Buffer.from(new X509Certificate(read('direct.pem')).raw);
-const rsaSha256 = Buffer.from('06092a864886f70d01010b', 'hex');
-let signatureOffset = -1;
-let signatureCount = 0;
-while ((signatureOffset = unsupported.indexOf(rsaSha256, signatureOffset + 1)) >= 0) {
-  unsupported[signatureOffset + rsaSha256.length - 1] = 0x04;
-  signatureCount++;
-}
-if (signatureCount !== 2) throw new Error('signature identifiers missing');
-const fallback = new X509Certificate(unsupported);
+const md5 = new X509Certificate(fs.readFileSync(path.join(__dirname, '../tls/partial-root-md5.pem')));
+const fallback = new X509Certificate(fs.readFileSync(path.join(__dirname, 'dsa-selfsigned.pem')));
 const malformedAuthority = Buffer.from(leaf.raw);
 malformedAuthority[authorityIndex + authority.length + 2] = 0x31;
 const wrongSignature = Buffer.from(leaf.raw);
@@ -48,6 +40,7 @@ const cases = {
   wrongId: () => leaf.checkIssued(new X509Certificate(wrongId)),
   wrongUsage: () => leaf.checkIssued(new X509Certificate(wrongUsage)),
   sha3: () => sha3.checkIssued(sha3),
+  md5: () => md5.checkIssued(md5),
   unsupported: () => fallback.checkIssued(fallback),
   unrelated: () => new X509Certificate(malformedUnrelated).checkIssued(intermediate),
   authority: () => new X509Certificate(malformedAuthority).checkIssued(intermediate),
