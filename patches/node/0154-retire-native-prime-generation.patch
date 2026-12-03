@@ -1,0 +1,236 @@
+--- a/src/crypto/crypto_random.cc
++++ b/src/crypto/crypto_random.cc
+@@ -88,101 +88,6 @@
+   return ncrypto::CSPRNG(params.buffer, params.size);
+ }
+ 
+-void RandomPrimeConfig::MemoryInfo(MemoryTracker* tracker) const {
+-  tracker->TrackFieldWithSize("prime", prime ? bits * 8 : 0);
+-}
+-
+-MaybeLocal<Value> RandomPrimeTraits::EncodeOutput(
+-    Environment* env, const RandomPrimeConfig& params, ByteSource* unused) {
+-  size_t size = params.prime.byteLength();
+-  auto store = ArrayBuffer::NewBackingStore(env->isolate(), size);
+-  CHECK_EQ(size,
+-           BignumPointer::EncodePaddedInto(
+-               params.prime.get(),
+-               reinterpret_cast<unsigned char*>(store->Data()),
+-               size));
+-  return ArrayBuffer::New(env->isolate(), std::move(store));
+-}
+-
+-Maybe<void> RandomPrimeTraits::AdditionalConfig(
+-    CryptoJobMode mode,
+-    const FunctionCallbackInfo<Value>& args,
+-    unsigned int offset,
+-    RandomPrimeConfig* params) {
+-  ClearErrorOnReturn clear_error;
+-  Environment* env = Environment::GetCurrent(args);
+-  CHECK(args[offset]->IsUint32());  // Size
+-  CHECK(args[offset + 1]->IsBoolean());  // Safe
+-
+-  const uint32_t size = args[offset].As<Uint32>()->Value();
+-  bool safe = args[offset + 1]->IsTrue();
+-
+-  if (!args[offset + 2]->IsUndefined()) {
+-    ArrayBufferOrViewContents<unsigned char> add(args[offset + 2]);
+-    params->add.reset(add.data(), add.size());
+-    if (!params->add) [[unlikely]] {
+-      THROW_ERR_CRYPTO_OPERATION_FAILED(env, "could not generate prime");
+-      return Nothing<void>();
+-    }
+-  }
+-
+-  if (!args[offset + 3]->IsUndefined()) {
+-    ArrayBufferOrViewContents<unsigned char> rem(args[offset + 3]);
+-    params->rem.reset(rem.data(), rem.size());
+-    if (!params->rem) [[unlikely]] {
+-      THROW_ERR_CRYPTO_OPERATION_FAILED(env, "could not generate prime");
+-      return Nothing<void>();
+-    }
+-  }
+-
+-  // The JS interface already ensures that the (positive) size fits into an int.
+-  int bits = static_cast<int>(size);
+-  CHECK_GT(bits, 0);
+-
+-  if (params->add) {
+-    if (BignumPointer::GetBitCount(params->add.get()) > bits) [[unlikely]] {
+-      // If we allowed this, the best case would be returning a static prime
+-      // that wasn't generated randomly. The worst case would be an infinite
+-      // loop within OpenSSL, blocking the main thread or one of the threads
+-      // in the thread pool.
+-      THROW_ERR_OUT_OF_RANGE(env, "invalid options.add");
+-      return Nothing<void>();
+-    }
+-
+-    if (params->rem && params->add <= params->rem) [[unlikely]] {
+-      // This would definitely lead to an infinite loop if allowed since
+-      // OpenSSL does not check this condition.
+-      THROW_ERR_OUT_OF_RANGE(env, "invalid options.rem");
+-      return Nothing<void>();
+-    }
+-  }
+-
+-  params->bits = bits;
+-  params->safe = safe;
+-  params->prime = BignumPointer::NewSecure();
+-  if (!params->prime) [[unlikely]] {
+-    THROW_ERR_CRYPTO_OPERATION_FAILED(env, "could not generate prime");
+-    return Nothing<void>();
+-  }
+-
+-  return JustVoid();
+-}
+-
+-bool RandomPrimeTraits::DeriveBits(Environment* env,
+-                                   const RandomPrimeConfig& params,
+-                                   ByteSource* unused,
+-                                   CryptoJobMode mode,
+-                                   CryptoErrorStore* errors) {
+-  return params.prime.generate(
+-      BignumPointer::PrimeConfig{
+-          .bits = params.bits,
+-          .safe = params.safe,
+-          .add = params.add,
+-          .rem = params.rem,
+-      },
+-      getPrimeCheckCallback(env));
+-}
+-
+ void CheckPrimeConfig::MemoryInfo(MemoryTracker* tracker) const {
+   tracker->TrackFieldWithSize("prime", candidate ? candidate.byteLength() : 0);
+ }
+@@ -270,14 +175,12 @@
+ void Initialize(Environment* env, Local<Object> target) {
+   SetMethod(env->context(), target, "randomFillSync", RandomFillSync);
+   RandomBytesJob::Initialize(env, target);
+-  RandomPrimeJob::Initialize(env, target);
+   CheckPrimeJob::Initialize(env, target);
+ }
+ 
+ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
+   registry->Register(RandomFillSync);
+   RandomBytesJob::RegisterExternalReferences(registry);
+-  RandomPrimeJob::RegisterExternalReferences(registry);
+   CheckPrimeJob::RegisterExternalReferences(registry);
+ }
+ }  // namespace Random
+--- a/src/crypto/crypto_random.h
++++ b/src/crypto/crypto_random.h
+@@ -45,42 +45,6 @@
+ 
+ using RandomBytesJob = DeriveBitsJob<RandomBytesTraits>;
+ 
+-struct RandomPrimeConfig final : public MemoryRetainer {
+-  ncrypto::BignumPointer prime;
+-  ncrypto::BignumPointer rem;
+-  ncrypto::BignumPointer add;
+-  int bits;
+-  bool safe;
+-  void MemoryInfo(MemoryTracker* tracker) const override;
+-  SET_MEMORY_INFO_NAME(RandomPrimeConfig)
+-  SET_SELF_SIZE(RandomPrimeConfig)
+-};
+-
+-struct RandomPrimeTraits final {
+-  using AdditionalParameters = RandomPrimeConfig;
+-  static constexpr const char* JobName = "RandomPrimeJob";
+-  static constexpr AsyncWrap::ProviderType Provider =
+-      AsyncWrap::PROVIDER_RANDOMPRIMEREQUEST;
+-
+-  static v8::Maybe<void> AdditionalConfig(
+-      CryptoJobMode mode,
+-      const v8::FunctionCallbackInfo<v8::Value>& args,
+-      unsigned int offset,
+-      RandomPrimeConfig* params);
+-
+-  static bool DeriveBits(Environment* env,
+-                         const RandomPrimeConfig& params,
+-                         ByteSource* out_,
+-                         CryptoJobMode mode,
+-                         CryptoErrorStore* errors);
+-
+-  static v8::MaybeLocal<v8::Value> EncodeOutput(Environment* env,
+-                                                const RandomPrimeConfig& params,
+-                                                ByteSource* unused);
+-};
+-
+-using RandomPrimeJob = DeriveBitsJob<RandomPrimeTraits>;
+-
+ struct CheckPrimeConfig final : public MemoryRetainer {
+   ncrypto::BignumPointer candidate;
+   int checks = 1;
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -956,20 +956,6 @@
+   using PrimeCheckCallback = std::function<bool(int, int)>;
+   int isPrime(int checks,
+               PrimeCheckCallback cb = defaultPrimeCheckCallback) const;
+-  struct PrimeConfig {
+-    int bits;
+-    bool safe = false;
+-    const BignumPointer& add;
+-    const BignumPointer& rem;
+-  };
+-
+-  static BignumPointer NewPrime(
+-      const PrimeConfig& params,
+-      PrimeCheckCallback cb = defaultPrimeCheckCallback);
+-
+-  bool generate(const PrimeConfig& params,
+-                PrimeCheckCallback cb = defaultPrimeCheckCallback) const;
+-
+   static BignumPointer New();
+   static BignumPointer NewSecure();
+   static BignumPointer NewSub(const BignumPointer& a, const BignumPointer& b);
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -765,46 +765,6 @@
+ #else
+   return BN_is_prime_ex(get(), nchecks, ctx.get(), cb.get());
+ #endif
+-}
+-
+-BignumPointer BignumPointer::NewPrime(const PrimeConfig& params,
+-                                      PrimeCheckCallback cb) {
+-  BignumPointer prime(BN_new());
+-  if (!prime || !prime.generate(params, std::move(cb))) {
+-    return {};
+-  }
+-  return prime;
+-}
+-
+-bool BignumPointer::generate(const PrimeConfig& params,
+-                             PrimeCheckCallback innerCb) const {
+-  // BN_generate_prime_ex() calls RAND_bytes_ex() internally.
+-  // Make sure the CSPRNG is properly seeded.
+-  std::ignore = CSPRNG(nullptr, 0);
+-  BignumGenCallbackPointer cb(nullptr);
+-  if (innerCb != nullptr) {
+-    cb = BignumGenCallbackPointer(BN_GENCB_new());
+-    if (!cb) [[unlikely]]
+-      return -1;
+-    BN_GENCB_set(
+-        cb.get(),
+-        [](int a, int b, BN_GENCB* ctx) mutable -> int {
+-          PrimeCheckCallback& ptr =
+-              *static_cast<PrimeCheckCallback*>(BN_GENCB_get_arg(ctx));
+-          return ptr(a, b) ? 1 : 0;
+-        },
+-        &innerCb);
+-  }
+-  if (BN_generate_prime_ex(get(),
+-                           params.bits,
+-                           params.safe ? 1 : 0,
+-                           params.add.get(),
+-                           params.rem.get(),
+-                           cb.get()) == 0) {
+-    return false;
+-  }
+-
+-  return true;
+ }
+ 
+ BignumPointer BignumPointer::NewSub(const BignumPointer& a,
