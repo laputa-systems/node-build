@@ -1,0 +1,561 @@
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -459,34 +459,10 @@
+                        const EVP_MD* md);
+ // Computes a variable-length digest for XOF algorithms (e.g. SHAKE128).
+ DataPointer xofHashDigest(const Buffer<const unsigned char>& data,
+                           const EVP_MD* md,
+                           size_t length);
+-
+-class CipherCache final {
+- public:
+-  CipherCache() = default;
+-  NCRYPTO_DISALLOW_COPY_AND_MOVE(CipherCache)
+-
+-  const EVP_CIPHER* lookup(const char* name);
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  const EVP_CIPHER* insert(const char* name,
+-                           DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free>&& cipher);
+-#endif
+-
+- private:
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  using EVPCipherPointer = DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free>;
+-
+-  std::vector<EVPCipherPointer> ciphers_;
+-  std::unordered_map<std::string,
+-                     size_t,
+-                     CaseInsensitiveNameHash,
+-                     CaseInsensitiveNameEqual>
+-      aliases_;
+-#endif
+-};
+ 
+ class Cipher final {
+  public:
+   static constexpr size_t MAX_KEY_LENGTH = EVP_MAX_KEY_LENGTH;
+   static constexpr size_t MAX_IV_LENGTH = EVP_MAX_IV_LENGTH;
+@@ -542,13 +518,13 @@
+ 
+   bool isSupportedAuthenticatedMode() const;
+ 
+   static const Cipher FromOwnedName(const char* name);
+   static const Cipher FromOwnedNid(int nid);
+-  static const Cipher FromName(const char* name, CipherCache* cache = nullptr);
++  static const Cipher FromName(const char* name);
+   static const Cipher FromNameForKeyEncoding(const char* name);
+-  static const Cipher FromNid(int nid, CipherCache* cache = nullptr);
++  static const Cipher FromNid(int nid);
+   static const Cipher FromCtx(const CipherCtxPointer& ctx);
+   static void ForEachOwned(const std::function<void(const char*)>& callback);
+ 
+   // Lazily resolves common ciphers. If the underlying implementation does not
+   // support the requested cipher, the returned Cipher will be empty.
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -3891,58 +3891,11 @@
+ #else
+   static const AliasMap empty;
+   return empty;
+ #endif
+ }
+-
+-const EVP_CIPHER* CipherCache::lookup(const char* name) {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  const auto it = aliases_.find(name);
+-  if (it == aliases_.end()) return nullptr;
+-  if (it->second >= ciphers_.size()) return nullptr;
+-  return ciphers_[it->second].get();
+-#else
+-  static_cast<void>(name);
+-  return nullptr;
+-#endif
+-}
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-const EVP_CIPHER* CipherCache::insert(
+-    const char* name,
+-    DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free>&& cipher) {
+-  if (cipher == nullptr) return nullptr;
+ 
+-  const char* canonical_name = EVP_CIPHER_get0_name(cipher.get());
+-  const OSSL_PROVIDER* provider = EVP_CIPHER_get0_provider(cipher.get());
+-  if (canonical_name != nullptr && provider != nullptr) {
+-    for (size_t id = 0; id < ciphers_.size(); id++) {
+-      const EVP_CIPHER* cached = ciphers_[id].get();
+-      const char* cached_name = EVP_CIPHER_get0_name(cached);
+-      if (EVP_CIPHER_get0_provider(cached) == provider &&
+-          cached_name != nullptr &&
+-          CaseInsensitiveNameEqual()(cached_name, canonical_name)) {
+-        aliases_.insert_or_assign(name, id);
+-        return cached;
+-      }
+-    }
+-  }
+-
+-  ciphers_.emplace_back(std::move(cipher));
+-  const size_t id = ciphers_.size() - 1;
+-
+-  std::vector<std::string> aliases;
+-  EVP_CIPHER_names_do_all(ciphers_[id].get(), PushAlgorithmAlias, &aliases);
+-  for (const std::string& alias : aliases) {
+-    aliases_.emplace(alias, id);
+-  }
+-  aliases_.insert_or_assign(name, id);
+-
+-  return ciphers_[id].get();
+-}
+-#endif
+-
+ Cipher::Cipher(const Cipher& other) : cipher_(other.cipher_), owned_nid_(other.owned_nid_) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   if (other.fetched_cipher_ != nullptr) {
+     if (EVP_CIPHER_up_ref(other.fetched_cipher_.get()) == 1) {
+       fetched_cipher_.reset(other.fetched_cipher_.get());
+@@ -4011,11 +3964,11 @@
+     if (nid == entry.nid) return Cipher(nid);
+   }
+   return Cipher();
+ }
+ 
+-const Cipher Cipher::FromName(const char* name, CipherCache* cache) {
++const Cipher Cipher::FromName(const char* name) {
+   const Cipher owned = FromOwnedName(name);
+   if (owned) return owned;
+   const EVP_CIPHER* cipher = EVP_get_cipherbyname(name);
+   if (cipher != nullptr) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+@@ -4023,31 +3976,17 @@
+ #endif
+     return Cipher(cipher);
+   }
+ 
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (cache != nullptr) {
+-    if (const EVP_CIPHER* cached = cache->lookup(name)) {
+-      return Cipher(cached);
+-    }
+-  }
+-
+   MarkPopErrorOnReturn mark_pop_error_on_return;
+   DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free> fetched(
+       EVP_CIPHER_fetch(nullptr, name, nullptr));
+   if (!IsSupportedFetchedCipher(fetched.get())) return Cipher();
+-
+-  if (cache != nullptr) {
+-    if (const EVP_CIPHER* cached =
+-            cache->insert(name, std::move(fetched))) {
+-      return Cipher(cached);
+-    }
+-  }
+ 
+   return Cipher(std::move(fetched));
+ #else
+-  static_cast<void>(cache);
+   return Cipher();
+ #endif
+ }
+ 
+ const Cipher Cipher::FromNameForKeyEncoding(const char* name) {
+@@ -4061,11 +4000,11 @@
+ #endif
+   // Preserve serializer errors for known ciphers that cannot be fetched.
+   return Cipher(EVP_get_cipherbyname(name));
+ }
+ 
+-const Cipher Cipher::FromNid(int nid, CipherCache* cache) {
++const Cipher Cipher::FromNid(int nid) {
+   const Cipher owned = FromOwnedNid(nid);
+   if (owned) return owned;
+   const EVP_CIPHER* cipher = EVP_get_cipherbynid(nid);
+   if (cipher != nullptr) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+@@ -4074,13 +4013,11 @@
+     return Cipher(cipher);
+   }
+ 
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   const char* name = OBJ_nid2sn(nid);
+-  if (name != nullptr) return FromName(name, cache);
+-#else
+-  static_cast<void>(cache);
++  if (name != nullptr) return FromName(name);
+ #endif
+ 
+   return Cipher();
+ }
+ 
+--- a/src/env.h
++++ b/src/env.h
+@@ -67,11 +67,10 @@
+ #include <unordered_set>
+ #include <variant>
+ #include <vector>
+ 
+ namespace ncrypto {
+-class CipherCache;
+ class DigestCache;
+ class MacCache;
+ }  // namespace ncrypto
+ 
+ namespace node {
+@@ -1218,11 +1217,10 @@
+     kExitInfoFieldCount
+   };
+ 
+ #if HAVE_OPENSSL
+   std::unique_ptr<ncrypto::DigestCache> provider_digest_cache;
+-  std::unique_ptr<ncrypto::CipherCache> provider_cipher_cache;
+   std::vector<std::string> supported_hash_algorithms;
+   std::unique_ptr<ncrypto::MacCache> provider_mac_cache;
+   std::vector<std::string> supported_mac_algorithms;
+   bool supported_mac_algorithms_initialized = false;
+   DeleteFnPtr<crypto::RootCertStore, crypto::FreeRootCertStore> root_cert_store;
+--- a/src/env.cc
++++ b/src/env.cc
+@@ -994,11 +994,10 @@
+                      : thread_id.id),
+       thread_name_(thread_name) {
+   isolate_data->AddEnvironment();
+ #if HAVE_OPENSSL && NCRYPTO_USE_OPENSSL3_PROVIDER
+   provider_digest_cache = std::make_unique<ncrypto::DigestCache>();
+-  provider_cipher_cache = std::make_unique<ncrypto::CipherCache>();
+ #if OPENSSL_WITH_EVP_MAC
+   provider_mac_cache = std::make_unique<ncrypto::MacCache>();
+ #endif
+ #endif
+ 
+@@ -1281,11 +1280,10 @@
+   if (!is_main_thread()) {
+ #if HAVE_OPENSSL
+     // Provider methods can contain callbacks into native addons. Release the
+     // environment-owned methods before unloading any addon DSOs.
+     provider_digest_cache.reset();
+-    provider_cipher_cache.reset();
+ #if OPENSSL_WITH_EVP_MAC
+     provider_mac_cache.reset();
+ #endif
+ #endif
+     // Dereference all addons that were loaded into this environment.
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -41,10 +41,289 @@
+ using v8::Undefined;
+ using v8::Value;
+ 
+ namespace crypto {
+ namespace {
++// OpenSSL's pinned built-in aliases distinguish retired names from unknown names.
++static constexpr std::string_view kRetiredCipherNames[] = {
++    "0.3.4401.5.3.1.9.1",
++    "0.3.4401.5.3.1.9.21",
++    "0.3.4401.5.3.1.9.23",
++    "0.3.4401.5.3.1.9.24",
++    "0.3.4401.5.3.1.9.29",
++    "0.3.4401.5.3.1.9.3",
++    "0.3.4401.5.3.1.9.4",
++    "0.3.4401.5.3.1.9.41",
++    "0.3.4401.5.3.1.9.43",
++    "0.3.4401.5.3.1.9.44",
++    "0.3.4401.5.3.1.9.49",
++    "0.3.4401.5.3.1.9.9",
++    "1.2.156.10197.1.104.1",
++    "1.2.156.10197.1.104.10",
++    "1.2.156.10197.1.104.2",
++    "1.2.156.10197.1.104.3",
++    "1.2.156.10197.1.104.4",
++    "1.2.156.10197.1.104.7",
++    "1.2.156.10197.1.104.9",
++    "1.2.392.200011.61.1.1.1.2",
++    "1.2.392.200011.61.1.1.1.3",
++    "1.2.392.200011.61.1.1.1.4",
++    "1.2.410.200046.1.1.1",
++    "1.2.410.200046.1.1.10",
++    "1.2.410.200046.1.1.11",
++    "1.2.410.200046.1.1.12",
++    "1.2.410.200046.1.1.13",
++    "1.2.410.200046.1.1.14",
++    "1.2.410.200046.1.1.15",
++    "1.2.410.200046.1.1.2",
++    "1.2.410.200046.1.1.3",
++    "1.2.410.200046.1.1.37",
++    "1.2.410.200046.1.1.38",
++    "1.2.410.200046.1.1.39",
++    "1.2.410.200046.1.1.4",
++    "1.2.410.200046.1.1.5",
++    "1.2.410.200046.1.1.6",
++    "1.2.410.200046.1.1.7",
++    "1.2.410.200046.1.1.8",
++    "1.2.410.200046.1.1.9",
++    "1.2.840.113549.1.9.16.3.6",
++    "1.2.840.113549.3.7",
++    "1.3.111.2.1619.0.1.1",
++    "1.3.111.2.1619.0.1.2",
++    "1.3.14.3.2.17",
++    "2.16.840.1.101.3.4.1.1",
++    "2.16.840.1.101.3.4.1.21",
++    "2.16.840.1.101.3.4.1.23",
++    "2.16.840.1.101.3.4.1.24",
++    "2.16.840.1.101.3.4.1.25",
++    "2.16.840.1.101.3.4.1.27",
++    "2.16.840.1.101.3.4.1.28",
++    "2.16.840.1.101.3.4.1.3",
++    "2.16.840.1.101.3.4.1.4",
++    "2.16.840.1.101.3.4.1.41",
++    "2.16.840.1.101.3.4.1.43",
++    "2.16.840.1.101.3.4.1.44",
++    "2.16.840.1.101.3.4.1.45",
++    "2.16.840.1.101.3.4.1.47",
++    "2.16.840.1.101.3.4.1.48",
++    "2.16.840.1.101.3.4.1.5",
++    "2.16.840.1.101.3.4.1.7",
++    "2.16.840.1.101.3.4.1.8",
++    "aes-128-cbc-cts",
++    "aes-128-ccm",
++    "aes-128-cfb",
++    "aes-128-cfb1",
++    "aes-128-cfb8",
++    "aes-128-ctr",
++    "aes-128-ecb",
++    "aes-128-gcm-siv",
++    "aes-128-ocb",
++    "aes-128-ofb",
++    "aes-128-siv",
++    "aes-128-wrap",
++    "aes-128-wrap-inv",
++    "aes-128-wrap-pad",
++    "aes-128-wrap-pad-inv",
++    "aes-128-xts",
++    "aes-192-cbc-cts",
++    "aes-192-ccm",
++    "aes-192-cfb",
++    "aes-192-cfb1",
++    "aes-192-cfb8",
++    "aes-192-ctr",
++    "aes-192-ecb",
++    "aes-192-gcm-siv",
++    "aes-192-ocb",
++    "aes-192-ofb",
++    "aes-192-siv",
++    "aes-192-wrap",
++    "aes-192-wrap-inv",
++    "aes-192-wrap-pad",
++    "aes-192-wrap-pad-inv",
++    "aes-256-cbc-cts",
++    "aes-256-ccm",
++    "aes-256-cfb",
++    "aes-256-cfb1",
++    "aes-256-cfb8",
++    "aes-256-ctr",
++    "aes-256-ecb",
++    "aes-256-gcm-siv",
++    "aes-256-ocb",
++    "aes-256-ofb",
++    "aes-256-siv",
++    "aes-256-wrap",
++    "aes-256-wrap-inv",
++    "aes-256-wrap-pad",
++    "aes-256-wrap-pad-inv",
++    "aes-256-xts",
++    "aes128-wrap",
++    "aes128-wrap-inv",
++    "aes128-wrap-pad",
++    "aes128-wrap-pad-inv",
++    "aes192-wrap",
++    "aes192-wrap-inv",
++    "aes192-wrap-pad",
++    "aes192-wrap-pad-inv",
++    "aes256-wrap",
++    "aes256-wrap-inv",
++    "aes256-wrap-pad",
++    "aes256-wrap-pad-inv",
++    "aria-128-cbc",
++    "aria-128-ccm",
++    "aria-128-cfb",
++    "aria-128-cfb1",
++    "aria-128-cfb8",
++    "aria-128-ctr",
++    "aria-128-ecb",
++    "aria-128-ofb",
++    "aria-192-cbc",
++    "aria-192-ccm",
++    "aria-192-cfb",
++    "aria-192-cfb1",
++    "aria-192-cfb8",
++    "aria-192-ctr",
++    "aria-192-ecb",
++    "aria-192-ofb",
++    "aria-256-cbc",
++    "aria-256-ccm",
++    "aria-256-cfb",
++    "aria-256-cfb1",
++    "aria-256-cfb8",
++    "aria-256-ctr",
++    "aria-256-ecb",
++    "aria-256-ofb",
++    "aria128",
++    "aria192",
++    "aria256",
++    "bf",
++    "bf-cbc",
++    "bf-cfb",
++    "bf-ecb",
++    "bf-ofb",
++    "blowfish",
++    "camellia-128-cbc",
++    "camellia-128-cbc-cts",
++    "camellia-128-cfb",
++    "camellia-128-cfb1",
++    "camellia-128-cfb8",
++    "camellia-128-ctr",
++    "camellia-128-ecb",
++    "camellia-128-ofb",
++    "camellia-192-cbc",
++    "camellia-192-cbc-cts",
++    "camellia-192-cfb",
++    "camellia-192-cfb1",
++    "camellia-192-cfb8",
++    "camellia-192-ctr",
++    "camellia-192-ecb",
++    "camellia-192-ofb",
++    "camellia-256-cbc",
++    "camellia-256-cbc-cts",
++    "camellia-256-cfb",
++    "camellia-256-cfb1",
++    "camellia-256-cfb8",
++    "camellia-256-ctr",
++    "camellia-256-ecb",
++    "camellia-256-ofb",
++    "camellia128",
++    "camellia192",
++    "camellia256",
++    "cast",
++    "cast-cbc",
++    "cast5-cbc",
++    "cast5-cfb",
++    "cast5-ecb",
++    "cast5-ofb",
++    "chacha20",
++    "des",
++    "des-cbc",
++    "des-cfb",
++    "des-cfb1",
++    "des-cfb8",
++    "des-ecb",
++    "des-ede",
++    "des-ede-cbc",
++    "des-ede-cfb",
++    "des-ede-ecb",
++    "des-ede-ofb",
++    "des-ede3",
++    "des-ede3-cbc",
++    "des-ede3-cfb",
++    "des-ede3-cfb1",
++    "des-ede3-cfb8",
++    "des-ede3-ecb",
++    "des-ede3-ofb",
++    "des-ofb",
++    "des3",
++    "des3-wrap",
++    "desx",
++    "desx-cbc",
++    "id-aes128-ccm",
++    "id-aes128-wrap",
++    "id-aes128-wrap-pad",
++    "id-aes192-ccm",
++    "id-aes192-wrap",
++    "id-aes192-wrap-pad",
++    "id-aes256-ccm",
++    "id-aes256-wrap",
++    "id-aes256-wrap-pad",
++    "id-smime-alg-cms3deswrap",
++    "idea",
++    "idea-cbc",
++    "idea-cfb",
++    "idea-ecb",
++    "idea-ofb",
++    "rc2",
++    "rc2-128",
++    "rc2-40",
++    "rc2-40-cbc",
++    "rc2-64",
++    "rc2-64-cbc",
++    "rc2-cbc",
++    "rc2-cfb",
++    "rc2-ecb",
++    "rc2-ofb",
++    "rc4",
++    "rc4-40",
++    "rc4-hmac-md5",
++    "seed",
++    "seed-cbc",
++    "seed-cfb",
++    "seed-ecb",
++    "seed-ofb",
++    "sm4",
++    "sm4-cbc",
++    "sm4-ccm",
++    "sm4-cfb",
++    "sm4-cfb128",
++    "sm4-ctr",
++    "sm4-ecb",
++    "sm4-ofb",
++    "sm4-ofb128",
++    "sm4-xts",
++};
++
++static constexpr std::string_view kRetiredGcmNames[] = {
++    "1.2.156.10197.1.104.8",
++    "1.2.410.200046.1.1.34",
++    "1.2.410.200046.1.1.35",
++    "1.2.410.200046.1.1.36",
++    "2.16.840.1.101.3.4.1.26",
++    "aes-192-gcm",
++    "aria-128-gcm",
++    "aria-192-gcm",
++    "aria-256-gcm",
++    "id-aes192-gcm",
++    "sm4-gcm",
++};
++
++static bool HasCipherName(std::string_view name, const auto& names) {
++  for (const auto& entry : names)
++    if (ncrypto::CaseInsensitiveNameEqual()(name, entry)) return true;
++  return false;
++}
++
+ int OwnedOaepDigest(const Digest& digest) {
+   if (digest.get() == nullptr) return 1;
+   switch (EVP_MD_get_type(digest.get())) {
+     case NID_sha1: return 1;
+     case NID_sha256: return 2;
+@@ -445,16 +724,23 @@
+                         const char* cts_mode,
+                         const char* xts_standard) {
+   HandleScope scope(env()->isolate());
+   MarkPopErrorOnReturn mark_pop_error_on_return;
+ 
+-  auto cipher =
+-      Cipher::FromName(cipher_type, env()->provider_cipher_cache.get());
+-  if (!cipher) return THROW_ERR_CRYPTO_UNKNOWN_CIPHER(env());
+-  if (!cipher.isOwnedNodeCipher() && !cipher.isGcmMode()) {
+-    return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+-        env(), "cipher is not supported by this Node.js build");
++  auto cipher = Cipher::FromOwnedName(cipher_type);
++  if (!cipher) {
++    if (HasCipherName(cipher_type, kRetiredCipherNames)) {
++      return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
++          env(), "cipher is not supported by this Node.js build");
++    }
++    if (HasCipherName(cipher_type, kRetiredGcmNames)) {
++      if (iv_buf.size() == 0) return THROW_ERR_CRYPTO_INVALID_IV(env());
++      ERR_raise(ERR_LIB_EVP, ERR_R_UNSUPPORTED);
++      return ThrowCryptoError(env(), mark_pop_error_on_return.peekError(),
++                              "Failed to initialize cipher");
++    }
++    return THROW_ERR_CRYPTO_UNKNOWN_CIPHER(env());
+   }
+ 
+   const int expected_iv_len = cipher.getIvLength();
+   const bool has_iv = iv_buf.size() > 0;
+ 
