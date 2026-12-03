@@ -22,6 +22,8 @@ class AuxiliaryTrustTest(unittest.TestCase):
             cases = {"plain": (plain, "ok")}
             for name, args, expected in (
                 ("alias", ["-setalias", "ordinary alias"], "ok"),
+                ("alias-trust", ["-setalias", "with trust", "-addtrust", "serverAuth"], "restricted"),
+                ("alias-reject", ["-setalias", "with reject", "-addreject", "serverAuth"], "restricted"),
                 ("trust", ["-addtrust", "serverAuth"], "restricted"),
                 ("reject", ["-addreject", "serverAuth"], "restricted"),
             ):

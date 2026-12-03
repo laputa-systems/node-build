@@ -4,14 +4,24 @@ fn restrictions(input: &[u8]) -> Option<bool> {
     let (0x30, _, remaining) = tlv(input)? else { return None };
     if remaining.is_empty() { return Some(false); }
     let (0x30, mut aux, _) = tlv(remaining)? else { return None };
-    for expected in [0x30, 0xa0] {
-        if aux.first() == Some(&expected) {
-            let (_, contents, rest) = tlv(aux)?;
-            if !contents.is_empty() { return Some(true); }
-            aux = rest;
-        }
+    let mut restricted = false;
+    let mut previous = None;
+    while !aux.is_empty() {
+        let (tag, contents, rest) = tlv(aux)?;
+        let field = match tag {
+            0x30 => 0,        // trust
+            0xa0 => 1,        // reject
+            0x0c | 0x2c => 2, // alias
+            0x04 | 0x24 => 3, // keyid
+            0xa1 => 4,        // other
+            _ => return None,
+        };
+        if previous.is_some_and(|index| index >= field) { return None; }
+        restricted |= field <= 1 && !contents.is_empty();
+        previous = Some(field);
+        aux = rest;
     }
-    Some(false)
+    Some(restricted)
 }
 
 /// # Safety
@@ -57,6 +67,7 @@ mod tests {
         ] {
             assert_eq!(restrictions(&[cert.as_slice(), aux].concat()), Some(expected));
         }
+        assert_eq!(restrictions(&[0x30, 0, 0x30, 4, 0x0c, 0, 0x30, 0]), None);
         assert_eq!(restrictions(&[0x30, 0x01]), None);
         assert_eq!(restrictions(&[0x30, 0x00, 0x30, 0x02, 0x30]), None);
     }
