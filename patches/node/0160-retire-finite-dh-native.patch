@@ -641,7 +641,7 @@
    SSLCtxPointer() = default;
 --- a/deps/ncrypto/ncrypto.cc
 +++ b/deps/ncrypto/ncrypto.cc
-@@ -261,117 +261,18 @@
+@@ -261,111 +261,12 @@
    auto ctx = EVPKeyCtxPointer::NewFromAlgorithm(algorithm);
    if (!ctx || EVP_PKEY_fromdata_init(ctx.get()) != 1) return {};
  
@@ -752,12 +752,6 @@
 -          GetOptionalPKeyBnParam(pkey, OSSL_PKEY_PARAM_PRIV_KEY, priv));
 -}
  #endif
- 
- #if NCRYPTO_USE_BORINGSSL_EVP_DO_ALL_FALLBACK
- struct BoringSSLCipher {
-   const EVP_CIPHER* (*get)();
-   const char* name;
- };
  
 @@ -2011,807 +1912,27 @@
      const int length = static_cast<int>(chunk_size);
