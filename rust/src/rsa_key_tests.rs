@@ -281,3 +281,21 @@ fn pss_restriction_identity_and_unrestricted_type_are_preserved() {
     // SAFETY: unrestricted is released once.
     unsafe { gshim_rsa_free(unrestricted); }
 }
+#[test]
+fn generated_key_preserves_parameters_and_pss_restrictions() {
+    use crate::rsa_key::{gshim_rsa_generate, gshim_rsa_free, gshim_rsa_public_details, gshim_rsa_pss_details};
+    let key = gshim_rsa_generate(2049, 65539, 1, 1, 2, 32);
+    assert!(!key.is_null());
+    let (mut bits, mut exponent) = (0, 0);
+    let (mut hash, mut mgf, mut salt) = (0, 0, 0);
+    // SAFETY: the key is live and output pointers are disjoint and writable.
+    assert_eq!(unsafe { gshim_rsa_public_details(key, &mut bits, &mut exponent) }, 1);
+    // SAFETY: the key is live and output pointers are disjoint and writable.
+    assert_eq!(unsafe { gshim_rsa_pss_details(key, &mut hash, &mut mgf, &mut salt) }, 2);
+    assert_eq!((bits, exponent, hash, mgf, salt), (2049, 65539, 1, 2, 32));
+    // SAFETY: the handle is released exactly once.
+    unsafe { gshim_rsa_free(key); }
+    assert!(gshim_rsa_generate(2047, 65537, 0, 0, 0, -1).is_null());
+    assert!(gshim_rsa_generate(8193, 65537, 0, 0, 0, -1).is_null());
+    assert!(gshim_rsa_generate(2048, 2, 0, 0, 0, -1).is_null());
+}

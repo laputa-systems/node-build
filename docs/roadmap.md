@@ -67,15 +67,18 @@ Acceptance shorthand: **MT** is `make test`; **NB** is `make build verify TARGET
   remain open. The native mixed-object contract and
   bidirectional stock interoperability passed; a clean integrated build,
   deployment-floor and cross-architecture qualification remain open.
-  RSA key generation remains on the existing path. Graviola exposes signing-key
-  generation but its OAEP handle has no generation constructor, and its own
-  documentation says generation is not side-channel safe in untrusted
-  multi-tenant or physical environments. Replacing Node keygen requires an owned
-  constructor, qualification of supported sizes and public exponents, review of
-  that stated limitation, and native generation/interoperability tests. Generated
-  EVP-backed RSA keys within the owned import range use owned OAEP after a
-  validated, temporary key import; unsupported key sizes remain unavailable to
-  owned OAEP. Generation itself remains EVP-backed.
+  RSA generation has an experimental owned path. Its Graviola producer branch
+  `feat/rsa-keygen-parameters` at `17c29e5a8` supports 2048–8192-bit moduli and odd `u32`
+  public exponents. Node's adapter reproduces the observed exponent-dependent
+  rounding for odd requests. Private mixed-object tests compare sync, async,
+  WebCrypto, restrictions, invalid exponents, DER, signatures and OAEP with
+  Node 26.14. The generation path, and factor-width-dependent signing and
+  decryption, require independent side-channel qualification before integration.
+  Requests above the producer capacity remain open, including stock's 8256-bit
+  key. Increasing capacity requires bounded arithmetic, serialization and shim
+  buffers, stack and performance review, and native tests on supported targets.
+  The separate SHA3-restricted PSS fixture records the observed stock/product
+  difference and checks that owned operations enforce the requested digest.
 - **R2.** Crypto retirements per decision 12, each with an error test. Acceptance: NB.
 - **T3a.** rustls server: certificate and key, mTLS, ALPN, keylog, tickets; the SHA-1 session ID context goes. **T3b.** Acceptor-based SNI/ALPN callbacks, OCSP stapling, CRL, keying-material export (rustls-ffi patch 0003). Acceptance: NB.
 - **T4b.** Trust wired into SecureContext. **T5b.** An isolate-local owned inspection handle is cached alongside the existing OpenSSL certificate handle. The `crypto_x509.cc` overlay routes direct subject, issuer, SAN, AIA, validity, serial, fingerprints, raw bytes and PEM, structured names and extensions, version, signed TBS and signature details, extended key usage and classifiable CA status through owned inspection when available, retaining existing handling for unsupported inputs. Stock Node 26.14 differential and TLS contract tests pass on a privately relinked native binary; a clean integrated build remains required. To include generated malformed and BER inputs in the native differential, set `NODE_X509_NATIVE_CORPUS` to a new `.work/tmp` directory for the T5a golden command, then pass the same directory with `NODE_BUILD_TEST_BINARY`, `NODE_REFERENCE` and `NODE_SOURCE` to `python3 -m unittest tests.test_node_x509_native`. The normal and detailed `getPeerCertificate` objects also use owned subject and issuer names, SAN, AIA, validity strings, serial, fingerprints, raw bytes, extended key usage and classifiable CA status where available; Ed25519, uncompressed validated P-256/P-384, and supported canonical RSA peer details and `toLegacyObject()` are built directly from DER; supported peer X509Certificate handles defer OpenSSL parsing until an unported operation needs it. Supported direct DER and simple single-certificate PEM inputs also use owned handles; ambiguous PEM and unsupported inputs still parse eagerly; owned snapshots remain owned across worker deserialization, while legacy snapshots deserialize eagerly; other key types and issuer-chain completion remain open. `checkIP()` uses owned matching for simple, uniquely decoded SANs. `checkEmail()` uses owned matching for default options and ASCII email SANs in a uniquely decoded simple SAN. `checkHost()` uses owned matching for default options and exact ASCII DNS SANs without wildcards in a uniquely decoded simple SAN. Other host and email forms, key objects and comparisons, and signature verification remain open. Acceptance: NB.

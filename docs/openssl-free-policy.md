@@ -82,6 +82,15 @@
     supported exponents and odd bit lengths, entropy failure handling and
     side-channel behavior.
 
+    The experimental implementation supports modulus requests up to 8193
+    bits when Node's exponent-dependent rounding produces 8192 bits, and up
+    to 8192 bits otherwise. Larger requests remain an open provider gap.
+    The generated-key path and the factor-width-dependent signing and
+    decryption paths require independent side-channel qualification before
+    product integration. In the experiment SHA3-restricted RSA-PSS keys can
+    be encoded and used; stock Node 26.14 reports SHA-1 details and fails
+    signing or export for the sampled SHA3-restricted generated keys.
+
 ## Principles (non-negotiable)
 
 1. No silent OpenSSL. Every crypto operation is served by owned code or

@@ -1,0 +1,512 @@
+--- a/src/high/rsa.rs
++++ b/src/high/rsa.rs
+@@ -165,7 +165,11 @@ impl VerifyingKey {
+         let actual_m = &mut actual_m[..self.0.modulus_len_bytes()];
+         pkcs1::encode_pkcs1_sig(actual_m, digest_info, hash);
+ 
+-        match actual_m == m_bytes {
++        let k = actual_m.len();
++        if m_bytes.len() < k || m_bytes[..m_bytes.len() - k].iter().any(|&b| b != 0) {
++            return Err(Error::BadSignature);
++        }
++        match actual_m == &m_bytes[m_bytes.len() - k..] {
+             true => Ok(()),
+             false => Err(Error::BadSignature),
+         }
+@@ -186,6 +190,9 @@ impl VerifyingKey {
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn verify_pss_sha256(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+         let _entry = Entry::new_public();
++        if self.0.n.len_bits() % 64 != 0 {
++            return self.verify_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha256, hash::Sha256::hash(message).as_ref(), signature, super::rsa_prehashed::PssVerifySalt::Digest);
++        }
+         self._verify_pss::<hash::Sha256>(signature, message)
+     }
+ 
+@@ -204,6 +211,9 @@ impl VerifyingKey {
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn verify_pss_sha384(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+         let _entry = Entry::new_public();
++        if self.0.n.len_bits() % 64 != 0 {
++            return self.verify_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha384, hash::Sha384::hash(message).as_ref(), signature, super::rsa_prehashed::PssVerifySalt::Digest);
++        }
+         self._verify_pss::<hash::Sha384>(signature, message)
+     }
+ 
+@@ -222,6 +232,9 @@ impl VerifyingKey {
+     /// (and earlier standards, including the original PKCS#1 standard).
+     pub fn verify_pss_sha512(&self, signature: &[u8], message: &[u8]) -> Result<(), Error> {
+         let _entry = Entry::new_public();
++        if self.0.n.len_bits() % 64 != 0 {
++            return self.verify_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha512, hash::Sha512::hash(message).as_ref(), signature, super::rsa_prehashed::PssVerifySalt::Digest);
++        }
+         self._verify_pss::<hash::Sha512>(signature, message)
+     }
+ 
+@@ -283,6 +296,17 @@ impl SigningKey {
+             .map(SigningKey)
+     }
+ 
++    /// Generate a key with a 2048 to 8192 bit modulus and an odd exponent of at least 3.
++    ///
++    /// The time required is unbounded. As with [`Self::generate`], this operation is
++    /// not side-channel safe; avoid untrusted multi-tenant or physical environments.
++    pub fn generate_with_parameters(bits: usize, exponent: u32) -> Result<Self, Error> {
++        let _entry = Entry::new_secret();
++        rsa_priv::RsaPrivateKey::generate_with_parameters(
++            bits, exponent, &mut SystemRandom, &mut SystemRandom,
++        ).map(SigningKey)
++    }
++
+     /// Decodes an RSA signing key from PKCS#1 DER format.
+     ///
+     /// This format is defined in
+@@ -481,6 +505,9 @@ impl SigningKey {
+         message: &[u8],
+     ) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
++        if self.0.public_key().n.len_bits() % 64 != 0 {
++            return self.sign_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha256, hash::Sha256::hash(message).as_ref(), super::rsa_prehashed::PssSignSalt::Digest, signature);
++        }
+         self._sign_pss::<hash::Sha256>(signature, message)
+     }
+ 
+@@ -502,6 +529,9 @@ impl SigningKey {
+         message: &[u8],
+     ) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
++        if self.0.public_key().n.len_bits() % 64 != 0 {
++            return self.sign_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha384, hash::Sha384::hash(message).as_ref(), super::rsa_prehashed::PssSignSalt::Digest, signature);
++        }
+         self._sign_pss::<hash::Sha384>(signature, message)
+     }
+ 
+@@ -523,6 +553,9 @@ impl SigningKey {
+         message: &[u8],
+     ) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
++        if self.0.public_key().n.len_bits() % 64 != 0 {
++            return self.sign_pss_prehashed(super::rsa_prehashed::SignatureDigest::Sha512, hash::Sha512::hash(message).as_ref(), super::rsa_prehashed::PssSignSalt::Digest, signature);
++        }
+         self._sign_pss::<hash::Sha512>(signature, message)
+     }
+ 
+@@ -542,7 +575,16 @@ impl SigningKey {
+ 
+         let m = PosInt::from_bytes(m)?;
+         let c = self.0.private_op(&m).map_err(|_| Error::BadSignature)?;
+-        c.to_bytes(signature)
++        let mut bytes = [0u8; rsa_pub::MAX_PUBLIC_MODULUS_BYTES];
++        let bytes = c.to_bytes(&mut bytes)?;
++        let k = self.0.modulus_len_bytes();
++        let take = bytes.len().min(k);
++        if bytes[..bytes.len() - take].iter().any(|&b| b != 0) {
++            return Err(Error::BadSignature);
++        }
++        signature[..k - take].fill(0);
++        signature[k - take..k].copy_from_slice(&bytes[bytes.len() - take..]);
++        Ok(&signature[..k])
+     }
+ 
+     fn _sign_pss<'a, H: Hash>(
+@@ -705,6 +747,29 @@ mod tests {
+         assert_eq!(encoded, pkcs8_der);
+     }
+ 
++    #[test]
++    fn generated_odd_size_key_roundtrips_and_signs() {
++        let key = SigningKey::generate_with_parameters(2049, 65539).unwrap();
++        let mut encoded = [0; SigningKey::MAX_PKCS1_BUFFER_LEN];
++        let der = key.to_pkcs1_der(&mut encoded).unwrap();
++        let reparsed = SigningKey::from_pkcs1_der(der).unwrap();
++        let oaep = crate::high::oaep::OaepPrivateKey::from_pkcs1_der(der).unwrap();
++        let params = crate::high::oaep::OaepParameters {
++            digest: crate::high::oaep::OaepDigest::Sha256,
++            mgf1_digest: crate::high::oaep::OaepDigest::Sha256,
++        };
++        for _ in 0..16 {
++        let mut ciphertext = [0; 1024];
++        let ciphertext = oaep.public_key().encrypt(b"rsa generation", b"", params, &mut ciphertext).unwrap();
++        let mut plaintext = [0; 1024];
++        assert_eq!(oaep.decrypt(ciphertext, b"", params, &mut plaintext).unwrap(), b"rsa generation");
++        }
++        let mut signature = [0; 1024];
++        let sig = reparsed.sign_pkcs1_sha256(&mut signature, b"rsa generation").unwrap();
++        reparsed.public_key().verify_pkcs1_sha256(sig, b"rsa generation").unwrap();
++        check_all_algs(&mut signature, &reparsed, &reparsed.public_key());
++    }
++
+     #[test]
+     fn key_generation_smoke_test() {
+         let mut sizes = vec![2048, 3072];
+--- a/src/low/posint.rs
++++ b/src/low/posint.rs
+@@ -551,17 +551,24 @@ impl<const N: usize> PosInt<N> {
+         tmp
+     }
+ 
+-    /// Reduce `self` mod `n`.
++    /// Reduce `self` mod `n`, given `self < n * other`.
+     ///
+     /// `n` must be odd.
+     /// `n_montifier` is `n.montifier()`.
+     #[must_use]
+-    pub(crate) fn reduce<const M: usize>(
++    pub(crate) fn reduce_product_bounded<const M: usize>(
+         &self,
+         n: &PosInt<M>,
+         n_montifier: &PosInt<M>,
++        other: &PosInt<M>,
+     ) -> PosInt<M> {
+         assert!(M < N);
++        // x < n * other <= n * R only when other fits the n-word radix R.
++        // The factor widths are fixed for a key. The alternative handles
++        // larger or unbalanced other factors without a secret-value check.
++        if other.used > n.used {
++            return self.reduce_even(n);
++        }
+         // do this by montgomery reduction (leaving one inverse-M term) then multiply out M
+         self.mont_redc(n).to_montgomery(n_montifier, n)
+     }
+@@ -1009,6 +1016,27 @@ mod tests {
+         assert!(p.pub_equals(&expected));
+     }
+ 
++    #[test]
++    fn reduce_input_wider_than_twice_modulus() {
++        // (2^128 + 1234567) mod (2^63 + 5), computed independently.
++        let value = PosInt::<4>::from_bytes(&[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0xd6, 0x87]).unwrap();
++        let modulus = PosInt::<2>::from_bytes(&[0x80, 0, 0, 0, 0, 0, 0, 5]).unwrap();
++        let expected = PosInt::<2>::from_bytes(&[0x12, 0xd6, 0xeb]).unwrap();
++        let other = PosInt::<2>::from_bytes(&[0xff; 16]).unwrap();
++        assert!(value.reduce_product_bounded(&modulus, &modulus.montifier(), &other).pub_equals(&expected));
++    }
++
++    #[test]
++    fn reduce_two_word_input_with_larger_other_factor() {
++        // Input fits two modulus words but exceeds modulus times its radix.
++        // (2^127 + 1234567) mod (2^62 + 5), computed independently.
++        let value = PosInt::<4>::from_bytes(&[0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0xd6, 0x87]).unwrap();
++        let modulus = PosInt::<2>::from_bytes(&[0x40, 0, 0, 0, 0, 0, 0, 5]).unwrap();
++        let other = PosInt::<2>::from_bytes(&[0xff; 16]).unwrap();
++        let expected = PosInt::<2>::from_bytes(&[0x12, 0xd7, 0x4f]).unwrap();
++        assert!(value.reduce_product_bounded(&modulus, &modulus.montifier(), &other).pub_equals(&expected));
++    }
++
+     #[test]
+     fn to_bytes() {
+         let mut buf = [0xff; 8];
+--- a/src/mid/rsa_priv.rs
++++ b/src/mid/rsa_priv.rs
+@@ -14,9 +14,12 @@ enum InputOrder {
+     Swapped(Box<SecretRsaPosIntModP>),
+ }
+ 
++// Keep the non-secret public key as a prefix so the drop contract can be
++// checked across the entire private portion of this structure.
++#[repr(C)]
+ pub(crate) struct RsaPrivateKey {
+-    input_order: InputOrder,
+     public: RsaPublicKey,
++    input_order: InputOrder,
+ 
+     p: SecretRsaPosIntModP,
+     q: SecretRsaPosIntModP,
+@@ -110,9 +113,12 @@ impl RsaPrivateKey {
+         let exponent = RsaPosIntModP::word(e.into());
+         let ep: RsaPosIntD = low::PosInt::mul(&dp, &exponent);
+         let eq: RsaPosIntD = low::PosInt::mul(&dq, &exponent);
+-        let inverse_check: RsaPosIntD = low::PosInt::mul(&q, &iqmp);
++        let mut inverse_check: RsaPosIntD = low::PosInt::mul(&q, &iqmp);
++        // q * iqmp < q * p == n. Use the public modulus width so the
++        // reduction path does not depend on the coefficient's encoding width.
++        inverse_check.expand(&n);
+         if !ep.reduce_even(&pm1).equals(&one) || !eq.reduce_even(&qm1).equals(&one)
+-            || !inverse_check.reduce(&p, &p.montifier()).equals(&one) {
++            || !inverse_check.reduce_product_bounded(&p, &p.montifier(), &q).equals(&one) {
+             return Err(Error::OutOfRange);
+         }
+         if !generate::validate_import_prime(&p, &mut super::rng::SystemRandom)?
+@@ -141,6 +147,15 @@ impl RsaPrivateKey {
+         generate::generate_key(size, candidate_source, witness_source)
+     }
+ 
++    pub(crate) fn generate_with_parameters(
++        bits: usize,
++        exponent: u32,
++        candidate_source: &mut dyn RandomSource,
++        witness_source: &mut dyn RandomSource,
++    ) -> Result<Self, Error> {
++        generate::generate_key_with_parameters(bits, exponent, candidate_source, witness_source)
++    }
++
+     pub(crate) fn public_key(&self) -> RsaPublicKey {
+         self.public.clone()
+     }
+@@ -222,10 +237,14 @@ impl RsaPrivateKey {
+ 
+     pub(crate) fn private_op_secret(&self, c: &RsaPosIntModN) -> Result<SecretRsaPosIntD, Error> {
+         if !low::ct::into_public(c.less_than(&self.public.n)) { return Err(Error::DecryptFailed); }
+-        let cmp: SecretRsaPosIntModP = c.reduce(&self.p, &self.p_montifier).into();
++        let mut fixed: SecretRsaPosIntD = c.clone().into();
++        fixed.expand(&self.public.n);
++        let cmp: SecretRsaPosIntModP = fixed.reduce_product_bounded(&self.p, &self.p_montifier, &self.q).into();
+         let m1: SecretRsaPosIntModP = cmp.mod_exp(&self.dp, &self.p, &self.p_montifier, self.p0).into();
+-        let cmq: SecretRsaPosIntModP = c.reduce(&self.q, &self.q_montifier).into();
+-        let m2: SecretRsaPosIntModP = cmq.mod_exp(&self.dq, &self.q, &self.q_montifier, self.q0).into();
++        let cmq: SecretRsaPosIntModP = fixed.reduce_product_bounded(&self.q, &self.q_montifier, &self.p).into();
++        let mut m2: SecretRsaPosIntModP = cmq.mod_exp(&self.dq, &self.q, &self.q_montifier, self.q0).into();
++        // q < p, so m2 < p. Match p's word width for the CRT subtraction.
++        m2.expand(&self.p);
+         let h: SecretRsaPosIntModP = m1.sub_mod(&m2, &self.p).mont_mul(&self.iqmp_mont, &self.p, self.p0).into();
+         let product: SecretRsaPosIntD = low::PosInt::mul(&self.q, &h).into();
+         let wide: SecretRsaPosIntD = m2.widen().into();
+@@ -254,10 +273,14 @@ impl RsaPrivateKey {
+         // i.   Let m_1 = c^dP mod p and m_2 = c^dQ mod q.
+         // (do reductions of c first, so the mod exp can be done at
+         // width of p or q rather than pq.)
+-        let cmp = c.reduce(&self.p, &self.p_montifier);
++        let mut fixed = c.clone();
++        fixed.expand(&self.public.n);
++        let cmp = fixed.reduce_product_bounded(&self.p, &self.p_montifier, &self.q);
+         let m_1 = cmp.mod_exp(&self.dp, &self.p, &self.p_montifier, self.p0);
+-        let cmq = c.reduce(&self.q, &self.q_montifier);
+-        let m_2 = cmq.mod_exp(&self.dq, &self.q, &self.q_montifier, self.q0);
++        let cmq = fixed.reduce_product_bounded(&self.q, &self.q_montifier, &self.p);
++        let mut m_2 = cmq.mod_exp(&self.dq, &self.q, &self.q_montifier, self.q0);
++        // q < p, so m_2 < p. Match p's word width for the CRT subtraction.
++        m_2.expand(&self.p);
+ 
+         // ii. If u > 2, let m_i = c^(d_i) mod r_i, i = 3, ..., u.
+         // (we don't support multiprime rsa)
+@@ -285,6 +308,9 @@ impl RsaPrivateKey {
+ 
+ impl Drop for RsaPrivateKey {
+     fn drop(&mut self) {
++        // Drop and erase the optional saved private coefficient before clearing
++        // its pointer. Automatic field drop still clears the remaining values.
++        self.input_order = InputOrder::Canonical;
+         low::zeroise_value(&mut self.p0);
+         low::zeroise_value(&mut self.q0);
+     }
+@@ -321,7 +347,7 @@ impl Drop for RsaComponentsBuffer {
+ 
+ impl Default for RsaComponentsBuffer {
+     fn default() -> Self {
+-        Self([0u8; 4619])
++        Self([0u8; Self::LEN])
+     }
+ }
+ 
+--- a/src/mid/rsa_priv/generate.rs
++++ b/src/mid/rsa_priv/generate.rs
+@@ -39,20 +39,6 @@ impl KeySize {
+         }
+     }
+ 
+-    fn private_prime_size_bits(&self) -> usize {
+-        self.public_modulus_size_bits() / 2
+-    }
+-
+-    fn miller_rabin_rounds(&self) -> usize {
+-        // refer to Table B.1.
+-        match self {
+-            Self::Rsa2048 => 5,
+-            Self::Rsa3072 => 4,
+-            Self::Rsa4096 => 4,
+-            // nb. not included in FIPS186-5.
+-            Self::Rsa6144 | Self::Rsa8192 => 4,
+-        }
+-    }
+ }
+ 
+ impl TryFrom<usize> for KeySize {
+@@ -76,9 +62,21 @@ pub(super) fn generate_key(
+     candidate_random: &mut dyn RandomSource,
+     checks_random: &mut dyn RandomSource,
+ ) -> Result<super::RsaPrivateKey, Error> {
++    generate_key_with_parameters(size.public_modulus_size_bits(), PUBLIC_EXPONENT, candidate_random, checks_random)
++}
++
++pub(super) fn generate_key_with_parameters(
++    bits: usize,
++    exponent: u32,
++    candidate_random: &mut dyn RandomSource,
++    checks_random: &mut dyn RandomSource,
++) -> Result<super::RsaPrivateKey, Error> {
++    if !(2048..=8192).contains(&bits) || exponent < 3 || exponent & 1 == 0 {
++        return Err(Error::OutOfRange);
++    }
+     loop {
+-        let p = random_prime(size, candidate_random, checks_random)?;
+-        let q = random_prime(size, candidate_random, checks_random)?;
++        let p = random_prime(bits.div_ceil(2), candidate_random, checks_random)?;
++        let q = random_prime(bits / 2, candidate_random, checks_random)?;
+ 
+         if p.equals(&q) {
+             // for the set of `RsaSizes` supported here, choosing p == q
+@@ -90,7 +88,7 @@ pub(super) fn generate_key(
+         let (p, q) = if q.less_than(&p) { (p, q) } else { (q, p) };
+ 
+         let n: super::RsaPosIntModN = PosInt::mul(&p, &q);
+-        let e = PosInt::word(PUBLIC_EXPONENT.into());
++        let e = PosInt::word(exponent.into());
+ 
+         let one = PosInt::one();
+         let p_1: super::RsaPosIntModP = p.sub(&one);
+@@ -100,10 +98,7 @@ pub(super) fn generate_key(
+         let d = match e.invert_vartime(&phi) {
+             Some(d) => d,
+             None => {
+-                // That means e is not coprime with phi; because e is prime, that means
+-                // phi has a factor of e -- p or q are 1 mod e.
+-                //
+-                // We throw away both primes and start again.
++                // e and phi are not coprime; discard both primes and retry.
+                 continue;
+             }
+         };
+@@ -112,7 +107,7 @@ pub(super) fn generate_key(
+         let dp = d.reduce_even(&p_1);
+         let dq = d.reduce_even(&q_1);
+ 
+-        return super::RsaPrivateKey::new(p, q, d, dp, dq, iqmp, n, PUBLIC_EXPONENT);
++        return super::RsaPrivateKey::new(p, q, d, dp, dq, iqmp, n, exponent);
+     }
+ }
+ 
+@@ -120,12 +115,12 @@ pub(super) fn generate_key(
+ const PUBLIC_EXPONENT: u32 = 0x10001;
+ 
+ fn random_prime(
+-    size: KeySize,
++    bits: usize,
+     candidate_random: &mut dyn RandomSource,
+     checks_random: &mut dyn RandomSource,
+ ) -> Result<super::RsaPosIntModP, Error> {
+     loop {
+-        match random_prime_one(size, candidate_random, checks_random) {
++        match random_prime_one(bits, candidate_random, checks_random) {
+             Ok(Some(candidate)) => return Ok(candidate),
+             Ok(None) => continue,
+             Err(err) => return Err(err),
+@@ -134,35 +129,28 @@ fn random_prime(
+ }
+ 
+ fn random_prime_one(
+-    size: KeySize,
++    bits: usize,
+     candidate_random: &mut dyn RandomSource,
+     checks_random: &mut dyn RandomSource,
+ ) -> Result<Option<super::RsaPosIntModP>, Error> {
+-    let bytes = size.private_prime_size_bits() / 8;
++    let bytes = bits.div_ceil(8);
+     let mut buffer = [0u8; super::MAX_PRIVATE_MODULUS_BYTES];
+-    candidate_random.fill(&mut buffer[..bytes])?;
+-
+-    // set top two bits to ensure the product of two primes, n, is the right size.
+-    buffer[0] |= 0b1100_0000;
+-
+-    // set bottom bit: an even number (of given `size`) is never prime
+-    buffer[bytes - 1] |= 0b0000_0001;
+-
+-    let candidate = PosInt::from_bytes(&buffer[..bytes])?;
+-
+-    if is_prime(&candidate, size, checks_random)? {
+-        // this is the one we'll use, so it becomes sensitive on return.
+-        zeroise(&mut buffer[..bytes]);
+-
+-        Ok(Some(candidate))
+-    } else {
+-        Ok(None)
+-    }
++    let result = (|| {
++        candidate_random.fill(&mut buffer[..bytes])?;
++        let unused = bytes * 8 - bits;
++        buffer[0] &= u8::MAX >> unused;
++        buffer[0] |= 0b1100_0000 >> unused;
++        if unused == 7 { buffer[1] |= 0x80; }
++        buffer[bytes - 1] |= 1;
++        let candidate = PosInt::from_bytes(&buffer[..bytes])?;
++        if is_prime(&candidate, checks_random)? { Ok(Some(candidate)) } else { Ok(None) }
++    })();
++    zeroise(&mut buffer[..bytes]);
++    result
+ }
+ 
+ fn is_prime(
+     candidate: &MaxPosInt,
+-    size: KeySize,
+     rng: &mut dyn RandomSource,
+ ) -> Result<bool, Error> {
+     let small_primes = PosInt::from_bytes(PRODUCT_OF_SMALL_PRIMES).unwrap();
+@@ -171,7 +159,8 @@ fn is_prime(
+         return Ok(false);
+     }
+ 
+-    miller_rabin(candidate, size.miller_rabin_rounds() + 1, rng)
++    // Use at least the existing 2048-bit setting for all supported sizes.
++    miller_rabin(candidate, 6, rng)
+ }
+ 
+ pub(super) fn validate_import_prime(candidate: &MaxPosInt, rng: &mut dyn RandomSource) -> Result<bool, Error> {
+@@ -434,6 +423,25 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn parameter_boundaries_and_entropy_errors() {
++        for (bits, e) in [(2047, 65537), (8193, 65537), (2048, 0), (2048, 1), (2048, 2), (2048, u32::MAX - 1)] {
++            assert_eq!(generate_key_with_parameters(bits, e, &mut SystemRandom, &mut SystemRandom).err(), Some(Error::OutOfRange));
++        }
++        assert_eq!(generate_key_with_parameters(2049, 3, &mut SliceRandomSource(&[]), &mut SystemRandom).err(), Some(Error::RngFailed));
++        assert_eq!(generate_key_with_parameters(2049, 65539, &mut SystemRandom, &mut SliceRandomSource(&[])).err(), Some(Error::RngFailed));
++    }
++
++    #[test]
++    fn arbitrary_modulus_and_exponent_roundtrip() {
++        for (bits, exponent) in [(2048, 3), (2049, 65539), (2054, u32::MAX)] {
++            let key = generate_key_with_parameters(bits, exponent, &mut SystemRandom, &mut SystemRandom).unwrap();
++            let public = key.public_key();
++            assert_eq!(public.n.len_bits(), bits);
++            assert_eq!(public.e, exponent);
++        }
++    }
++
+     #[test]
+     fn test_p_q_equal() {
+         // get one prime from this test vector and duplicate it.
+@@ -479,6 +487,17 @@ mod tests {
+         generate_key(KeySize::Rsa2048, &mut candidate_source, &mut witness_source).unwrap();
+     }
+ 
++    #[test]
++    fn non_coprime_exponent_discards_primes_and_propagates_rng_failure() {
++        // Both fixture primes are 1 mod 3, so e=3 cannot invert modulo phi.
++        let bytes = read_hex_from_file(include_str!("../../testdata/rsa.phi-not-coprime-e.2048.txt"));
++        let mut candidates = SliceRandomSource(&bytes);
++        assert_eq!(
++            generate_key_with_parameters(2048, 3, &mut candidates, &mut SystemRandom).err(),
++            Some(Error::RngFailed),
++        );
++    }
++
+     #[test]
+     fn test_valid_primes() {
+         for line in read_hex_lines_from_file(include_str!("../../testdata/valid-primes.txt")) {
+@@ -486,7 +505,6 @@ mod tests {
+             assert_eq!(
+                 is_prime(
+                     &candidate,
+-                    KeySize::Rsa2048,
+                     &mut HmacDrbg::<Sha256>::new(b"", b"", b"")
+                 ),
+                 Ok(true)
+@@ -501,7 +519,6 @@ mod tests {
+             assert_eq!(
+                 is_prime(
+                     &candidate,
+-                    KeySize::Rsa2048,
+                     &mut HmacDrbg::<Sha256>::new(b"", b"", b"")
+                 ),
+                 Ok(false)

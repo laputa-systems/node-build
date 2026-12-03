@@ -71,6 +71,13 @@ GRAVIOLA_RSA_KEYS_PATCH = Path("patches/graviola/0004-rsa-keys-signatures.patch"
 GRAVIOLA_RSA_KEYS_OVERLAY = Path("overlays/graviola/src/high/rsa_prehashed.rs")
 GRAVIOLA_RSA_KEYS_OVERLAY_SHA256 = "cb0c7bfa67a71e0df02c8a700a221e19f267ec9a2f98691aa8961c50ba9c65f2"
 GRAVIOLA_MLKEM_PATCH = Path("patches/graviola/0005-mlkem-key-import.patch")
+GRAVIOLA_RSA_GENERATE_PATCH = Path("patches/graviola/0007-rsa-generation.patch")
+GRAVIOLA_RSA_GENERATE_FILES = {
+    "src/high/rsa.rs": ("db09b006f83a073fab877397b7d75b6c7216a057871888fe9b3c542ec995b04a", "0044e97d583915fd3272ebb2d714a3f8633f5f1308415e18742dd2dad42b652a"),
+    "src/mid/rsa_priv.rs": ("f94adf8864fd18c7670104c5a5b39f09bfcf7d2bd895302b4f495d1fa95f3574", "2079589cf51f813c4a66f74d9883d3b12432f4acabedb756e60536ff3f564f8e"),
+    "src/mid/rsa_priv/generate.rs": ("140f1d2be2b5fac6678a89fbd769d4fc626f2fd8b71ae353baa0cd4fcaf6c412", "0ffc65f6ecabf9da2ea167ccbf738eeafad62e2a36da0774fa07680b726060be"),
+    "src/low/posint.rs": ("36e48feab69c9028a92fd0292de5c96d80789976df9851dc34b0f7e615be8f06", "b7777d100b0ec34b4d807c336a0b87154b0c8e575910717f4aa648ec81737672"),
+}
 GRAVIOLA_MLKEM_FILES = {
     "src/mid/mlkem768.rs": ("b1284cf2f117a489e60553a822f27044f3ac7fd8f22b916011b03a862e0ad28d", "196ce0d8ee3d45b12c1d22e5ac35f6d3ff20bca74f8b5e0b157f1eb81f85cac3"),
 }
@@ -375,7 +382,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
         if name == GRAVIOLA_CRATE and patched:
             files = record.get("files")
             for source, (_, result) in (GRAVIOLA_STREAM_FILES | GRAVIOLA_ED25519_FILES | GRAVIOLA_MLKEM_FILES).items():
-                result = (GRAVIOLA_RSA_FILES | GRAVIOLA_RSA_KEYS_FILES).get(source, (None, result))[1]
+                result = (GRAVIOLA_RSA_FILES | GRAVIOLA_RSA_KEYS_FILES | GRAVIOLA_RSA_GENERATE_FILES).get(source, (None, result))[1]
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -387,6 +394,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                 rsa_results.update({"Cargo.toml": GRAVIOLA_MANIFEST_PATCHED_SHA256,
                                     "src/high/oaep.rs": GRAVIOLA_RSA_KEYS_FILES["src/high/oaep.rs"][1],
                                     "src/high/rsa_prehashed.rs": GRAVIOLA_RSA_KEYS_OVERLAY_SHA256})
+            rsa_results.update({source: result for source, (_, result) in GRAVIOLA_RSA_GENERATE_FILES.items()})
             for source, result in rsa_results.items():
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
@@ -818,6 +826,7 @@ def fetch(repo_root: Path) -> Path:
         patch_graviola_ed25519(repo_root, staging)
         patch_graviola_rsa_keys(repo_root, staging)
         patch_graviola_sources(repo_root, staging, GRAVIOLA_MLKEM_PATCH, GRAVIOLA_MLKEM_FILES, "ML-KEM")
+        patch_graviola_sources(repo_root, staging, GRAVIOLA_RSA_GENERATE_PATCH, GRAVIOLA_RSA_GENERATE_FILES, "RSA generation")
         patch_argon2(repo_root, staging)
         patch_webpki(repo_root, staging, WEBPKI_PATCH, WEBPKI_FILES)
         patch_webpki(repo_root, staging, WEBPKI_CRL_PATCH, WEBPKI_CRL_FILES)
@@ -847,7 +856,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
 
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
-                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH,
+                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, GRAVIOLA_RSA_GENERATE_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH,
                                   RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH, RUSTLS_FFI_SIGALG_PATCH,
                                   *(item[0] for item in RUSTLS_CRL_FILES.values()),
                                   *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),

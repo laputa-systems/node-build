@@ -369,6 +369,11 @@ enum {
   GSHIM_RSA_PRIVATE_PKCS8 = 3,
 };
 /* Export may project public data from a private key; callers wipe private output. */
+/* Experimental: 2048..8192 bits and odd exponent >= 3. pss=0 is RSA;
+ * pss=1 accepts GSHIM digest IDs, 0 for an unspecified hash, and -1 for an
+ * unspecified salt length. Returns an owned handle or NULL on failure. */
+gshim_rsa_key* gshim_rsa_generate(uint32_t bits, uint32_t exponent,
+                                 int pss, int hash, int mgf1, int salt);
 gshim_rsa_key* gshim_rsa_import_der(int format, const uint8_t* der, size_t len);
 int gshim_rsa_export_der(const gshim_rsa_key* key, int format,
                          uint8_t* out, size_t out_cap, size_t* out_len);

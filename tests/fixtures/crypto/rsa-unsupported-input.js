@@ -31,9 +31,12 @@ if (process.argv[2] === 'produce-pbe') {
   assert(at >= 0);
   der[at + oid.length - 1] = 8;
   process.stdout.write(der.toString('base64'));
-} else if (process.argv[2] === 'reject-pss-sha3') {
+} else if (process.argv[2] === 'accept-pss-sha3') {
   const der = Buffer.from(fs.readFileSync(0, 'utf8'), 'base64');
-  assert.throws(() => crypto.createPublicKey({ key: der, format: 'der', type: 'spki' }));
+  const key = crypto.createPublicKey({ key: der, format: 'der', type: 'spki' });
+  assert.equal(key.asymmetricKeyDetails.hashAlgorithm, 'sha3-256');
+  assert.equal(key.asymmetricKeyDetails.mgf1HashAlgorithm, 'sha384');
+  assert.equal(key.asymmetricKeyDetails.saltLength, 32);
 } else if (process.argv[2] === 'produce-pss-trailing') {
   const fixture = fs.readFileSync(path.join(__dirname, 'stock-pss-mgf384.spki'));
   const der = Buffer.concat([fixture, Buffer.from([0])]);

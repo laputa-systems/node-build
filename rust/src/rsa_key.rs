@@ -11,6 +11,30 @@ pub struct RsaKey {
     pub(crate) algorithm: crate::rsa_pss::RsaAlgorithm,
 }
 
+/// Generate RSA key material within the owned provider's supported bounds.
+#[unsafe(no_mangle)]
+pub extern "C" fn gshim_rsa_generate(bits: u32, exponent: u32, pss: i32, hash: i32, mgf1: i32, salt: i32) -> *mut RsaKey {
+    let algorithm = match pss {
+        0 => crate::rsa_pss::RsaAlgorithm::Rsa,
+        1 => match crate::rsa_pss::generated(hash, mgf1, salt) {
+            Some(algorithm) => algorithm,
+            None => return core::ptr::null_mut(),
+        },
+        _ => return core::ptr::null_mut(),
+    };
+    let Ok(key) = graviola::signing::rsa::SigningKey::generate_with_parameters(bits as usize, exponent) else {
+        return core::ptr::null_mut();
+    };
+    let mut der = zeroize::Zeroizing::new([0u8; 8192]);
+    let Ok(der) = key.to_pkcs1_der(&mut der[..]) else { return core::ptr::null_mut() };
+    let Ok(key) = OaepPrivateKey::from_pkcs1_der(der) else { return core::ptr::null_mut() };
+    super::record_service("rsa-keygen");
+    Box::into_raw(Box::new(RsaKey {
+        material: RsaMaterial::Private(Box::new(key)),
+        algorithm,
+    }))
+}
+
 /// # Safety
 /// `der` must be readable for `len` bytes and must not be modified during this call.
 #[unsafe(no_mangle)]
