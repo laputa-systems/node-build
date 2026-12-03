@@ -1,0 +1,24 @@
+'use strict';
+const c = require('node:crypto'); const fs = require('node:fs'); const tls = require('node:tls');
+const path = require('node:path'); const assert = require('node:assert/strict');
+const { execFileSync, spawn } = require('node:child_process');
+const dir = fs.mkdtempSync(path.join(process.cwd(), '.work/tmp/ec-peer-'));
+process.once('exit', () => fs.rmSync(dir,{recursive:true,force:true}));
+const kp = c.generateKeyPairSync('ec', { namedCurve:'prime256v1' });
+const wrong = c.generateKeyPairSync('ec', { namedCurve:'prime256v1' });
+const key = kp.privateKey.export({type:'pkcs8',format:'pem'});
+const keyPath = path.join(dir,'key.pem'), certPath = path.join(dir,'cert.pem');
+fs.writeFileSync(keyPath,key,{mode:0o600});
+execFileSync('openssl',['req','-x509','-new','-key',keyPath,'-out',certPath,'-subj','/CN=localhost','-days','1']);
+const cert = fs.readFileSync(certPath); const x = new c.X509Certificate(cert);
+assert(x.checkPrivateKey(kp.privateKey)); assert(!x.checkPrivateKey(wrong.privateKey));
+assert(x.verify(kp.publicKey)); assert(!x.verify(wrong.publicKey));
+assert.throws(() => tls.createSecureContext({key:wrong.privateKey.export({type:'pkcs8',format:'pem'}),cert}));
+const server = tls.createServer({key,cert}, socket => socket.end('ok'));
+server.listen(0,'127.0.0.1',()=>{
+  const js = `const tls=require('tls'),fs=require('fs');const s=tls.connect({host:'127.0.0.1',port:+process.argv[1],servername:'localhost',ca:fs.readFileSync(process.argv[2])});let b='';s.setTimeout(5000,()=>s.destroy(Error('timeout')));s.on('data',x=>b+=x);s.on('end',()=>{if(b!=='ok')process.exitCode=1});s.on('error',e=>{console.error(e);process.exitCode=1});`;
+  const child = spawn(process.env.NODE_REFERENCE,['-e',js,String(server.address().port),certPath],{stdio:'inherit'});
+  const timeout = setTimeout(() => child.kill(),10000);
+  child.on('error',error=>{clearTimeout(timeout);server.close();throw error;});
+  child.on('exit',code=>{clearTimeout(timeout);server.close();assert.equal(code,0);});
+});

@@ -96,10 +96,62 @@ pub(crate) fn encrypt_der(plaintext: &[u8], cipher: i32, password: &[u8]) -> Opt
     Some(EncryptedPrivateKey(info.to_der().ok()?))
 }
 
+/// Encrypt SEC1 DER using the traditional OpenSSL PEM format. The returned
+/// bytes contain the 16-byte IV followed by AES-CBC ciphertext.
+pub(crate) fn encrypt_traditional(plaintext: &[u8], cipher: i32, password: &[u8]) -> Option<EncryptedPrivateKey> {
+    use md5::{Digest, Md5};
+    let key_len = match cipher { 1 => 16, 2 => 24, 3 => 32, _ => return None };
+    let mut iv = [0u8; 16];
+    graviola::random::fill(&mut iv).ok()?;
+    let mut key = Zeroizing::new([0u8; 32]);
+    let mut previous = Zeroizing::new([0u8; 16]);
+    let mut written = 0;
+    while written < key_len {
+        let mut hash = Md5::new();
+        if written != 0 { hash.update(&*previous); }
+        hash.update(password);
+        hash.update(&iv[..8]);
+        let mut digest = hash.finalize();
+        previous.copy_from_slice(&digest);
+        digest.zeroize();
+        let count = (key_len - written).min(previous.len());
+        key[written..written + count].copy_from_slice(&previous[..count]);
+        written += count;
+    }
+    use aes::cipher::{block_padding::Pkcs7, BlockModeEncrypt, KeyIvInit};
+    let mut buffer = Zeroizing::new(vec![0u8; plaintext.len().checked_add(16)?]);
+    buffer[..plaintext.len()].copy_from_slice(plaintext);
+    let encrypted = match cipher {
+        1 => cbc::Encryptor::<aes::Aes128>::new_from_slices(&key[..key_len], &iv).ok()?
+            .encrypt_padded::<Pkcs7>(&mut buffer, plaintext.len()).ok()?,
+        2 => cbc::Encryptor::<aes::Aes192>::new_from_slices(&key[..key_len], &iv).ok()?
+            .encrypt_padded::<Pkcs7>(&mut buffer, plaintext.len()).ok()?,
+        3 => cbc::Encryptor::<aes::Aes256>::new_from_slices(&key[..key_len], &iv).ok()?
+            .encrypt_padded::<Pkcs7>(&mut buffer, plaintext.len()).ok()?,
+        _ => return None,
+    };
+    let mut ciphertext = Vec::from(iv);
+    ciphertext.extend_from_slice(encrypted);
+    Some(EncryptedPrivateKey(ciphertext))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{DecryptResult, decrypt, encrypt, encrypt_der};
     use crate::keys::Ed25519Key;
+
+    #[test]
+    fn traditional_encryption_validates_ciphers_and_uses_fresh_ivs() {
+        let input = b"private key bytes";
+        for cipher in 1..=3 {
+            let first = super::encrypt_traditional(input, cipher, b"\0\xffpassword").unwrap();
+            let second = super::encrypt_traditional(input, cipher, b"\0\xffpassword").unwrap();
+            assert_eq!(first.0.len(), 48);
+            assert_ne!(&first.0[..16], &second.0[..16]);
+            assert_ne!(&first.0[16..], &second.0[16..]);
+        }
+        assert!(super::encrypt_traditional(input, 0, b"password").is_none());
+    }
 
     #[test]
     fn imports_openssl_pkcs8_and_rejects_wrong_password() {

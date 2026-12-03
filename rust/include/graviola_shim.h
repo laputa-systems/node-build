@@ -125,6 +125,7 @@ void gshim_pbe_decrypted_free(gshim_pbe_decrypted_key* decoded);
 /* Encrypt borrowed PKCS#8 DER. Caller must clear its plaintext buffer.
  * Returned ciphertext uses the encrypted-data/free functions below. */
 gshim_pbe_encrypted_key* gshim_pbe_encrypt_pkcs8(const uint8_t* der, size_t der_len, int cipher, const uint8_t* password, size_t password_len);
+gshim_pbe_encrypted_key* gshim_pbe_encrypt_traditional(const uint8_t* der, size_t der_len, int cipher, const uint8_t* password, size_t password_len);
 gshim_pbe_encrypted_key* gshim_ed25519_export_encrypted(const gshim_ed25519_key* key, int cipher, const uint8_t* password, size_t password_len);
 gshim_pbe_encrypted_key* gshim_x25519_export_encrypted(const gshim_x25519_key* key, int cipher, const uint8_t* password, size_t password_len);
 const uint8_t* gshim_pbe_encrypted_data(const gshim_pbe_encrypted_key* encoded, size_t* length);

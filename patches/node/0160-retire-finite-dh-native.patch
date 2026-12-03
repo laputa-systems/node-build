@@ -1,0 +1,1668 @@
+--- a/src/crypto/crypto_dh.h
++++ b/src/crypto/crypto_dh.h
+@@ -5,44 +5,26 @@
+ 
+ #include "crypto/crypto_keys.h"
+ #include "crypto/crypto_keygen.h"
+ #include "crypto/crypto_util.h"
+ #include "env.h"
+ #include "memory_tracker.h"
+ #include "v8.h"
+ 
+-#include <variant>
+ 
+ namespace node {
+ namespace crypto {
+-class DiffieHellman final : public BaseObject {
++class DiffieHellman final {
+  public:
+   static void Initialize(Environment* env, v8::Local<v8::Object> target);
+   static void RegisterExternalReferences(ExternalReferenceRegistry* registry);
+-
+-  DiffieHellman(Environment* env,
+-                v8::Local<v8::Object> wrap,
+-                ncrypto::DHPointer dh);
+-  operator ncrypto::DHPointer&() { return dh_; }
+-
+-  void MemoryInfo(MemoryTracker* tracker) const override;
+-  SET_MEMORY_INFO_NAME(DiffieHellman)
+-  SET_SELF_SIZE(DiffieHellman)
+-
+- private:
+-  ncrypto::DHPointer dh_;
+ };
+ 
+ struct DhKeyPairParams final : public MemoryRetainer {
+-  // Diffie-Hellman can either generate keys using a fixed prime, or by first
+-  // generating a random prime of a given size (in bits). Only one of both
+-  // options may be specified.
+-  std::variant<ncrypto::BignumPointer, int> prime;
+-  unsigned int generator;
+   SET_NO_MEMORY_INFO()
+   SET_MEMORY_INFO_NAME(DhKeyPairParams)
+   SET_SELF_SIZE(DhKeyPairParams)
+ };
+ 
+ using DhKeyPairGenConfig = KeyPairGenConfig<DhKeyPairParams>;
+ 
+ struct DhKeyGenTraits final {
+--- a/src/crypto/crypto_dh.cc
++++ b/src/crypto/crypto_dh.cc
+@@ -5,256 +5,45 @@
+ #include "crypto/crypto_util.h"
+ #include "env-inl.h"
+ #include "memory_tracker-inl.h"
+ #include "ncrypto.h"
+ #include "node_errors.h"
+-#ifndef OPENSSL_IS_BORINGSSL
+-#include "openssl/bnerr.h"
+-#endif
+-#include "openssl/dh.h"
+ #include "openssl/proverr.h"
+ #include "threadpoolwork-inl.h"
+ #include "v8.h"
+ 
+ namespace node {
+ 
+-using ncrypto::BignumPointer;
+ using ncrypto::DataPointer;
+-using ncrypto::DHPointer;
+ using ncrypto::EVPKeyCtxPointer;
+-using ncrypto::EVPKeyPointer;
+ using ncrypto::KeyAlgorithm;
+-using v8::ArrayBuffer;
+-using v8::ConstructorBehavior;
+ using v8::Context;
+-using v8::DontDelete;
+ using v8::FunctionCallback;
+ using v8::FunctionCallbackInfo;
+ using v8::FunctionTemplate;
+-using v8::Int32;
+ using v8::Isolate;
+ using v8::JustVoid;
+ using v8::Local;
+ using v8::Maybe;
+ using v8::MaybeLocal;
+ using v8::Nothing;
+ using v8::Object;
+-using v8::PropertyAttribute;
+-using v8::ReadOnly;
+-using v8::SideEffectType;
+-using v8::Signature;
+ using v8::String;
+ using v8::Value;
+ 
+ namespace crypto {
+-DiffieHellman::DiffieHellman(Environment* env, Local<Object> wrap, DHPointer dh)
+-    : BaseObject(env, wrap), dh_(std::move(dh)) {
+-  MakeWeak();
+-}
+-
+-void DiffieHellman::MemoryInfo(MemoryTracker* tracker) const {
+-  tracker->TrackFieldWithSize("dh", dh_ ? kSizeOf_DH : 0);
+-}
+-
+ namespace {
+-MaybeLocal<Value> DataPointerToBuffer(Environment* env, DataPointer&& data) {
+-  struct Flag {
+-    bool secure;
+-  };
+-  auto backing = AdoptIntoBackingStore(
+-      env->isolate(),
+-      data.get(),
+-      data.size(),
+-      [](void* data, size_t len, void* ptr) {
+-        std::unique_ptr<Flag> flag(static_cast<Flag*>(ptr));
+-        DataPointer free_me(data, len, flag->secure);
+-      },
+-      new Flag{data.isSecure()});
+-  data.release();
+-  if (!backing) {
+-    THROW_ERR_MEMORY_ALLOCATION_FAILED(env);
+-    return MaybeLocal<Value>();
+-  }
+-
+-  auto ab = ArrayBuffer::New(env->isolate(), std::move(backing));
+-  return Buffer::New(env, ab, 0, ab->ByteLength()).FromMaybe(Local<Value>());
+-}
+-
+ void DiffieHellmanGroup(const FunctionCallbackInfo<Value>& args) {
+   THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+       Environment::GetCurrent(args), "finite-field DH is not supported by this Node.js build");
+ }
+ 
+ void New(const FunctionCallbackInfo<Value>& args) {
+   THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+       Environment::GetCurrent(args), "finite-field DH is not supported by this Node.js build");
+-}
+-
+-void GenerateKeys(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-  DiffieHellman* diffieHellman;
+-  ASSIGN_OR_RETURN_UNWRAP(&diffieHellman, args.This());
+-  DHPointer& dh = *diffieHellman;
+-
+-  auto dp = dh.generateKeys();
+-  if (!dp) {
+-    return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Key generation failed");
+-  }
+-
+-  Local<Value> buffer;
+-  if (DataPointerToBuffer(env, std::move(dp)).ToLocal(&buffer)) {
+-    args.GetReturnValue().Set(buffer);
+-  }
+-}
+-
+-void GetPrime(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-  DiffieHellman* diffieHellman;
+-  ASSIGN_OR_RETURN_UNWRAP(&diffieHellman, args.This());
+-  DHPointer& dh = *diffieHellman;
+-
+-  auto dp = dh.getPrime();
+-  if (!dp) {
+-    return THROW_ERR_CRYPTO_INVALID_STATE(env, "p is null");
+-  }
+-  Local<Value> buffer;
+-  if (DataPointerToBuffer(env, std::move(dp)).ToLocal(&buffer)) {
+-    args.GetReturnValue().Set(buffer);
+-  }
+-}
+-
+-void GetGenerator(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-  DiffieHellman* diffieHellman;
+-  ASSIGN_OR_RETURN_UNWRAP(&diffieHellman, args.This());
+-  DHPointer& dh = *diffieHellman;
+-
+-  auto dp = dh.getGenerator();
+-  if (!dp) {
+-    return THROW_ERR_CRYPTO_INVALID_STATE(env, "g is null");
+-  }
+-  Local<Value> buffer;
+-  if (DataPointerToBuffer(env, std::move(dp)).ToLocal(&buffer)) {
+-    args.GetReturnValue().Set(buffer);
+-  }
+-}
+-
+-void GetPublicKey(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-  DiffieHellman* diffieHellman;
+-  ASSIGN_OR_RETURN_UNWRAP(&diffieHellman, args.This());
+-  DHPointer& dh = *diffieHellman;
+-
+-  auto dp = dh.getPublicKey();
+-  if (!dp) {
+-    return THROW_ERR_CRYPTO_INVALID_STATE(
+-        env, "No public key - did you forget to generate one?");
+-  }
+-  Local<Value> buffer;
+-  if (DataPointerToBuffer(env, std::move(dp)).ToLocal(&buffer)) {
+-    args.GetReturnValue().Set(buffer);
+-  }
+-}
+-
+-void GetPrivateKey(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-  DiffieHellman* diffieHellman;
+-  ASSIGN_OR_RETURN_UNWRAP(&diffieHellman, args.This());
+-  DHPointer& dh = *diffieHellman;
+-
+-  auto dp = dh.getPrivateKey();
+-  if (!dp) {
+-    return THROW_ERR_CRYPTO_INVALID_STATE(
+-        env, "No private key - did you forget to generate one?");
+-  }
+-  Local<Value> buffer;
+-  if (DataPointerToBuffer(env, std::move(dp)).ToLocal(&buffer)) {
+-    args.GetReturnValue().Set(buffer);
+-  }
+-}
+-
+-void ComputeSecret(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-  DiffieHellman* diffieHellman;
+-  ASSIGN_OR_RETURN_UNWRAP(&diffieHellman, args.This());
+-  DHPointer& dh = *diffieHellman;
+-
+-  CHECK_EQ(args.Length(), 1);
+-  ArrayBufferOrViewContents<unsigned char> key_buf(args[0]);
+-  if (!key_buf.CheckSizeInt32()) [[unlikely]]
+-    return THROW_ERR_OUT_OF_RANGE(env, "secret is too big");
+-  BignumPointer key(key_buf.data(), key_buf.size());
+-
+-  switch (dh.checkPublicKey(key)) {
+-    case DHPointer::CheckPublicKeyResult::CHECK_FAILED:
+-      return THROW_ERR_CRYPTO_INVALID_KEYTYPE(env,
+-                                              "Unspecified validation error");
+-    case DHPointer::CheckPublicKeyResult::TOO_SMALL:
+-      return THROW_ERR_CRYPTO_INVALID_KEYLEN(env, "Supplied key is too small");
+-    case DHPointer::CheckPublicKeyResult::TOO_LARGE:
+-      return THROW_ERR_CRYPTO_INVALID_KEYLEN(env, "Supplied key is too large");
+-    case DHPointer::CheckPublicKeyResult::INVALID:
+-      return THROW_ERR_CRYPTO_INVALID_KEYTYPE(env, "Supplied key is invalid");
+-    case DHPointer::CheckPublicKeyResult::NONE:
+-      break;
+-  }
+-
+-  auto dp = dh.computeSecret(key);
+-  if (!dp) {
+-    return THROW_ERR_CRYPTO_OPERATION_FAILED(env,
+-                                             "Failed to compute shared secret");
+-  }
+-
+-  Local<Value> buffer;
+-  if (DataPointerToBuffer(env, std::move(dp)).ToLocal(&buffer)) {
+-    args.GetReturnValue().Set(buffer);
+-  }
+ }
+ 
+-void SetPublicKey(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-  DiffieHellman* diffieHellman;
+-  ASSIGN_OR_RETURN_UNWRAP(&diffieHellman, args.This());
+-  DHPointer& dh = *diffieHellman;
+-  CHECK_EQ(args.Length(), 1);
+-  ArrayBufferOrViewContents<unsigned char> buf(args[0]);
+-  if (!buf.CheckSizeInt32()) [[unlikely]]
+-    return THROW_ERR_OUT_OF_RANGE(env, "buf is too big");
+-  BignumPointer num(buf.data(), buf.size());
+-  if (!num || !dh.setPublicKey(std::move(num)))
+-    return THROW_ERR_INVALID_ARG_VALUE(env, "Invalid public key");
+-}
+-
+-void SetPrivateKey(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-  DiffieHellman* diffieHellman;
+-  ASSIGN_OR_RETURN_UNWRAP(&diffieHellman, args.This());
+-  DHPointer& dh = *diffieHellman;
+-  CHECK_EQ(args.Length(), 1);
+-  ArrayBufferOrViewContents<unsigned char> buf(args[0]);
+-  if (!buf.CheckSizeInt32()) [[unlikely]]
+-    return THROW_ERR_OUT_OF_RANGE(env, "buf is too big");
+-  BignumPointer num(buf.data(), buf.size());
+-  if (!num || !dh.setPrivateKey(std::move(num)))
+-    return THROW_ERR_INVALID_ARG_VALUE(env, "Invalid private key");
+-}
+-
+-void Check(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-  DiffieHellman* diffieHellman;
+-  ASSIGN_OR_RETURN_UNWRAP(&diffieHellman, args.This());
+-
+-  DHPointer& dh = *diffieHellman;
+-  auto result = dh.check();
+-  if (result == DHPointer::CheckResult::CHECK_FAILED) {
+-    return THROW_ERR_CRYPTO_OPERATION_FAILED(env,
+-                                             "Checking DH parameters failed");
+-  }
+-
+-  args.GetReturnValue().Set(static_cast<int>(result));
+-}
+-
+ }  // namespace
+ 
+ // The input arguments to DhKeyPairGenJob can vary
+ //   1. CryptoJobMode
+ // and either
+@@ -277,41 +66,12 @@
+   THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+       Environment::GetCurrent(args), "finite-field DH is not supported by this Node.js build");
+   return Nothing<void>();
+ }
+ 
+-EVPKeyCtxPointer DhKeyGenTraits::Setup(DhKeyPairGenConfig* params) {
+-  EVPKeyPointer key_params;
+-  if (BignumPointer* prime_fixed_value =
+-          std::get_if<BignumPointer>(&params->params.prime)) {
+-    auto prime = prime_fixed_value->clone();
+-    auto bn_g = BignumPointer::New();
+-    if (!prime || !bn_g || !bn_g.setWord(params->params.generator)) {
+-      return {};
+-    }
+-    auto dh = DHPointer::New(std::move(prime), std::move(bn_g));
+-    if (!dh) return {};
+-
+-    key_params = EVPKeyPointer::NewDH(std::move(dh));
+-  } else if (int* prime_size = std::get_if<int>(&params->params.prime)) {
+-    auto param_ctx = EVPKeyCtxPointer::NewFromAlgorithm(KeyAlgorithm::DH);
+-    if (!param_ctx.initForParamgen() ||
+-        !param_ctx.setDhParameters(*prime_size, params->params.generator)) {
+-      return {};
+-    }
+-
+-    key_params = param_ctx.paramgen();
+-  } else {
+-    UNREACHABLE();
+-  }
+-
+-  if (!key_params) return {};
+-
+-  EVPKeyCtxPointer ctx = key_params.newCtx();
+-  if (!ctx.initForKeygen()) return {};
+-
+-  return ctx;
++EVPKeyCtxPointer DhKeyGenTraits::Setup(DhKeyPairGenConfig*) {
++  return {};
+ }
+ 
+ Maybe<void> DHBitsTraits::AdditionalConfig(
+     CryptoJobMode mode,
+     const FunctionCallbackInfo<Value>& args,
+@@ -406,11 +166,11 @@
+       return false;
+     }
+     *out = ByteSource::Allocated(result.release());
+     return true;
+   }
+-  auto dp = DHPointer::stateless(params.private_key.GetAsymmetricKey(),
++  auto dp = ncrypto::DeriveSharedSecret(params.private_key.GetAsymmetricKey(),
+                                  params.public_key.GetAsymmetricKey());
+   if (!dp) {
+     return false;
+   }
+ 
+@@ -430,39 +190,10 @@
+   Isolate* isolate = env->isolate();
+   Local<Context> context = env->context();
+   auto make = [&](Local<String> name, FunctionCallback callback) {
+     Local<FunctionTemplate> t = NewFunctionTemplate(isolate, callback);
+ 
+-    const PropertyAttribute attributes =
+-        static_cast<PropertyAttribute>(ReadOnly | DontDelete);
+-
+-    t->InstanceTemplate()->SetInternalFieldCount(
+-        DiffieHellman::kInternalFieldCount);
+-
+-    SetProtoMethod(isolate, t, "generateKeys", GenerateKeys);
+-    SetProtoMethod(isolate, t, "computeSecret", ComputeSecret);
+-    SetProtoMethodNoSideEffect(isolate, t, "getPrime", GetPrime);
+-    SetProtoMethodNoSideEffect(isolate, t, "getGenerator", GetGenerator);
+-    SetProtoMethodNoSideEffect(isolate, t, "getPublicKey", GetPublicKey);
+-    SetProtoMethodNoSideEffect(isolate, t, "getPrivateKey", GetPrivateKey);
+-    SetProtoMethod(isolate, t, "setPublicKey", SetPublicKey);
+-    SetProtoMethod(isolate, t, "setPrivateKey", SetPrivateKey);
+-
+-    Local<FunctionTemplate> verify_error_getter_templ =
+-        FunctionTemplate::New(isolate,
+-                              Check,
+-                              Local<Value>(),
+-                              Signature::New(env->isolate(), t),
+-                              /* length */ 0,
+-                              ConstructorBehavior::kThrow,
+-                              SideEffectType::kHasNoSideEffect);
+-
+-    t->InstanceTemplate()->SetAccessorProperty(env->verify_error_string(),
+-                                               verify_error_getter_templ,
+-                                               Local<FunctionTemplate>(),
+-                                               attributes);
+-
+     SetConstructorFunction(context, target, name, t);
+   };
+ 
+   make(FIXED_ONE_BYTE_STRING(env->isolate(), "DiffieHellman"), New);
+   make(FIXED_ONE_BYTE_STRING(env->isolate(), "DiffieHellmanGroup"),
+@@ -475,21 +206,10 @@
+ void DiffieHellman::RegisterExternalReferences(
+     ExternalReferenceRegistry* registry) {
+   registry->Register(New);
+   registry->Register(DiffieHellmanGroup);
+ 
+-  registry->Register(GenerateKeys);
+-  registry->Register(ComputeSecret);
+-  registry->Register(GetPrime);
+-  registry->Register(GetGenerator);
+-  registry->Register(GetPublicKey);
+-  registry->Register(GetPrivateKey);
+-  registry->Register(SetPublicKey);
+-  registry->Register(SetPrivateKey);
+-
+-  registry->Register(Check);
+-
+   DHKeyPairGenJob::RegisterExternalReferences(registry);
+   DHBitsJob::RegisterExternalReferences(registry);
+ }
+ 
+ }  // namespace crypto
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -317,17 +317,16 @@
+ using RSAPointer = DeleteFnPtr<RSA, RSA_free>;
+ #endif
+ using SSLSessionPointer = DeleteFnPtr<SSL_SESSION, SSL_SESSION_free>;
+ 
+ class BIOPointer;
+ class BignumPointer;
+ class CipherCtxPointer;
+ class DataPointer;
+-class DHPointer;
+ class ECKeyPointer;
+ class EVPKeyPointer;
+ class HMACCtxPointer;
+ class KeyAlgorithm;
+ class MacCache;
+ class EVPMacCtxPointer;
+ class EVPMacPointer;
+ class EVPMDCtxPointer;
+@@ -1130,17 +1129,16 @@
+   inline EVP_PKEY_CTX* get() const { return ctx_.get(); }
+   void reset(EVP_PKEY_CTX* ctx = nullptr);
+   EVP_PKEY_CTX* release();
+ 
+   bool initForDerive(const EVPKeyPointer& peer);
+   DataPointer derive() const;
+ 
+   bool initForParamgen();
+-  bool setDhParameters(int prime_size, uint32_t generator);
+   bool setEcParameters(int curve, int encoding);
+   bool setEcParameters(const char* group_name, int encoding);
+ 
+   bool setRsaOaepMd(const Digest& md);
+   bool setRsaMgf1Md(const Digest& md);
+   bool setRsaPadding(int padding);
+   bool setRsaKeygenPubExp(BignumPointer&& e);
+   bool setRsaKeygenBits(int bits);
+@@ -1187,17 +1185,16 @@
+  public:
+   static EVPKeyPointer New();
+   static EVPKeyPointer NewRawPublic(const KeyAlgorithm& algorithm,
+                                     const Buffer<const unsigned char>& data);
+   static EVPKeyPointer NewRawPrivate(const KeyAlgorithm& algorithm,
+                                      const Buffer<const unsigned char>& data);
+   static EVPKeyPointer NewRawSeed(const KeyAlgorithm& algorithm,
+                                   const Buffer<const unsigned char>& data);
+-  static EVPKeyPointer NewDH(DHPointer&& dh);
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   static EVPKeyPointer NewRSA(const Rsa& rsa);
+ #else
+   static EVPKeyPointer NewRSA(RSAPointer&& rsa);
+ #endif
+ 
+   enum class PKEncodingType {
+     // RSAPublicKey / RSAPrivateKey according to PKCS#1.
+@@ -1351,130 +1348,20 @@
+   static bool isRsaVariant(const EVP_PKEY* key);
+   bool isRsaVariant() const;
+   bool isSigVariant() const;
+   bool mayBeSM2() const;
+ 
+  private:
+   DeleteFnPtr<EVP_PKEY, EVP_PKEY_free> pkey_;
+ };
+-
+-class DHPointer final {
+- public:
+-  enum class FindGroupOption {
+-    NONE,
+-    // There are known and documented security issues with prime groups smaller
+-    // than 2048 bits. When the NO_SMALL_PRIMES option is set, these small prime
+-    // groups will not be supported.
+-    NO_SMALL_PRIMES,
+-  };
+-
+-  static BignumPointer GetStandardGenerator();
+-
+-  static BignumPointer FindGroup(
+-      std::string_view name, FindGroupOption option = FindGroupOption::NONE);
+-  static DHPointer FromGroup(std::string_view name,
+-                             FindGroupOption option = FindGroupOption::NONE);
+-
+-  static DHPointer New(BignumPointer&& p, BignumPointer&& g);
+-  static DHPointer New(size_t bits, unsigned int generator);
+-
+-  DHPointer() = default;
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  explicit DHPointer(EVPKeyPointer&& key, const char* group_name = nullptr);
+-  DHPointer(BignumPointer&& p, BignumPointer&& g, const char* group_name);
+-#else
+-  explicit DHPointer(DH* dh);
+-#endif
+-  DHPointer(DHPointer&& other) noexcept;
+-  DHPointer& operator=(DHPointer&& other) noexcept;
+-  NCRYPTO_DISALLOW_COPY(DHPointer)
+-  ~DHPointer();
+ 
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  inline bool operator==(std::nullptr_t) noexcept {
+-    return !operator bool();
+-  }
+-  inline operator bool() const {
+-    return dh_ != nullptr || (p_ && g_);
+-  }
+-#else
+-  inline bool operator==(std::nullptr_t) noexcept { return dh_ == nullptr; }
+-  inline operator bool() const { return dh_ != nullptr; }
+-#endif
+-#if NCRYPTO_USE_LEGACY_KEY_TYPES
+-  inline DH* get() const { return dh_.get(); }
+-  void reset(DH* dh = nullptr);
+-  DH* release();
+-#else
+-  inline EVP_PKEY* get() const {
+-    return dh_.get();
+-  }
+-  void reset(EVP_PKEY* dh = nullptr);
+-  EVP_PKEY* release();
+-#endif
+-
+-  enum class CheckResult {
+-    NONE,
+-    P_NOT_PRIME = 0x01,
+-    P_NOT_SAFE_PRIME = 0x02,
+-    UNABLE_TO_CHECK_GENERATOR = 0x04,
+-    NOT_SUITABLE_GENERATOR = 0x08,
+-    Q_NOT_PRIME = 0x10,
+-    INVALID_Q = 0x20,
+-#ifndef OPENSSL_IS_BORINGSSL
+-    // BoringSSL does not define DH_CHECK_INVALID_J_VALUE.
+-    INVALID_J = 0x40,
+-    MODULUS_TOO_SMALL = 0x80,
+-    MODULUS_TOO_LARGE = 0x100,
+-#endif
+-    CHECK_FAILED = 512,
+-  };
+-  CheckResult check();
+-
+-  enum class CheckPublicKeyResult {
+-    NONE,
+-    TOO_SMALL,
+-    TOO_LARGE,
+-    INVALID,
+-    CHECK_FAILED = 512,
+-  };
+-  // Check to see if the given public key is suitable for this DH instance.
+-  CheckPublicKeyResult checkPublicKey(const BignumPointer& pub_key);
+-
+-  DataPointer getPrime() const;
+-  size_t getPrimeBits() const;
+-  DataPointer getGenerator() const;
+-  DataPointer getPublicKey() const;
+-  DataPointer getPrivateKey() const;
+-  bool hasPrivateKey() const;
+-  DataPointer generateKeys();
+-  DataPointer computeSecret(const BignumPointer& peer) const;
+-
+-  bool setPublicKey(BignumPointer&& key);
+-  bool setPrivateKey(BignumPointer&& key);
+-
+-  size_t size() const;
+-
+-  static DataPointer stateless(const EVPKeyPointer& ourKey,
+-                               const EVPKeyPointer& theirKey);
++DataPointer DeriveSharedSecret(const EVPKeyPointer& our_key,
++                               const EVPKeyPointer& their_key);
+ 
+- private:
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  DeleteFnPtr<EVP_PKEY, EVP_PKEY_free> dh_;
+-  BignumPointer p_;
+-  BignumPointer g_;
+-  BignumPointer pub_key_;
+-  BignumPointer pvt_key_;
+-  const char* group_name_ = nullptr;
+-#else
+-  DeleteFnPtr<DH, DH_free> dh_;
+-#endif
+-};
+-
+ struct StackOfX509Deleter {
+   void operator()(STACK_OF(X509) * p) const { sk_X509_pop_free(p, X509_free); }
+ };
+ using StackOfX509 = std::unique_ptr<STACK_OF(X509), StackOfX509Deleter>;
+ 
+ class SSLCtxPointer final {
+  public:
+   SSLCtxPointer() = default;
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -261,111 +261,12 @@
+   auto ctx = EVPKeyCtxPointer::NewFromAlgorithm(algorithm);
+   if (!ctx || EVP_PKEY_fromdata_init(ctx.get()) != 1) return {};
+ 
+   EVP_PKEY* pkey = nullptr;
+   if (EVP_PKEY_fromdata(ctx.get(), &pkey, selection, params) != 1) {
+     return {};
+   }
+   return EVPKeyPointer(pkey);
+-}
+-
+-EVPKeyPointer NewDhPKey(const BIGNUM* p,
+-                        const BIGNUM* g,
+-                        const BIGNUM* pub = nullptr,
+-                        const BIGNUM* priv = nullptr) {
+-  if (p == nullptr || g == nullptr) return {};
+-
+-  OSSLParamBldPointer bld(OSSL_PARAM_BLD_new());
+-  if (!bld ||
+-      OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_FFC_P, p) != 1 ||
+-      OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_FFC_G, g) != 1) {
+-    return {};
+-  }
+-
+-  int selection = EVP_PKEY_KEY_PARAMETERS;
+-  if (pub != nullptr) {
+-    if (OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_PUB_KEY, pub) != 1) {
+-      return {};
+-    }
+-    selection |= EVP_PKEY_PUBLIC_KEY;
+-  }
+-  if (priv != nullptr) {
+-    if (OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_PRIV_KEY, priv) !=
+-        1) {
+-      return {};
+-    }
+-    selection |= EVP_PKEY_PRIVATE_KEY;
+-  }
+-
+-  OSSLParamPointer params(OSSL_PARAM_BLD_to_param(bld.get()));
+-  if (!params) return {};
+-  return NewPKeyFromData(KeyAlgorithm::DH, selection, params.get());
+ }
+ 
+-EVPKeyPointer NewDhPKey(const char* group_name,
+-                        const BIGNUM* pub = nullptr,
+-                        const BIGNUM* priv = nullptr) {
+-  if (group_name == nullptr) return {};
+-
+-  if (pub == nullptr && priv == nullptr) {
+-    auto ctx = EVPKeyCtxPointer::NewFromAlgorithm(KeyAlgorithm::DH);
+-    OSSL_PARAM params[] = {
+-        OSSL_PARAM_construct_utf8_string(
+-            OSSL_PKEY_PARAM_GROUP_NAME, const_cast<char*>(group_name), 0),
+-        OSSL_PARAM_END,
+-    };
+-    if (!ctx || !ctx.initForParamgen() ||
+-        EVP_PKEY_CTX_set_params(ctx.get(), params) != 1) {
+-      return {};
+-    }
+-    return ctx.paramgen();
+-  }
+-
+-  OSSLParamBldPointer bld(OSSL_PARAM_BLD_new());
+-  if (!bld || OSSL_PARAM_BLD_push_utf8_string(
+-                  bld.get(), OSSL_PKEY_PARAM_GROUP_NAME, group_name, 0) != 1) {
+-    return {};
+-  }
+-
+-  int selection = EVP_PKEY_KEY_PARAMETERS;
+-  if (pub != nullptr) {
+-    if (OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_PUB_KEY, pub) != 1) {
+-      return {};
+-    }
+-    selection |= EVP_PKEY_PUBLIC_KEY;
+-  }
+-  if (priv != nullptr) {
+-    if (OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_PRIV_KEY, priv) !=
+-        1) {
+-      return {};
+-    }
+-    selection |= EVP_PKEY_PRIVATE_KEY;
+-  }
+-
+-  OSSLParamPointer params(OSSL_PARAM_BLD_to_param(bld.get()));
+-  if (!params) return {};
+-  return NewPKeyFromData(KeyAlgorithm::DH, selection, params.get());
+-}
+-
+-bool GetDhParams(const EVP_PKEY* pkey,
+-                 DeleteFnPtr<BIGNUM, BN_free>* p,
+-                 DeleteFnPtr<BIGNUM, BN_free>* g,
+-                 DeleteFnPtr<BIGNUM, BN_free>* q = nullptr,
+-                 DeleteFnPtr<BIGNUM, BN_free>* j = nullptr) {
+-  return GetPKeyBnParam(pkey, OSSL_PKEY_PARAM_FFC_P, p) &&
+-         GetPKeyBnParam(pkey, OSSL_PKEY_PARAM_FFC_G, g) &&
+-         (q == nullptr ||
+-          GetOptionalPKeyBnParam(pkey, OSSL_PKEY_PARAM_FFC_Q, q)) &&
+-         (j == nullptr ||
+-          GetOptionalPKeyBnParam(pkey, OSSL_PKEY_PARAM_FFC_COFACTOR, j));
+-}
+-
+-bool GetDhKeys(const EVP_PKEY* pkey,
+-               DeleteFnPtr<BIGNUM, BN_free>* pub,
+-               DeleteFnPtr<BIGNUM, BN_clear_free>* priv) {
+-  return (pub == nullptr ||
+-          GetOptionalPKeyBnParam(pkey, OSSL_PKEY_PARAM_PUB_KEY, pub)) &&
+-         (priv == nullptr ||
+-          GetOptionalPKeyBnParam(pkey, OSSL_PKEY_PARAM_PRIV_KEY, priv));
+-}
+ #endif
+ 
+@@ -2011,807 +1912,27 @@
+     const int length = static_cast<int>(chunk_size);
+     if (BIO_write(bio.get(), message.data(), length) != length) return false;
+     message.remove_prefix(chunk_size);
+   }
+   return true;
+ }
+ 
+ // ============================================================================
+-// DHPointer
+-
+-namespace {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-const char* GetOpenSSLDhGroupName(const std::string_view name,
+-                                  DHPointer::FindGroupOption option) {
+-  if (option != DHPointer::FindGroupOption::NO_SMALL_PRIMES &&
+-      CaseInsensitiveNameEqual()(name, "modp5")) {
+-    return "modp_1536";
+-  }
+-  if (CaseInsensitiveNameEqual()(name, "modp14")) return "modp_2048";
+-  if (CaseInsensitiveNameEqual()(name, "modp15")) return "modp_3072";
+-  if (CaseInsensitiveNameEqual()(name, "modp16")) return "modp_4096";
+-  if (CaseInsensitiveNameEqual()(name, "modp17")) return "modp_6144";
+-  if (CaseInsensitiveNameEqual()(name, "modp18")) return "modp_8192";
+-  return nullptr;
+-}
+-
+-int GetDhGroupPrivateBits(const char* group_name) {
+-  if (group_name == nullptr) return 0;
+-  if (strcmp(group_name, "modp_1536") == 0) return 200;
+-  if (strcmp(group_name, "modp_2048") == 0) return 225;
+-  if (strcmp(group_name, "modp_3072") == 0) return 275;
+-  if (strcmp(group_name, "modp_4096") == 0) return 325;
+-  if (strcmp(group_name, "modp_6144") == 0) return 375;
+-  if (strcmp(group_name, "modp_8192") == 0) return 400;
+-  return 0;
+-}
+-
+-bool GenerateDhPrivateKey(BignumPointer* out,
+-                          const BIGNUM* p,
+-                          const char* group_name) {
+-  if (out == nullptr || p == nullptr) return false;
+-  auto priv = BignumPointer::NewSecure();
+-  if (!priv) return false;
+-
+-  const int bits = GetDhGroupPrivateBits(group_name);
+-  if (bits > 0) {
+-    if (BN_priv_rand(priv.get(), bits, BN_RAND_TOP_ONE, BN_RAND_BOTTOM_ANY) !=
+-        1) {
+-      return false;
+-    }
+-  } else {
+-    auto range = BignumPointer(BN_dup(p));
+-    if (!range || BN_sub_word(range.get(), 3) != 1 ||
+-        BN_priv_rand_range(priv.get(), range.get()) != 1 ||
+-        BN_add_word(priv.get(), 2) != 1) {
+-      return false;
+-    }
+-  }
+-
+-  *out = std::move(priv);
+-  return true;
+-}
+-
+-// Recompute DH public keys locally when a private key already exists. Provider
+-// keygen creates a fresh keypair, which is both slower and changes semantics.
+-bool GenerateDhPublicKey(BignumPointer* out,
+-                         const BIGNUM* p,
+-                         const BIGNUM* g,
+-                         const BIGNUM* priv) {
+-  if (out == nullptr || p == nullptr || g == nullptr || priv == nullptr) {
+-    return false;
+-  }
+-  auto pub = BignumPointer::New();
+-  BignumCtxPointer ctx(BN_CTX_new());
+-  if (!pub || !ctx ||
+-      BN_mod_exp_mont_consttime(pub.get(), g, priv, p, ctx.get(), nullptr) !=
+-          1) {
+-    return false;
+-  }
+-
+-  *out = std::move(pub);
+-  return true;
+-}
+-
+-std::optional<int> CheckDhParams(const BIGNUM* p,
+-                                 const BIGNUM* g,
+-                                 const BIGNUM* q,
+-                                 const BIGNUM* j) {
+-  // TODO(panva): In a semver-major, consider tightening OpenSSL 3 validation
+-  // to report generator and q failures as strictly as legacy DH_check().
+-  if (p == nullptr || g == nullptr) return std::nullopt;
+-
+-  const int p_bits = BN_num_bits(p);
+-  if (p_bits > OPENSSL_DH_CHECK_MAX_MODULUS_BITS) return std::nullopt;
+-
+-  int codes = 0;
+-  if (!BN_is_odd(p)) {
+-    codes |= static_cast<int>(DHPointer::CheckResult::P_NOT_PRIME);
+-  }
+-  if (BN_is_negative(g) || BN_is_zero(g) || BN_is_one(g)) {
+-    codes |= static_cast<int>(DHPointer::CheckResult::NOT_SUITABLE_GENERATOR);
+-  }
+-  if (p_bits < 512) {
+-    codes |= static_cast<int>(DHPointer::CheckResult::MODULUS_TOO_SMALL);
+-  }
+-  if (p_bits > OPENSSL_DH_MAX_MODULUS_BITS) {
+-    codes |= static_cast<int>(DHPointer::CheckResult::MODULUS_TOO_LARGE);
+-  }
+-
+-  BignumCtxPointer ctx(BN_CTX_new());
+-  if (!ctx) return std::nullopt;
+-
+-  auto tmp1 = BignumPointer::New();
+-  auto tmp2 = BignumPointer::New();
+-  if (!tmp1 || !tmp2) return std::nullopt;
+-
+-  if (BN_copy(tmp1.get(), p) == nullptr || BN_sub_word(tmp1.get(), 1) != 1) {
+-    return std::nullopt;
+-  }
+-  if (BN_cmp(g, tmp1.get()) >= 0) {
+-    codes |= static_cast<int>(DHPointer::CheckResult::NOT_SUITABLE_GENERATOR);
+-  }
+-
+-  bool q_good = false;
+-  if (q != nullptr) {
+-    if (BN_ucmp(p, q) > 0) {
+-      q_good = true;
+-    } else {
+-      codes |= static_cast<int>(DHPointer::CheckResult::INVALID_Q);
+-    }
+-  }
+-
+-  if (q_good) {
+-    if (BN_cmp(g, BN_value_one()) <= 0 || BN_cmp(g, p) >= 0) {
+-      codes |= static_cast<int>(DHPointer::CheckResult::NOT_SUITABLE_GENERATOR);
+-    } else if (BN_mod_exp(tmp1.get(), g, q, p, ctx.get()) != 1) {
+-      return std::nullopt;
+-    } else if (!BN_is_one(tmp1.get())) {
+-      codes |= static_cast<int>(DHPointer::CheckResult::NOT_SUITABLE_GENERATOR);
+-    }
++// Shared key agreement
+ 
+-    const int q_is_prime = BN_check_prime(q, ctx.get(), nullptr);
+-    if (q_is_prime < 0) return std::nullopt;
+-    if (q_is_prime == 0) {
+-      codes |= static_cast<int>(DHPointer::CheckResult::Q_NOT_PRIME);
+-    }
+-
+-    if (BN_div(tmp1.get(), tmp2.get(), p, q, ctx.get()) != 1) {
+-      return std::nullopt;
+-    }
+-    if (!BN_is_one(tmp2.get())) {
+-      codes |= static_cast<int>(DHPointer::CheckResult::INVALID_Q);
+-    }
+-    if (j != nullptr && BN_cmp(j, tmp1.get()) != 0) {
+-      codes |= static_cast<int>(DHPointer::CheckResult::INVALID_J);
+-    }
+-  }
+-
+-  const int p_is_prime = BN_check_prime(p, ctx.get(), nullptr);
+-  if (p_is_prime < 0) return std::nullopt;
+-  if (p_is_prime == 0) {
+-    codes |= static_cast<int>(DHPointer::CheckResult::P_NOT_PRIME);
+-  } else if (q == nullptr) {
+-    if (BN_rshift1(tmp1.get(), p) != 1) return std::nullopt;
+-    const int q_is_prime = BN_check_prime(tmp1.get(), ctx.get(), nullptr);
+-    if (q_is_prime < 0) return std::nullopt;
+-    if (q_is_prime == 0) {
+-      codes |= static_cast<int>(DHPointer::CheckResult::P_NOT_SAFE_PRIME);
+-    }
+-  }
+-
+-  return codes;
+-}
+-#endif
+-}  // namespace
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-DHPointer::DHPointer(EVPKeyPointer&& key, const char* group_name)
+-    : dh_(key.release()), group_name_(group_name) {}
+-
+-DHPointer::DHPointer(BignumPointer&& p,
+-                     BignumPointer&& g,
+-                     const char* group_name)
+-    : p_(std::move(p)), g_(std::move(g)), group_name_(group_name) {}
+-#else
+-DHPointer::DHPointer(DH* dh) : dh_(dh) {}
+-#endif
+-
+-DHPointer::DHPointer(DHPointer&& other) noexcept
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-    : dh_(other.dh_.release()),
+-      p_(std::move(other.p_)),
+-      g_(std::move(other.g_)),
+-      pub_key_(std::move(other.pub_key_)),
+-      pvt_key_(std::move(other.pvt_key_)),
+-      group_name_(other.group_name_) {
+-  other.group_name_ = nullptr;
+-}
+-#else
+-    : dh_(other.release()) {
+-}
+-#endif
+-
+-DHPointer& DHPointer::operator=(DHPointer&& other) noexcept {
+-  if (this == &other) return *this;
+-  this->~DHPointer();
+-  return *new (this) DHPointer(std::move(other));
+-}
+-
+-DHPointer::~DHPointer() {
+-  reset();
+-}
+-
+-void DHPointer::reset(
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-    EVP_PKEY* dh
+-#else
+-    DH* dh
+-#endif
+-) {
+-  dh_.reset(dh);
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  p_.reset();
+-  g_.reset();
+-  pub_key_.reset();
+-  pvt_key_.reset();
+-  group_name_ = nullptr;
+-#endif
+-}
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-EVP_PKEY* DHPointer::release() {
+-  if (!dh_ && p_ && g_) {
+-    auto pkey =
+-        group_name_ != nullptr
+-            ? NewDhPKey(group_name_, pub_key_.get(), pvt_key_.get())
+-            : NewDhPKey(p_.get(), g_.get(), pub_key_.get(), pvt_key_.get());
+-    if (!pkey) return nullptr;
+-    dh_.reset(pkey.release());
+-  }
+-  p_.reset();
+-  g_.reset();
+-  pub_key_.reset();
+-  pvt_key_.reset();
+-  group_name_ = nullptr;
+-  return dh_.release();
+-}
+-#else
+-DH* DHPointer::release() {
+-  return dh_.release();
+-}
+-#endif
+-
+-BignumPointer DHPointer::FindGroup(const std::string_view name,
+-                                   FindGroupOption option) {
+-#define V(n, p)                                                                \
+-  if (CaseInsensitiveNameEqual()(name, n)) return BignumPointer(p(nullptr));
+-  if (option != FindGroupOption::NO_SMALL_PRIMES) {
+-#ifndef OPENSSL_IS_BORINGSSL
+-    // Boringssl does not support the 768 and 1024 small primes
+-    V("modp1", BN_get_rfc2409_prime_768);
+-    V("modp2", BN_get_rfc2409_prime_1024);
+-#endif
+-    V("modp5", BN_get_rfc3526_prime_1536);
+-  }
+-  V("modp14", BN_get_rfc3526_prime_2048);
+-  V("modp15", BN_get_rfc3526_prime_3072);
+-  V("modp16", BN_get_rfc3526_prime_4096);
+-  V("modp17", BN_get_rfc3526_prime_6144);
+-  V("modp18", BN_get_rfc3526_prime_8192);
+-#undef V
+-  return {};
+-}
+-
+-BignumPointer DHPointer::GetStandardGenerator() {
+-  auto bn = BignumPointer::New();
+-  if (!bn) return {};
+-  if (!bn.setWord(2)) return {};
+-  return bn;
+-}
+-
+-DHPointer DHPointer::FromGroup(const std::string_view name,
+-                               FindGroupOption option) {
+-  auto group = FindGroup(name, option);
+-  if (!group) return {};  // Unable to find the named group.
+-
+-  auto generator = GetStandardGenerator();
+-  if (!generator) return {};  // Unable to create the generator.
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  const char* group_name = GetOpenSSLDhGroupName(name, option);
+-  return DHPointer(std::move(group), std::move(generator), group_name);
+-#else
+-  return New(std::move(group), std::move(generator));
+-#endif
+-}
+-
+-DHPointer DHPointer::New(BignumPointer&& p, BignumPointer&& g) {
+-  if (!p || !g) return {};
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  auto pkey = NewDhPKey(p.get(), g.get());
+-  if (!pkey) return {};
+-  return DHPointer(std::move(pkey));
+-#else
+-  DHPointer dh(DH_new());
+-  if (!dh) return {};
+-
+-  if (DH_set0_pqg(dh.get(), p.get(), nullptr, g.get()) != 1) return {};
+-
+-  // If the call above is successful, the DH object takes ownership of the
+-  // BIGNUMs, so we must release them here. Unfortunately coverity does not
+-  // know that so we need to tell it not to complain.
+-  // coverity[resource_leak]
+-  p.release();
+-  // coverity[resource_leak]
+-  g.release();
+-
+-  return dh;
+-#endif
+-}
+-
+-DHPointer DHPointer::New(size_t bits, unsigned int generator) {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  auto param_ctx = EVPKeyCtxPointer::NewFromAlgorithm(KeyAlgorithm::DH);
+-  if (!param_ctx.initForParamgen() ||
+-      !param_ctx.setDhParameters(bits, generator)) {
+-    return {};
+-  }
+-
+-  auto key_params = param_ctx.paramgen();
+-  if (!key_params) return {};
+-  return DHPointer(std::move(key_params));
+-#else
+-  DHPointer dh(DH_new());
+-  if (!dh) return {};
+-
+-  if (DH_generate_parameters_ex(dh.get(), bits, generator, nullptr) != 1) {
+-    return {};
+-  }
+-
+-  return dh;
+-#endif
+-}
+-
+-DHPointer::CheckResult DHPointer::check() {
+-  ClearErrorOnReturn clearErrorOnReturn;
+-  if (!*this) return DHPointer::CheckResult::NONE;
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  // TODO(panva): In a semver-major, consider validating named DH groups
+-  // through the provider instead of preserving the historical verifyError.
+-  if (group_name_ != nullptr) return CheckResult::NONE;
+-
+-  // Like DH_check(), skip primality checks for groups OpenSSL recognizes from
+-  // explicitly supplied parameters.
+-  size_t group_name_len = 0;
+-  if (dh_ &&
+-      EVP_PKEY_get_group_name(dh_.get(), nullptr, 0, &group_name_len) == 1 &&
+-      group_name_len > 0) {
+-    return CheckResult::NONE;
+-  }
+-
+-  DeleteFnPtr<BIGNUM, BN_free> p;
+-  DeleteFnPtr<BIGNUM, BN_free> g;
+-  DeleteFnPtr<BIGNUM, BN_free> q;
+-  DeleteFnPtr<BIGNUM, BN_free> j;
+-  const BIGNUM* p_bn = p_.get();
+-  const BIGNUM* g_bn = g_.get();
+-  const BIGNUM* q_bn = nullptr;
+-  const BIGNUM* j_bn = nullptr;
+-  if ((p_bn == nullptr || g_bn == nullptr) &&
+-      !GetDhParams(dh_.get(), &p, &g, &q, &j)) {
+-    return DHPointer::CheckResult::CHECK_FAILED;
+-  }
+-  if (p_bn == nullptr) p_bn = p.get();
+-  if (g_bn == nullptr) g_bn = g.get();
+-  q_bn = q.get();
+-  j_bn = j.get();
+-  if (p_bn == nullptr || g_bn == nullptr) {
+-    return DHPointer::CheckResult::CHECK_FAILED;
+-  }
+-
+-  auto codes = CheckDhParams(p_bn, g_bn, q_bn, j_bn);
+-  if (!codes) return DHPointer::CheckResult::CHECK_FAILED;
+-  return static_cast<CheckResult>(*codes);
+-#else
+-  int codes = 0;
+-  if (DH_check(dh_.get(), &codes) != 1)
+-    return DHPointer::CheckResult::CHECK_FAILED;
+-  return static_cast<CheckResult>(codes);
+-#endif
+-}
+-
+-DHPointer::CheckPublicKeyResult DHPointer::checkPublicKey(
+-    const BignumPointer& pub_key) {
+-  ClearErrorOnReturn clearErrorOnReturn;
+-  if (!pub_key || !*this) {
+-    return DHPointer::CheckPublicKeyResult::CHECK_FAILED;
+-  }
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  DeleteFnPtr<BIGNUM, BN_free> p;
+-  DeleteFnPtr<BIGNUM, BN_free> g;
+-  const BIGNUM* p_bn = p_.get();
+-  const BIGNUM* g_bn = g_.get();
+-  if ((p_bn == nullptr || g_bn == nullptr) && !GetDhParams(dh_.get(), &p, &g)) {
+-    return DHPointer::CheckPublicKeyResult::CHECK_FAILED;
+-  }
+-  if (p_bn == nullptr) p_bn = p.get();
+-  if (g_bn == nullptr) g_bn = g.get();
+-  if (p_bn == nullptr || g_bn == nullptr) {
+-    return DHPointer::CheckPublicKeyResult::CHECK_FAILED;
+-  }
+-
+-  if (BN_cmp(pub_key.get(), BN_value_one()) <= 0) {
+-    return DHPointer::CheckPublicKeyResult::TOO_SMALL;
+-  }
+-
+-  DeleteFnPtr<BIGNUM, BN_free> p_minus_one(BN_dup(p_bn));
+-  if (!p_minus_one || BN_sub_word(p_minus_one.get(), 1) != 1) {
+-    return DHPointer::CheckPublicKeyResult::CHECK_FAILED;
+-  }
+-
+-  if (BN_cmp(pub_key.get(), p_minus_one.get()) >= 0) {
+-    return DHPointer::CheckPublicKeyResult::TOO_LARGE;
+-  }
+-
+-  if (p_) {
+-    if (group_name_ == nullptr) return CheckPublicKeyResult::NONE;
+-
+-    auto peer = NewDhPKey(group_name_, pub_key.get());
+-    if (!peer) return DHPointer::CheckPublicKeyResult::CHECK_FAILED;
+-    EVPKeyCtxPointer ctx(EVP_PKEY_CTX_new(peer.get(), nullptr));
+-    if (!ctx) return DHPointer::CheckPublicKeyResult::CHECK_FAILED;
+-    if (EVP_PKEY_public_check(ctx.get()) != 1) {
+-      return DHPointer::CheckPublicKeyResult::INVALID;
+-    }
+-    return CheckPublicKeyResult::NONE;
+-  }
+-
+-  auto peer = NewDhPKey(p_bn, g_bn, pub_key.get());
+-  if (!peer) return DHPointer::CheckPublicKeyResult::CHECK_FAILED;
+-  EVPKeyCtxPointer ctx(EVP_PKEY_CTX_new(peer.get(), nullptr));
+-  if (!ctx) return DHPointer::CheckPublicKeyResult::CHECK_FAILED;
+-  if (EVP_PKEY_public_check(ctx.get()) != 1) {
+-    return DHPointer::CheckPublicKeyResult::INVALID;
+-  }
+-  return CheckPublicKeyResult::NONE;
+-#else
+-  int codes = 0;
+-  if (DH_check_pub_key(dh_.get(), pub_key.get(), &codes) != 1) {
+-    return DHPointer::CheckPublicKeyResult::CHECK_FAILED;
+-  }
+-  if (codes & DH_CHECK_PUBKEY_TOO_SMALL) {
+-    return DHPointer::CheckPublicKeyResult::TOO_SMALL;
+-  } else if (codes & DH_CHECK_PUBKEY_TOO_LARGE) {
+-    return DHPointer::CheckPublicKeyResult::TOO_LARGE;
+-  }
+-  if (codes != 0) {
+-    return DHPointer::CheckPublicKeyResult::INVALID;
+-  }
+-  return CheckPublicKeyResult::NONE;
+-#endif
+-}
+-
+-DataPointer DHPointer::getPrime() const {
+-  if (!*this) return {};
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (p_) return p_.encode();
+-
+-  DeleteFnPtr<BIGNUM, BN_free> p;
+-  DeleteFnPtr<BIGNUM, BN_free> g;
+-  if (!GetDhParams(dh_.get(), &p, &g)) return {};
+-  return BignumPointer::Encode(p.get());
+-#else
+-  const BIGNUM* p;
+-  DH_get0_pqg(dh_.get(), &p, nullptr, nullptr);
+-  return BignumPointer::Encode(p);
+-#endif
+-}
+-
+-size_t DHPointer::getPrimeBits() const {
+-  if (!*this) return 0;
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (p_) return BignumPointer::GetBitCount(p_.get());
+-
+-  DeleteFnPtr<BIGNUM, BN_free> p;
+-  DeleteFnPtr<BIGNUM, BN_free> g;
+-  if (!GetDhParams(dh_.get(), &p, &g)) return 0;
+-  return BignumPointer::GetBitCount(p.get());
+-#else
+-  const BIGNUM* p;
+-  DH_get0_pqg(dh_.get(), &p, nullptr, nullptr);
+-  return BignumPointer::GetBitCount(p);
+-#endif
+-}
+-
+-DataPointer DHPointer::getGenerator() const {
+-  if (!*this) return {};
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (g_) return g_.encode();
+-
+-  DeleteFnPtr<BIGNUM, BN_free> p;
+-  DeleteFnPtr<BIGNUM, BN_free> g;
+-  if (!GetDhParams(dh_.get(), &p, &g)) return {};
+-  return BignumPointer::Encode(g.get());
+-#else
+-  const BIGNUM* g;
+-  DH_get0_pqg(dh_.get(), nullptr, nullptr, &g);
+-  return BignumPointer::Encode(g);
+-#endif
+-}
+-
+-DataPointer DHPointer::getPublicKey() const {
+-  if (!*this) return {};
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (pub_key_) return pub_key_.encode();
+-  if (!dh_) return {};
+-
+-  DeleteFnPtr<BIGNUM, BN_free> pub_key;
+-  if (!GetDhKeys(dh_.get(), &pub_key, nullptr)) return {};
+-  return BignumPointer::Encode(pub_key.get());
+-#else
+-  const BIGNUM* pub_key;
+-  DH_get0_key(dh_.get(), &pub_key, nullptr);
+-  return BignumPointer::Encode(pub_key);
+-#endif
+-}
+-
+-DataPointer DHPointer::getPrivateKey() const {
+-  if (!*this) return {};
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (pvt_key_) return pvt_key_.encode();
+-  if (!dh_) return {};
+-
+-  DeleteFnPtr<BIGNUM, BN_clear_free> pvt_key;
+-  if (!GetDhKeys(dh_.get(), nullptr, &pvt_key)) return {};
+-  return BignumPointer::Encode(pvt_key.get());
+-#else
+-  const BIGNUM* pvt_key;
+-  DH_get0_key(dh_.get(), nullptr, &pvt_key);
+-  return BignumPointer::Encode(pvt_key);
+-#endif
+-}
+-
+-bool DHPointer::hasPrivateKey() const {
+-  if (!*this) return false;
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (pvt_key_) return true;
+-  if (!dh_) return false;
+-
+-  DeleteFnPtr<BIGNUM, BN_clear_free> pvt_key;
+-  if (!GetDhKeys(dh_.get(), nullptr, &pvt_key)) return false;
+-  return pvt_key != nullptr;
+-#else
+-  const BIGNUM* pvt_key = nullptr;
+-  DH_get0_key(dh_.get(), nullptr, &pvt_key);
+-  return pvt_key != nullptr;
+-#endif
+-}
+-
+-DataPointer DHPointer::generateKeys() {
+-  ClearErrorOnReturn clearErrorOnReturn;
+-  if (!*this) return {};
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (p_ && g_) {
+-    if (!pvt_key_ && !GenerateDhPrivateKey(&pvt_key_, p_.get(), group_name_)) {
+-      return {};
+-    }
+-
+-    BignumPointer generated_pub_key;
+-    if (!GenerateDhPublicKey(
+-            &generated_pub_key, p_.get(), g_.get(), pvt_key_.get())) {
+-      return {};
+-    }
+-
+-    if (pub_key_ && BN_cmp(pub_key_.get(), generated_pub_key.get()) == 0) {
+-      return getPublicKey();
+-    }
+-
+-    pub_key_ = std::move(generated_pub_key);
+-    return getPublicKey();
+-  }
+-
+-  DeleteFnPtr<BIGNUM, BN_free> p;
+-  DeleteFnPtr<BIGNUM, BN_free> g;
+-  DeleteFnPtr<BIGNUM, BN_free> pub_key;
+-  DeleteFnPtr<BIGNUM, BN_clear_free> pvt_key;
+-  if (!GetDhParams(dh_.get(), &p, &g) ||
+-      !GetDhKeys(dh_.get(), &pub_key, &pvt_key)) {
+-    return {};
+-  }
+-
+-  if (pvt_key != nullptr) {
+-    BignumPointer generated_pub_key;
+-    if (!GenerateDhPublicKey(
+-            &generated_pub_key, p.get(), g.get(), pvt_key.get())) {
+-      return {};
+-    }
+-
+-    if (pub_key != nullptr &&
+-        BN_cmp(pub_key.get(), generated_pub_key.get()) == 0) {
+-      return getPublicKey();
+-    }
+-
+-    auto replacement =
+-        group_name_ != nullptr
+-            ? NewDhPKey(group_name_, generated_pub_key.get(), pvt_key.get())
+-            : NewDhPKey(
+-                  p.get(), g.get(), generated_pub_key.get(), pvt_key.get());
+-    if (!replacement) return {};
+-    dh_.reset(replacement.release());
+-    return getPublicKey();
+-  }
+-
+-  EVPKeyCtxPointer ctx(EVP_PKEY_CTX_new(dh_.get(), nullptr));
+-  if (!ctx || !ctx.initForKeygen()) return {};
+-  EVP_PKEY* generated = nullptr;
+-  if (EVP_PKEY_keygen(ctx.get(), &generated) != 1) return {};
+-  dh_.reset(generated);
+-  return getPublicKey();
+-#else
+-  // Key generation failed
+-  if (!DH_generate_key(dh_.get())) return {};
+-
+-  return getPublicKey();
+-#endif
+-}
+-
+-size_t DHPointer::size() const {
+-  if (!*this) return 0;
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (p_) return BignumPointer::GetByteCount(p_.get());
+-
+-  const int bits = EVP_PKEY_get_bits(dh_.get());
+-  return bits > 0 ? (static_cast<size_t>(bits) + 7) / 8 : 0;
+-#else
+-  int ret = DH_size(dh_.get());
+-  // DH_size can return a -1 on error but we just want to return a 0
+-  // in that case so we don't wrap around when returning the size_t.
+-  return ret >= 0 ? static_cast<size_t>(ret) : 0;
+-#endif
+-}
+-
+-DataPointer DHPointer::computeSecret(const BignumPointer& peer) const {
+-  ClearErrorOnReturn clearErrorOnReturn;
+-  if (!*this || !peer) return {};
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (p_ && pvt_key_) {
+-    auto secret = BignumPointer::NewSecure();
+-    BignumCtxPointer ctx(BN_CTX_new());
+-    if (!secret || !ctx ||
+-        BN_mod_exp_mont_consttime(secret.get(),
+-                                  peer.get(),
+-                                  pvt_key_.get(),
+-                                  p_.get(),
+-                                  ctx.get(),
+-                                  nullptr) != 1) {
+-      return {};
+-    }
+-    return secret.encodePadded(size());
+-  }
+-
+-  EVPKeyPointer peer_key;
+-  if (group_name_ != nullptr) {
+-    peer_key = NewDhPKey(group_name_, peer.get());
+-  } else {
+-    DeleteFnPtr<BIGNUM, BN_free> p;
+-    DeleteFnPtr<BIGNUM, BN_free> g;
+-    if (!GetDhParams(dh_.get(), &p, &g)) return {};
+-    peer_key = NewDhPKey(p.get(), g.get(), peer.get());
+-  }
+-  if (!peer_key) return {};
+-
+-  EVPKeyCtxPointer ctx(EVP_PKEY_CTX_new(dh_.get(), nullptr));
+-  size_t out_size = size();
+-  if (!ctx || EVP_PKEY_derive_init(ctx.get()) != 1 ||
+-      EVP_PKEY_CTX_set_dh_pad(ctx.get(), 1) != 1 ||
+-      EVP_PKEY_derive_set_peer(ctx.get(), peer_key.get()) != 1 ||
+-      EVP_PKEY_derive(ctx.get(), nullptr, &out_size) != 1) {
+-    return {};
+-  }
+-
+-  if (out_size == 0) return {};
+-
+-  auto dp = DataPointer::Alloc(out_size);
+-  if (!dp) return {};
+-  if (EVP_PKEY_derive(
+-          ctx.get(), static_cast<unsigned char*>(dp.get()), &out_size) != 1) {
+-    return {};
+-  }
+-  return dp.resize(out_size);
+-#else
+-  auto dp = DataPointer::Alloc(size());
+-  if (!dp) return {};
+-
+-  int size =
+-      DH_compute_key(static_cast<uint8_t*>(dp.get()), peer.get(), dh_.get());
+-  if (size < 0) return {};
+-
+-  // The size of the computed key can be smaller than the size of the DH key.
+-  // We want to make sure that the key is correctly padded.
+-  if (static_cast<size_t>(size) < dp.size()) {
+-    const size_t padding = dp.size() - size;
+-    uint8_t* data = static_cast<uint8_t*>(dp.get());
+-    memmove(data + padding, data, size);
+-    memset(data, 0, padding);
+-  }
+-
+-  return dp;
+-#endif
+-}
+-
+-bool DHPointer::setPublicKey(BignumPointer&& key) {
+-  if (!*this) return false;
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (p_ && g_) {
+-    pub_key_ = std::move(key);
+-    return true;
+-  }
+-
+-  DeleteFnPtr<BIGNUM, BN_clear_free> pvt_key;
+-  if (!GetDhKeys(dh_.get(), nullptr, &pvt_key)) {
+-    return false;
+-  }
+-  EVPKeyPointer pkey;
+-  if (group_name_ != nullptr) {
+-    pkey = NewDhPKey(group_name_, key.get(), pvt_key.get());
+-  } else {
+-    DeleteFnPtr<BIGNUM, BN_free> p;
+-    DeleteFnPtr<BIGNUM, BN_free> g;
+-    if (!GetDhParams(dh_.get(), &p, &g)) return false;
+-    pkey = NewDhPKey(p.get(), g.get(), key.get(), pvt_key.get());
+-  }
+-  if (!pkey) return false;
+-  dh_.reset(pkey.release());
+-  return true;
+-#else
+-  if (DH_set0_key(dh_.get(), key.get(), nullptr) == 1) {
+-    // If DH_set0_key returns successfully, then dh_ takes ownership of the
+-    // BIGNUM, so we must release it here. Unfortunately coverity does not
+-    // know that so we need to tell it not to complain.
+-    // coverity[resource_leak]
+-    key.release();
+-    return true;
+-  }
+-  return false;
+-#endif
+-}
+-
+-bool DHPointer::setPrivateKey(BignumPointer&& key) {
+-  if (!*this) return false;
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  if (p_ && g_) {
+-    pvt_key_ = std::move(key);
+-    return true;
+-  }
+-
+-  DeleteFnPtr<BIGNUM, BN_free> pub_key;
+-  if (!GetDhKeys(dh_.get(), &pub_key, nullptr)) {
+-    return false;
+-  }
+-  EVPKeyPointer pkey;
+-  if (group_name_ != nullptr) {
+-    pkey = NewDhPKey(group_name_, pub_key.get(), key.get());
+-  } else {
+-    DeleteFnPtr<BIGNUM, BN_free> p;
+-    DeleteFnPtr<BIGNUM, BN_free> g;
+-    if (!GetDhParams(dh_.get(), &p, &g)) return false;
+-    pkey = NewDhPKey(p.get(), g.get(), pub_key.get(), key.get());
+-  }
+-  if (!pkey) return false;
+-  dh_.reset(pkey.release());
+-  return true;
+-#else
+-  if (DH_set0_key(dh_.get(), nullptr, key.get()) == 1) {
+-    // If DH_set0_key returns successfully, then dh_ takes ownership of the
+-    // BIGNUM, so we must release it here. Unfortunately coverity does not
+-    // know that so we need to tell it not to complain.
+-    // coverity[resource_leak]
+-    key.release();
+-    return true;
+-  }
+-  return false;
+-#endif
+-}
+-
+-DataPointer DHPointer::stateless(const EVPKeyPointer& ourKey,
++DataPointer DeriveSharedSecret(const EVPKeyPointer& ourKey,
+                                  const EVPKeyPointer& theirKey) {
+   size_t out_size;
+   if (!ourKey || !theirKey) return {};
+ 
+   auto ctx = EVPKeyCtxPointer::New(ourKey);
+   if (!ctx || EVP_PKEY_derive_init(ctx.get()) <= 0) {
+     return {};
+   }
+-  // TODO(panva): In a semver-major, consider padding OpenSSL 3 DH derivation
+-  // results here to match DiffieHellman::computeSecret().
+   if (EVP_PKEY_derive_set_peer(ctx.get(), theirKey.get()) <= 0 ||
+       EVP_PKEY_derive(ctx.get(), nullptr, &out_size) <= 0) {
+     return {};
+   }
+ 
+   if (out_size == 0) return {};
+ 
+   auto out = DataPointer::Alloc(out_size);
+@@ -3312,31 +2433,17 @@
+     return {};
+   }
+   return EVPKeyPointer(pkey);
+ #else
+   return {};
+ #endif
+ }
+ 
+-EVPKeyPointer EVPKeyPointer::NewDH(DHPointer&& dh) {
+-  if (!dh) return {};
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  return EVPKeyPointer(dh.release());
+-#else
+-  auto key = New();
+-  if (!key) return {};
+-  if (EVP_PKEY_assign_DH(key.get(), dh.get())) {
+-    dh.release();
+-  }
+-  return key;
+-#endif
+-}
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+ EVPKeyPointer EVPKeyPointer::NewRSA(const Rsa& rsa) {
+   const auto public_key = rsa.getPublicKey();
+   if (public_key.n == nullptr || public_key.e == nullptr) return {};
+ 
+   OSSLParamBldPointer bld(OSSL_PARAM_BLD_new());
+   if (!bld ||
+       OSSL_PARAM_BLD_push_BN(bld.get(), OSSL_PKEY_PARAM_RSA_N, public_key.n) !=
+           1 ||
+@@ -6427,28 +5534,16 @@
+   return EVP_PKEY_verify_init(ctx_.get());
+ }
+ 
+ int EVPKeyCtxPointer::initForSign() {
+   if (!ctx_) return 0;
+   return EVP_PKEY_sign_init(ctx_.get());
+ }
+ 
+-bool EVPKeyCtxPointer::setDhParameters(int prime_size, uint32_t generator) {
+-#ifndef OPENSSL_IS_BORINGSSL
+-  if (!ctx_) return false;
+-  return EVP_PKEY_CTX_set_dh_paramgen_prime_len(ctx_.get(), prime_size) == 1 &&
+-         EVP_PKEY_CTX_set_dh_paramgen_generator(ctx_.get(), generator) == 1;
+-#else
+-  // TODO(jasnell): Boringssl appears not to support this operation.
+-  // Is there an alternative approach that Boringssl does support?
+-  return false;
+-#endif
+-}
+-
+ bool EVPKeyCtxPointer::setEcParameters(int curve, int encoding) {
+   return setEcParameters(OBJ_nid2sn(curve), encoding);
+ }
+ 
+ bool EVPKeyCtxPointer::setEcParameters(const char* group_name, int encoding) {
+   if (!ctx_ || group_name == nullptr) return false;
+   const int curve = Ec::GetCurveIdFromName(group_name);
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+--- a/test/cctest/test_node_crypto.cc
++++ b/test/cctest/test_node_crypto.cc
+@@ -153,65 +153,16 @@
+   EXPECT_FALSE(EVPKeyPointer().supportsContextString());
+   EXPECT_FALSE(empty.rawSeed());
+   EXPECT_FALSE(EVPKeyPointer().rawSeed());
+   EXPECT_FALSE(empty.isA("unknown-key-algorithm"));
+   EXPECT_FALSE(empty.isA(static_cast<const char*>(nullptr)));
+ }
+ 
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-TEST(NodeCrypto, DhNamedGroupCheckDoesNotRequireRandomness) {
+-  ncrypto::ClearErrorOnReturn clear_errors;
+-  ncrypto::DeleteFnPtr<OSSL_LIB_CTX, OSSL_LIB_CTX_free> libctx(
+-      OSSL_LIB_CTX_new());
+-  ASSERT_TRUE(libctx);
+-  ASSERT_EQ(
+-      RAND_set_DRBG_type(
+-          libctx.get(), "node-test-unavailable-rng", nullptr, nullptr, nullptr),
+-      1);
+-  OSSL_LIB_CTX* previous_libctx = OSSL_LIB_CTX_set0_default(libctx.get());
+-  auto restore_libctx = node::OnScopeLeave(
+-      [previous_libctx] { OSSL_LIB_CTX_set0_default(previous_libctx); });
+-
+-  // Primality checks need randomness. Known groups must skip those checks.
+-  unsigned char random_byte;
+-  ASSERT_NE(RAND_bytes_ex(libctx.get(), &random_byte, 1, 0), 1);
+-  ERR_clear_error();
+-
+-  using DH = ncrypto::DHPointer;
+-  for (const char* name :
+-       {"modp5", "modp14", "modp15", "modp16", "modp17", "modp18"}) {
+-    auto prime = DH::FindGroup(name);
+-    auto generator = DH::GetStandardGenerator();
+-    ASSERT_TRUE(prime);
+-    ASSERT_TRUE(generator);
+-    auto dh = DH::New(std::move(prime), std::move(generator));
+-    ASSERT_TRUE(dh);
+-    EXPECT_EQ(dh.check(), DH::CheckResult::NONE) << name;
+-  }
+-
+-  auto prime = DH::FindGroup("modp14");
+-  auto generator = DH::GetStandardGenerator();
+-  ASSERT_TRUE(prime);
+-  ASSERT_TRUE(generator);
+-  ASSERT_EQ(BN_add_word(prime.get(), 1), 1);
+-  auto composite = DH::New(std::move(prime), std::move(generator));
+-  ASSERT_TRUE(composite);
+-  EXPECT_EQ(composite.check(), DH::CheckResult::P_NOT_PRIME);
+-
+-  prime = DH::FindGroup("modp14");
+-  generator = DH::GetStandardGenerator();
+-  ASSERT_TRUE(prime);
+-  ASSERT_TRUE(generator);
+-  ASSERT_EQ(BN_add_word(generator.get(), 1), 1);
+-  auto other_generator = DH::New(std::move(prime), std::move(generator));
+-  ASSERT_TRUE(other_generator);
+-  EXPECT_EQ(other_generator.check(), DH::CheckResult::CHECK_FAILED);
+-}
+-
+ TEST(NodeCrypto, ProviderPkcs1PublicKeyImport) {
+   ncrypto::ClearErrorOnReturn clear_errors;
+   auto ctx = EVPKeyCtxPointer::NewFromAlgorithm(KeyAlgorithm::RSA);
+   ASSERT_TRUE(ctx);
+   ASSERT_TRUE(ctx.initForKeygen());
+   ASSERT_TRUE(ctx.setRsaKeygenBits(2048));
+   EVP_PKEY* raw = nullptr;
+   ASSERT_EQ(EVP_PKEY_keygen(ctx.get(), &raw), 1);

@@ -1409,7 +1409,25 @@ pub unsafe extern "C" fn gshim_pbe_encrypt_pkcs8(
     let (Some(der), Some(password)) = (unsafe { input(der, der_len) }, unsafe { input(password, password_len) }) else {
         return core::ptr::null_mut();
     };
-    pbe::encrypt_der(der, cipher, password).map_or(core::ptr::null_mut(), |encoded| Box::into_raw(Box::new(encoded)))
+    let Some(encoded) = pbe::encrypt_der(der, cipher, password) else { return core::ptr::null_mut() };
+    record_service("pbe-encrypt-pkcs8");
+    Box::into_raw(Box::new(encoded))
+}
+
+/// # Safety
+/// `der` and `password` are readable for their lengths. The result is an
+/// owned encrypted handle containing a 16-byte IV followed by ciphertext.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_pbe_encrypt_traditional(
+    der: *const u8, der_len: usize, cipher: i32, password: *const u8, password_len: usize,
+) -> *mut pbe::EncryptedPrivateKey {
+    // SAFETY: the caller supplies readable input ranges.
+    let (Some(der), Some(password)) = (unsafe { input(der, der_len) }, unsafe { input(password, password_len) }) else {
+        return core::ptr::null_mut();
+    };
+    let Some(encoded) = pbe::encrypt_traditional(der, cipher, password) else { return core::ptr::null_mut() };
+    record_service("pbe-encrypt-traditional");
+    Box::into_raw(Box::new(encoded))
 }
 
 /// # Safety
