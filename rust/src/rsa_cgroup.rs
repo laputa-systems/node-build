@@ -63,7 +63,7 @@ fn limit(value: &str) -> Option<Option<u64>> {
 /// Resolve and walk all visible ancestors, refusing any missing or malformed
 /// controller reading. `read` returns file contents rather than host state so
 /// the exact same logic can be exercised with bounded fixtures.
-fn remaining<F>(membership: &str, mounts: &str, mut read: F) -> Option<u64>
+pub(crate) fn remaining<F>(membership: &str, mounts: &str, mut read: F) -> Option<u64>
 where F: FnMut(&Path) -> Option<String> {
     let (version, root, mut group) = location(membership, mounts)?;
     let mut available = u64::MAX;
