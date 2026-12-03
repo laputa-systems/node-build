@@ -1,0 +1,173 @@
+--- a/src/crypto/crypto_hash.cc
++++ b/src/crypto/crypto_hash.cc
+@@ -108,12 +108,6 @@
+ }
+ 
+ #endif  // NCRYPTO_USE_OPENSSL3_PROVIDER
+-
+-struct OwnedDigestName {
+-  const char* name;
+-  int algorithm;
+-  unsigned int size;
+-};
+ 
+ static constexpr OwnedDigestName kOwnedDigests[] = {
+     {"RSA-MD5", GSHIM_MD5, 16},
+--- a/src/crypto/crypto_hash.h
++++ b/src/crypto/crypto_hash.h
+@@ -12,6 +12,14 @@
+ 
+ namespace node {
+ namespace crypto {
++struct OwnedDigestName {
++  const char* name;
++  int algorithm;
++  unsigned int size;
++};
++
++const OwnedDigestName* FindOwnedDigest(const char* name);
++
+ // Like ncrypto::Digest::FromName(), but caches provider implementations per
+ // Environment so that later lookups do not have to fetch them again.
+ const ncrypto::Digest GetDigest(Environment* env, const char* name);
+--- a/src/crypto/crypto_hmac.cc
++++ b/src/crypto/crypto_hmac.cc
+@@ -32,6 +32,23 @@
+ using v8::Value;
+ 
+ namespace crypto {
++namespace {
++const OwnedDigestName* FindOwnedHmacDigest(const char* name) {
++  const auto* digest = FindOwnedDigest(name);
++  if (digest == nullptr) return nullptr;
++  switch (digest->algorithm) {
++    case GSHIM_SHA1:
++    case GSHIM_MD5:
++    case GSHIM_SHA256:
++    case GSHIM_SHA384:
++    case GSHIM_SHA512:
++      return digest;
++    default:
++      return nullptr;
++  }
++}
++}  // namespace
++
+ Hmac::Hmac(Environment* env, Local<Object> wrap) : BaseObject(env, wrap) {
+   MakeWeak();
+ }
+@@ -71,6 +88,15 @@
+ void Hmac::HmacInit(const char* hash_type, const char* key, int key_len) {
+   HandleScope scope(env()->isolate());
+ 
++  if (const auto* digest = FindOwnedHmacDigest(hash_type)) {
++    ctx_.reset();
++    owned_.reset(gshim_hmac_new(digest->algorithm,
++        reinterpret_cast<const uint8_t*>(key), static_cast<size_t>(key_len)));
++    if (!owned_) return ThrowCryptoError(env(), ERR_get_error());
++    owned_size_ = digest->size;
++    return;
++  }
++
+   Digest md = GetDigest(env(), hash_type);
+   if (!md) [[unlikely]] {
+     return THROW_ERR_CRYPTO_INVALID_DIGEST(
+@@ -80,6 +106,7 @@
+     key = "";
+   }
+ 
++  owned_.reset();
+   ctx_ = NewHmacContext(env(), md);
+   ncrypto::Buffer<const void> key_buf{
+       .data = key,
+@@ -102,6 +129,8 @@
+ }
+ 
+ bool Hmac::HmacUpdate(const char* data, size_t len) {
++  if (owned_) return gshim_hmac_update(owned_.get(),
++      reinterpret_cast<const uint8_t*>(data), len) == 1;
+   ncrypto::Buffer<const void> buf{
+       .data = data,
+       .len = len,
+@@ -137,7 +166,14 @@
+       .len = sizeof(md_value),
+   };
+ 
+-  if (hmac->ctx_) {
++  if (hmac->owned_) {
++    buf.len = hmac->owned_size_;
++    if (gshim_hmac_final(hmac->owned_.get(), md_value, buf.len) != 1) {
++      hmac->owned_.reset();
++      return ThrowCryptoError(env, ERR_get_error(), "Failed to finalize HMAC");
++    }
++    hmac->owned_.reset();
++  } else if (hmac->ctx_) {
+     if (!hmac->ctx_.digestInto(&buf)) [[unlikely]] {
+       hmac->ctx_.reset();
+       return ThrowCryptoError(env, ERR_get_error(), "Failed to finalize HMAC");
+@@ -163,7 +199,9 @@
+       key(std::move(other.key)),
+       data(std::move(other.data)),
+       signature(std::move(other.signature)),
+-      digest(other.digest) {}
++      digest(other.digest),
++      owned_algorithm(other.owned_algorithm),
++      owned_size(other.owned_size) {}
+ 
+ HmacConfig& HmacConfig::operator=(HmacConfig&& other) noexcept {
+   if (&other == this) return *this;
+@@ -192,8 +230,12 @@
+   CHECK(args[offset + 2]->IsObject());  // Key
+ 
+   Utf8Value digest(env->isolate(), args[offset + 1]);
+-  params->digest = Digest::FromName(*digest);
+-  if (!params->digest) [[unlikely]] {
++  if (const auto* owned = FindOwnedHmacDigest(*digest)) {
++    params->owned_algorithm = owned->algorithm;
++    params->owned_size = owned->size;
++  }
++  if (params->owned_algorithm == 0) params->digest = Digest::FromName(*digest);
++  if (params->owned_algorithm == 0 && !params->digest) [[unlikely]] {
+     THROW_ERR_CRYPTO_INVALID_DIGEST(env, "Invalid digest: %s", digest);
+     return Nothing<void>();
+   }
+@@ -227,6 +269,19 @@
+                             ByteSource* out,
+                             CryptoJobMode mode,
+                             CryptoErrorStore* errors) {
++  if (params.owned_algorithm != 0) {
++    ncrypto::DeleteFnPtr<gshim_hmac, gshim_hmac_free> owned(gshim_hmac_new(
++        params.owned_algorithm,
++        reinterpret_cast<const uint8_t*>(params.key.GetSymmetricKey()),
++        params.key.GetSymmetricKeySize()));
++    if (!owned || gshim_hmac_update(owned.get(), params.data.data<uint8_t>(),
++                                     params.data.size()) != 1) return false;
++    auto buf = ncrypto::DataPointer::Alloc(params.owned_size);
++    if (!buf || gshim_hmac_final(owned.get(), buf.get<uint8_t>(), params.owned_size) != 1)
++      return false;
++    *out = ByteSource::Allocated(buf.release());
++    return true;
++  }
+   auto ctx = HMACCtxPointer::New();
+ 
+   ncrypto::Buffer<const void> key_buf{
+--- a/src/crypto/crypto_hmac.h
++++ b/src/crypto/crypto_hmac.h
+@@ -37,6 +37,8 @@
+ 
+  private:
+   ncrypto::HMACCtxPointer ctx_;
++  ncrypto::DeleteFnPtr<gshim_hmac, gshim_hmac_free> owned_{};
++  unsigned int owned_size_ = 0;
+ };
+ 
+ struct HmacConfig final : public MemoryRetainer {
+@@ -45,6 +47,8 @@
+   ByteSource data;
+   ByteSource signature;
+   ncrypto::Digest digest;
++  int owned_algorithm = 0;
++  unsigned int owned_size = 0;
+ 
+   HmacConfig() = default;
+ 
