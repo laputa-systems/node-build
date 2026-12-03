@@ -260,6 +260,31 @@ def _dh_tap_failure(tap: str) -> bool:
     return _reviewed_tap_failure(tap, _DH_TEST, _dh_failure)
 
 
+_AES_KW_TEST = "parallel/test-webcrypto-aes-kw-short-input"
+_AES_KW_SOURCE_SHA256 = "6e3b15514faf9eee0570617d1dd704fdd1a642a26413c76bf69a5b48ce51ea05"
+_AES_KW_PROOF_SHA256 = "05b415926c2a14234073fc9210d566b3c70fcbd8b5784d78dec098d30975167e"
+_AES_KW_PROOF = "reviewed-retirement:aes-kw-short-input\n"
+
+
+def _aes_kw_failure(output: str) -> bool:
+    pattern = (
+        r"(?s)^\s*node:internal/crypto/util:\d+\s*\n"
+        r"\s*throw lazyDOMException\('Unrecognized algorithm name', 'NotSupportedError'\);\s*\n"
+        r"\s*\^\s*\n\s*DOMException \[NotSupportedError\]: Unrecognized algorithm name\s*\n"
+        r"\s*at normalizeAlgorithm \(node:internal/crypto/util:\d+:\d+\)\s*\n"
+        r"\s*at SubtleCrypto\.generateKeyImpl \(node:internal/crypto/webcrypto:\d+:\d+\)\s*\n"
+        r"\s*at callSubtleCryptoMethod \(node:internal/crypto/webcrypto:\d+:\d+\)\s*\n"
+        r"\s*at SubtleCrypto\.generateKey \(node:internal/crypto/webcrypto:\d+:\d+\)\s*\n"
+        r"\s*at [^\n]*test-webcrypto-aes-kw-short-input\.js:18:38\s*\n"
+        r"\s*Node\.js v26\.14\.0\s*$"
+    )
+    return re.fullmatch(pattern, output) is not None
+
+
+def _aes_kw_tap_failure(tap: str) -> bool:
+    return _reviewed_tap_failure(tap, _AES_KW_TEST, _aes_kw_failure)
+
+
 def reviewed_retirements(source: Path, repo_root: Path, suite: SuiteResult) -> tuple[set[str], dict[str, str]]:
     dsa, dsa_report = _reviewed_case(
         source, repo_root, suite, test_name=_DSA_TEST, source_sha256=_DSA_SOURCE_SHA256,
@@ -269,7 +294,11 @@ def reviewed_retirements(source: Path, repo_root: Path, suite: SuiteResult) -> t
         source, repo_root, suite, test_name=_DH_TEST, source_sha256=_DH_SOURCE_SHA256,
         proof_name="reviewed-dh-keygen.cjs", proof_sha256=_DH_PROOF_SHA256, proof_output=_DH_PROOF,
         failure=_dh_failure, tap_failure=_dh_tap_failure, label="DH")
-    return dsa | dh, dsa_report | dh_report
+    aes_kw, aes_kw_report = _reviewed_case(
+        source, repo_root, suite, test_name=_AES_KW_TEST, source_sha256=_AES_KW_SOURCE_SHA256,
+        proof_name="reviewed-aes-kw.cjs", proof_sha256=_AES_KW_PROOF_SHA256, proof_output=_AES_KW_PROOF,
+        failure=_aes_kw_failure, tap_failure=_aes_kw_tap_failure, label="AES-KW")
+    return dsa | dh | aes_kw, dsa_report | dh_report | aes_kw_report
 
 
 def compare_census(observed: set[str], baseline: object) -> set[str]:
