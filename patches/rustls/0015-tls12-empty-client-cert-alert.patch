@@ -1,0 +1,12 @@
+--- a/src/server/tls12.rs
++++ b/src/server/tls12.rs
+@@ -511,8 +511,8 @@
+         let client_cert = match cert_chain.split_first() {
+             None if mandatory => {
+                 return Err(cx.common.send_fatal_alert(
+-                    AlertDescription::CertificateRequired,
++                    AlertDescription::HandshakeFailure,
+                     Error::NoCertificatesPresented,
+                 ));
+             }
+             None => {

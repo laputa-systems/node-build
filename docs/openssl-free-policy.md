@@ -342,10 +342,9 @@ handshake before a recorded server-side verdict reaches JavaScript; it is not
 accepted on that path.
 
 For required client certificates, the server reports a missing certificate and
-an unknown client issuer using Node's corresponding error codes. A TLS 1.3
-client reports a received `certificate_required` alert with Node's code. In
-TLS 1.2 rustls sends `certificate_required` for a missing client certificate,
-where stock Node sends `handshake_failure`; the received alert remains visible.
+an unknown client issuer using Node's corresponding error codes. A client
+receives `handshake_failure` in TLS 1.2 and `certificate_required` in TLS 1.3,
+matching stock Node.
 Owned v1 leaf admission is separately required to classify an untrusted v1
 client issuer as unknown.
 
