@@ -1,0 +1,87 @@
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -464,6 +464,10 @@
+   auto cipher =
+       Cipher::FromName(cipher_type, env()->provider_cipher_cache.get());
+   if (!cipher) return THROW_ERR_CRYPTO_UNKNOWN_CIPHER(env());
++  if (!cipher.isOwnedNodeCipher()) {
++    return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
++        env(), "cipher is not supported by this Node.js build");
++  }
+ 
+   const int expected_iv_len = cipher.getIvLength();
+   const bool has_iv = iv_buf.size() > 0;
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -130,11 +130,6 @@
+     default:
+       return 0;
+   }
+-}
+-
+-bool IsDivertedAeadFamily(const EVP_CIPHER* cipher) {
+-  return cipher != nullptr && (ShimAead(cipher) != 0 ||
+-                               EVP_CIPHER_get_mode(cipher) == EVP_CIPH_GCM_MODE);
+ }
+ 
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+@@ -5665,6 +5660,7 @@
+   cbc_.reset();
+   const EVP_CIPHER* type =
+       cipher ? cipher.get() : GetCipherCtxCipher(ctx_.get());
++  if (type == nullptr || !Cipher(type).isOwnedNodeCipher()) return RefuseUnserved();
+   const int nid = type == nullptr ? NID_undef : EVP_CIPHER_get_nid(type);
+   const bool cbc = nid == NID_aes_128_cbc || nid == NID_aes_192_cbc ||
+                    nid == NID_aes_256_cbc;
+@@ -5679,7 +5675,7 @@
+                               static_cast<size_t>(key_len), iv, 16));
+     return cbc_ ? true : RefuseUnserved();
+   }
+-  if (!IsDivertedAeadFamily(type) || (key == nullptr && iv == nullptr)) {
++  if (key == nullptr && iv == nullptr) {
+     return EVP_CipherInit_ex(
+                ctx_.get(), cipher, nullptr, key, iv, encrypt ? 1 : 0) == 1;
+   }
+@@ -5758,16 +5754,13 @@
+     *out_len = static_cast<int>(written);
+     return true;
+   }
+-  if (!finalize) {
+-    return EVP_CipherUpdate(ctx_.get(), out, out_len, in.data, in.len) == 1;
+-  }
+-  return EVP_CipherFinal_ex(ctx_.get(), out, out_len) == 1;
++  return RefuseUnserved();
+ }
+ 
+ bool CipherCtxPointer::getAeadTag(size_t len, unsigned char* out) {
+   if (!ctx_) return false;
+   if (shim_) return gshim_aead_get_tag(shim_.get(), out, len) == 1;
+-  return EVP_CIPHER_CTX_ctrl(ctx_.get(), EVP_CTRL_AEAD_GET_TAG, len, out);
++  return RefuseUnserved();
+ }
+ 
+ size_t CipherCtxPointer::finalOutputSize() const {
+--- a/lib/internal/crypto/util.js
++++ b/lib/internal/crypto/util.js
+@@ -43,7 +43,6 @@
+   getCachedAliases,
+   getCachedMacAliases,
+   getOpenSSLSecLevelCrypto: getOpenSSLSecLevel,
+-  kKeyVariantAES_OCB_128: hasAesOcbMode,
+   Argon2Job,
+   getFipsCrypto,
+   isKeyAlgorithmAvailable,
+@@ -462,10 +461,9 @@
+   const fips = isFips();
+ 
+   return {
+-    'AES-OCB': !!hasAesOcbMode &&
+-      (has(ciphers, 'aes-128-ocb') ||
+-       has(ciphers, 'aes-192-ocb') ||
+-       has(ciphers, 'aes-256-ocb')),
++    'AES-CTR': false,
++    'AES-KW': false,
++    'AES-OCB': false,
+     'Argon2d': !!Argon2Job && !fips,
+     'Argon2i': !!Argon2Job && !fips,
+     'Argon2id': !!Argon2Job && !fips,

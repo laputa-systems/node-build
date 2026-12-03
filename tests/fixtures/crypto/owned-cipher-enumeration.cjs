@@ -26,10 +26,11 @@ function run() {
     const key = Buffer.alloc(info.keyLength, 1);
     const iv = Buffer.alloc(info.ivLength, 2);
     const encrypt = crypto.createCipheriv(name, key, iv);
-    const encrypted = Buffer.concat([encrypt.update('cipher round trip'), encrypt.final()]);
+    const encrypted = Buffer.concat([encrypt.update('cipher '), encrypt.update('round trip'), encrypt.final()]);
     const decrypt = crypto.createDecipheriv(name, key, iv);
     if (info.mode === 'gcm' || name === 'chacha20-poly1305') decrypt.setAuthTag(encrypt.getAuthTag());
-    assert.equal(Buffer.concat([decrypt.update(encrypted), decrypt.final()]).toString(), 'cipher round trip');
+    assert.equal(Buffer.concat([decrypt.update(encrypted.subarray(0, 3)),
+                                decrypt.update(encrypted.subarray(3)), decrypt.final()]).toString(), 'cipher round trip');
     result[name] = info;
   }
   if (!reference) {
@@ -44,6 +45,6 @@ if (!isMainThread) parentPort.postMessage(run());
 else {
   const result = run();
   const worker = new Worker(__filename, { argv: reference ? ['--reference'] : [] });
-  worker.once('message', (value) => assert.equal(JSON.stringify(value), JSON.stringify(result))); 
+  worker.once('message', (value) => assert.equal(JSON.stringify(value), JSON.stringify(result)));
   worker.once('exit', (code) => { assert.equal(code, 0); console.log(JSON.stringify(result)); });
 }
