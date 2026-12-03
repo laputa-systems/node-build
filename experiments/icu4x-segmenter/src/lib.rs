@@ -1,7 +1,9 @@
 //! Locale-invariant UTF-16 segmentation for comparison with V8.
 //!
 //! This research adapter is not a qualified implementation of Intl.Segmenter.
-#![forbid(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+mod ffi;
 
 use icu_segmenter::{GraphemeClusterSegmenter, SentenceSegmenter, WordSegmenter};
 use icu_segmenter::options::WordBreakInvariantOptions;
