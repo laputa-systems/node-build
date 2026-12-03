@@ -1,0 +1,60 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -1289,3 +1289,2 @@
+ 
+-  CHECK_NOT_NULL(wrap->ssl_);
+   if (wrap->is_client()) {
+@@ -1308,10 +1307,3 @@
+   }
+-  auto servername = wrap->ssl_.getServerName();
+-  if (servername.has_value()) {
+-    auto& sn = servername.value();
+-    args.GetReturnValue().Set(
+-        OneByteString(args.GetIsolate(), sn.data(), sn.length()));
+-  } else {
+-    args.GetReturnValue().Set(false);
+-  }
++  args.GetReturnValue().Set(false);
+ }
+@@ -1605,5 +1597,4 @@
+ 
+-  long x509_verify_error;
++  long x509_verify_error = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT;
+   if (w->rustls_session_ && (w->is_client() || w->rustls_request_cert_)) {
+-    x509_verify_error = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT;
+     std::optional<node_rustls::Error> chain_error;
+@@ -1652,5 +1643,2 @@
+     }
+-  } else {
+-    x509_verify_error = w->ssl_.verifyPeerCertificate().value_or(
+-        X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT);
+   }
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -5041,15 +5041,2 @@
+ 
+-std::optional<const std::string_view> SSLPointer::GetServerName(
+-    const SSL* ssl) {
+-  if (ssl == nullptr) return std::nullopt;
+-  auto res = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
+-  if (res == nullptr) return std::nullopt;
+-  return res;
+-}
+-
+-std::optional<const std::string_view> SSLPointer::getServerName() const {
+-  if (!ssl_) return std::nullopt;
+-  return GetServerName(get());
+-}
+-
+ X509View SSLPointer::getCertificate() const {
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -1598,3 +1598,2 @@
+ 
+-  std::optional<const std::string_view> getServerName() const;
+   X509View getCertificate() const;
+@@ -1614,4 +1613,3 @@
+   static SSLPointer New(const SSLCtxPointer& ctx);
+-  static std::optional<const std::string_view> GetServerName(const SSL* ssl);
+ 
+  private:
