@@ -32,6 +32,19 @@ class V1PeerCertificateTest(unittest.TestCase):
             {'label': 'other.test', 'accepted': False},
             {'label': 'intermediate:other.test', 'accepted': False},
             {'label': 'partial-wildcard', 'accepted': True},
+            {'label': 'partial-excluded', 'accepted': False},
+            {'label': 'partial-outside', 'accepted': False},
+            {'label': 'partial-malformed', 'accepted': False},
+            {'label': 'partial-exact-excluded', 'accepted': False},
+            {'label': 'partial-exact-permitted', 'accepted': False},
+            {'label': 'multiple-wild', 'accepted': False},
+            {'label': 'multiple-cn', 'accepted': False},
+            {'label': 'client:partial', 'accepted': True},
+            {'label': 'client:partial-exact-excluded', 'accepted': False},
+            {'label': 'client:partial-exact-permitted', 'accepted': False},
+            {'label': 'client:multiple-wild', 'accepted': False},
+            {'label': 'client:partial-excluded', 'accepted': False},
+            {'label': 'client:multiple-cn', 'accepted': False},
             {'label': 'client:good', 'accepted': True},
             {'label': 'client:excluded', 'accepted': False},
             {'label': 'client:other', 'accepted': False},
@@ -47,14 +60,12 @@ class V1PeerCertificateTest(unittest.TestCase):
         ])
         for runtime in (reference, str(binary)):
             result = subprocess.run(
-                [runtime, str(ROOT / 'tests/fixtures/tls/node-v1-peer-certificate.cjs'), str(keys)],
+                [runtime, str(ROOT / 'tests/fixtures/tls/node-v1-peer-certificate.cjs'), str(keys),
+                 *(['positive'] if runtime == reference else [])],
                 capture_output=True, text=True, timeout=30, check=True,
             )
             actual = json.loads(result.stdout)
-            expected_for_runtime = [dict(row) for row in expected]
-            if runtime != reference:
-                next(row for row in expected_for_runtime if row.get('label') == 'partial-wildcard')['accepted'] = False
-            self.assertEqual(actual, expected_for_runtime, runtime)
+            self.assertEqual(actual, [row for row in expected if row['accepted']] if runtime == reference else expected, runtime)
 
 
 if __name__ == '__main__':

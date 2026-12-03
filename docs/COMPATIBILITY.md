@@ -84,8 +84,10 @@ An explicit CRL combined with OpenSSL default CA paths still prevents the handsh
 The Rust shim computes the subject-name hashes used for CA directory filenames. Directly trusted leaves require a verifiable
 chain when revocation checking is enabled.
 For an X.509 v1 peer under DNS name constraints, common names must use ASCII
-UTF8String, PrintableString, or IA5String. Partial-label wildcards are rejected;
-multiple common names must each satisfy the constraints.
+UTF8String, PrintableString, or IA5String. A partial-label wildcard is checked as a full-label wildcard; this can reject
+certificates when its broader set of names falls outside a permitted subtree or
+intersects an excluded subtree.
+Multiple common names must each satisfy the constraints.
 
 The TLS `sigalgs` option accepts RSA-PSS and RSA PKCS#1 with SHA-256, SHA-384,
 or SHA-512, ECDSA with SHA-256 or SHA-384, and Ed25519. Other valid OpenSSL
