@@ -14,4 +14,4 @@ ptrdiff_t node_icu4x_grapheme_boundaries(const uint16_t* input, size_t len,
 #ifdef __cplusplus
 }
 #endif
-#endif  // NODE_ICU4X_H_
+#endif
