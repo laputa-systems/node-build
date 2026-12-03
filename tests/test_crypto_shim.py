@@ -914,6 +914,13 @@ class NodePatchTest(unittest.TestCase):
             ncrypto = (source / "deps/ncrypto/ncrypto.cc").read_text(encoding="utf-8")
             self.assertIn("gshim_aead_final", ncrypto)
             self.assertIn("gshim_cbc_update", ncrypto)
+            transport = (source / "src/crypto/crypto_tls.cc").read_text(encoding="utf-8")
+            context = (source / "src/crypto/crypto_context.cc").read_text(encoding="utf-8")
+            for symbol in ("SSL_new(", "SSL_set_accept_state(", "SSL_set_connect_state(",
+                           "SSL_get_session(", "SSL_set_SSL_CTX("):
+                with self.subTest(symbol=symbol):
+                    self.assertNotIn(symbol, transport)
+                    self.assertNotIn(symbol, context)
 
 
 class RecipeTest(unittest.TestCase):

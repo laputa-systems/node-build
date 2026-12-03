@@ -1,0 +1,416 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -104,7 +104,6 @@
+   }
+ #endif
+ 
+-  ncrypto::SSLPointer CreateSSL();
+ 
+ 
+   inline const ncrypto::X509Pointer& issuer() const { return issuer_; }
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -45,7 +45,6 @@
+ using ncrypto::Digest;
+ using ncrypto::KeyAlgorithm;
+ using ncrypto::MarkPopErrorOnReturn;
+-using ncrypto::SSLPointer;
+ using ncrypto::StackOfX509;
+ using ncrypto::X509Pointer;
+ using ncrypto::X509View;
+@@ -2024,10 +2023,6 @@
+ 
+ }
+ 
+-SSLPointer SecureContext::CreateSSL() {
+-  return SSLPointer(SSL_new(ctx_.get()));
+-}
+-
+ std::shared_ptr<node_rustls::ServerContext> SecureContext::FindRustlsServerContext(
+     const node_rustls::ServerContextCacheKey& key) const {
+   if (rustls_server_cache_key_ && *rustls_server_cache_key_ == key)
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -103,11 +103,7 @@
+   std::string diagnostic_name() const override;
+ 
+  private:
+-  // OpenSSL structures are opaque. Estimate SSL memory size for OpenSSL 1.1.1b:
+-  //   SSL: 6224
+-  //   SSL->SSL3_STATE: 1040
+-  //   ...some buffers: 42 * 1024
+-  // NOTE: Actually it is much more than this
++  // Conservative external memory estimate for the TLS connection and buffers.
+   static constexpr int64_t kExternalSize = 6224 + 1040 + 42 * 1024;
+ 
+   static constexpr int kClearOutChunkSize = 16384;
+@@ -133,7 +129,7 @@
+           SecureContext* sc,
+           UnderlyingStreamWriteStatus under_stream_ws);
+ 
+-  void InitSSL();
++  void InitBuffers();
+   std::unique_ptr<node_rustls::TrustStore> BuildRustlsRoots(
+       std::string* pem = nullptr, SecureContext* selected = nullptr);
+   bool StartRustls();
+@@ -227,7 +223,8 @@
+ 
+   Environment* const env_;
+   Kind kind_;
+-  ncrypto::SSLPointer ssl_;
++  bool open_ = true;
++  ncrypto::X509Pointer initial_local_cert_;
+   std::unique_ptr<node_rustls::ClientContext> rustls_context_;
+   std::shared_ptr<node_rustls::ServerContext> rustls_server_context_;
+   std::shared_ptr<node_rustls::ServerAcceptor> rustls_acceptor_;
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -45,8 +45,6 @@
+ 
+ using ncrypto::ClearErrorOnReturn;
+ using ncrypto::MarkPopErrorOnReturn;
+-using ncrypto::SSLPointer;
+-using ncrypto::SSLSessionPointer;
+ using ncrypto::X509Pointer;
+ using v8::ArrayBuffer;
+ using v8::ArrayBufferView;
+@@ -251,15 +249,18 @@
+       under_stream_ws == UnderlyingStreamWriteStatus::kHasActive;
+   MakeWeak();
+   CHECK(sc_);
+-  ssl_ = sc_->CreateSSL();
+-  CHECK(ssl_);
++  X509* certificate = SSL_CTX_get0_certificate(sc_->ctx().get());
++  if (certificate) {
++    CHECK_EQ(X509_up_ref(certificate), 1);
++    initial_local_cert_.reset(certificate);
++  }
+ 
+   StreamBase::AttachToObject(GetObject());
+   stream->PushStreamListener(this);
+ 
+   env_->external_memory_accounter()->Increase(env_->isolate(), kExternalSize);
+ 
+-  InitSSL();
++  InitBuffers();
+   Debug(this, "Created new TLSWrap");
+ }
+ 
+@@ -285,7 +286,7 @@
+   env()->SetImmediate(
+       [this, strong_ref, servername = std::move(servername), ocsp](
+           Environment* env) {
+-        if (ssl_) EmitCertCb(servername, ocsp);
++        if (open_) EmitCertCb(servername, ocsp);
+       });
+ }
+ 
+@@ -311,19 +312,15 @@
+   MakeCallback(env->oncertcb_string(), arraysize(argv), argv);
+ }
+ 
+-void TLSWrap::InitSSL() {
++void TLSWrap::InitBuffers() {
+   enc_in_ = std::make_unique<NodeBIO>(env());
+   enc_out_ = std::make_unique<NodeBIO>(env());
+ 
+-  if (is_server()) {
+-    SSL_set_accept_state(ssl_.get());
+-  } else if (is_client()) {
++  if (is_client()) {
+     // Enough space for server response (hello, cert)
+     enc_in_->set_initial(kInitialClientBufferLength);
+-    SSL_set_connect_state(ssl_.get());
+   } else {
+-    // Unexpected
+-    ABORT();
++    CHECK(is_server());
+   }
+ }
+ 
+@@ -585,7 +582,7 @@
+       break;
+     }
+   }
+-  if (!matched || !wrap->SelectRustlsAlpn() || !wrap->ssl_) return false;
++  if (!matched || !wrap->SelectRustlsAlpn() || !wrap->open_) return false;
+   wrap->rustls_alpn_callback_done_ = true;
+   if (!wrap->PrepareRustlsServerContext(false, false)) return false;
+   node_rustls::Error error;
+@@ -621,7 +618,7 @@
+   } else {
+     session = node_rustls::ServerSession::Create(*sized_context, &error);
+   }
+-  if (!ssl_) return false;
++  if (!open_) return false;
+   rustls_session_ = std::move(session);
+   if (!rustls_session_) {
+     ReportRustlsAcceptorError(error);
+@@ -637,7 +634,7 @@
+ }
+ 
+ bool TLSWrap::NotifyRustlsHandshakeStart() {
+-  if (rustls_server_handshake_started_) return ssl_ != nullptr;
++  if (rustls_server_handshake_started_) return open_;
+   rustls_server_handshake_started_ = true;
+   flags_.started = true;
+   HandleScope scope(env()->isolate());
+@@ -649,7 +646,7 @@
+     Local<Value> value[] = {env()->GetNow()};
+     MakeCallback(callback.As<Function>(), 1, value);
+   }
+-  return ssl_ != nullptr;
++  return open_;
+ }
+ 
+ void TLSWrap::ReportRustlsAcceptorError(const node_rustls::Error& error) {
+@@ -679,7 +676,7 @@
+   Local<Value> selected;
+   BaseObjectPtr<TLSWrap> strong_ref{this};
+   if (!MakeCallback(env()->alpn_callback_string(), 1, &input).ToLocal(&selected) ||
+-      !ssl_ || !rustls_acceptor_ || underlying_stream()->IsClosing()) return false;
++      !open_ || !rustls_acceptor_ || underlying_stream()->IsClosing()) return false;
+   if (selected->IsUndefined()) {
+     std::string unavailable(255, '\0');
+     for (size_t candidate = 0; candidate <= protocols.size(); candidate++) {
+@@ -775,7 +772,7 @@
+       rustls_handshake_callback_running_ = true;
+       MakeCallback(env()->onocspresponse_string(), 1, &value);
+       rustls_handshake_callback_running_ = false;
+-      if (!ssl_ || !rustls_session_) return;
++      if (!open_ || !rustls_session_) return;
+     }
+   }
+   Local<Value> callback;
+@@ -879,8 +876,8 @@
+     flags_.write_callback_scheduled = true;
+   }
+ 
+-  if (ssl_ == nullptr) {
+-    Debug(this, "Returning from EncOut(), ssl_ == nullptr");
++  if (!open_) {
++    Debug(this, "Returning from EncOut(), !open_");
+     return;
+   }
+ 
+@@ -950,8 +947,8 @@
+     return;
+   }
+ 
+-  if (ssl_ == nullptr) {
+-    Debug(this, "ssl_ == nullptr, marking as cancelled");
++  if (!open_) {
++    Debug(this, "!open_, marking as cancelled");
+     status = UV_ECANCELED;
+   }
+ 
+@@ -1005,7 +1002,7 @@
+ }
+ 
+ bool TLSWrap::IsAlive() {
+-  return ssl_ &&
++  return open_ &&
+       underlying_stream() != nullptr &&
+       underlying_stream()->IsAlive();
+ }
+@@ -1043,7 +1040,7 @@
+   CHECK_NULL(send_handle);
+   Debug(this, "DoWrite()");
+ 
+-  if (ssl_ == nullptr) {
++  if (!open_) {
+     ClearError();
+     error_ = "Write after DestroySSL";
+     return UV_EPROTO;
+@@ -1071,7 +1068,7 @@
+ }
+ 
+ uv_buf_t TLSWrap::OnStreamAlloc(size_t suggested_size) {
+-  CHECK_NOT_NULL(ssl_);
++  CHECK(open_);
+ 
+   size_t size = suggested_size;
+   char* base = enc_in_->PeekWritable(&size);
+@@ -1103,10 +1100,9 @@
+     return;
+   }
+ 
+-  // DestroySSL() is the only thing that un-sets ssl_, but that also removes
+-  // this TLSWrap as a stream listener, so we should not receive OnStreamRead()
+-  // calls anymore.
+-  CHECK(ssl_);
++  // Destroy() removes this TLSWrap as a stream listener, so we should not
++  // receive OnStreamRead() calls after the connection is closed.
++  CHECK(open_);
+ 
+   enc_in_->Commit(nread);
+   if (rustls_acceptor_ && rustls_acceptor_->ready() && flags_.cert_cb_running) return;
+@@ -1212,12 +1208,12 @@
+   BaseObjectPtr<TLSWrap> strong_ref{this};
+   env()->SetImmediate([this, strong_ref](Environment* env) {
+     flags_.deferred_cycle_scheduled = false;
+-    if (ssl_) Cycle();
++    if (open_) Cycle();
+   });
+ }
+ 
+ void TLSWrap::FlushPendingShutdown() {
+-  if (!pending_shutdown_ || !ssl_) return;
++  if (!pending_shutdown_ || !open_) return;
+ 
+   if (!flags_.established) {
+     Debug(this, "Holding deferred shutdown, cannot send close_notify yet");
+@@ -1237,7 +1233,7 @@
+   CHECK_EQ(args.Length(), 2);
+   CHECK(args[0]->IsBoolean());
+   CHECK(args[1]->IsBoolean());
+-  CHECK_NOT_NULL(wrap->ssl_);
++  CHECK(wrap->open_);
+   if (wrap->is_client()) return;
+   wrap->rustls_request_cert_ = args[0]->IsTrue();
+   wrap->rustls_reject_unauthorized_ = args[1]->IsTrue();
+@@ -1266,8 +1262,9 @@
+ }
+ 
+ void TLSWrap::Destroy() {
+-  if (!ssl_)
+-    return;
++  if (!open_)
++    return;
++  open_ = false;
+ 
+   // If there is a write happening, mark it as finished.
+   flags_.write_callback_scheduled = true;
+@@ -1290,7 +1287,7 @@
+   local_identity_.reset();
+   key_cert_context_.reset();
+   rustls_server_context_.reset();
+-  ssl_.reset();
++  initial_local_cert_.reset();
+ 
+   enc_in_ = nullptr;
+   enc_out_ = nullptr;
+@@ -1351,7 +1348,7 @@
+   CHECK(!wrap->flags_.started);
+   CHECK(wrap->is_client());
+ 
+-  CHECK(wrap->ssl_);
++  CHECK(wrap->open_);
+ 
+   Utf8Value servername(args.GetIsolate(), args[0].As<String>());
+   wrap->servername_ = std::string(*servername, servername.length());
+@@ -1361,7 +1358,7 @@
+   TLSWrap* wrap;
+   ASSIGN_OR_RETURN_UNWRAP(&wrap, info.This());
+ 
+-  if (!wrap->ssl_)
++  if (!wrap->open_)
+     return info.GetReturnValue().Set(0);
+ 
+   uint32_t write_queue_size = wrap->enc_out_->Length();
+@@ -1387,13 +1384,13 @@
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+ 
+-  if (!w->rustls_acceptor_ || !w->ssl_) return;
++  if (!w->rustls_acceptor_ || !w->open_) return;
+   CHECK(w->flags_.cert_cb_running);
+ 
+   Local<Object> object = w->object();
+   Local<Value> ctx = object->Get(env->context(), env->sni_context_string())
+       .FromMaybe(Local<Value>());
+-  if (ctx.IsEmpty() || !w->rustls_acceptor_ || !w->ssl_) [[unlikely]]
++  if (ctx.IsEmpty() || !w->rustls_acceptor_ || !w->open_) [[unlikely]]
+     return;
+ 
+   Local<FunctionTemplate> cons = env->secure_context_constructor_template();
+@@ -1414,7 +1411,7 @@
+     return;
+   }
+   w->flags_.cert_cb_running = false;
+-  if (!w->StartRustlsServer() || !w->ssl_) return;
++  if (!w->StartRustlsServer() || !w->open_) return;
+   if (w->underlying_stream() && !w->underlying_stream()->IsClosing())
+     w->underlying_stream()->ReadStart();
+   w->OnStreamRead(0, uv_buf_init(nullptr, 0));
+@@ -1466,7 +1463,6 @@
+         w->local_identity_.reset();
+         w->key_cert_context_ = BaseObjectPtr<SecureContext>(sc);
+       }
+-      if (!w->ssl_.setSniContext(sc->ctx())) return ThrowCryptoError(env, ERR_get_error(), "SetKeyCert");
+       return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Cannot encode TLS server identity");
+     }
+     w->local_identity_ = std::move(identity);
+@@ -1536,8 +1532,9 @@
+     return;
+   }
+ 
++  if (!w->initial_local_cert_) return;
+   Local<Value> ret;
+-  if (GetCert(env, w->ssl_).ToLocal(&ret))
++  if (X509Certificate::toObject(env, w->initial_local_cert_.view()).ToLocal(&ret))
+     args.GetReturnValue().Set(ret);
+ }
+ 
+@@ -1553,8 +1550,9 @@
+       args.GetReturnValue().Set(value);
+     return;
+   }
+-  Local<Value> ret;
+-  if (X509Certificate::GetCert(env, w->ssl_).ToLocal(&ret))
++  if (!w->initial_local_cert_) return;
++  Local<Object> ret;
++  if (X509Certificate::New(env, w->initial_local_cert_.view().clone()).ToLocal(&ret))
+     args.GetReturnValue().Set(ret);
+ }
+ 
+@@ -1568,8 +1566,6 @@
+ }
+ 
+ void TLSWrap::GetSession(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+   if (w->is_client()) {
+@@ -1577,24 +1573,7 @@
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS client session export is not supported");
+   }
+ 
+-  SSL_SESSION* sess = SSL_get_session(w->ssl_.get());
+-  if (sess == nullptr)
+-    return;
+-
+-  int slen = i2d_SSL_SESSION(sess, nullptr);
+-  if (slen <= 0)
+-    return;  // Invalid or malformed session.
+-
+-  auto bs = ArrayBuffer::NewBackingStore(
+-      env->isolate(), slen, BackingStoreInitializationMode::kUninitialized);
+-
+-  unsigned char* p = static_cast<unsigned char*>(bs->Data());
+-  CHECK_LT(0, i2d_SSL_SESSION(sess, &p));
+-
+-  Local<ArrayBuffer> ab = ArrayBuffer::New(env->isolate(), std::move(bs));
+-  Local<Value> buffer;
+-  if (!Buffer::New(env, ab, 0, ab->ByteLength()).ToLocal(&buffer)) return;
+-  args.GetReturnValue().Set(buffer);
++  // Server-side session import and export are not supported.
+ }
+ 
+ void TLSWrap::SetSession(const FunctionCallbackInfo<Value>& args) {
+@@ -1608,13 +1587,7 @@
+     return THROW_ERR_MISSING_ARGS(env, "Session argument is mandatory");
+ 
+   THROW_AND_RETURN_IF_NOT_BUFFER(env, args[0], "Session");
+-  ArrayBufferViewContents<unsigned char> sbuf(args[0]);
+-  SSLSessionPointer sess = GetTLSSession(sbuf.data(), sbuf.length());
+-  if (sess == nullptr)
+-    return;  // TODO(tniessen): figure out error handling
+-
+-  if (!w->ssl_.setSession(sess))
+-    return env->ThrowError("SSL_set_session error");
++  return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "TLS server session import is not supported");
+ }
+ 
+ void TLSWrap::IsSessionReused(const FunctionCallbackInfo<Value>& args) {

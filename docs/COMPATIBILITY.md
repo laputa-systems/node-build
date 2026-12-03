@@ -94,6 +94,7 @@ with an empty session ID context performs a full handshake on every connection.
 A server with a `newSession` or
 `resumeSession` listener raises `ERR_CRYPTO_OPERATION_FAILED` when it
 accepts a connection. External OpenSSL session caches cannot be imported.
+Server-side session import raises `ERR_CRYPTO_OPERATION_FAILED`.
 
 ## Unsupported
 
