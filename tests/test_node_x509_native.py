@@ -239,7 +239,7 @@ class NodeX509NativeTest(unittest.TestCase):
                 capture_output=True, text=True, check=True, timeout=30, env=host_env,
             )
             self.assertEqual(host_marker.read_text().splitlines().count("x509:check-host"), 2)
-            for unsupported in (wildcard_dns, duplicate_dns, complex_email):
+            for unsupported in (duplicate_dns,):
                 unsupported_marker = Path(directory) / (unsupported.stem + "-host-marker")
                 unsupported_env = env.copy()
                 unsupported_env["GRAVIOLA_SHIM_MARKER"] = str(unsupported_marker)
@@ -248,7 +248,7 @@ class NodeX509NativeTest(unittest.TestCase):
                     capture_output=True, text=True, check=True, timeout=30, env=unsupported_env,
                 )
                 self.assertNotIn("x509:check-host", unsupported_marker.read_text().splitlines())
-            for unsupported in (duplicate_email, complex_email):
+            for unsupported in (duplicate_email,):
                 unsupported_marker = Path(directory) / (unsupported.stem + "-marker")
                 unsupported_env = env.copy()
                 unsupported_env["GRAVIOLA_SHIM_MARKER"] = str(unsupported_marker)
@@ -257,6 +257,14 @@ class NodeX509NativeTest(unittest.TestCase):
                     capture_output=True, text=True, check=True, timeout=30, env=unsupported_env,
                 )
                 self.assertNotIn("x509:check-email", unsupported_marker.read_text().splitlines())
+            complex_marker = Path(directory) / "complex-email-owned-marker"
+            complex_env = env.copy()
+            complex_env["GRAVIOLA_SHIM_MARKER"] = str(complex_marker)
+            subprocess.run(
+                [str(candidate), "-e", "const c=new(require('crypto').X509Certificate)(require('fs').readFileSync(process.argv[1]));if(c.checkEmail('Alice@example.test')!=='Alice@example.test')process.exitCode=1", str(complex_email)],
+                capture_output=True, text=True, check=True, timeout=30, env=complex_env,
+            )
+            self.assertIn("x509:check-email", complex_marker.read_text().splitlines())
             marks = set(marker.read_text().splitlines())
             self.assertTrue({f"x509:{field}" for field in (1, 2, 3, 4, 6, 7, 8)} <= marks)
             self.assertTrue({"x509:other", "x509:ca", "x509:usages", "x509:time", "x509:extensions", "x509:tbs", "x509:subject-name", "x509:issuer-name", "x509:signature", "x509:version", "x509:pem", "sha1", "sha256", "sha512"} <= marks)

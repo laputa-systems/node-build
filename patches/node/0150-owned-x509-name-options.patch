@@ -1,0 +1,40 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -1670,18 +1670,19 @@
+   CHECK(args[1]->IsUint32());
+   Utf8Value input(env->isolate(), args[0]);
+   const std::string_view text = input.ToStringView();
+-  if (cert->owned() && args[1].As<Uint32>()->Value() == 0) {
++  if (cert->owned()) {
+     const uint8_t* matched = nullptr;
+     size_t matched_len = 0;
+     const int result = gshim_x509_check_host(
+         cert->owned(), reinterpret_cast<const uint8_t*>(text.data()), text.size(),
+-        &matched, &matched_len);
++        args[1].As<Uint32>()->Value(), &matched, &matched_len);
+     if (result == 1) {
+       args.GetReturnValue().Set(OneByteString(
+           env->isolate(), reinterpret_cast<const char*>(matched), matched_len));
+       return;
+     }
+     if (result == 0) return;
++    if (result == -2) return THROW_ERR_INVALID_ARG_VALUE(env, "Invalid name");
+   }
+   CheckX509Subject(
+       args,
+@@ -1699,11 +1700,13 @@
+   CHECK(args[1]->IsUint32());
+   Utf8Value input(env->isolate(), args[0]);
+   const std::string_view text = input.ToStringView();
+-  if (cert->owned() && args[1].As<Uint32>()->Value() == 0) {
++  if (cert->owned()) {
+     const int result = gshim_x509_check_email(
+-        cert->owned(), reinterpret_cast<const uint8_t*>(text.data()), text.size());
++        cert->owned(), reinterpret_cast<const uint8_t*>(text.data()), text.size(),
++        args[1].As<Uint32>()->Value());
+     if (result == 1) { args.GetReturnValue().Set(args[0]); return; }
+     if (result == 0) return;
++    if (result == -2) return THROW_ERR_INVALID_ARG_VALUE(env, "Invalid name");
+   }
+   CheckX509Subject(
+       args,

@@ -235,8 +235,13 @@ inspection. `toLegacyObject()` uses the same path for supported keys. Supported
 peer certificates, direct DER and single-certificate PEM inputs use owned
 handles. Operations that still require OpenSSL restore its object on demand.
 Admitted snapshots retain owned handles across structured cloning and worker transfer.
-Ambiguous PEM and unsupported inputs use eager conversion. `checkIP()` uses owned
-inspection for supported IP alternative names and delegates ambiguous encodings to OpenSSL.
+Ambiguous PEM and unsupported inputs use eager conversion. `checkHost()` and
+`checkEmail()` use owned matching for decodable SANs and subject names, including
+Node's subject, wildcard and subdomain options; `checkHost()` returns the matched
+certificate name. `checkIP()` uses owned matching for decodable IP alternative
+names. Ambiguous or unsupported SAN and subject encodings, including email
+otherName entries, use the existing OpenSSL fallback rather than guessing. These
+methods inspect names; they do not authorize a TLS peer.
 Self-issued error classification compares exact subject and issuer encodings
 first and uses OpenSSL for other comparisons.
 The client refuses auxiliary CA trust restrictions. With `requestOCSP`
