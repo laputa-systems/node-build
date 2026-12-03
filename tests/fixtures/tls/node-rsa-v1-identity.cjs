@@ -1,0 +1,10 @@
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const tls = require('tls');
+const [certPath, keyPath, wrongPath] = process.argv.slice(2);
+const cert = fs.readFileSync(certPath);
+const key = fs.readFileSync(keyPath);
+const wrong = fs.readFileSync(wrongPath);
+assert(tls.createSecureContext({ cert, key }));
+assert.throws(() => tls.createSecureContext({ cert, key: wrong }));

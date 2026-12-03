@@ -1,0 +1,46 @@
+--- a/src/certificate.rs
++++ b/src/certificate.rs
+@@ -79,0 +80,24 @@
++}
++
++fn local_identity_keys_match(key: &CertifiedKey) -> rustls_result {
++    let error = match key.keys_match() {
++        Ok(()) => return rustls_result::Ok,
++        Err(error) => error,
++    };
++    let Ok(leaf) = key.end_entity_cert() else {
++        return map_error(error);
++    };
++    let Ok((remaining, cert)) = x509_parser::parse_x509_certificate(leaf.as_ref()) else {
++        return map_error(error);
++    };
++    if !remaining.is_empty() || cert.version().0 != 0 {
++        return map_error(error);
++    }
++    let Some(key_spki) = key.key.public_key() else {
++        return rustls_result::InconsistentKeysUnknown;
++    };
++    if key_spki.as_ref() == cert.public_key().raw {
++        rustls_result::Ok
++    } else {
++        rustls_result::InconsistentKeysKeysMismatch
++    }
+@@ -231,2 +255,3 @@
+-            if let Err(error) = replacement.keys_match() {
+-                return map_error(error);
++            let result = local_identity_keys_match(&replacement);
++            if result != rustls_result::Ok {
++                return result;
+@@ -300,4 +325 @@
+-            match try_ref_from_ptr!(key).keys_match() {
+-                Ok(_) => rustls_result::Ok,
+-                Err(e) => map_error(e),
+-            }
++            local_identity_keys_match(try_ref_from_ptr!(key))
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -141,0 +142,4 @@
++[dependencies.x509-parser]
++version = "=0.16.0"
++default-features = false
++

@@ -765,6 +765,7 @@ dependencies = [
  "rustls-graviola",
  "rustls-platform-verifier",
  "rustls-webpki",
+ "x509-parser",
  "zeroize",
 ]
 
