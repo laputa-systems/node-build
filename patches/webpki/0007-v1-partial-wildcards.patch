@@ -1,0 +1,75 @@
+--- a/src/subject_name/mod.rs
++++ b/src/subject_name/mod.rs
+@@ -109,6 +109,31 @@
+     }
+     if !has_dns_constraint(permitted)? && !has_dns_constraint(excluded)? {
+         return Ok(());
++    }
++    fn check_excluded_dns(
++        wildcard: untrusted::Input<'_>,
++        excluded: Option<untrusted::Input<'_>>,
++        budget: &mut Budget,
++    ) -> Result<(), Error> {
++        let Some(excluded) = excluded else { return Ok(()) };
++        let wildcard_dots = wildcard.as_slice_less_safe().iter().filter(|&&b| b == b'.').count();
++        excluded.read_all(Error::BadDer, |subtrees| {
++            while !subtrees.at_end() {
++                budget.consume_name_constraint_comparison()?;
++                let subtree = der::expect_tag(subtrees, der::Tag::Sequence)?;
++                let name = subtree.read_all(Error::BadDer, GeneralName::from_der)?;
++                if let GeneralName::DnsName(base) = name {
++                    let matches = dns_name::presented_id_matches_reference_id(
++                        wildcard, IdRole::NameConstraint(Subtrees::Excluded), base,
++                    )?;
++                    let base_dots = base.as_slice_less_safe().iter().filter(|&&b| b == b'.').count();
++                    if matches && base_dots <= wildcard_dots {
++                        return Err(Error::NameConstraintViolation);
++                    }
++                }
++            }
++            Ok(())
++        })
+     }
+     subject.read_all(Error::BadDer, |subject| {
+         while !subject.at_end() {
+@@ -125,7 +150,39 @@
+                                 !value.as_slice_less_safe().is_ascii() {
+                                 return Err(Error::NameConstraintViolation);
+                             }
+-                            if let Some(result) = check_presented_id_conforms_to_constraints(
++                            let bytes = value.as_slice_less_safe();
++                            let first_dot = bytes.iter().position(|&b| b == b'.');
++                            let partial_wildcard = first_dot.is_some_and(|dot| {
++                                dot > 1 && bytes[..dot].contains(&b'*')
++                            });
++                            if partial_wildcard {
++                                let dot = first_dot.ok_or(Error::MalformedDnsIdentifier)?;
++                                if bytes.len() > 253 || bytes.iter().filter(|&&b| b == b'*').count() != 1 ||
++                                    bytes[dot + 1..].iter().filter(|&&b| b == b'.').count() == 0 ||
++                                    bytes[..dot].get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"xn--")) {
++                                    return Err(Error::MalformedDnsIdentifier);
++                                }
++                                let mut concrete = [0u8; 253];
++                                concrete[..bytes.len()].copy_from_slice(bytes);
++                                let star = concrete[..dot].iter().position(|&b| b == b'*')
++                                    .ok_or(Error::MalformedDnsIdentifier)?;
++                                concrete[star] = b'a';
++                                let concrete = untrusted::Input::from(&concrete[..bytes.len()]);
++                                if !dns_name::presented_id_matches_reference_id(concrete, IdRole::Reference, concrete)? {
++                                    return Err(Error::MalformedDnsIdentifier);
++                                }
++                                let mut wildcard = [0u8; 253];
++                                wildcard[0] = b'*';
++                                let length = 1 + bytes.len() - dot;
++                                wildcard[1..length].copy_from_slice(&bytes[dot..]);
++                                let wildcard = untrusted::Input::from(&wildcard[..length]);
++                                if let Some(result) = check_presented_id_conforms_to_constraints(
++                                    GeneralName::DnsName(wildcard), permitted, None, budget,
++                                ) {
++                                    result?;
++                                }
++                                check_excluded_dns(wildcard, excluded, budget)?;
++                            } else if let Some(result) = check_presented_id_conforms_to_constraints(
+                                 GeneralName::DnsName(value), permitted, excluded, budget,
+                             ) {
+                                 result?;

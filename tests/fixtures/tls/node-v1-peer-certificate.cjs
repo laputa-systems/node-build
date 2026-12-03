@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const tls = require('node:tls');
 const keys = process.argv[2];
+const positiveOnly = process.argv[3] === 'positive';
+const positiveLabels = new Set(['good.allowed.test', 'intermediate:good.allowed.test', 'partial-wildcard', 'client:partial', 'client:good', 'client:nocn-dns', 'client:nocn-nondns', 'client:nondns', 'server:nondns', 'self-trusted', 'crl-clear']);
 const read = (name) => fs.readFileSync(path.join(keys, `${name}.pem`));
 const v1 = { key: read('agent10-key'), cert: read('agent10-cert') };
 const ec = { key: read('ec10-key'), cert: read('ec10-cert') };
@@ -20,6 +22,7 @@ function corruptSignature(chain) {
 }
 
 async function check(role, version, trust, validSignature) {
+  if (positiveOnly && (trust !== true || !validSignature)) return null;
   return new Promise((resolve, reject) => {
     const identity = { ...v1, cert: validSignature ? v1.cert : corruptSignature(v1.cert) };
     const serverOptions = role === 'server' ? identity : { ...ec, ca: trust ? ca2 : ca5, requestCert: true, rejectUnauthorized: true };
@@ -55,6 +58,7 @@ async function check(role, version, trust, validSignature) {
 
 
 async function checkServer(label, directory, name, options) {
+  if (positiveOnly && !positiveLabels.has(label)) return null;
   const load = (file) => fs.readFileSync(path.join(__dirname, directory, file));
   return new Promise((resolve, reject) => {
     let client;
@@ -82,6 +86,7 @@ async function checkServer(label, directory, name, options) {
 
 
 async function checkClient(label, directory, name) {
+  if (positiveOnly && !positiveLabels.has(label)) return null;
   const load = (file) => fs.readFileSync(path.join(__dirname, directory, file));
   return new Promise((resolve, reject) => {
     let client;
@@ -122,6 +127,19 @@ async function checkClient(label, directory, name) {
     results.push(await checkServer(`intermediate:${name}`, 'v1-intermediate', name, { servername: name }));
   }
   results.push(await checkServer('partial-wildcard', 'v1-constraints', 'partial', { servername: 'barfoo.allowed.test' }));
+  results.push(await checkServer('partial-excluded', 'v1-constraints', 'excluded', { servername: 'goodfoo.blocked.allowed.test' }));
+  results.push(await checkServer('partial-outside', 'v1-constraints', 'outside', { servername: 'goodfoo.other.test' }));
+  results.push(await checkServer('partial-malformed', 'v1-constraints', 'malformed', { servername: 'foobar.allowed.test' }));
+  results.push(await checkServer('partial-exact-excluded', 'v1-wildcard', 'exact', { servername: 'goodfoo.allowed.test' }));
+  results.push(await checkServer('partial-exact-permitted', 'v1-wildcard-permit', 'exact', { servername: 'goodfoo.allowed.test' }));
+  results.push(await checkServer('multiple-wild', 'v1-constraints', 'multiple-wild', { servername: 'goodfoo.allowed.test' }));
+  results.push(await checkServer('multiple-cn', 'v1-constraints', 'multiple', { servername: 'good.allowed.test' }));
+  results.push(await checkClient('client:partial', 'v1-constraints', 'partial'));
+  results.push(await checkClient('client:partial-exact-excluded', 'v1-wildcard', 'exact'));
+  results.push(await checkClient('client:partial-exact-permitted', 'v1-wildcard-permit', 'exact'));
+  results.push(await checkClient('client:multiple-wild', 'v1-constraints', 'multiple-wild'));
+  results.push(await checkClient('client:partial-excluded', 'v1-constraints', 'excluded'));
+  results.push(await checkClient('client:multiple-cn', 'v1-constraints', 'multiple'));
   results.push(await checkClient('client:good', 'v1-constraints', 'good.allowed.test'));
   results.push(await checkClient('client:excluded', 'v1-constraints', 'fail.blocked.allowed.test'));
   results.push(await checkClient('client:other', 'v1-constraints', 'other.test'));
@@ -134,5 +152,5 @@ async function checkClient(label, directory, name) {
   results.push(await checkServer('expired', 'v1-crl', 'expired', { servername: 'localhost' }));
   results.push(await checkServer('crl-clear', 'v1-crl', 'server-full', { servername: 'localhost' }));
   results.push(await checkServer('crl-revoked', 'v1-crl', 'server-full', { servername: 'localhost', crl: true }));
-  console.log(JSON.stringify(results));
+  console.log(JSON.stringify(results.filter(Boolean)));
 })().catch(error => { console.error(error); process.exitCode = 1; });
