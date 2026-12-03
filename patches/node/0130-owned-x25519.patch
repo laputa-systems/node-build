@@ -1,0 +1,65 @@
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -972,24 +972,32 @@
+     if (algorithm == GSHIM_KEY_ALGORITHM_OTHER) return std::nullopt;
+     if (algorithm == GSHIM_KEY_ALGORITHM_INVALID || algorithm == GSHIM_KEY_ENCRYPTED_PKCS8) {
+       THROW_ERR_INVALID_ARG_VALUE(env, "Invalid key data");
+       return KeyObjectData();
+     }
+     if (algorithm == GSHIM_KEY_ALGORITHM_X25519) {
+       gshim_x25519_key* raw = nullptr;
+       const bool is_private = format == GSHIM_RSA_PRIVATE_PKCS8;
+       const int status = is_private
+           ? gshim_x25519_private_pkcs8(der.data, der.len, &raw)
+           : gshim_x25519_public_spki(der.data, der.len, &raw);
+       OwnedX25519Key key(raw);
++      if (status == -2) {
++        CryptoErrorStore errors;
++        errors.Insert(NodeCryptoError::X25519_INVALID_KEY_VERSION);
++        errors.SetNodeErrorCode("ERR_OSSL_ASN1_AUX_ERROR");
++        Local<Value> exception;
++        if (errors.ToException(env).ToLocal(&exception)) env->isolate()->ThrowException(exception);
++        return KeyObjectData();
++      }
+       if (status != 1 || !key) {
+         THROW_ERR_INVALID_ARG_VALUE(env, "Invalid X25519 key data");
+         return KeyObjectData();
+       }
+       return KeyObjectData::CreateX25519(is_private ? kKeyTypePrivate : kKeyTypePublic,
+                                         std::move(key));
+     }
+     if (algorithm != GSHIM_KEY_ALGORITHM_RSA && algorithm != GSHIM_KEY_ALGORITHM_RSA_PSS)
+       return std::nullopt;
+   }
+   OwnedRsaKey key(gshim_rsa_import_der(format, der.data, der.len));
+   if (!key) {
+--- a/src/crypto/crypto_util.h
++++ b/src/crypto/crypto_util.h
+@@ -112,25 +112,26 @@
+   V(DERIVING_BITS_FAILED, "Deriving bits failed")                              \
+   V(ECDH_FAILED, "ECDH key agreement failed")                                  \
+   V(ENCAPSULATION_FAILED, "Encapsulation failed")                              \
+   V(ENGINE_NOT_FOUND, "Engine \"%s\" was not found")                           \
+   V(HKDF_FAILED, "HKDF derivation failed")                                     \
+   V(INVALID_KEY_TYPE, "Invalid key type")                                      \
+   V(KEY_OPERATION_UNSUPPORTED, "error:03000096:digital envelope routines::operation not supported for this keytype") \
+   V(KEY_GENERATION_JOB_FAILED, "Key generation job failed")                    \
+   V(KMAC_FAILED, "KMAC derivation failed")                                     \
+   V(OK, "Ok")                                                                  \
+   V(PBKDF2_FAILED, "PBKDF2 derivation failed")                                 \
+   V(SCRYPT_FAILED, "scrypt derivation failed")                                 \
+-  V(X25519_DERIVATION_FAILED, "error:1C8000A4:Provider routines::failed during derivation")
++  V(X25519_DERIVATION_FAILED, "error:1C8000A4:Provider routines::failed during derivation") \
++  V(X25519_INVALID_KEY_VERSION, "error:06800064:asn1 encoding routines::aux error")
+ 
+ enum class NodeCryptoError {
+ #define V(CODE, DESCRIPTION) CODE,
+   NODE_CRYPTO_ERROR_CODES_MAP(V)
+ #undef V
+ };
+ 
+ template <typename... Args>
+ std::string getNodeCryptoErrorString(const NodeCryptoError error,
+                                      Args&&... args) {
+   const char* error_string = nullptr;
+   switch (error) {
