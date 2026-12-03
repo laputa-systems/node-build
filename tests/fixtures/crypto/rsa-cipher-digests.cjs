@@ -109,6 +109,14 @@ function testErrors() {
     assert.equal(code(() => crypto[op]({ key: pss, oaepHash: 'Dss1' }, Buffer.alloc(1))),
                  'ERR_OSSL_EVP_INVALID_DIGEST');
   }
+  const pssOverlong = properties(() => crypto.privateEncrypt(pssKey, Buffer.alloc(1000)));
+  if (product) {
+    assert.deepEqual(pssOverlong, { message: 'error:0200006E:rsa routines::data too large for key size',
+      library: 'rsa routines', reason: 'data too large for key size', code: 'ERR_OSSL_RSA_DATA_TOO_LARGE_FOR_KEY_SIZE' });
+  } else {
+    assert.equal(pssOverlong.code, 'ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE');
+    assert.equal(pssOverlong.opensslErrorStack, undefined);
+  }
   for (const size of ['3072-65', '3073-65']) {
     const rsa = crypto.createPublicKey(crypto.createPrivateKey(
       fs.readFileSync(path.join(__dirname, `rsa-tls-${size}-key.pem`))));
