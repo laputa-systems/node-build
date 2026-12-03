@@ -1,0 +1,219 @@
+--- a/src/crypto/crypto_x509.h
++++ b/src/crypto/crypto_x509.h
+@@ -61,16 +61,17 @@
+   using DER = std::vector<unsigned char>;
+ 
+   static std::shared_ptr<const X509CertificateSnapshot> Create(
+       ncrypto::X509View leaf,
+       const STACK_OF(X509) * issuer_chain = nullptr,
+       OPENSSL_SIZE_T issuers_start = 0);
+   static std::shared_ptr<const X509CertificateSnapshot> Create(
+       std::vector<DER> certificates);
++  static std::shared_ptr<const X509CertificateSnapshot> CreateInput(DER certificate);
+   static std::shared_ptr<const X509CertificateSnapshot> CreatePeer(
+       std::vector<DER> certificates);
+ 
+   ncrypto::X509Pointer Parse(size_t index) const;
+ 
+   inline size_t size() const { return certificates_.size(); }
+   inline bool owned_eligible() const { return owned_eligible_; }
+   inline const DER& at(size_t index) const { return certificates_.at(index); }
+@@ -153,22 +154,24 @@
+   }
+ 
+   v8::MaybeLocal<v8::Value> toObject(Environment* env);
+   static v8::MaybeLocal<v8::Value> toObject(Environment* env,
+                                             const ncrypto::X509View& cert);
+   static v8::MaybeLocal<v8::Value> OwnedToObject(Environment* env,
+                                                 const uint8_t* der,
+                                                 size_t len,
+-                                                bool* handled);
++                                                bool* handled,
++                                                bool allow_pss = false);
+   static v8::MaybeLocal<v8::Value> OwnedToObject(Environment* env,
+                                                 const gshim_x509* cert,
+                                                 const uint8_t* der,
+                                                 size_t len,
+-                                                bool* handled);
++                                                bool* handled,
++                                                bool allow_pss = false);
+ 
+   void MemoryInfo(MemoryTracker* tracker) const override;
+   SET_MEMORY_INFO_NAME(X509Certificate)
+   SET_SELF_SIZE(X509Certificate)
+ 
+   class X509CertificateTransferData : public worker::TransferData {
+    public:
+     explicit X509CertificateTransferData(
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -180,16 +180,27 @@
+ 
+     auto der = EncodeCertificate(cert.view());
+     if (!der.has_value()) return {};
+     certificate = std::move(der.value());
+   }
+ 
+   return std::shared_ptr<const X509CertificateSnapshot>(
+       new X509CertificateSnapshot(std::move(certificates), false));
++}
++
++std::shared_ptr<const X509CertificateSnapshot> X509CertificateSnapshot::CreateInput(
++    DER certificate) {
++  std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> cert(
++      gshim_x509_new_input(certificate.data(), certificate.size()), gshim_x509_free);
++  if (!cert) return {};
++  std::vector<DER> certificates;
++  certificates.push_back(std::move(certificate));
++  return std::shared_ptr<const X509CertificateSnapshot>(
++      new X509CertificateSnapshot(std::move(certificates), true));
+ }
+ 
+ std::shared_ptr<const X509CertificateSnapshot> X509CertificateSnapshot::CreatePeer(
+     std::vector<DER> certificates) {
+   if (certificates.empty()) return {};
+   for (const auto& der : certificates) {
+     std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> cert(
+         gshim_x509_new(der.data(), der.size()), gshim_x509_free);
+@@ -1824,23 +1835,28 @@
+ 
+ void Parse(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   CHECK(args[0]->IsArrayBufferView());
+   ArrayBufferViewContents<unsigned char> buf(args[0].As<ArrayBufferView>());
+   Local<Object> cert;
+   if (auto der = OwnedInputDer(buf.data(), buf.length())) {
+     std::vector<X509CertificateSnapshot::DER> certificates;
+-    certificates.push_back(std::move(*der));
++    certificates.push_back(*der);
+     bool handled = false;
+     auto owned = X509Certificate::NewOwnedPeer(env, std::move(certificates), &handled);
+     if (handled) {
+       if (owned.ToLocal(&cert)) args.GetReturnValue().Set(cert);
+       return;
+     }
++    auto snapshot = X509CertificateSnapshot::CreateInput(std::move(*der));
++    if (snapshot) {
++      if (X509Certificate::New(env, std::move(snapshot)).ToLocal(&cert)) args.GetReturnValue().Set(cert);
++      return;
++    }
+   }
+ 
+   auto result = X509Pointer::Parse(ncrypto::Buffer<const unsigned char>{
+       .data = buf.data(),
+       .len = buf.length(),
+   });
+ 
+   if (!result.value) [[unlikely]] {
+@@ -2215,18 +2231,19 @@
+ }
+ 
+ void X509Certificate::NewFromHandle(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   if (args.Length() == 1 && args[0]->IsArrayBufferView()) {
+     ArrayBufferViewContents<unsigned char> buf(args[0].As<ArrayBufferView>());
+     if (auto der = OwnedInputDer(buf.data(), buf.length())) {
+       std::vector<X509CertificateSnapshot::DER> certificates;
+-      certificates.push_back(std::move(*der));
++      certificates.push_back(*der);
+       auto snapshot = X509CertificateSnapshot::CreatePeer(std::move(certificates));
++      if (!snapshot) snapshot = X509CertificateSnapshot::CreateInput(std::move(*der));
+       if (snapshot) {
+         new X509Certificate(env, args.This(), ManagedX509::FromSnapshot(snapshot, 0), snapshot, 0);
+         return;
+       }
+     }
+     auto result = X509Pointer::Parse(ncrypto::Buffer<const unsigned char>{
+         .data = buf.data(),
+         .len = buf.length(),
+@@ -2537,41 +2554,44 @@
+ 
+   if (!cert) return {};
+   return New(env, std::move(cert), ssl_certs, issuers_start);
+ }
+ 
+ v8::MaybeLocal<v8::Value> X509Certificate::OwnedToObject(Environment* env,
+                                                             const uint8_t* der,
+                                                             size_t len,
+-                                                            bool* handled) {
++                                                            bool* handled,
++                                                            bool allow_pss) {
+   *handled = false;
+   std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> cert(
+       gshim_x509_new(der, len), gshim_x509_free);
+   if (!cert) return {};
+-  return OwnedToObject(env, cert.get(), der, len, handled);
++  return OwnedToObject(env, cert.get(), der, len, handled, allow_pss);
+ }
+ 
+ v8::MaybeLocal<v8::Value> X509Certificate::OwnedToObject(Environment* env,
+                                                             const gshim_x509* cert,
+                                                             const uint8_t* der,
+                                                             size_t len,
+-                                                            bool* handled) {
++                                                            bool* handled,
++                                                            bool allow_pss) {
+   *handled = false;
+   gshim_x509_value* raw_certificate = nullptr;
+   if (gshim_x509_get(cert, GSHIM_X509_RAW_DER, &raw_certificate) != GSHIM_X509_PRESENT) return {};
+   std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> encoded(raw_certificate, gshim_x509_value_free);
+   size_t encoded_length = 0;
+   const uint8_t* encoded_data = gshim_x509_value_data(encoded.get(), &encoded_length);
+   if (encoded_length != len || std::memcmp(encoded_data, der, len) != 0) return {};
+   gshim_x509_value* raw_spki = nullptr;
+   if (gshim_x509_get(cert, GSHIM_X509_SPKI_DER, &raw_spki) != GSHIM_X509_PRESENT) return {};
+   std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> spki(raw_spki, gshim_x509_value_free);
+   size_t spki_length = 0;
+   const uint8_t* spki_data = gshim_x509_value_data(spki.get(), &spki_length);
++  if (!allow_pss && gshim_key_classify_der(GSHIM_RSA_PUBLIC_SPKI, spki_data, spki_length) == GSHIM_KEY_ALGORITHM_RSA_PSS) return {};
+   static constexpr uint8_t prefix[] = {0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
+   const bool ed25519 = spki_length == sizeof(prefix) + 32 && std::memcmp(spki_data, prefix, sizeof(prefix)) == 0;
+   gshim_x509_value* raw_point = nullptr;
+   const bool p256 = !ed25519 && gshim_x509_get(cert, GSHIM_X509_P256_PUBLIC_RAW, &raw_point) == GSHIM_X509_PRESENT;
+   const bool p384 = !ed25519 && !p256 && gshim_x509_get(cert, GSHIM_X509_P384_PUBLIC_RAW, &raw_point) == GSHIM_X509_PRESENT;
+   std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> point(raw_point, gshim_x509_value_free);
+   uint32_t rsa_bits = 0;
+   const bool rsa = !ed25519 && !p256 && !p384 && gshim_x509_rsa_bits(cert, &rsa_bits) == GSHIM_X509_PRESENT;
+@@ -2606,17 +2626,22 @@
+     return value;
+   };
+   MaybeLocal<Value> public_key = Undefined(env->isolate());
+   if (point) {
+     size_t length = 0;
+     const uint8_t* bytes = gshim_x509_value_data(point.get(), &length);
+     public_key = Buffer::Copy(env, reinterpret_cast<const char*>(bytes), length);
+   } else if (rsa) {
+-    public_key = Buffer::Copy(env, reinterpret_cast<const char*>(spki_data), spki_length);
++    OwnedCertificateField legacy_pss;
++    if (ReadCertificateField(cert, GSHIM_X509_PSS_LEGACY_PUBLIC_DER, &legacy_pss)) {
++      public_key = Buffer::Copy(env, reinterpret_cast<const char*>(legacy_pss.data), legacy_pss.length);
++    } else {
++      public_key = Buffer::Copy(env, reinterpret_cast<const char*>(spki_data), spki_length);
++    }
+   }
+   MaybeLocal<Value> values[] = {
+       name(GSHIM_X509_SUBJECT), name(GSHIM_X509_ISSUER),
+       field(GSHIM_X509_SUBJECT_ALT_NAME), field(GSHIM_X509_INFO_ACCESS),
+       Boolean::New(env->isolate(), ca != 0),
+       rsa ? field(GSHIM_X509_RSA_MODULUS) : MaybeLocal<Value>(Undefined(env->isolate())),
+       rsa ? field(GSHIM_X509_RSA_EXPONENT) : MaybeLocal<Value>(Undefined(env->isolate())), public_key,
+       ed25519 ? MaybeLocal<Value>(Undefined(env->isolate())) : Integer::New(env->isolate(), p256 ? 256 : p384 ? 384 : static_cast<int>(rsa_bits)),
+@@ -2632,17 +2657,17 @@
+   if (!supported) return {};
+   *handled = true;
+   return scope.EscapeMaybe(NewDictionaryInstance(env->context(), X509DictionaryTemplate(env), values));
+ }
+ 
+ v8::MaybeLocal<v8::Value> X509Certificate::toObject(Environment* env) {
+   const auto& der = snapshot_der();
+   bool handled = false;
+-  auto owned = OwnedToObject(env, der.data(), der.size(), &handled);
++  auto owned = OwnedToObject(env, der.data(), der.size(), &handled, snapshot_->owned_eligible());
+   if (handled) return owned;
+   return toObject(env, view());
+ }
+ 
+ v8::MaybeLocal<v8::Value> X509Certificate::toObject(Environment* env,
+                                                     const X509View& cert) {
+   if (!cert) [[unlikely]]
+     return {};

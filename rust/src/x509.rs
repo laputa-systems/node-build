@@ -1313,6 +1313,25 @@ mod tests {
     }
 
     #[test]
+    fn standalone_pss_admission_preserves_legacy_fields_without_peer_admission() {
+        for (pem, legacy) in [
+            (include_bytes!("../../tests/fixtures/x509/pss/restricted.pem").as_slice(), include_bytes!("../../tests/fixtures/x509/pss/restricted-legacy.spki").as_slice()),
+            (include_bytes!("../../tests/fixtures/x509/pss/unrestricted.pem").as_slice(), include_bytes!("../../tests/fixtures/x509/pss/unrestricted-legacy.spki").as_slice()),
+        ] {
+            let cert = super::input_certificate(pem).unwrap();
+            assert!(!super::peer_eligible(&cert));
+            assert_eq!(super::pss_legacy_public(&cert.spki_der).as_deref(), Some(legacy));
+            let rsa = super::pss_rsa_public(&cert.spki_der).unwrap();
+            assert_eq!(rsa.bits, 2048);
+            assert_eq!(rsa.exponent, "0x10001");
+            assert!(super::input_certificate(&cert.raw_der).is_some());
+            let mut malformed = cert.spki_der.clone();
+            malformed[0] = 0x31;
+            assert!(super::pss_rsa_public(&malformed).is_none());
+        }
+    }
+
+    #[test]
     fn p256_peer_public_key_requires_a_valid_uncompressed_point() {
         let pem = x509_parser::pem::Pem::iter_from_buffer(include_bytes!("../../tests/fixtures/tls/server.pem")).next().unwrap().unwrap();
         let cert = super::certificate_envelope(&pem.contents).unwrap();
@@ -1800,7 +1819,11 @@ fn rsa_public(spki: &[u8]) -> Option<RsaPublic> {
     if take(&mut sequence, 0x30)? != RSA_ALGORITHM { return None; }
     let bits = content(take(&mut sequence, 0x03)?, 0x03)?;
     if !sequence.is_empty() || bits.first() != Some(&0) { return None; }
-    let mut integers = content(&bits[1..], 0x30)?;
+    rsa_integers(&bits[1..])
+}
+
+fn rsa_integers(pkcs1: &[u8]) -> Option<RsaPublic> {
+    let mut integers = content(pkcs1, 0x30)?;
     let modulus = content(take(&mut integers, 0x02)?, 0x02)?;
     let exponent = content(take(&mut integers, 0x02)?, 0x02)?;
     if !integers.is_empty() { return None; }
@@ -1818,6 +1841,60 @@ fn rsa_public(spki: &[u8]) -> Option<RsaPublic> {
         Some(output)
     };
     Some(RsaPublic { modulus: hex(&modulus)?, exponent: format!("0x{}", hex(&exponent)?), bits })
+}
+
+fn pss_rsa_public(spki: &[u8]) -> Option<RsaPublic> {
+    let (_, pkcs1) = crate::rsa_pss::decode(1, spki)?;
+    graviola::public_key_encryption::rsa::OaepPublicKey::from_pkcs1_der(pkcs1).ok()?;
+    rsa_integers(pkcs1)
+}
+
+// Node's legacy RSA display uses rsaEncryption with normalized PSS parameters,
+// while publicKey.export preserves the original RSASSA-PSS SPKI.
+fn pss_legacy_public(spki: &[u8]) -> Option<Vec<u8>> {
+    use crate::crl_name::{der_sequence, der_value};
+    use crate::rsa_pss::{PssHash, RsaAlgorithm};
+    let (RsaAlgorithm::Pss { restrictions, .. }, pkcs1) = crate::rsa_pss::decode(1, spki)? else { return None };
+    pss_rsa_public(spki)?;
+    let mut algorithm = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01".to_vec();
+    if let Some(restrictions) = restrictions {
+        let hash = |hash| -> Option<Vec<u8>> {
+            let oid: &[u8] = match hash {
+                PssHash::Sha1 => b"\x06\x05\x2b\x0e\x03\x02\x1a",
+                PssHash::Sha256 => b"\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01",
+                PssHash::Sha384 => b"\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x02",
+                PssHash::Sha512 => b"\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x03",
+                _ => return None,
+            };
+            Some(der_sequence(oid))
+        };
+        let mut params = Vec::new();
+        if restrictions.hash != PssHash::Sha1 {
+            params.extend(der_value(0xa0, &hash(restrictions.hash)?));
+        }
+        if restrictions.mgf1 != PssHash::Sha1 {
+            let mut mgf = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x08".to_vec();
+            mgf.extend(hash(restrictions.mgf1)?);
+            params.extend(der_value(0xa1, &der_sequence(&mgf)));
+        }
+        if restrictions.minimum_salt != 20 {
+            let bytes = restrictions.minimum_salt.to_be_bytes();
+            let start = bytes.iter().position(|&byte| byte != 0).unwrap_or(bytes.len() - 1);
+            let mut integer = bytes[start..].to_vec();
+            if integer[0] & 0x80 != 0 { integer.insert(0, 0); }
+            params.extend(der_value(0xa2, &der_value(2, &integer)));
+        }
+        algorithm.extend(der_sequence(&params));
+    }
+    let mut sequence = der_sequence(&algorithm);
+    let mut bits = vec![0];
+    bits.extend_from_slice(pkcs1);
+    sequence.extend(der_value(3, &bits));
+    Some(der_sequence(&sequence))
+}
+
+fn standalone_rsa_public(spki: &[u8]) -> Option<RsaPublic> {
+    rsa_public(spki).or_else(|| pss_rsa_public(spki))
 }
 
 fn p256_public(spki: &[u8]) -> Option<Vec<u8>> {
@@ -2256,7 +2333,7 @@ pub unsafe extern "C" fn gshim_x509_verify_ecdsa(cert: *const X509Handle, curve:
 
 fn input_certificate(input: &[u8]) -> Option<X509Handle> {
     let cert = parse_certificate_input(input)?;
-    peer_eligible(&cert).then_some(cert)
+    certificate_eligible(&cert, true).then_some(cert)
 }
 
 /// # Safety
@@ -2318,8 +2395,9 @@ fn field_value(cert: &X509Handle, field: i32) -> Result<Option<Vec<u8>>, ()> {
         22 => return Ok(p256_public(&cert.spki_der)),
         25 => return Ok(p384_public(&cert.spki_der)),
         26 => return Ok(Some(certificate_pem(&cert.raw_der))),
+        27 => return Ok(pss_legacy_public(&cert.spki_der)),
         23 | 24 => {
-            let Some(rsa) = cert.rsa_public.get_or_init(|| rsa_public(&cert.spki_der)) else { return Ok(None) };
+            let Some(rsa) = cert.rsa_public.get_or_init(|| standalone_rsa_public(&cert.spki_der)) else { return Ok(None) };
             return Ok(Some(if field == 23 { rsa.modulus.as_bytes() } else { rsa.exponent.as_bytes() }.to_vec()));
         }
         9..=11 => {
@@ -2503,6 +2581,10 @@ pub unsafe extern "C" fn gshim_x509_ca(cert: *const X509Handle, ca: *mut i32) ->
 }
 
 fn peer_eligible(cert: &X509Handle) -> bool {
+    certificate_eligible(cert, false)
+}
+
+fn certificate_eligible(cert: &X509Handle, standalone: bool) -> bool {
     let Ok((rest, parsed)) = x509_parser::parse_x509_certificate(&cert.raw_der) else { return false };
     if !rest.is_empty() || parsed.extensions().iter().any(|extension| extension.parsed_extension().error().is_some()) { return false; }
     if cert.version.is_none() || cert.signature_value.is_none() || time_value(cert.valid_from.tag, &cert.valid_from.value).is_none() ||
@@ -2518,7 +2600,7 @@ fn peer_eligible(cert: &X509Handle) -> bool {
     const ED_PREFIX: &[u8] = b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00";
     let ed25519 = cert.spki_der.len() == ED_PREFIX.len() + 32 && cert.spki_der.starts_with(ED_PREFIX);
     ed25519 || p256_public(&cert.spki_der).is_some() || p384_public(&cert.spki_der).is_some() ||
-        cert.rsa_public.get_or_init(|| rsa_public(&cert.spki_der)).is_some()
+        rsa_public(&cert.spki_der).is_some() || (standalone && pss_rsa_public(&cert.spki_der).is_some())
 }
 
 /// # Safety
@@ -2713,7 +2795,7 @@ pub unsafe extern "C" fn gshim_x509_rsa_bits(cert: *const X509Handle, bits: *mut
     *bits = 0;
     // SAFETY: caller supplies null or a live handle.
     let Some(cert) = (unsafe { super::shared(cert) }) else { return -1 };
-    let Some(rsa) = cert.rsa_public.get_or_init(|| rsa_public(&cert.spki_der)) else { return 0 };
+    let Some(rsa) = cert.rsa_public.get_or_init(|| standalone_rsa_public(&cert.spki_der)) else { return 0 };
     *bits = rsa.bits;
     1
 }
