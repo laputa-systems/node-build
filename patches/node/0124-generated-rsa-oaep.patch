@@ -19,18 +19,18 @@
 +  const auto& key = GetAsymmetricKey();
 +  if (!key || key.getAlgorithm() != &KeyAlgorithm::RSA) return {};
 +  const bool is_private = key_type_ == kKeyTypePrivate;
-+  const int length = is_private ? i2d_PrivateKey(key.get(), nullptr)
-+                                : i2d_PUBKEY(key.get(), nullptr);
-+  if (length <= 0 || length > 16384) return {};
-+  auto encoded = ncrypto::DataPointer::SecureAlloc(length);
++  auto encoded = ncrypto::BIOPointer::NewSecMem();
 +  if (!encoded) return {};
-+  unsigned char* output = encoded.get<unsigned char>();
-+  const int written = is_private ? i2d_PrivateKey(key.get(), &output)
-+                                 : i2d_PUBKEY(key.get(), &output);
-+  if (written != length) return {};
++  const int written = is_private
++      ? i2d_PKCS8PrivateKey_bio(encoded.get(), key.get(), nullptr, nullptr, 0,
++                                nullptr, nullptr)
++      : i2d_PUBKEY_bio(encoded.get(), key.get());
++  const BUF_MEM* der = encoded;
++  if (written != 1 || der == nullptr || der->length == 0 || der->length > 16384)
++    return {};
 +  return OwnedRsaKey(gshim_rsa_import_der(
-+      is_private ? GSHIM_RSA_PRIVATE_PKCS1 : GSHIM_RSA_PUBLIC_SPKI,
-+      encoded.get<const uint8_t>(), length));
++      is_private ? GSHIM_RSA_PRIVATE_PKCS8 : GSHIM_RSA_PUBLIC_SPKI,
++      reinterpret_cast<const uint8_t*>(der->data), der->length));
 +}
 +
  KeyObjectData KeyObjectData::addRefWithType(KeyType type) const {
