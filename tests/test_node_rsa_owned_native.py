@@ -57,6 +57,29 @@ class NodeRsaOwnedNativeTest(unittest.TestCase):
                 set(marker.read_text(encoding="utf-8").splitlines())
             ))
 
+    def test_pem_envelope_matches_reference(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        env = os.environ.copy()
+        env.pop("NODE_OPTIONS", None)
+        env.pop("GRAVIOLA_SHIM_MARKER", None)
+        fixture = REPO_ROOT / "tests/fixtures/crypto/pem-key-envelope.cjs"
+        results = []
+        for node in (reference, str(binary)):
+            output = subprocess.run([node, str(fixture)], env=env, check=True,
+                                    capture_output=True, text=True, timeout=60).stdout
+            results.append(dict(line.split(":", 1) for line in output.splitlines()))
+        stock, native = results
+        self.assertEqual(stock.pop("invalidThenValid"), "second")
+        self.assertEqual(stock.pop("malformedOther"), "first")
+        self.assertEqual(native.pop("invalidThenValid"), "error")
+        self.assertEqual(native.pop("malformedOther"), "error")
+        self.assertEqual(native, stock)
+
     def test_pss_restrictions_and_stock_interoperability(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")

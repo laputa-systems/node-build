@@ -1,0 +1,157 @@
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -12,6 +12,7 @@
+ #include "memory_tracker-inl.h"
+ #include "node.h"
+ #include "node_buffer.h"
++#include "simdutf.h"
+ #include "permission/permission.h"
+ #include "string_bytes.h"
+ #include "threadpoolwork-inl.h"
+@@ -585,22 +586,114 @@
+   ncrypto::DataPointer header;
+ };
+ 
+-// DataPointer clears each decoded PEM buffer, including skipped blocks.
++struct PemLine {
++  std::string_view text;
++  bool partial;
++};
++
++std::optional<PemLine> NextPemLine(std::string_view* input, bool first) {
++  if (input->empty()) return std::nullopt;
++  size_t size = input->find('\n');
++  size = size == std::string_view::npos ? input->size() : size + 1;
++  size = std::min(size, static_cast<size_t>(254));
++  std::string_view line = input->substr(0, size);
++  *input = input->substr(size);
++  const bool partial = size == 254 && line.back() != '\n';
++  if (first && line.starts_with("\xef\xbb\xbf")) line.remove_prefix(3);
++  while (!line.empty() && static_cast<unsigned char>(line.back()) <= ' ') line.remove_suffix(1);
++  return PemLine{line, partial};
++}
++
++struct PemBlock {
++  std::string_view label;
++  ncrypto::DataPointer data;
++  ncrypto::DataPointer header;
++};
++
++std::optional<PemBlock> ReadPemBlock(std::string_view* input) {
++  std::optional<PemLine> line;
++  bool first = true;
++  do {
++    line = NextPemLine(input, first);
++    first = false;
++    if (!line) return std::nullopt;
++  } while (!line->text.starts_with("-----BEGIN ") || !line->text.ends_with("-----") ||
++           line->text.size() < 16);
++  const auto label = line->text.substr(11, line->text.size() - 16);
++  if (input->size() > (SIZE_MAX - 1) / 2) return std::nullopt;
++  const size_t capacity = input->size() * 2 + 1;
++  auto first_part = ncrypto::DataPointer::SecureAlloc(capacity);
++  auto second_part = ncrypto::DataPointer::SecureAlloc(capacity);
++  if (!first_part || !second_part) return std::nullopt;
++  size_t first_size = 0, second_size = 0;
++  enum class State { kPossibleHeader, kHeader, kAfterHeader };
++  State state = State::kPossibleHeader;
++  bool previous_partial = false;
++  bool short_data_line = false;
++  for (;;) {
++    line = NextPemLine(input, false);
++    if (!line) return std::nullopt;
++    if (state == State::kPossibleHeader && line->text.find(':') != std::string_view::npos)
++      state = State::kHeader;
++    if (line->text.empty()) {
++      if (!previous_partial) {
++        if (state == State::kAfterHeader) return std::nullopt;
++        state = State::kAfterHeader;
++      }
++      previous_partial = line->partial;
++      continue;
++    }
++    if (line->text.starts_with("-----END ")) {
++      if (line->text != std::string("-----END ") + std::string(label) + "-----") return std::nullopt;
++      break;
++    }
++    if (short_data_line) return std::nullopt;
++    auto& target = state == State::kAfterHeader ? second_part : first_part;
++    auto& count = state == State::kAfterHeader ? second_size : first_size;
++    memcpy(target.get<char>() + count, line->text.data(), line->text.size());
++    count += line->text.size();
++    target.get<char>()[count++] = '\n';
++    if (state == State::kAfterHeader) {
++      if (line->text.size() > 64) return std::nullopt;
++      if (line->text.size() < 64) short_data_line = true;
++    }
++    previous_partial = line->partial;
++  }
++  auto& encoded = state == State::kPossibleHeader ? first_part : second_part;
++  size_t encoded_size = state == State::kPossibleHeader ? first_size : second_size;
++  if (encoded_size == 0) return std::nullopt;
++  if (const char* end = static_cast<const char*>(memchr(encoded.get<const char>(), '-', encoded_size)))
++    encoded_size = end - encoded.get<const char>();
++  size_t chars = 0;
++  for (size_t i = 0; i < encoded_size; ++i) {
++    const auto c = static_cast<unsigned char>(encoded.get<char>()[i]);
++    if (c > ' ') ++chars;
++    else if (c != ' ' && c != '\t' && c != '\n' && c != '\r') return std::nullopt;
++  }
++  if (chars % 4 != 0) return std::nullopt;
++  auto decoded = ncrypto::DataPointer::SecureAlloc(encoded_size);
++  if (!decoded) return std::nullopt;
++  const auto result = simdutf::base64_to_binary(encoded.get<const char>(), encoded_size,
++                                                 decoded.get<char>());
++  if (result.error != simdutf::SUCCESS || result.count == 0) return std::nullopt;
++  auto data = ncrypto::DataPointer::SecureAlloc(result.count);
++  if (!data) return std::nullopt;
++  memcpy(data.get<char>(), decoded.get<const char>(), result.count);
++  size_t header_size = state == State::kPossibleHeader ? 0 : first_size;
++  auto header = ncrypto::DataPointer::SecureAlloc(header_size + 1);
++  if (!header) return std::nullopt;
++  if (header_size) memcpy(header.get<char>(), first_part.get<char>(), header_size);
++  header.get<char>()[header_size] = '\0';
++  return PemBlock{label, std::move(data), std::move(header)};
++}
++
+ PemKeyEnvelope ReadPemKeyEnvelope(
+     const ncrypto::Buffer<const unsigned char>& input, bool private_key) {
+-  auto bio = BIOPointer::New(input.data, input.len);
+-  if (!bio) return {};
++  if (input.data == nullptr) return {};
++  std::string_view remaining(reinterpret_cast<const char*>(input.data), input.len);
+   PemKeyEnvelope public_key, rsa_public, certificate;
+-  for (;;) {
+-    char* name = nullptr;
+-    char* header = nullptr;
+-    unsigned char* bytes = nullptr;
+-    long length = 0;
+-    if (PEM_read_bio(bio.get(), &name, &header, &bytes, &length) != 1) break;
+-    ncrypto::DataPointer owned_name(name, strlen(name) + 1);
+-    ncrypto::DataPointer owned_header(header, header ? strlen(header) + 1 : 0);
+-    ncrypto::DataPointer owned_data(bytes, static_cast<size_t>(length));
+-    const std::string_view label(name);
++  while (auto block = ReadPemBlock(&remaining)) {
++    const auto label = block->label;
+     PemKeyKind kind = PemKeyKind::None;
+     if (private_key) {
+       if (label == "PRIVATE KEY") kind = PemKeyKind::PrivatePkcs8;
+@@ -608,13 +701,13 @@
+       else if (label == "RSA PRIVATE KEY") kind = PemKeyKind::RsaPrivate;
+       else if (label == "EC PRIVATE KEY") kind = PemKeyKind::EcPrivate;
+       if (kind != PemKeyKind::None)
+-        return {kind, std::move(owned_data), std::move(owned_header)};
++        return {kind, std::move(block->data), std::move(block->header)};
+     } else if (label == "PUBLIC KEY" && public_key.kind == PemKeyKind::None) {
+-      public_key = {PemKeyKind::PublicSpki, std::move(owned_data), std::move(owned_header)};
+-    } else if (label == "RSA PUBLIC KEY" && rsa_public.kind == PemKeyKind::None) {
+-      rsa_public = {PemKeyKind::RsaPublic, std::move(owned_data), std::move(owned_header)};
++      public_key = {PemKeyKind::PublicSpki, std::move(block->data), std::move(block->header)};
++    } else if (label == "RSA PUBLIC KEY" && rsa_public.kind == PemKeyKind::None) {
++      rsa_public = {PemKeyKind::RsaPublic, std::move(block->data), std::move(block->header)};
+     } else if (label == "CERTIFICATE" && certificate.kind == PemKeyKind::None) {
+-      certificate = {PemKeyKind::Certificate, std::move(owned_data), std::move(owned_header)};
++      certificate = {PemKeyKind::Certificate, std::move(block->data), std::move(block->header)};
+     }
+   }
+   if (public_key.kind != PemKeyKind::None) return public_key;
