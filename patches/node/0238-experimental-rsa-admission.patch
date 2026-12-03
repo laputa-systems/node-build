@@ -1,0 +1,71 @@
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -1575,9 +1575,13 @@
+     return KeyObjectHandle::Create(env, addRefWithType(KeyType::kKeyTypePublic))
+         .ToLocal(out);
+   } else if (config.format == EVPKeyPointer::PKFormatType::JWK) {
++    auto public_key = addRefWithType(KeyType::kKeyTypePublic);
++    if (!public_key) {
++      THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to create public key");
++      return false;
++    }
+     *out = Object::New(env->isolate());
+-    return ExportJWKInner(
+-        env, addRefWithType(KeyType::kKeyTypePublic), *out, false);
++    return ExportJWKInner(env, public_key, *out, false);
+   } else if (config.format == EVPKeyPointer::PKFormatType::RAW_PUBLIC) {
+     if (GetEc()) return ExportEc(env, *this, config, false).ToLocal(out);
+     if (GetMlkem()) return ExportMlkem(env, *this, config, false).ToLocal(out);
+@@ -2449,7 +2453,7 @@
+   }
+   if (GetRsa() && key_type_ == kKeyTypePrivate && type == kKeyTypePublic) {
+     OwnedRsaKey public_key(gshim_rsa_public_only(GetRsa()));
+-    CHECK(public_key);
++    if (!public_key) return {};
+     return CreateRsa(type, std::move(public_key));
+   }
+   return KeyObjectData(type, data_);
+@@ -2569,6 +2573,10 @@
+ 
+ MaybeLocal<Object> KeyObjectHandle::Create(Environment* env,
+                                            const KeyObjectData& data) {
++  if (!data) {
++    THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to create key");
++    return {};
++  }
+   if (IsRetiredKey(data)) {
+     THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+         env, "key algorithm is not supported by this Node.js build");
+@@ -2647,6 +2655,10 @@
+         if (!data) return;
+         if (type == kKeyTypePublic && data.GetKeyType() == kKeyTypePrivate) {
+           key->data_ = data.addRefWithType(kKeyTypePublic);
++          if (!key->data_) {
++            THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to create public key");
++            return;
++          }
+         } else {
+           key->data_ = std::move(data);
+         }
+@@ -2659,6 +2671,10 @@
+         if (type == kKeyTypePublic &&
+             key->data_.GetKeyType() == kKeyTypePrivate) {
+           key->data_ = key->data_.addRefWithType(kKeyTypePublic);
++          if (!key->data_) {
++            THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to create public key");
++            return;
++          }
+         } else if (type == kKeyTypePrivate &&
+                    key->data_.GetKeyType() == kKeyTypePublic) {
+           THROW_ERR_CRYPTO_INVALID_JWK(
+@@ -2675,6 +2691,10 @@
+       auto data = KeyObjectData::GetPublicOrPrivateKeyFromJs(args, &offset);
+       if (!data) return;
+       key->data_ = data.addRefWithType(kKeyTypePublic);
++      if (!key->data_) {
++        THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to create public key");
++        return;
++      }
+     } else {
+       if (auto data =
+               KeyObjectData::GetPrivateKeyFromJs(args, &offset, false)) {
