@@ -127,10 +127,10 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     }
   }
   auto* builder = rustls_server_config_builder_new();
-  if (options.protocol_versions != ProtocolVersions::kTls12And13 || options.cipher_suites) {
+  if (options.protocol_versions != ProtocolVersions::kTls12And13 || options.cipher_suites || options.kx_groups) {
     rustls_server_config_builder_free(builder);
     const rustls_crypto_provider* provider = nullptr;
-    uint32_t provider_result = ConfigureCryptoProvider(options.cipher_suites, &provider);
+    uint32_t provider_result = ConfigureCryptoProvider(options.cipher_suites, options.kx_groups, &provider);
     if (provider_result != RUSTLS_RESULT_OK) {
       for (const auto* stapled : stapled_keys) rustls_certified_key_free(stapled);
       if (error) *error = ErrorFromRustls(provider_result);
