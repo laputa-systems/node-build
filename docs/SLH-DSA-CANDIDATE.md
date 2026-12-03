@@ -5,8 +5,9 @@ This isolated candidate pins `slh-dsa` 0.2.0 and applies the patch derived from
 The patched crate source matches that commit. The Node APIs do not use this
 candidate yet. Do not promote it as SLH-DSA support. The non-applied draft
 [Node patch](../drafts/slh-dsa/0219-owned-slh-classic.patch) records the separate
-integration work. It still has truncated-DER diagnostic and provider-fallback
-questions, and it has not passed the review and stack gates below.
+integration work. It covers representative truncated-DER diagnostics but still
+has a provider-fallback question and has not passed the review and stack gates
+below.
 
 The C interface keeps keys in opaque handles. It uses caller-provided buffers
 for signatures and encodings and returns allocation or entropy failure. Private
