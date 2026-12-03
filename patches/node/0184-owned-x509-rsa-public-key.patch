@@ -1,0 +1,17 @@
+--- a/src/crypto/crypto_x509.cc
++++ b/src/crypto/crypto_x509.cc
+@@ -1441,4 +1441,14 @@
+   OwnedCertificateField spki;
+   if (ReadCertificateField(cert->owned(), GSHIM_X509_SPKI_DER, &spki)) {
++    const int algorithm = gshim_key_classify_der(GSHIM_RSA_PUBLIC_SPKI, spki.data, spki.length);
++    if (algorithm == GSHIM_KEY_ALGORITHM_RSA || algorithm == GSHIM_KEY_ALGORITHM_RSA_PSS) {
++      OwnedRsaKey key(gshim_rsa_import_der(GSHIM_RSA_PUBLIC_SPKI, spki.data, spki.length));
++      if (key) {
++        auto data = KeyObjectData::CreateRsa(kKeyTypePublic, std::move(key));
++        Local<Value> value;
++        if (KeyObjectHandle::Create(env, data).ToLocal(&value)) args.GetReturnValue().Set(value);
++        return;
++      }
++    }
+     if (gshim_key_classify_der(GSHIM_RSA_PUBLIC_SPKI, spki.data, spki.length) == GSHIM_KEY_ALGORITHM_X25519) {
+       gshim_x25519_key* raw_x25519 = nullptr;
