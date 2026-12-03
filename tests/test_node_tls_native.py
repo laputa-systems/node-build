@@ -25,6 +25,25 @@ class NodeTlsNativeTest(unittest.TestCase):
                 subprocess.run([node, str(script), str(REPO_ROOT / "tests/fixtures"), reference],
                                check=True, timeout=60)
 
+    def test_configured_signature_schemes_and_shared_results(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY",
+            str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node"),
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixtures = REPO_ROOT / "tests/fixtures"
+        for server in (reference, str(binary)):
+            with self.subTest(server=server):
+                subprocess.run([server, str(fixtures / "tls/node-sigalgs.cjs"), str(fixtures),
+                                reference, str(binary)], check=True, timeout=60)
+                subprocess.run([server, str(fixtures / "tls/node-sigalgs-order.cjs"), str(fixtures),
+                                reference], check=True, timeout=30)
+        subprocess.run([str(binary), "-e", ("const assert=require('assert');const tls=require('tls');"
+                        "assert.throws(()=>tls.createSecureContext({sigalgs:'ECDSA+SHA512'}),"
+                        "{code:'ERR_CRYPTO_UNSUPPORTED_OPERATION'})")], check=True, timeout=10)
+
     def test_configured_crls_check_peer_chain(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY",

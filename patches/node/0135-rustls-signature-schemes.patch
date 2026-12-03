@@ -1,0 +1,183 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -72,6 +72,7 @@
+   int rustls_max_version() const { return rustls_max_version_; }
+   uint64_t rustls_disabled_versions() const { return rustls_disabled_versions_; }
+   const node_rustls::CipherConfig& rustls_ciphers() const { return rustls_ciphers_; }
++  const std::optional<std::vector<uint16_t>>& rustls_signature_schemes() const { return rustls_signature_schemes_; }
+   bool prefer_server_cipher_order() const { return prefer_server_cipher_order_; }
+ 
+   // Non-const ctx() that allows for non-default initialization of
+@@ -196,6 +197,7 @@
+   int rustls_max_version_ = 0;
+   uint64_t rustls_disabled_versions_ = 0;
+   node_rustls::CipherConfig rustls_ciphers_;
++  std::optional<std::vector<uint16_t>> rustls_signature_schemes_;
+   bool prefer_server_cipher_order_ = false;
+ 
+ #ifdef NODE_OPENSSL_HAS_CERT_COMP
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1,4 +1,5 @@
+ #include "crypto/crypto_context.h"
++#include "crypto/rustls/signature_schemes.h"
+ #include "base_object-inl.h"
+ #include "crypto/crypto_bio.h"
+ #include "crypto/crypto_common.h"
+@@ -1843,6 +1844,7 @@
+   rustls_disabled_versions_ = 0;
+   prefer_server_cipher_order_ = false;
+   rustls_ciphers_ = {};
++  rustls_signature_schemes_.reset();
+   rustls_server_cache_key_.reset();
+   rustls_server_cache_.reset();
+ }
+@@ -2243,6 +2245,9 @@
+ 
+   if (!SSL_CTX_set1_sigalgs_list(sc->ctx_.get(), *sigalgs))
+     return ThrowCryptoError(env, ERR_get_error());
++  auto schemes = node_rustls::ParseSignatureSchemes(std::string_view(*sigalgs, sigalgs.length()));
++  if (!schemes) return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env, "Unsupported TLS signature scheme");
++  sc->rustls_signature_schemes_ = std::move(*schemes);
+ }
+ 
+ #ifndef OPENSSL_NO_ENGINE
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -26,6 +26,7 @@
+ #include "crypto/rustls/rustls_identity.h"
+ #include "crypto/rustls/node_peer_certificate.h"
+ #include "crypto/rustls/rustls_ffi.h"
++#include "crypto/rustls/signature_schemes.h"
+ #include <algorithm>
+ #include <cstdio>
+ #include "async_wrap-inl.h"
+@@ -449,6 +450,7 @@
+   if (!crls.empty())
+     context_options.crl_directory = sc_->rustls_trust().crl_directory().get();
+   context_options.max_send_fragment = rustls_max_send_fragment_;
++  context_options.signature_schemes = sc_->rustls_signature_schemes();
+   rustls_context_ = node_rustls::ClientContext::Create(context_options, &error);
+   if (!rustls_context_) {
+     RustlsError(error);
+@@ -543,13 +545,14 @@
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+       rustls_request_cert_, rustls_reject_unauthorized_, session_timeout,
+       identity_owner->prefer_server_cipher_order(), std::move(client_crls),
+-      std::move(crl_directory)};
++      std::move(crl_directory), identity_owner->rustls_signature_schemes()};
+   rustls_server_context_ = cache ? sc_->FindRustlsServerContext(cache_key) : nullptr;
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+         {*identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
+          client_auth, keylog, session_timeout, ocsp_response,
+-         identity_owner->prefer_server_cipher_order(), additional_identities}, &error);
++         identity_owner->prefer_server_cipher_order(), additional_identities,
++         identity_owner->rustls_signature_schemes()}, &error);
+     if (!rustls_server_context_) {
+       RustlsError(error);
+       return false;
+@@ -729,10 +732,19 @@
+   HandleScope handle_scope(env()->isolate());
+   Context::Scope context_scope(env()->context());
+   Local<Value> err = Exception::Error(OneByteString(env()->isolate(), error.message));
+-  if (error.code == RUSTLS_RESULT_ALERT_NO_APPLICATION_PROTOCOL) {
++  const char* code = nullptr;
++  if (error.code == RUSTLS_RESULT_ALERT_NO_APPLICATION_PROTOCOL) code = "EPROTO";
++  if (error.code == RUSTLS_RESULT_NO_SHARED_SIGNATURE_ALGORITHMS)
++    code = "ERR_SSL_NO_SHARED_SIGNATURE_ALGORITHMS";
++  if (error.code == RUSTLS_RESULT_NO_SHARED_CIPHER) code = "ERR_SSL_NO_SHARED_CIPHER";
++  if (error.code == RUSTLS_RESULT_NO_SUITABLE_SIGNATURE_ALGORITHM)
++    code = "ERR_SSL_NO_SUITABLE_SIGNATURE_ALGORITHM";
++  if (error.code == RUSTLS_RESULT_ALERT_HANDSHAKE_FAILURE)
++    code = "ERR_SSL_SSL/TLS_ALERT_HANDSHAKE_FAILURE";
++  if (code) {
+     Local<Object> object;
+     if (!err->ToObject(env()->context()).ToLocal(&object) ||
+-        !Set(env(), object, env()->code_string(), "EPROTO")) return;
++        !Set(env(), object, env()->code_string(), code)) return;
+   }
+   MakeCallback(env()->onerror_string(), 1, &err);
+ }
+@@ -1714,74 +1726,13 @@
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+ 
+-  SSL* ssl = w->ssl_.get();
+-  int nsig = SSL_get_shared_sigalgs(ssl, 0, nullptr, nullptr, nullptr, nullptr,
+-                                    nullptr);
+-  MaybeStackBuffer<Value, 16> ret_arr(env->isolate(), nsig);
+-
+-  for (int i = 0; i < nsig; i++) {
+-    int hash_nid;
+-    int sign_nid;
+-    std::string sig_with_md;
+-
+-    SSL_get_shared_sigalgs(ssl, i, &sign_nid, &hash_nid, nullptr, nullptr,
+-                           nullptr);
+-
+-    switch (sign_nid) {
+-      case NID_rsaEncryption:
+-        sig_with_md = "RSA+";
+-        break;
+-
+-      case NID_rsassaPss:
+-        sig_with_md = "RSA-PSS+";
+-        break;
+-
+-      case NID_dsa:
+-        sig_with_md = "DSA+";
+-        break;
+-
+-      case NID_X9_62_id_ecPublicKey:
+-        sig_with_md = "ECDSA+";
+-        break;
+-
+-      case NID_ED25519:
+-        sig_with_md = "Ed25519+";
+-        break;
+-
+-      case NID_ED448:
+-        sig_with_md = "Ed448+";
+-        break;
+-#ifndef OPENSSL_NO_GOST
+-      case NID_id_GostR3410_2001:
+-        sig_with_md = "gost2001+";
+-        break;
+-
+-      case NID_id_GostR3410_2012_256:
+-        sig_with_md = "gost2012_256+";
+-        break;
+-
+-      case NID_id_GostR3410_2012_512:
+-        sig_with_md = "gost2012_512+";
+-        break;
+-#endif  // !OPENSSL_NO_GOST
+-      default:
+-        const char* sn = OBJ_nid2sn(sign_nid);
+-
+-        if (sn != nullptr) {
+-          sig_with_md = std::string(sn) + "+";
+-        } else {
+-          sig_with_md = "UNDEF+";
+-        }
+-        break;
+-    }
+-
+-    const char* sn_hash = OBJ_nid2sn(hash_nid);
+-    if (sn_hash != nullptr) {
+-      sig_with_md += std::string(sn_hash);
+-    } else {
+-      sig_with_md += "UNDEF";
+-    }
+-    ret_arr[i] = OneByteString(env->isolate(), sig_with_md);
++  auto schemes = w->rustls_session_ ? w->rustls_session_->SharedSignatureSchemes()
++                                    : std::vector<uint16_t>{};
++  MaybeStackBuffer<Value, 16> ret_arr(env->isolate(), schemes.size());
++  for (size_t i = 0; i < schemes.size(); i++) {
++    auto name = node_rustls::SignatureSchemeDisplayName(schemes[i]);
++    CHECK(!name.empty());
++    ret_arr[i] = OneByteString(env->isolate(), name);
+   }
+ 
+   args.GetReturnValue().Set(ret_arr.ToArray());

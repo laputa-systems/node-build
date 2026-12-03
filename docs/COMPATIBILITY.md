@@ -84,6 +84,11 @@ An explicit CRL combined with OpenSSL default CA paths still prevents the handsh
 The Rust shim computes the subject-name hashes used for CA directory filenames. Directly trusted leaves require a verifiable
 chain when revocation checking is enabled.
 
+The TLS `sigalgs` option accepts RSA-PSS and RSA PKCS#1 with SHA-256, SHA-384,
+or SHA-512, ECDSA with SHA-256 or SHA-384, and Ed25519. Other valid OpenSSL
+signature schemes raise `ERR_CRYPTO_UNSUPPORTED_OPERATION` during context creation.
+`getSharedSigalgs()` reports the supported intersection for the active handshake.
+
 Rustls handles server ticket resumption. A server requesting a client certificate
 with an empty session ID context performs a full handshake on every connection.
 A server with a `newSession` or

@@ -107,7 +107,25 @@ WEBPKI_DIRECTORY_FILES = {
     "src/end_entity.rs": ("21fc3313634f6ef49847a22f15df0d14dd0d8604ef526fa0e3c0fd220791b89f", "14a67e292987eb8df2e207effdfaac0fe9b56162bdd84868ed05eb4a4170eeec"),
     "src/lib.rs": ("15886ab5354f3dfc5a2298b442e588f718af989cfd13e3ec7e55b0cb5fdd87da", "297d38fb9312ef29b22e4b93d747bd76b44e43a46a99e9e734d822a797113558"),
 }
+RUSTLS_FFI_SIGALG_PATCH = Path("patches/rustls-ffi/0023-signature-schemes.patch")
 RUSTLS_FFI_ALPN_PATCH = Path("patches/rustls-ffi/0021-tls12-alpn-selection.patch")
+RUSTLS_SIGALG_PATCH = Path("patches/rustls/0010-signature-schemes.patch")
+RUSTLS_SIGALG_FILES = {
+    'src/client/builder.rs': ('aa2df5ce333599e3acd9cbf6f7758eb5444f6d9cf4b66c0a84130fc7e6a55f4b', 'b1286d6c10b052403a9c99d134252c093f451a8dd53eede6d6f04eaf3238d2a1'),
+    'src/client/client_conn.rs': ('7cf3803f3b95e078743d687ab08b8c1d183c0c27a502a2a3d4403a512874b92d', 'b5a6bda454a7ba201971ce3807c31915d223c00f176f67454650bf4c3485ccfd'),
+    'src/client/common.rs': ('3a7485fc2ccc54e19c4e619654b854277b624dd53b4d0d7991b1a0ff546f621d', '2e398ac4b6a410b960f55ac49a7518d1cc2a1429a50943259a9dd9179547e564'),
+    'src/client/hs.rs': ('37f374e9fa3158e92859c7dd0cba1112e554719eb823a5d69322ea62bd818b24', '6a558c65be79b5eac4d156911d4d349a3e389cf6ad93105cc86dced08202e9ad'),
+    'src/client/tls12.rs': ('169295b363f745d24a7887521f6055161e40a2e91612bf0d1b92645062d9a8d3', '7976cb0770aa85e4b9477270efa90a555c04eea87f8874742ce5e74d1ad799ae'),
+    'src/client/tls13.rs': ('33cb7515303a456e47d0aeac5c89bfd9f9706f347ec95e4cadc658b0bad0c1ce', 'eb57790ddf6eaa56c98090108a178998cf5574f46359850ec97e3fcca00cab0b'),
+    'src/common_state.rs': ('c2ea4bad7ffa8ffd56557d2ba9f61089593539006795250aa289046da3751eef', '7c430d7181520a9f943ed597b40bf26a12d004bfad8ff8ec69c9896f1b75ec04'),
+    'src/error.rs': ('08ddfada2a3473d853cbe7634e65c2c26e5545eff7902a7fca70b536dc2b94a6', '5aa1a1b4bbc74d443719322383d5c89388019456593096501026af9a0e7258b1'),
+    'src/server/builder.rs': ('4ec5532bbaaf9d60ae2fb577e8f463e2f3f6915aa80d0f11627829214fa7eb8c', '3be83d36c2d9d3e0c66c27060dcf590e3c48aad92dd7f0297031224a93e3e4c7'),
+    'src/server/common.rs': ('aef13bfc295f17218aa9b157f69c6fdfb9802ee90263acd43e880465a707bb20', '3b7e9f5e61bb2025c7e442adf46eb06ee4cd8874abea15384be8c7b607302376'),
+    'src/server/hs.rs': ('d38caab4b9528ab0e65a874ef81c09bac379738c6c54e65453ed55dfcbc2542d', 'f5fd6dad2b5bc50e03ed3cbb5b5f9a16d9275340c04648caa0e65e9549e21a22'),
+    'src/server/server_conn.rs': ('17ec580b3073b64036de1b030ced385d8ab2559ee58b334c32c84b80dce23bef', 'dd89b507818a15218360c9436ea9dafb0299c1520e34bb0e0d0bc97999110fa8'),
+    'src/server/tls12.rs': ('282e08900c1ea07e9e6de8f1d1c9830819a473d4b043e19879139a6072813dff', '5303377d55d6bf72e2eac663fa241cc8411d2a26648f568294486684ddf9c168'),
+    'src/server/tls13.rs': ('bd2482dad0811a179ea55af468f59d567e520a533a021a0e2f99c3b2afdbf18c', '756da58ea5a55c45389a5bee2fbcc9bdde74439781e5655a5ae5562a7c6dd6c8'),
+}
 RUSTLS_ALPN_FRAGMENT_PATCH = Path("patches/rustls/0009-alpn-fragment-size.patch")
 RUSTLS_ALPN_FRAGMENT_FILE = "src/server/tls12.rs"
 RUSTLS_ALPN_FRAGMENT_SHA256 = "282e08900c1ea07e9e6de8f1d1c9830819a473d4b043e19879139a6072813dff"
@@ -145,7 +163,7 @@ NODE_HEADER = Path("deps/ncrypto/graviola_shim.h")
 NODE_PATCH = Path("patches/node/0001-graviola-crypto-divert.patch")
 TLS_SOURCES = ("node_peer_certificate.cc", "node_peer_certificate.h", "rustls_identity.cc", "rustls_identity.h", "rustls_client.cc",
                "rustls_client.h", "rustls_server.cc", "rustls_server.h", "rustls_ffi.h",
-               "trust_store.cc", "trust_store.h", "trust_state.h", "cipher_config.h")
+               "trust_store.cc", "trust_store.h", "trust_state.h", "cipher_config.h", "signature_schemes.h")
 LINK_STAMP = ".graviola-shim.sha256"
 LOCKED_CRATES = frozenset({
     "aes", "argon2", "cbc", "graviola", "hkdf", "hmac", "md-5", "pbkdf2", "pkcs8", "scrypt", "sha1", "sha2", "subtle", "time", "x509-parser", "zeroize",
@@ -310,6 +328,8 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                 result = (GRAVIOLA_RSA_FILES | GRAVIOLA_RSA_KEYS_FILES)[source][1]
             if name == RUSTLS_CRATE and source in RUSTLS_ALPN_FILES:
                 result = RUSTLS_ALPN_FILES[source][1]
+            if name == RUSTLS_CRATE and source in RUSTLS_SIGALG_FILES:
+                result = RUSTLS_SIGALG_FILES[source][1]
             try:
                 actual = hashing.sha256_file(vendor / name / source)
             except OSError as error:
@@ -322,12 +342,23 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             for source, (_, result) in RUSTLS_ALPN_FILES.items():
                 if source == RUSTLS_ALPN_FRAGMENT_FILE:
                     result = RUSTLS_ALPN_FRAGMENT_SHA256
+                if source in RUSTLS_SIGALG_FILES:
+                    result = RUSTLS_SIGALG_FILES[source][1]
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
                     raise CryptoShimError(f"patched rustls ALPN source unavailable: {error}") from error
                 if actual != result or not isinstance(files, dict) or files.get(source) != result:
                     raise CryptoShimError(f"patched rustls ALPN source {source} does not match its pinned checksum")
+        if name == RUSTLS_CRATE and patched:
+            files = record.get("files")
+            for source, (_, result) in RUSTLS_SIGALG_FILES.items():
+                try:
+                    actual = hashing.sha256_file(vendor / name / source)
+                except OSError as error:
+                    raise CryptoShimError(f"patched rustls signature source unavailable: {error}") from error
+                if actual != result or not isinstance(files, dict) or files.get(source) != result:
+                    raise CryptoShimError(f"patched rustls signature source {source} does not match its pinned checksum")
         if name == WEBPKI_CRATE and patched:
             files = record.get("files")
             for source, (_, result) in (WEBPKI_FILES | WEBPKI_CRL_FILES | WEBPKI_DIRECT_CRL_FILES | WEBPKI_DIRECTORY_FILES).items():
@@ -554,6 +585,30 @@ def patch_rustls_alpn_fragment(repo_root: Path, vendor: Path) -> None:
                 result=RUSTLS_ALPN_FRAGMENT_SHA256, label="rustls ALPN fragment size")
 
 
+def patch_rustls_sigalgs(repo_root: Path, vendor: Path) -> None:
+    crate = vendor / RUSTLS_CRATE
+    record_path = crate / ".cargo-checksum.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or not isinstance(record.get("files"), dict):
+            raise CryptoShimError("original rustls signature checksum record is invalid")
+        patch_path = repo_root / RUSTLS_SIGALG_PATCH
+        targets = {item.path for item in node_patches.parse_patch(patch_path.read_text(encoding="utf-8"))}
+        if targets != set(RUSTLS_SIGALG_FILES):
+            raise CryptoShimError("rustls signature patch targets differ from the pinned files")
+        for source, (original, _) in RUSTLS_SIGALG_FILES.items():
+            if hashing.sha256_file(crate / source) != original or record["files"].get(source) != original:
+                raise CryptoShimError(f"original rustls signature source {source} does not match its pinned checksum")
+        node_patches.apply_patch(crate, patch_path)
+        for source, (_, result) in RUSTLS_SIGALG_FILES.items():
+            if hashing.sha256_file(crate / source) != result:
+                raise CryptoShimError(f"patched rustls signature source {source} does not match its pinned checksum")
+            record["files"][source] = result
+        record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+    except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
+        raise CryptoShimError(f"cannot patch rustls signatures: {error}") from error
+
+
 def patch_rustls_graviola(repo_root: Path, vendor: Path) -> None:
     crate = vendor / RUSTLS_GRAVIOLA_CRATE
     record_path = crate / ".cargo-checksum.json"
@@ -767,6 +822,7 @@ def fetch(repo_root: Path) -> Path:
         patch_rustls_crl(repo_root, staging)
         patch_rustls_alpn(repo_root, staging)
         patch_rustls_alpn_fragment(repo_root, staging)
+        patch_rustls_sigalgs(repo_root, staging)
         patch_rustls_graviola(repo_root, staging)
         patch_pkcs5(repo_root, staging)
         patch_pbe_secrets(repo_root, staging)
@@ -787,11 +843,11 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
 
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
                                   GRAVIOLA_RSA_KEYS_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH,
-                                  RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH,
+                                  RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH, RUSTLS_FFI_SIGALG_PATCH,
                                   *(item[0] for item in RUSTLS_CRL_FILES.values()),
                                   *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
                                   PKCS5_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH,
-                                  RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH, RUSTLS_ALPN_PATCH, RUSTLS_ALPN_FRAGMENT_PATCH,
+                                  RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH, RUSTLS_ALPN_PATCH, RUSTLS_ALPN_FRAGMENT_PATCH, RUSTLS_SIGALG_PATCH,
 
                                   *(entry[2] for entry in PBE_SECRET_PATCHES)))
     except OSError as error:
