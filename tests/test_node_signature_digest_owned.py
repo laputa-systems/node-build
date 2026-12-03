@@ -39,3 +39,17 @@ class OwnedSignatureDigestTest(unittest.TestCase):
         result = subprocess.run([binary, str(fixture)], capture_output=True, text=True,
                                 check=True, timeout=30)
         self.assertEqual(result.stdout, 'signature digest errors passed\n')
+
+    def test_dss1_signature_alias_matches_sha1_policy(self):
+        binary = os.environ.get('NODE_BUILD_TEST_BINARY')
+        reference = os.environ.get('NODE_REFERENCE')
+        if not binary or not reference:
+            self.skipTest('native Node and stock Node are required')
+        fixture = ROOT / 'tests/fixtures/crypto/signature-dss1-alias.cjs'
+        env = os.environ.copy()
+        env.pop('NODE_OPTIONS', None)
+        for args in ([reference, str(fixture), 'stock'], [binary, str(fixture)]):
+            with self.subTest(node=args[0]):
+                result = subprocess.run(args, capture_output=True, text=True,
+                                        env=env, check=True, timeout=30)
+                self.assertEqual(result.stdout, 'dss1 signature policy passed\n')
