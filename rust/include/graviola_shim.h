@@ -205,6 +205,11 @@ gshim_x509* gshim_x509_new_trust(const uint8_t* data, size_t len);
 void gshim_x509_free(gshim_x509* cert);
 /* Returns 1 for an issuer match, 0 for a mismatch, or -1 if unsupported. */
 int gshim_x509_issued_by(const gshim_x509* subject, const gshim_x509* issuer);
+typedef struct gshim_rsa_key gshim_rsa_key;
+enum { GSHIM_X509_ECDSA_P256 = 1, GSHIM_X509_ECDSA_P384 = 2 };
+/* Verification returns 1 for valid, 0 for invalid or retired, and -1 for unsupported input. */
+int gshim_x509_verify_rsa(const gshim_x509* cert, const gshim_rsa_key* key);
+int gshim_x509_verify_ecdsa(const gshim_x509* cert, int curve, const uint8_t* point, size_t point_len);
 /* Store issuer lookup permits an issuer without certificate-signing key usage. */
 int gshim_x509_likely_issued_by(const gshim_x509* subject, const gshim_x509* issuer);
 int gshim_x509_get(const gshim_x509* cert, int field, gshim_x509_value** value);
@@ -354,7 +359,6 @@ enum {
  * The recognized key must still be imported and validated by its provider. */
 int gshim_key_classify_der(int format, const uint8_t* der, size_t len);
 
-typedef struct gshim_rsa_key gshim_rsa_key;
 
 /* The DER input is PKCS#1; is_private is exactly 0 or 1. */
 gshim_rsa_key* gshim_rsa_import_pkcs1(int is_private, const uint8_t* der, size_t len);

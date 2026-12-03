@@ -194,7 +194,7 @@ pub unsafe extern "C" fn gshim_rsa_export_der(
     i32::from(length.is_some())
 }
 
-fn signature_digest(id: i32) -> Option<graviola::signing::rsa::SignatureDigest> {
+pub(crate) fn signature_digest(id: i32) -> Option<graviola::signing::rsa::SignatureDigest> {
     use graviola::signing::rsa::SignatureDigest::*;
     match id { 1 => Some(Sha256), 2 => Some(Sha384), 3 => Some(Sha512),
         4 => Some(Sha3_256), 5 => Some(Sha3_512), 8 => Some(Sha3_384), _ => None }
@@ -307,6 +307,35 @@ pub unsafe extern "C" fn gshim_rsa_verify_prehashed(
     };
     if result.is_ok() { super::record_service("rsa-signature"); }
     i32::from(result.is_ok())
+}
+
+pub(crate) fn verify_certificate_signature(
+    key: &RsaKey, digest: i32, pss: Option<crate::rsa_pss::PssRestrictions>,
+    hash: &[u8], signature: &[u8],
+) -> Option<bool> {
+    use crate::rsa_pss::RsaAlgorithm;
+    use graviola::signing::rsa::{PssParameters, PssVerifySalt};
+    let algorithm = signature_digest(digest)?;
+    let public = match &key.material {
+        RsaMaterial::Public(key) => Arc::clone(key),
+        RsaMaterial::Private(key) => Arc::new(key.public_key()),
+    };
+    let verifier = public.verifying_key();
+    let result = match pss {
+        None if matches!(key.algorithm, RsaAlgorithm::Rsa) =>
+            verifier.verify_pkcs1_prehashed(algorithm, hash, signature),
+        None => return Some(false),
+        Some(params) => {
+            if let RsaAlgorithm::Pss { restrictions: Some(key_params), .. } = &key.algorithm {
+                if key_params.hash != params.hash || key_params.mgf1 != params.mgf1 ||
+                   params.minimum_salt < key_params.minimum_salt { return Some(false); }
+            }
+            verifier.verify_pss_prehashed_with_mgf1(
+                PssParameters { digest: algorithm, mgf1_digest: params.mgf1.mgf1() },
+                hash, signature, PssVerifySalt::Exact(params.minimum_salt))
+        }
+    };
+    Some(result.is_ok())
 }
 
 fn public_parameters(key: &RsaKey) -> Option<(u32, u32)> {

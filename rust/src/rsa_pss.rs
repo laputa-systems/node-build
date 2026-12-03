@@ -57,7 +57,7 @@ fn integer(input: &[u8]) -> Option<usize> {
     bytes.iter().try_fold(0usize, |value, &byte| value.checked_mul(256)?.checked_add(usize::from(byte)))
 }
 
-fn restrictions(input: &[u8]) -> Option<PssRestrictions> {
+pub(crate) fn restrictions(input: &[u8]) -> Option<PssRestrictions> {
     let (mut fields, _, rest) = take(input, 0x30)?;
     if !rest.is_empty() { return None; }
     let mut value = PssRestrictions { hash: PssHash::Sha1, mgf1: PssHash::Sha1, minimum_salt: 20 };

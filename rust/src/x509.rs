@@ -2179,6 +2179,81 @@ fn parse_certificate_input(input: &[u8]) -> Option<X509Handle> {
     Some(cert)
 }
 
+/// # Safety
+/// Both handles must be live for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_verify_rsa(cert: *const X509Handle, key: *const crate::rsa_key::RsaKey) -> i32 {
+    // SAFETY: handles are retained by the caller for the duration of the call.
+    let (Some(cert), Some(key)) = (unsafe { super::shared(cert) }, unsafe { super::shared(key) }) else { return -1 };
+    if cert.signature_algorithm != cert.tbs_signature_algorithm { return 0; }
+    let Some(signature) = cert.signature_value.as_deref() else { return 0 };
+    let (digest, pss) = match cert.signature_oid.as_str() {
+        "1.2.840.113549.1.1.5" | "1.2.840.113549.1.1.4" => return 0,
+        "1.2.840.113549.1.1.11" => (super::DigestAlg::Sha256, None),
+        "1.2.840.113549.1.1.12" => (super::DigestAlg::Sha384, None),
+        "1.2.840.113549.1.1.13" => (super::DigestAlg::Sha512, None),
+        "2.16.840.1.101.3.4.3.14" => (super::DigestAlg::Sha3_256, None),
+        "2.16.840.1.101.3.4.3.15" => (super::DigestAlg::Sha3_384, None),
+        "2.16.840.1.101.3.4.3.16" => (super::DigestAlg::Sha3_512, None),
+        "1.2.840.113549.1.1.10" => {
+            let Some(params) = cert.signature_parameters.as_deref().and_then(crate::rsa_pss::restrictions) else { return -1 };
+            if params.hash == crate::rsa_pss::PssHash::Sha1 { return 0; }
+            let Some(digest) = super::DigestAlg::from_id(params.hash.id()) else { return -1 };
+            (digest, Some(params))
+        }
+        _ => return -1,
+    };
+    if pss.is_none() && cert.signature_parameters.as_deref().is_some_and(|p| p != [0x05, 0x00]) { return -1; }
+    let digest_id = match digest {
+        super::DigestAlg::Sha256 => 1, super::DigestAlg::Sha384 => 2, super::DigestAlg::Sha512 => 3,
+        super::DigestAlg::Sha3_256 => 4, super::DigestAlg::Sha3_384 => 8, super::DigestAlg::Sha3_512 => 5,
+        _ => return 0,
+    };
+    let mut state = super::DigestState::new(digest);
+    state.update(&cert.signed_tbs);
+    let mut hash = vec![0; digest.size()];
+    state.finish_into(&mut hash);
+    match crate::rsa_key::verify_certificate_signature(key, digest_id, pss, &hash, signature) {
+        Some(valid) => { super::record_service("x509:verify-rsa"); i32::from(valid) }
+        None => -1,
+    }
+}
+
+/// # Safety
+/// The certificate is live and `point` is readable for `point_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_verify_ecdsa(cert: *const X509Handle, curve: i32, point: *const u8, point_len: usize) -> i32 {
+    use graviola::signing::ecdsa::{Curve, P256, P384, VerifyingKey};
+    use graviola::hashing::{Sha256, Sha384, Sha512};
+    // SAFETY: the caller retains the handle and readable point during this call.
+    let (Some(cert), Some(point)) = (unsafe { super::shared(cert) }, unsafe { super::input(point, point_len) }) else { return -1 };
+    if cert.signature_algorithm != cert.tbs_signature_algorithm { return 0; }
+    let Some(signature) = cert.signature_value.as_deref() else { return 0 };
+    let digest = match cert.signature_oid.as_str() {
+        "1.2.840.10045.4.1" => return 0,
+        "1.2.840.10045.4.3.2" => 256,
+        "1.2.840.10045.4.3.3" => 384,
+        "1.2.840.10045.4.3.4" => 512,
+        _ => return -1,
+    };
+    if cert.signature_parameters.is_some() { return -1; }
+    macro_rules! verify {
+        ($curve:ty) => {{
+            let Ok(public_key) = <$curve as Curve>::PublicKey::from_x962_uncompressed(point) else { return 0 };
+            let verifier = VerifyingKey::<$curve> { public_key };
+            match digest {
+                256 => verifier.verify_asn1::<Sha256>(&[&cert.signed_tbs], signature),
+                384 => verifier.verify_asn1::<Sha384>(&[&cert.signed_tbs], signature),
+                512 => verifier.verify_asn1::<Sha512>(&[&cert.signed_tbs], signature),
+                _ => unreachable!(),
+            }.is_ok()
+        }};
+    }
+    let valid = match curve { 1 => verify!(P256), 2 => verify!(P384), _ => return -1 };
+    super::record_service("x509:verify-ecdsa");
+    i32::from(valid)
+}
+
 fn input_certificate(input: &[u8]) -> Option<X509Handle> {
     let cert = parse_certificate_input(input)?;
     peer_eligible(&cert).then_some(cert)

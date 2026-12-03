@@ -276,6 +276,18 @@ fallback in T5b. The Graviola TLS verifier's RSA PKCS#1/PSS, ECDSA and Ed25519
 verification identifiers are covered by the matcher; SHA-3 certificate
 signatures are not a supported verifier algorithm. Display-chain completion
 does not verify or change peer authorization.
+`X509Certificate.verify(publicKey)` is a separate cryptographic signature
+check. Owned RSA keys use Graviola for PKCS#1 with SHA-256/384/512 or
+SHA3-256/384/512 and RSA-PSS with supported SHA-2 parameters; PSS verifies
+the encoded MGF1 digest and exact salt length and enforces key restrictions.
+P-256 and P-384 keys use Graviola for ECDSA with SHA-256/384/512, and Ed25519
+uses the owned verifier. RSA or ECDSA signatures with SHA-1 and RSA with MD5
+return false under the retired-digest policy. Unsupported algorithms and
+encodings retain the legacy OpenSSL fallback; an owned RSA key may not have a
+legacy EVP representation and thus returns false there, including RSA/SHA-224
+and SHA3-224 signatures. ECDSA/SHA-224 and ECDSA/SHA-3, other EC curves and
+EC key extraction still use OpenSSL. This method does not perform certificate
+chain or trust verification.
 
 Both TLS roles check configured CRLs against peer certificates using webpki.
 With `--use-openssl-ca`, the context snapshots the default CA file when it
