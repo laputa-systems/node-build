@@ -42,9 +42,9 @@ pub unsafe extern "C" fn gshim_rsa_oaep(
     let params = OaepParameters { digest: hash, mgf1_digest: mgf1_hash };
     let mut result = vec![0u8; out_cap];
     let length = match encrypt {
-        1 => OaepPublicKey::from_pkcs1_der(key)
+        1 => OaepPublicKey::from_pkcs1_der_legacy(key)
             .and_then(|key| key.encrypt(data, label, params, &mut result).map(|out| out.len())),
-        0 => OaepPrivateKey::from_pkcs1_der(key)
+        0 => OaepPrivateKey::from_pkcs1_der_legacy(key)
             .and_then(|key| key.decrypt(data, label, params, &mut result).map(|out| out.len())),
         _ => { result.zeroize(); return 0; }
     };

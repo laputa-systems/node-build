@@ -432,3 +432,35 @@ fn pss_restriction_identity_and_unrestricted_type_are_preserved() {
     // SAFETY: unrestricted is released once.
     unsafe { gshim_rsa_free(unrestricted); }
 }
+
+#[test]
+fn legacy_import_is_explicit_and_short_signature_inputs_fail_cleanly() {
+    use crate::rsa_key::{gshim_rsa_import_der, gshim_rsa_sign_prehashed, gshim_rsa_verify_prehashed};
+    use graviola::signing::rsa::{SigningKey, VerifyingKey};
+    let pairs: &[(&[u8], &[u8])] = &[
+        (include_bytes!("../../tests/fixtures/crypto/rsa-legacy-512.spki.der"), include_bytes!("../../tests/fixtures/crypto/rsa-legacy-512.pkcs8.der")),
+        (include_bytes!("../../tests/fixtures/crypto/rsa-legacy-513.spki.der"), include_bytes!("../../tests/fixtures/crypto/rsa-legacy-513.pkcs8.der")),
+        (include_bytes!("../../tests/fixtures/crypto/rsa-legacy-1024.spki.der"), include_bytes!("../../tests/fixtures/crypto/rsa-legacy-1024.pkcs8.der")),
+    ];
+    for &(spki, pkcs8) in pairs {
+        assert!(VerifyingKey::from_spki_der(spki).is_err());
+        assert!(SigningKey::from_pkcs8_der(pkcs8).is_err());
+        // SAFETY: fixture slices remain readable for each call.
+        let public = unsafe { gshim_rsa_import_der(1, spki.as_ptr(), spki.len()) };
+        let private = unsafe { gshim_rsa_import_der(3, pkcs8.as_ptr(), pkcs8.len()) };
+        assert!(!public.is_null() && !private.is_null());
+        if spki == pairs[0].0 {
+            let hash = [0u8; 64];
+            let mut signature = [0u8; 64];
+            let mut length = 0;
+            // SAFETY: the handles are live and all buffers are valid and disjoint.
+            assert_eq!(unsafe { gshim_rsa_sign_prehashed(private, 3, 1, 0, hash.as_ptr(), hash.len(),
+                signature.as_mut_ptr(), signature.len(), &mut length) }, 0);
+            // SAFETY: the handle and input buffers are valid.
+            assert_eq!(unsafe { gshim_rsa_verify_prehashed(public, 3, 1, 0, hash.as_ptr(), hash.len(),
+                signature.as_ptr(), signature.len()) }, 0);
+        }
+        // SAFETY: handles are distinct and freed once.
+        unsafe { gshim_rsa_free(public); gshim_rsa_free(private); }
+    }
+}

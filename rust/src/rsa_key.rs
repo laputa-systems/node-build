@@ -98,9 +98,9 @@ pub unsafe extern "C" fn gshim_rsa_import_pkcs1(
     let Some(der) = (unsafe { super::input(der, len) }) else { return core::ptr::null_mut() };
     let Some(der) = first_pkcs1_object(der) else { return core::ptr::null_mut() };
     let material = match is_private {
-        0 => OaepPublicKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
+        0 => OaepPublicKey::from_pkcs1_der_legacy(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
         1 if wide_private_pkcs1(der) => WideSigningKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Wide(Box::new(key))),
-        1 => OaepPrivateKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Private(Box::new(key))),
+        1 => OaepPrivateKey::from_pkcs1_der_legacy(der).ok().map(|key| RsaMaterial::Private(Box::new(key))),
         _ => None,
     };
     let Some(material) = material else { return core::ptr::null_mut() };
@@ -205,20 +205,20 @@ pub unsafe extern "C" fn gshim_rsa_import_der(
     let pss = crate::rsa_pss::decode(format, der);
     let (algorithm, material) = if let Some((algorithm, pkcs1)) = pss {
         let material = match format {
-            1 => OaepPublicKey::from_pkcs1_der(pkcs1).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
+            1 => OaepPublicKey::from_pkcs1_der_legacy(pkcs1).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
             3 if wide_private_pkcs1(pkcs1) => WideSigningKey::from_pkcs1_der(pkcs1).ok().map(|key| RsaMaterial::Wide(Box::new(key))),
-            3 => OaepPrivateKey::from_pkcs1_der(pkcs1).ok().map(|key| RsaMaterial::Private(Box::new(key))),
+            3 => OaepPrivateKey::from_pkcs1_der_legacy(pkcs1).ok().map(|key| RsaMaterial::Private(Box::new(key))),
             _ => None,
         };
         (algorithm, material)
     } else {
         let material = match format {
-            0 => OaepPublicKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
-            1 => OaepPublicKey::from_spki_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
+            0 => OaepPublicKey::from_pkcs1_der_legacy(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
+            1 => OaepPublicKey::from_spki_der_legacy(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
             2 if wide_private_pkcs1(der) => WideSigningKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Wide(Box::new(key))),
-            2 => OaepPrivateKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Private(Box::new(key))),
+            2 => OaepPrivateKey::from_pkcs1_der_legacy(der).ok().map(|key| RsaMaterial::Private(Box::new(key))),
             3 if wide_private_pkcs8(der) => WideSigningKey::from_pkcs8_der(der).ok().map(|key| RsaMaterial::Wide(Box::new(key))),
-            3 => OaepPrivateKey::from_pkcs8_der(der).ok().map(|key| RsaMaterial::Private(Box::new(key))),
+            3 => OaepPrivateKey::from_pkcs8_der_legacy(der).ok().map(|key| RsaMaterial::Private(Box::new(key))),
             _ => None,
         };
         (crate::rsa_pss::RsaAlgorithm::Rsa, material)
@@ -545,11 +545,11 @@ pub unsafe extern "C" fn gshim_rsa_import_components(
     der_length(&mut der, body.len());
     der.extend_from_slice(&body);
     let key = if count == 2 {
-        OaepPublicKey::from_pkcs1_der(&der).ok().map(|key| RsaMaterial::Public(Arc::new(key)))
+        OaepPublicKey::from_pkcs1_der_legacy(&der).ok().map(|key| RsaMaterial::Public(Arc::new(key)))
     } else if wide_private_pkcs1(&der) {
         WideSigningKey::from_pkcs1_der(&der).ok().map(|key| RsaMaterial::Wide(Box::new(key)))
     } else {
-        OaepPrivateKey::from_pkcs1_der(&der).ok().map(|key| RsaMaterial::Private(Box::new(key)))
+        OaepPrivateKey::from_pkcs1_der_legacy(&der).ok().map(|key| RsaMaterial::Private(Box::new(key)))
     };
     key.map_or(core::ptr::null_mut(), |material| {
         super::record_service("rsa-key");
