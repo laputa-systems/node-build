@@ -574,7 +574,7 @@ class VendorTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
 
-            for path in (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH,
+            patch_inputs = (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH,
                          crypto_shim.GRAVIOLA_RSA_PATCH, crypto_shim.GRAVIOLA_RSA_OVERLAY,
                          crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.GRAVIOLA_RSA_KEYS_PATCH,
                          crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY, crypto_shim.GRAVIOLA_MLKEM_PATCH, crypto_shim.ARGON2_PATCH,
@@ -584,54 +584,19 @@ class VendorTest(unittest.TestCase):
                          crypto_shim.RUSTLS_FFI_DIRECTORY_PATCH, crypto_shim.RUSTLS_FFI_ALPN_PATCH, crypto_shim.RUSTLS_ALPN_PATCH, crypto_shim.RUSTLS_ALPN_FRAGMENT_PATCH,
                          *(item[0] for item in crypto_shim.RUSTLS_CRL_FILES.values()),
                          *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
-                         *(entry[2] for entry in crypto_shim.PBE_SECRET_PATCHES)):
+                         *(entry[2] for entry in crypto_shim.PBE_SECRET_PATCHES))
+            for path in patch_inputs:
                 target = root / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("original", encoding="utf-8")
             before = crypto_shim.patch_rustflags(root)
-            (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
-            after = crypto_shim.patch_rustflags(root)
-
-            self.assertEqual(len(before), 27 + len(crypto_shim.PBE_SECRET_PATCHES))
-
-            self.assertEqual(before[0], after[0])
-            self.assertNotEqual(before[1], after[1])
-            self.assertEqual(before[2], after[2])
-            (root / crypto_shim.GRAVIOLA_ED25519_PATCH).write_text("changed", encoding="utf-8")
-            ed_changed = crypto_shim.patch_rustflags(root)
-            self.assertNotEqual(after[4], ed_changed[4])
-            (root / crypto_shim.WEBPKI_PATCH).write_text("changed", encoding="utf-8")
-            web_changed = crypto_shim.patch_rustflags(root)
-            self.assertNotEqual(ed_changed, web_changed)
-            (root / crypto_shim.PKCS5_PATCH).write_text("changed", encoding="utf-8")
-
-            self.assertNotEqual(web_changed, crypto_shim.patch_rustflags(root))
-            original = crypto_shim.patch_rustflags(root)
-            (root / crypto_shim.PBE_SECRET_PATCHES[0][2]).write_text("changed", encoding="utf-8")
-            self.assertNotEqual(original, crypto_shim.patch_rustflags(root))
-            after_webpki = crypto_shim.patch_rustflags(root)
-            self.assertNotEqual(after, after_webpki)
-            (root / crypto_shim.WEBPKI_CRL_PATCH).write_text("changed", encoding="utf-8")
-            after_crl = crypto_shim.patch_rustflags(root)
-            self.assertNotEqual(after_webpki, after_crl)
-            (root / crypto_shim.RUSTLS_PATCH).write_text("changed", encoding="utf-8")
-            self.assertNotEqual(after_crl, crypto_shim.patch_rustflags(root))
-            after_rustls = crypto_shim.patch_rustflags(root)
-            (root / crypto_shim.RUSTLS_CLIENT_PATCH).write_text("changed", encoding="utf-8")
-            self.assertNotEqual(after_rustls, crypto_shim.patch_rustflags(root))
-            after_client = crypto_shim.patch_rustflags(root)
-            (root / crypto_shim.RUSTLS_VERIFY_PATCH).write_text("changed", encoding="utf-8")
-            self.assertNotEqual(after_client, crypto_shim.patch_rustflags(root))
-            after_verifier = crypto_shim.patch_rustflags(root)
-            (root / crypto_shim.RUSTLS_FRAGMENT_PATCH).write_text("changed", encoding="utf-8")
-            self.assertNotEqual(after_verifier, crypto_shim.patch_rustflags(root))
-            for path in (crypto_shim.WEBPKI_DIRECTORY_PATCH, crypto_shim.RUSTLS_FFI_DIRECTORY_PATCH,
-                         *(item[0] for item in crypto_shim.RUSTLS_CRL_FILES.values()),
-                         *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs"))):
-                before_change = crypto_shim.patch_rustflags(root)
-                (root / path).write_text("changed", encoding="utf-8")
-                self.assertNotEqual(before_change, crypto_shim.patch_rustflags(root))
-
+            self.assertEqual(len(before), len(patch_inputs))
+            for path in patch_inputs:
+                with self.subTest(path=path):
+                    (root / path).write_text("changed", encoding="utf-8")
+                    after = crypto_shim.patch_rustflags(root)
+                    self.assertEqual(sum(left != right for left, right in zip(before, after, strict=True)), 1)
+                    before = after
 
     def test_license_must_match_the_locked_manifest(self):
         entry = next(item for item in locks.load_sources(REPO_ROOT / "sources.lock.json").inputs
