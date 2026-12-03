@@ -14,9 +14,15 @@ impl Castable for rustls_crl_directory {
 }
 
 impl webpki::CrlLookup for CrlDirectory {
-    fn lookup(&self, issuer: &[u8], has_cached_issuer: bool) -> Result<Vec<Vec<u8>>, webpki::Error> {
-        CrlDirectory::lookup(self, &crate::crl_name::der_sequence(issuer), has_cached_issuer)
+    fn lookup(&self, issuer: &[u8], cached: webpki::IssuerCacheState) -> Result<Vec<Vec<u8>>, webpki::Error> {
+        CrlDirectory::lookup(self, &crate::crl_name::der_sequence(issuer), matches!(cached, webpki::IssuerCacheState::Present))
             .map_err(|_| webpki::Error::UnknownRevocationStatus)
+    }
+
+    fn same_issuer(&self, first: &[u8], second: &[u8]) -> bool {
+        let first = crate::crl_name::canonical_directory_name(&crate::crl_name::der_sequence(first));
+        let second = crate::crl_name::canonical_directory_name(&crate::crl_name::der_sequence(second));
+        matches!((first, second), (Some(first), Some(second)) if first == second)
     }
 }
 

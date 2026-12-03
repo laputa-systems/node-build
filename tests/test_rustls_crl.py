@@ -246,3 +246,24 @@ class CrlVerifierTest(unittest.TestCase):
                                              capture_output=True, text=True, check=True, timeout=15).stdout.strip()
                     self.assertEqual(oracle, "CERT_REVOKED")
                     self.assertEqual(adapter, "error 7124")
+
+    def test_directory_accepts_canonically_equal_issuer_names(self):
+        scratch = REPO_ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        fixtures = REPO_ROOT / "tests/fixtures/tls/crl-canonical"
+        with tempfile.TemporaryDirectory(dir=scratch) as temp:
+            directory = Path(temp)
+            shutil.copyfile(fixtures / "revoked-crl.pem", directory / "b7a86ec3.r0")
+            env = {**os.environ, "SSL_CERT_FILE": str(fixtures / "ca.pem"),
+                   "SSL_CERT_DIR": str(directory), "NODE_CRL_TEST_DIRECTORY": str(directory)}
+            env.pop("NODE_OPTIONS", None)
+            crl = str(self.fixtures / "earlier.pem")
+            for mode in ("server", "client"):
+                with self.subTest(mode=mode):
+                    oracle = subprocess.run([self.reference, "--use-openssl-ca", str(self.script),
+                                             str(fixtures), f"{mode}-default-ca", "revoked", crl], env=env,
+                                            capture_output=True, text=True, check=True, timeout=15).stdout.strip()
+                    adapter = subprocess.run([str(self.binary), str(fixtures), mode, "revoked", crl], env=env,
+                                             capture_output=True, text=True, check=True, timeout=15).stdout.strip()
+                    self.assertEqual(oracle, "CERT_REVOKED")
+                    self.assertEqual(adapter, "error 7124")
