@@ -41,7 +41,7 @@ Next: 7
 
 ## Decisions
 
-### NODE-6 · Linux node is Alpine-only (2026-11-26)
+**NODE-6 · Linux node is Alpine-only (2026-11-26).**
 
 Node-build publishes no `*-linux-gnu` target. The Linux builds require an Alpine (musl 1.2.6+) host; they are not a drop-in for glibc hosts. napi-rs addons that select their binding from the host libc load a GNU binding and cannot load into musl node, so workloads that need them (vite, vitest, oxlint) must run on Alpine. A glibc host with a distribution musl package can run addon-free workloads. The behavior is documented in [README.md](README.md#run-it).
 
