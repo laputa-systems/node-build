@@ -578,7 +578,8 @@ class VendorTest(unittest.TestCase):
                  patch.object(crypto_shim, "WEBPKI_V1_END_ENTITY_FILES", {}), \
                  patch.object(crypto_shim, "WEBPKI_V1_WILDCARD_FILES", {}), \
                  patch.object(crypto_shim, "WEBPKI_SELF_SIGNED_FILES", {}), \
-                 patch.object(crypto_shim, "WEBPKI_PARTIAL_DIRECT_FILES", {}):
+                 patch.object(crypto_shim, "WEBPKI_PARTIAL_DIRECT_FILES", {}), \
+                 patch.object(crypto_shim, "WEBPKI_PARTIAL_REVOCATION_FILES", {}):
                 crypto_shim.patch_webpki(root, vendor, crypto_shim.WEBPKI_CRL_PATCH, files)
                 crypto_shim.check_vendor(vendor, cargo)
                 for name in files:
@@ -626,7 +627,7 @@ class VendorTest(unittest.TestCase):
                          crypto_shim.GRAVIOLA_RSA_PATCH, crypto_shim.GRAVIOLA_RSA_OVERLAY,
                          crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.GRAVIOLA_RSA_KEYS_PATCH,
                          crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY, crypto_shim.GRAVIOLA_MLKEM_PATCH, crypto_shim.GRAVIOLA_ECDSA_PATCH, crypto_shim.GRAVIOLA_RSA_LEGACY_PATCH, crypto_shim.GRAVIOLA_WIDE_EXPONENT_PATCH, crypto_shim.GRAVIOLA_LEGACY_FACTOR_PATCH, crypto_shim.GRAVIOLA_PRIME_PATCH, crypto_shim.GRAVIOLA_PRIME_OVERLAY, crypto_shim.ARGON2_PATCH,
-                         crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.WEBPKI_DIRECT_CRL_PATCH, crypto_shim.WEBPKI_DIRECTORY_PATCH, crypto_shim.WEBPKI_BLOCKLIST_PATCH, crypto_shim.WEBPKI_V1_END_ENTITY_PATCH, crypto_shim.WEBPKI_V1_WILDCARD_PATCH, crypto_shim.WEBPKI_SELF_SIGNED_PATCH, crypto_shim.WEBPKI_PARTIAL_DIRECT_PATCH, crypto_shim.RUSTLS_FFI_SELF_SIGNED_PATCH, crypto_shim.RUSTLS_FFI_PARTIAL_PATCH, crypto_shim.PKCS5_PATCH,
+                         crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.WEBPKI_DIRECT_CRL_PATCH, crypto_shim.WEBPKI_DIRECTORY_PATCH, crypto_shim.WEBPKI_BLOCKLIST_PATCH, crypto_shim.WEBPKI_V1_END_ENTITY_PATCH, crypto_shim.WEBPKI_V1_WILDCARD_PATCH, crypto_shim.WEBPKI_SELF_SIGNED_PATCH, crypto_shim.WEBPKI_PARTIAL_DIRECT_PATCH, crypto_shim.WEBPKI_PARTIAL_REVOCATION_PATCH, crypto_shim.RUSTLS_FFI_SELF_SIGNED_PATCH, crypto_shim.RUSTLS_FFI_PARTIAL_PATCH, crypto_shim.RUSTLS_FFI_PARTIAL_REVOCATION_PATCH, crypto_shim.PKCS5_PATCH,
                          crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH,
                          crypto_shim.RUSTLS_VERIFY_PATCH, crypto_shim.RUSTLS_GRAVIOLA_PATCH, crypto_shim.RUSTLS_FRAGMENT_PATCH,
                          crypto_shim.RUSTLS_FFI_BLOCKLIST_PATCH, crypto_shim.RUSTLS_FFI_DIRECTORY_PATCH, crypto_shim.RUSTLS_FFI_ALPN_PATCH, crypto_shim.RUSTLS_FFI_SIGALG_PATCH, crypto_shim.RUSTLS_FFI_KX_PATCH, crypto_shim.RUSTLS_FFI_CERT_COMP_PATCH, crypto_shim.RUSTLS_ALPN_PATCH, crypto_shim.RUSTLS_ALPN_FRAGMENT_PATCH, crypto_shim.RUSTLS_SIGALG_PATCH, crypto_shim.RUSTLS_KX_PATCH, crypto_shim.RUSTLS_LEGACY_VERSION_PATCH, crypto_shim.RUSTLS_IDENTITY_ALERT_PATCH, crypto_shim.RUSTLS_TLS12_ALERT_PATCH,
