@@ -16,6 +16,10 @@ pub(crate) struct Reservation<'a> {
 }
 
 impl Ledger {
+    pub(crate) const fn new() -> Self {
+        Self { charged: AtomicU64::new(0) }
+    }
+
     /// Reserve before allocation. A failed pressure probe must be represented
     /// by None; it never means unlimited memory. All arithmetic is checked.
     pub(crate) fn try_reserve(&self, amount: u64, available: Option<u64>) -> Option<Reservation<'_>> {
@@ -30,6 +34,8 @@ impl Ledger {
 }
 
 impl<'a> Reservation<'a> {
+    pub(crate) fn amount(&self) -> u64 { self.amount }
+
     /// Move part of an existing charge to another owner without changing the
     /// global total. Both tokens release their own portion when destroyed.
     pub(crate) fn split(&mut self, amount: u64) -> Option<Reservation<'a>> {

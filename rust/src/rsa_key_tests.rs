@@ -19,6 +19,24 @@ fn experimental_owned_generation_keeps_odd_width_and_pss_restrictions() {
 }
 
 #[test]
+fn generated_projection_retains_charge_after_job_and_private_release() {
+    let key = crate::rsa_key::gshim_rsa_generate(2048, 65537, 0, 0, 0, -1);
+    assert!(!key.is_null());
+    // SAFETY: key remains live through both operations.
+    let public = unsafe { gshim_rsa_public_only(key) };
+    assert!(!public.is_null());
+    // SAFETY: key is a live generated private handle.
+    unsafe { crate::rsa_key::gshim_rsa_generation_finish(key); }
+    // SAFETY: key and public are independent owned handles, released once.
+    unsafe { gshim_rsa_free(key); }
+    let (mut bits, mut exponent) = (0, 0);
+    // SAFETY: the public handle remains live and outputs are disjoint.
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_public_details(public, &mut bits, &mut exponent) }, 1);
+    assert_eq!((bits, exponent), (2048, 65537));
+    unsafe { gshim_rsa_free(public); }
+}
+
+#[test]
 fn experimental_wide_key_matches_stock_signature_and_oaep() {
     use sha2::{Digest, Sha256};
     let der = include_bytes!("../../tests/fixtures/crypto/rsa8256.stock.pkcs1.der");

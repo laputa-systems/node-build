@@ -1,6 +1,8 @@
 use graviola::public_key_encryption::rsa::{OaepPrivateKey, OaepPublicKey};
 use graviola::signing::rsa::WideSigningKey;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+static GENERATION_LEDGER: crate::rsa_admission::Ledger = crate::rsa_admission::Ledger::new();
 
 pub(crate) enum RsaMaterial {
     Public(Arc<OaepPublicKey>),
@@ -12,6 +14,40 @@ pub(crate) enum RsaMaterial {
 pub struct RsaKey {
     pub(crate) material: RsaMaterial,
     pub(crate) algorithm: crate::rsa_pss::RsaAlgorithm,
+    generation_charge: Option<Mutex<GenerationCharge>>,
+}
+
+struct GenerationCharge {
+    reservation: crate::rsa_admission::Reservation<'static>,
+    private_bytes: u64,
+    public_bytes: u64,
+    public_reserved: bool,
+}
+
+fn generation_cost(bits: u32) -> Option<(u64, u64, u64)> {
+    if !(2048..=i32::MAX as u32).contains(&bits) { return None; }
+    let words = u64::from(bits).checked_add(63)?.checked_div(64)?;
+    let handle = u64::try_from(std::mem::size_of::<RsaKey>()).ok()?;
+    let public_type = u64::try_from(std::mem::size_of::<OaepPublicKey>()).ok()?;
+    let private_type = if bits > 8192 { std::mem::size_of::<WideSigningKey>() }
+        else { std::mem::size_of::<OaepPrivateKey>() };
+    // Wide private backing: n,d,p,q,dp,dq,iqmp (7W limbs), generated e<=4.
+    // The fixed representation may additionally own a factor-sized box.
+    let private = words.checked_mul(56)?.checked_add(handle)?
+        .checked_add(u64::try_from(private_type).ok()?)?.checked_add(640)?;
+    let public = words.checked_mul(8)?.checked_add(handle)?
+        .checked_add(public_type)?.checked_add(132)?;
+    // 24W limbs bounds wide CRT validation. Encoding is bounded separately:
+    // including the resident key and private component buffers it is <=120W;
+    // four 8B buffers plus one 8B output give <=320W (B<=8W).
+    // 4096 covers the generated PSS metadata and wrapper constants. Both
+    // fixed-size key objects and the two handle owners are charged separately.
+    let fixed_keys = u64::try_from(std::mem::size_of::<graviola::signing::rsa::SigningKey>()).ok()?
+        .checked_add(u64::try_from(std::mem::size_of::<OaepPrivateKey>()).ok()?)?
+        .checked_add(public_type.checked_mul(2)?)?.checked_add(handle.checked_mul(2)?)?;
+    let peak = words.checked_mul(448)?.checked_add(4096)?.checked_add(fixed_keys)?;
+    if peak < private.checked_add(public)? { return None; }
+    Some((peak, private, public))
 }
 
 impl RsaKey {
@@ -86,6 +122,9 @@ fn wide_private_pkcs8(der: &[u8]) -> bool {
 pub extern "C" fn gshim_rsa_generate(bits: u32, exponent: u32, pss: i32,
                                      hash: i32, mgf1: i32, salt: i32) -> *mut RsaKey {
     if bits < 2048 || exponent < 3 || exponent & 1 == 0 { return core::ptr::null_mut(); }
+    let Some((peak, private_bytes, public_bytes)) = generation_cost(bits) else { return core::ptr::null_mut() };
+    let Some(reservation) = GENERATION_LEDGER.try_reserve(peak, crate::rsa_pressure::available()) else { return core::ptr::null_mut() };
+    let charge = GenerationCharge { reservation, private_bytes, public_bytes, public_reserved: true };
     let algorithm = match pss {
         0 => crate::rsa_pss::RsaAlgorithm::Rsa,
         1 => match crate::rsa_pss::generated(hash, mgf1, salt) {
@@ -107,7 +146,7 @@ pub extern "C" fn gshim_rsa_generate(bits: u32, exponent: u32, pss: i32,
     };
     let Some(material) = material else { return core::ptr::null_mut() };
     super::record_service("rsa-keygen");
-    crate::rsa_box::try_box(RsaKey { material, algorithm })
+    crate::rsa_box::try_box(RsaKey { material, algorithm, generation_charge: Some(Mutex::new(charge)) })
         .map_or(core::ptr::null_mut(), Box::into_raw)
 }
 
@@ -130,7 +169,7 @@ pub unsafe extern "C" fn gshim_rsa_import_pkcs1(
     };
     let Some(material) = material else { return core::ptr::null_mut() };
     super::record_service("rsa-key");
-    Box::into_raw(Box::new(RsaKey { material, algorithm: crate::rsa_pss::RsaAlgorithm::Rsa }))
+    Box::into_raw(Box::new(RsaKey { material, algorithm: crate::rsa_pss::RsaAlgorithm::Rsa, generation_charge: None }))
 }
 
 /// # Safety
@@ -139,6 +178,25 @@ pub unsafe extern "C" fn gshim_rsa_import_pkcs1(
 pub unsafe extern "C" fn gshim_rsa_public_only(key: *const RsaKey) -> *mut RsaKey {
     // SAFETY: the caller retains a live handle during the call.
     let Some(key) = (unsafe { super::shared(key) }) else { return core::ptr::null_mut() };
+    // A generation reservation includes one public projection. Keep it held
+    // until construction succeeds, then transfer the persistent portion.
+    let mut charge_guard = match &key.generation_charge {
+        Some(charge) => match charge.lock() { Ok(guard) => Some(guard), Err(_) => return core::ptr::null_mut() },
+        None => None,
+    };
+    let mut extra = None;
+    if let Some(charge) = charge_guard.as_ref() {
+        if !charge.public_reserved {
+            let bytes = charge.public_bytes;
+            drop(charge_guard);
+            extra = GENERATION_LEDGER.try_reserve(bytes, crate::rsa_pressure::available());
+            if extra.is_none() { return core::ptr::null_mut(); }
+            charge_guard = match &key.generation_charge {
+                Some(charge) => match charge.lock() { Ok(guard) => Some(guard), Err(_) => return core::ptr::null_mut() },
+                None => return core::ptr::null_mut(),
+            };
+        }
+    }
     let Some(algorithm) = key.algorithm.try_clone() else { return core::ptr::null_mut() };
     let material = match &key.material {
         RsaMaterial::Public(public) => RsaMaterial::Public(Arc::clone(public)),
@@ -158,8 +216,38 @@ pub unsafe extern "C" fn gshim_rsa_public_only(key: *const RsaKey) -> *mut RsaKe
             RsaMaterial::Projected(public)
         }
     };
-    crate::rsa_box::try_box(RsaKey { material, algorithm })
-        .map_or(core::ptr::null_mut(), Box::into_raw)
+    let Some(mut result) = crate::rsa_box::try_box(RsaKey { material, algorithm, generation_charge: None }) else { return core::ptr::null_mut() };
+    if let Some(charge) = charge_guard.as_mut() {
+        let reservation = if let Some(extra) = extra { extra } else {
+            let public_bytes = charge.public_bytes;
+            let Some(split) = charge.reservation.split(public_bytes) else { return core::ptr::null_mut() };
+            charge.public_reserved = false;
+            split
+        };
+        result.generation_charge = Some(Mutex::new(GenerationCharge {
+            private_bytes: charge.public_bytes, public_bytes: charge.public_bytes,
+            public_reserved: false, reservation,
+        }));
+    }
+    Box::into_raw(result)
+}
+
+/// Release generation-only charges after projection and job encoding complete.
+///
+/// # Safety
+/// `key` is null or a live RSA handle retained for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_generation_finish(key: *const RsaKey) {
+    // SAFETY: the caller retains the live handle during this call.
+    let Some(key) = (unsafe { super::shared(key) }) else { return };
+    let Some(charge) = &key.generation_charge else { return };
+    if let Ok(mut charge) = charge.lock() {
+        let private_bytes = charge.private_bytes;
+        if charge.reservation.amount() >= private_bytes {
+            charge.reservation.retain(private_bytes);
+            charge.public_reserved = false;
+        }
+    }
 }
 
 /// Return the modulus width of a live RSA handle, or zero for a null handle.
@@ -177,8 +265,13 @@ pub unsafe extern "C" fn gshim_rsa_modulus_len(key: *const RsaKey) -> usize {
 /// `key` must be null or an RSA handle released exactly once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_rsa_free(key: *mut RsaKey) {
-    // SAFETY: the caller transfers a live handle or null.
-    unsafe { super::release(key); }
+    if key.is_null() { return; }
+    // SAFETY: the caller transfers one live handle exactly once.
+    let mut owned = unsafe { Box::from_raw(key) };
+    let charge = owned.generation_charge.take();
+    drop(owned);
+    // The allocation charge is held until the handle itself is deallocated.
+    drop(charge);
 }
 
 /// # Safety
@@ -271,7 +364,7 @@ pub unsafe extern "C" fn gshim_rsa_import_der(
     match material {
         Some(material) => {
             super::record_service("rsa-key");
-            Box::into_raw(Box::new(RsaKey { material, algorithm }))
+            Box::into_raw(Box::new(RsaKey { material, algorithm, generation_charge: None }))
         },
         None => core::ptr::null_mut(),
     }
@@ -643,7 +736,7 @@ pub unsafe extern "C" fn gshim_rsa_import_components(
     };
     key.map_or(core::ptr::null_mut(), |material| {
         super::record_service("rsa-key");
-        Box::into_raw(Box::new(RsaKey { material, algorithm: crate::rsa_pss::RsaAlgorithm::Rsa }))
+        Box::into_raw(Box::new(RsaKey { material, algorithm: crate::rsa_pss::RsaAlgorithm::Rsa, generation_charge: None }))
     })
 }
 
@@ -697,6 +790,44 @@ mod component_tests {
         assert!(super::rsa_output_buffer(0).is_none());
         assert!(super::rsa_output_buffer(usize::MAX).is_none());
         assert_eq!(super::rsa_output_buffer(257).unwrap().as_slice(), &[0; 257]);
+    }
+
+    #[test]
+    fn generation_cost_covers_supported_widths_with_checked_arithmetic() {
+        assert!(super::generation_cost(2047).is_none());
+        assert!(super::generation_cost(u32::MAX).is_none());
+        let mut previous = 0;
+        for bits in [2048, 8192, 8193, i32::MAX as u32] {
+            let (peak, private, public) = super::generation_cost(bits).unwrap();
+            assert!(peak >= private.checked_add(public).unwrap());
+            assert!(peak >= previous);
+            previous = peak;
+        }
+    }
+
+    #[test]
+    fn generated_job_transfers_and_releases_reservations() {
+        let key = super::gshim_rsa_generate(2048, 65537, 0, 0, 0, -1);
+        assert!(!key.is_null());
+        // SAFETY: key remains live and exclusively owned by this test.
+        let charge = unsafe { &*key }.generation_charge.as_ref().unwrap();
+        let (peak, private, public) = {
+            let charge = charge.lock().unwrap();
+            (charge.reservation.amount(), charge.private_bytes, charge.public_bytes)
+        };
+        // SAFETY: the source handle remains live.
+        let projected = unsafe { super::gshim_rsa_public_only(key) };
+        assert!(!projected.is_null());
+        assert_eq!(charge.lock().unwrap().reservation.amount(), peak - public);
+        // SAFETY: projected remains independently owned and live.
+        let public_charge = unsafe { &*projected }.generation_charge.as_ref().unwrap();
+        assert_eq!(public_charge.lock().unwrap().reservation.amount(), public);
+        // SAFETY: both handles are live; finish does not release a handle.
+        unsafe { super::gshim_rsa_generation_finish(key); }
+        assert_eq!(charge.lock().unwrap().reservation.amount(), private);
+        unsafe { super::gshim_rsa_free(key); }
+        assert_eq!(public_charge.lock().unwrap().reservation.amount(), public);
+        unsafe { super::gshim_rsa_free(projected); }
     }
 
     #[test]

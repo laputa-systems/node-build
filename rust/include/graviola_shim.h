@@ -400,6 +400,8 @@ gshim_rsa_key* gshim_rsa_public_only(const gshim_rsa_key* key);
 size_t gshim_rsa_modulus_len(const gshim_rsa_key* key);
 /* 1 allowed; 2 modulus too large; 3 exponent too large; 0 failure. */
 int gshim_rsa_public_operation_guard(const gshim_rsa_key* key);
+/* Ends generation-only reservations after job encoding; key remains live. */
+void gshim_rsa_generation_finish(const gshim_rsa_key* key);
 void gshim_rsa_free(gshim_rsa_key* key);
 /* RSA signatures consume a digest identified by GSHIM_SHA*. Padding is 1 for
  * PKCS#1 v1.5 or 6 for PSS. PSS salt -1 means digest length; -2 means maximum

@@ -69,3 +69,26 @@
      } else {
        if (auto data =
                KeyObjectData::GetPrivateKeyFromJs(args, &offset, false)) {
+--- a/src/crypto/crypto_keygen.h
++++ b/src/crypto/crypto_keygen.h
+@@ -9,6 +9,7 @@
+ #include "crypto/crypto_util.h"
+ #include "env.h"
+ #include "memory_tracker.h"
++#include "util.h"
+ #include "v8.h"
+ 
+ namespace node::crypto {
+@@ -134,6 +135,12 @@
+     Environment* env = AsyncWrap::env();
+     CryptoErrorStore* errors = CryptoJob<KeyGenTraits>::errors();
+     AdditionalParams* params = CryptoJob<KeyGenTraits>::params();
++    auto finish_rsa_generation = OnScopeLeave([params]() {
++      static_cast<void>(params);
++      if constexpr (requires { params->key.GetRsa(); }) {
++        gshim_rsa_generation_finish(params->key.GetRsa());
++      }
++    });
+ 
+     if (status_ == KeyGenJobStatus::OK) {
+       v8::TryCatch try_catch(env->isolate());
