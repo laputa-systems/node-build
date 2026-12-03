@@ -1,0 +1,39 @@
+--- a/src/high/mod.rs
++++ b/src/high/mod.rs
+@@ -8,11 +8,12 @@
+ pub(super) mod ecdsa;
+ pub(super) mod ed25519;
+ pub(super) mod hash;
+ pub mod hmac;
+ pub(super) mod hmac_drbg;
+ pub(super) mod oaep;
+ pub(super) mod pkcs1;
+ pub(super) mod pkcs8;
++pub(super) mod prime;
+ pub(super) mod rsa;
+ pub(super) mod rsa_prehashed;
+ pub(super) mod util;
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -176,16 +176,21 @@
+ /// Cryptographic hash functions.
+ pub mod hashing {
+     pub use super::high::hash::{Hash, HashContext, HashOutput, Sha256, Sha384, Sha512};
+     pub use super::high::hmac;
+     pub use super::mid::sha2;
+     pub use super::mid::sha3;
+ }
+ 
++/// Probabilistic primality checks of public integers.
++pub mod prime {
++    pub use crate::high::prime::{check, PrimeCheckError};
++}
++
+ /// Authenticated encryption.
+ pub mod aead {
+     pub use super::mid::aes_gcm::{AesGcm, AesGcmEncryptor};
+     pub use super::mid::chacha20poly1305::{ChaCha20Poly1305, ChaCha20Poly1305Encryptor};
+     pub use super::mid::xchacha20poly1305::XChaCha20Poly1305;
+ }
+ 
+ /// Cryptographic-quality random source
