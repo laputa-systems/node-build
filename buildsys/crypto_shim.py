@@ -83,6 +83,11 @@ GRAVIOLA_RSA_LEGACY_FILES = {'src/high/oaep.rs': ('e97c3408e8fb71b633d6b41a4a9af
                          '72908a348b4d03bde7b8dc8b9a615a47ee9ff2451442d79991244adc2ecd3c8f'),
  'src/mid/rsa_pub.rs': ('06e64cdbe47bfe17ef21de95631aa3adaf414110412ac54d5df087d51e5dc6a6',
                         'a85f18f34ac0721c67752975a96b67a3c65500b315cf85881dd819e9daf9c519')}
+GRAVIOLA_LEGACY_FACTOR_PATCH = Path("patches/graviola/0014-rsa-legacy-small-factors.patch")
+GRAVIOLA_LEGACY_FACTOR_FILES = {
+    "src/mid/rsa_priv.rs": ("ec9b7b03b6bd6119aed6ee2d6b38729cf49e9187493bda3e2a0af594f75e87f5", "f96fae5c2cad993a6be6c4acefdce1a95dc8223d87cc11e174a2cb264e2223b6"),
+    "src/mid/rsa_priv/generate.rs": ("140f1d2be2b5fac6678a89fbd769d4fc626f2fd8b71ae353baa0cd4fcaf6c412", "42e3748381f0b55ffb39616b249d03c53ac85e794127940c3d4232fd286a3959"),
+}
 GRAVIOLA_WIDE_EXPONENT_PATCH = Path("patches/graviola/0011-rsa-wide-exponent.patch")
 GRAVIOLA_WIDE_EXPONENT_FILES = {'src/mid/rsa_pub.rs': ('a85f18f34ac0721c67752975a96b67a3c65500b315cf85881dd819e9daf9c519', 'fd98ba9afb00ecc5377a90646c2ddf21a5d9ff27c4315951c9a568b1aea5625f'), 'src/mid/rsa_priv.rs': ('72908a348b4d03bde7b8dc8b9a615a47ee9ff2451442d79991244adc2ecd3c8f', 'ec9b7b03b6bd6119aed6ee2d6b38729cf49e9187493bda3e2a0af594f75e87f5'), 'src/high/rsa.rs': ('db6f91f9d71873d24292d3bc481ede2051214908e905236bb129b5d86db226bf', '90d4f2bcd6f7b1ed35b986f6948adfdcfb8e4b10901b2e475d97be1a3e4eb388'), 'src/low/posint.rs': ('b68ff83caada39fbd19de250f59fb0d29815f932e083583208d137360394fa79', 'e188fd9e2b516743f06d724430d0d649980ff6a8b46b9681c56e7a78704108ca')}
 GRAVIOLA_ECDSA_PATCH = Path("patches/graviola/0006-ecdsa-prehashed.patch")
@@ -442,7 +447,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
         if name == GRAVIOLA_CRATE and patched:
             files = record.get("files")
             for source, (_, result) in (GRAVIOLA_STREAM_FILES | GRAVIOLA_ED25519_FILES | GRAVIOLA_MLKEM_FILES | GRAVIOLA_ECDSA_FILES).items():
-                result = (GRAVIOLA_RSA_FILES | GRAVIOLA_RSA_KEYS_FILES | GRAVIOLA_RSA_LEGACY_FILES | GRAVIOLA_WIDE_EXPONENT_FILES).get(source, (None, result))[1]
+                result = (GRAVIOLA_RSA_FILES | GRAVIOLA_RSA_KEYS_FILES | GRAVIOLA_RSA_LEGACY_FILES | GRAVIOLA_WIDE_EXPONENT_FILES | GRAVIOLA_LEGACY_FACTOR_FILES).get(source, (None, result))[1]
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -454,7 +459,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                 rsa_results.update({"Cargo.toml": GRAVIOLA_MANIFEST_PATCHED_SHA256,
                                     "src/high/oaep.rs": GRAVIOLA_RSA_KEYS_FILES["src/high/oaep.rs"][1],
                                     "src/high/rsa_prehashed.rs": GRAVIOLA_RSA_KEYS_OVERLAY_SHA256})
-            rsa_results.update({source: result for source, (_, result) in (GRAVIOLA_RSA_LEGACY_FILES | GRAVIOLA_WIDE_EXPONENT_FILES).items()})
+            rsa_results.update({source: result for source, (_, result) in (GRAVIOLA_RSA_LEGACY_FILES | GRAVIOLA_WIDE_EXPONENT_FILES | GRAVIOLA_LEGACY_FACTOR_FILES).items()})
             for source, result in rsa_results.items():
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
@@ -889,6 +894,7 @@ def fetch(repo_root: Path) -> Path:
         patch_graviola_sources(repo_root, staging, GRAVIOLA_ECDSA_PATCH, GRAVIOLA_ECDSA_FILES, "ECDSA")
         patch_graviola_sources(repo_root, staging, GRAVIOLA_RSA_LEGACY_PATCH, GRAVIOLA_RSA_LEGACY_FILES, "RSA legacy import")
         patch_graviola_sources(repo_root, staging, GRAVIOLA_WIDE_EXPONENT_PATCH, GRAVIOLA_WIDE_EXPONENT_FILES, "RSA wide exponent")
+        patch_graviola_sources(repo_root, staging, GRAVIOLA_LEGACY_FACTOR_PATCH, GRAVIOLA_LEGACY_FACTOR_FILES, "RSA legacy small factors")
         patch_argon2(repo_root, staging)
         patch_webpki(repo_root, staging, WEBPKI_PATCH, WEBPKI_FILES)
         patch_webpki(repo_root, staging, WEBPKI_CRL_PATCH, WEBPKI_CRL_FILES)
@@ -931,7 +937,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
 
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
-                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, GRAVIOLA_ECDSA_PATCH, GRAVIOLA_RSA_LEGACY_PATCH, GRAVIOLA_WIDE_EXPONENT_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH, WEBPKI_BLOCKLIST_PATCH, WEBPKI_V1_END_ENTITY_PATCH, WEBPKI_V1_WILDCARD_PATCH, WEBPKI_SELF_SIGNED_PATCH, RUSTLS_FFI_SELF_SIGNED_PATCH,
+                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, GRAVIOLA_ECDSA_PATCH, GRAVIOLA_RSA_LEGACY_PATCH, GRAVIOLA_WIDE_EXPONENT_PATCH, GRAVIOLA_LEGACY_FACTOR_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH, WEBPKI_BLOCKLIST_PATCH, WEBPKI_V1_END_ENTITY_PATCH, WEBPKI_V1_WILDCARD_PATCH, WEBPKI_SELF_SIGNED_PATCH, RUSTLS_FFI_SELF_SIGNED_PATCH,
                                   RUSTLS_FFI_BLOCKLIST_PATCH, RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH, RUSTLS_FFI_SIGALG_PATCH, RUSTLS_FFI_KX_PATCH, RUSTLS_FFI_CERT_COMP_PATCH,
                                   *(item[0] for item in RUSTLS_CRL_FILES.values()),
                                   *(item[0] for item in RUSTLS_CERT_FILES.values()),

@@ -1,0 +1,40 @@
+--- a/src/mid/rsa_priv.rs
++++ b/src/mid/rsa_priv.rs
+@@ -60,5 +60,7 @@
+         let p_len = p.len_bytes();
+-        let minimum = if legacy { 2 } else { MIN_PRIVATE_MODULUS_BYTES };
++        let minimum = if legacy { 1 } else { MIN_PRIVATE_MODULUS_BYTES };
+         if p.is_even()
+             || q.is_even()
++            || p.less_than(&RsaPosIntModP::word(3))
++            || q.less_than(&RsaPosIntModP::word(3))
+             || !(minimum..=MAX_PRIVATE_MODULUS_BYTES).contains(&p_len)
+@@ -111,4 +113,5 @@
+-        let minimum = if legacy { 2 } else { MIN_PRIVATE_MODULUS_BYTES };
++        let minimum = if legacy { 1 } else { MIN_PRIVATE_MODULUS_BYTES };
+         if p.is_even() || q.is_even() || p.equals(&q)
++            || p.less_than(&RsaPosIntModP::word(3)) || q.less_than(&RsaPosIntModP::word(3))
+             || !(minimum..=MAX_PRIVATE_MODULUS_BYTES).contains(&p.len_bytes())
+             || !(minimum..=MAX_PRIVATE_MODULUS_BYTES).contains(&q.len_bytes())
+--- a/src/mid/rsa_priv/generate.rs
++++ b/src/mid/rsa_priv/generate.rs
+@@ -166,4 +166,19 @@
+ pub(super) fn validate_import_prime(candidate: &MaxPosInt, rng: &mut dyn RandomSource) -> Result<bool, Error> {
++    // A candidate can itself be a divisor of the screening product. Decide
++    // small values exactly, including 3, for which Miller–Rabin has no base.
++    if candidate.len_bits() <= 10 {
++        let mut encoded = [0u8; super::MAX_PRIVATE_MODULUS_BYTES];
++        let bytes = candidate.to_bytes(&mut encoded)?;
++        let value = bytes.iter().fold(0u16, |n, &byte| (n << 8) | u16::from(byte));
++        zeroise(&mut encoded);
++        if value < 3 || value.is_multiple_of(2) { return Ok(false); }
++        let mut divisor = 3;
++        while divisor <= value / divisor {
++            if value.is_multiple_of(divisor) { return Ok(false); }
++            divisor += 2;
++        }
++        return Ok(true);
++    }
+     let small_primes = PosInt::from_bytes(PRODUCT_OF_SMALL_PRIMES).unwrap();
+     if !candidate.is_coprime(&small_primes) { return Ok(false); }
+     miller_rabin(candidate, 64, rng)
