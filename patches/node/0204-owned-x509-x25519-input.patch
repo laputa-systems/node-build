@@ -1,13 +1,37 @@
-diff --git a/src/crypto/crypto_x509.cc b/src/crypto/crypto_x509.cc
-index db74d7eae57..eba5362b908 100644
 --- a/src/crypto/crypto_x509.cc
 +++ b/src/crypto/crypto_x509.cc
-@@ -2552,13 +2552,17 @@ v8::MaybeLocal<v8::Value> X509Certificate::OwnedToObject(Environment* env,
-   if (!allow_pss && gshim_key_classify_der(GSHIM_RSA_PUBLIC_SPKI, spki_data, spki_length) == GSHIM_KEY_ALGORITHM_RSA_PSS) return {};
+@@ -2523,10 +2523,10 @@ v8::MaybeLocal<v8::Value> X509Certificate::OwnedToObject(Environment* env,
+                                                             const uint8_t* der,
+                                                             size_t len,
+                                                             bool* handled,
+-                                                            bool allow_pss) {
++                                                            bool owned_snapshot_eligible) {
+   *handled = false;
+   std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> cert(
+       gshim_x509_new(der, len), gshim_x509_free);
+   if (!cert) return {};
+-  return OwnedToObject(env, cert.get(), der, len, handled, allow_pss);
++  return OwnedToObject(env, cert.get(), der, len, handled, owned_snapshot_eligible);
+ }
+@@ -2536,7 +2536,7 @@ v8::MaybeLocal<v8::Value> X509Certificate::OwnedToObject(Environment* env,
+                                                             const uint8_t* der,
+                                                             size_t len,
+                                                             bool* handled,
+-                                                            bool allow_pss) {
++                                                            bool owned_snapshot_eligible) {
+   *handled = false;
+   gshim_x509_value* raw_certificate = nullptr;
+   if (gshim_x509_get(cert, GSHIM_X509_RAW_DER, &raw_certificate) != GSHIM_X509_PRESENT) return {};
+@@ -2549,16 +2549,20 @@ v8::MaybeLocal<v8::Value> X509Certificate::OwnedToObject(Environment* env,
+   std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> spki(raw_spki, gshim_x509_value_free);
+   size_t spki_length = 0;
+   const uint8_t* spki_data = gshim_x509_value_data(spki.get(), &spki_length);
+-  if (!allow_pss && gshim_key_classify_der(GSHIM_RSA_PUBLIC_SPKI, spki_data, spki_length) == GSHIM_KEY_ALGORITHM_RSA_PSS) return {};
++  if (!owned_snapshot_eligible && gshim_key_classify_der(GSHIM_RSA_PUBLIC_SPKI, spki_data, spki_length) == GSHIM_KEY_ALGORITHM_RSA_PSS) return {};
    static constexpr uint8_t prefix[] = {0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
    const bool ed25519 = spki_length == sizeof(prefix) + 32 && std::memcmp(spki_data, prefix, sizeof(prefix)) == 0;
 +  gshim_x25519_key* raw_x25519 = nullptr;
-+  const bool x25519 = allow_pss &&
++  const bool x25519 = owned_snapshot_eligible &&
 +      gshim_x25519_public_spki(spki_data, spki_length, &raw_x25519) == 1;
 +  std::unique_ptr<gshim_x25519_key, decltype(&gshim_x25519_free)> x25519_key(raw_x25519, gshim_x25519_free);
    gshim_x509_value* raw_point = nullptr;
@@ -33,3 +57,18 @@ index db74d7eae57..eba5362b908 100644
        field(GSHIM_X509_VALID_FROM), field(GSHIM_X509_VALID_TO),
        field(GSHIM_X509_FINGERPRINT_SHA1), field(GSHIM_X509_FINGERPRINT_SHA256),
        field(GSHIM_X509_FINGERPRINT_SHA512), usages(), field(GSHIM_X509_SERIAL_NUMBER),
+--- a/src/crypto/crypto_x509.h
++++ b/src/crypto/crypto_x509.h
+@@ -160,10 +160,10 @@ class X509Certificate final : public BaseObject {
+                                                 const uint8_t* der,
+                                                 size_t len,
+                                                 bool* handled,
+-                                                bool allow_pss = false);
++                                                bool owned_snapshot_eligible = false);
+   static v8::MaybeLocal<v8::Value> OwnedToObject(Environment* env,
+                                                 const gshim_x509* cert,
+                                                 const uint8_t* der,
+                                                 size_t len,
+                                                 bool* handled,
+-                                                bool allow_pss = false);
++                                                bool owned_snapshot_eligible = false);
