@@ -90,6 +90,13 @@ GRAVIOLA_LEGACY_FACTOR_FILES = {
 }
 GRAVIOLA_WIDE_EXPONENT_PATCH = Path("patches/graviola/0011-rsa-wide-exponent.patch")
 GRAVIOLA_WIDE_EXPONENT_FILES = {'src/mid/rsa_pub.rs': ('a85f18f34ac0721c67752975a96b67a3c65500b315cf85881dd819e9daf9c519', 'fd98ba9afb00ecc5377a90646c2ddf21a5d9ff27c4315951c9a568b1aea5625f'), 'src/mid/rsa_priv.rs': ('72908a348b4d03bde7b8dc8b9a615a47ee9ff2451442d79991244adc2ecd3c8f', 'ec9b7b03b6bd6119aed6ee2d6b38729cf49e9187493bda3e2a0af594f75e87f5'), 'src/high/rsa.rs': ('db6f91f9d71873d24292d3bc481ede2051214908e905236bb129b5d86db226bf', '90d4f2bcd6f7b1ed35b986f6948adfdcfb8e4b10901b2e475d97be1a3e4eb388'), 'src/low/posint.rs': ('b68ff83caada39fbd19de250f59fb0d29815f932e083583208d137360394fa79', 'e188fd9e2b516743f06d724430d0d649980ff6a8b46b9681c56e7a78704108ca')}
+GRAVIOLA_PRIME_PATCH = Path("patches/graviola/0015-public-prime-check.patch")
+GRAVIOLA_PRIME_OVERLAY = Path("overlays/graviola/src/high/prime.rs")
+GRAVIOLA_PRIME_OVERLAY_SHA256 = "ae1cb580907e93a824b0acbb924b3258eb5c4bbe5b5376d4a1b3f118a182a28e"
+GRAVIOLA_PRIME_FILES = {
+    "src/high/mod.rs": ("370f8e85b55b666206a81b4dc3a0958cc72cbf8a592800bc1e8fac1846b1bb6d", "ad41f16d814022e967419de1f90cdfa78b43f981d8f578ec088ec54eaa545333"),
+    "src/lib.rs": ("39607b82fe03e73111625042379eb5eb73eeccc5b3a15321181d062e99a4efe6", "ed7635a87c1f124ba4b802639bbc7450e010028922d2076d7bf6f177b5205bbd"),
+}
 GRAVIOLA_ECDSA_PATCH = Path("patches/graviola/0006-ecdsa-prehashed.patch")
 GRAVIOLA_ECDSA_FILES = {
     "src/high/ecdsa.rs": ("af417795af2e57af28955d1a4a8f95e1bbe9bba732250819d9c94e2bfc6f8fde", "a1da8b25b0082c92d765ec42ec7d6beb4aeca3cf43cc212559772130495545fb"),
@@ -391,7 +398,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             if name != crate or not patched:
                 continue
             if name == GRAVIOLA_CRATE and source in GRAVIOLA_RSA_FILES:
-                result = (GRAVIOLA_RSA_FILES | GRAVIOLA_RSA_KEYS_FILES)[source][1]
+                result = (GRAVIOLA_RSA_FILES | GRAVIOLA_RSA_KEYS_FILES | GRAVIOLA_PRIME_FILES)[source][1]
             if name == RUSTLS_CRATE and source in RUSTLS_ALPN_FILES:
                 result = RUSTLS_ALPN_FILES[source][1]
             if name == RUSTLS_CRATE and source in RUSTLS_SIGALG_FILES:
@@ -449,7 +456,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
         if name == GRAVIOLA_CRATE and patched:
             files = record.get("files")
             for source, (_, result) in (GRAVIOLA_STREAM_FILES | GRAVIOLA_ED25519_FILES | GRAVIOLA_MLKEM_FILES | GRAVIOLA_ECDSA_FILES).items():
-                result = (GRAVIOLA_RSA_FILES | GRAVIOLA_RSA_KEYS_FILES | GRAVIOLA_RSA_LEGACY_FILES | GRAVIOLA_WIDE_EXPONENT_FILES | GRAVIOLA_LEGACY_FACTOR_FILES).get(source, (None, result))[1]
+                result = (GRAVIOLA_RSA_FILES | GRAVIOLA_RSA_KEYS_FILES | GRAVIOLA_RSA_LEGACY_FILES | GRAVIOLA_WIDE_EXPONENT_FILES | GRAVIOLA_LEGACY_FACTOR_FILES | GRAVIOLA_PRIME_FILES).get(source, (None, result))[1]
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -461,7 +468,9 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                 rsa_results.update({"Cargo.toml": GRAVIOLA_MANIFEST_PATCHED_SHA256,
                                     "src/high/oaep.rs": GRAVIOLA_RSA_KEYS_FILES["src/high/oaep.rs"][1],
                                     "src/high/rsa_prehashed.rs": GRAVIOLA_RSA_KEYS_OVERLAY_SHA256})
-            rsa_results.update({source: result for source, (_, result) in (GRAVIOLA_RSA_LEGACY_FILES | GRAVIOLA_WIDE_EXPONENT_FILES | GRAVIOLA_LEGACY_FACTOR_FILES).items()})
+            rsa_results.update({source: result for source, (_, result) in (GRAVIOLA_RSA_LEGACY_FILES | GRAVIOLA_WIDE_EXPONENT_FILES | GRAVIOLA_LEGACY_FACTOR_FILES | GRAVIOLA_PRIME_FILES).items()})
+            if GRAVIOLA_PRIME_FILES:
+                rsa_results["src/high/prime.rs"] = GRAVIOLA_PRIME_OVERLAY_SHA256
             for source, result in rsa_results.items():
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
@@ -585,6 +594,28 @@ def patch_graviola_rsa_keys(repo_root: Path, vendor: Path) -> None:
         record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
     except (OSError, ValueError, KeyError) as error:
         raise CryptoShimError(f"cannot patch Graviola RSA keys: {error}") from error
+
+
+def patch_graviola_prime(repo_root: Path, vendor: Path) -> None:
+    crate = vendor / GRAVIOLA_CRATE
+    record_path = crate / ".cargo-checksum.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        files = record["files"]
+        overlay = (repo_root / GRAVIOLA_PRIME_OVERLAY).read_bytes()
+        if hashlib.sha256(overlay).hexdigest() != GRAVIOLA_PRIME_OVERLAY_SHA256:
+            raise CryptoShimError("Graviola prime overlay does not match its pinned checksum")
+        target = "src/high/prime.rs"
+        if (crate / target).exists() or target in files:
+            raise CryptoShimError("Graviola prime overlay target already exists")
+        patch_graviola_sources(repo_root, vendor, GRAVIOLA_PRIME_PATCH, GRAVIOLA_PRIME_FILES, "prime check")
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        files = record["files"]
+        (crate / target).write_bytes(overlay)
+        files[target] = GRAVIOLA_PRIME_OVERLAY_SHA256
+        record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+    except (OSError, ValueError, KeyError) as error:
+        raise CryptoShimError(f"cannot patch Graviola prime: {error}") from error
 
 
 def patch_webpki(repo_root: Path, vendor: Path, patch: Path, files: dict[str, tuple[str, str]]) -> None:
@@ -897,6 +928,7 @@ def fetch(repo_root: Path) -> Path:
         patch_graviola_sources(repo_root, staging, GRAVIOLA_RSA_LEGACY_PATCH, GRAVIOLA_RSA_LEGACY_FILES, "RSA legacy import")
         patch_graviola_sources(repo_root, staging, GRAVIOLA_WIDE_EXPONENT_PATCH, GRAVIOLA_WIDE_EXPONENT_FILES, "RSA wide exponent")
         patch_graviola_sources(repo_root, staging, GRAVIOLA_LEGACY_FACTOR_PATCH, GRAVIOLA_LEGACY_FACTOR_FILES, "RSA legacy small factors")
+        patch_graviola_prime(repo_root, staging)
         patch_argon2(repo_root, staging)
         patch_webpki(repo_root, staging, WEBPKI_PATCH, WEBPKI_FILES)
         patch_webpki(repo_root, staging, WEBPKI_CRL_PATCH, WEBPKI_CRL_FILES)
@@ -942,7 +974,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
 
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
-                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, GRAVIOLA_ECDSA_PATCH, GRAVIOLA_RSA_LEGACY_PATCH, GRAVIOLA_WIDE_EXPONENT_PATCH, GRAVIOLA_LEGACY_FACTOR_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH, WEBPKI_BLOCKLIST_PATCH, WEBPKI_V1_END_ENTITY_PATCH, WEBPKI_V1_WILDCARD_PATCH, WEBPKI_SELF_SIGNED_PATCH, RUSTLS_FFI_SELF_SIGNED_PATCH,
+                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, GRAVIOLA_ECDSA_PATCH, GRAVIOLA_RSA_LEGACY_PATCH, GRAVIOLA_WIDE_EXPONENT_PATCH, GRAVIOLA_LEGACY_FACTOR_PATCH, GRAVIOLA_PRIME_PATCH, GRAVIOLA_PRIME_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH, WEBPKI_BLOCKLIST_PATCH, WEBPKI_V1_END_ENTITY_PATCH, WEBPKI_V1_WILDCARD_PATCH, WEBPKI_SELF_SIGNED_PATCH, RUSTLS_FFI_SELF_SIGNED_PATCH,
                                   RUSTLS_FFI_BLOCKLIST_PATCH, RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH, RUSTLS_FFI_SIGALG_PATCH, RUSTLS_FFI_KX_PATCH, RUSTLS_FFI_CERT_COMP_PATCH,
                                   *(item[0] for item in RUSTLS_CRL_FILES.values()),
                                   *(item[0] for item in RUSTLS_CERT_FILES.values()),

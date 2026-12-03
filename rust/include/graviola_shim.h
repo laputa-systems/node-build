@@ -427,6 +427,11 @@ int gshim_rsa_oaep(int encrypt, const uint8_t* key, size_t key_len,
                     const uint8_t* data, size_t data_len,
                     uint8_t* out, size_t out_cap, size_t* out_len);
 
+/* Public candidate is big-endian; callback returns nonzero to continue.
+ * Returns 1 for probable prime, 0 for composite, -1 for failure or cancellation. */
+typedef int (*gshim_prime_continue)(void* context);
+int gshim_prime_check(const uint8_t* candidate, size_t length, uint32_t checks,
+                      gshim_prime_continue keep_running, void* context);
 int gshim_random_fill(uint8_t* out, size_t len);
 
 /* SHA-2 PRFs only. */

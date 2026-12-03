@@ -1,0 +1,138 @@
+--- a/src/crypto/crypto_random.cc
++++ b/src/crypto/crypto_random.cc
+@@ -6,17 +6,16 @@
+ #include "ncrypto.h"
+ #include "threadpoolwork-inl.h"
+ #include "v8.h"
+ 
+ #include <compare>
+ 
+ namespace node {
+ 
+-using ncrypto::BignumPointer;
+ using ncrypto::ClearErrorOnReturn;
+ using ncrypto::DataPointer;
+ using v8::ArrayBuffer;
+ using v8::ArrayBufferView;
+ using v8::Boolean;
+ using v8::FunctionCallbackInfo;
+ using v8::Int32;
+ using v8::JustVoid;
+@@ -33,21 +32,18 @@
+ namespace {
+ bool IsImmutableBufferSource(Local<Value> buffer) {
+   if (buffer->IsArrayBufferView()) {
+     return buffer.As<ArrayBufferView>()->Buffer()->IsImmutable();
+   }
+   return buffer->IsArrayBuffer() && buffer.As<ArrayBuffer>()->IsImmutable();
+ }
+ 
+-BignumPointer::PrimeCheckCallback getPrimeCheckCallback(Environment* env) {
+-  // The callback is used to check if the operation should be stopped.
+-  // Currently, the only check we perform is if env->is_stopping()
+-  // is true.
+-  return [env](int a, int b) -> bool { return !env->is_stopping(); };
++int PrimeCheckContinue(void* context) {
++  return !static_cast<Environment*>(context)->is_stopping();
+ }
+ 
+ }  // namespace
+ MaybeLocal<Value> RandomBytesTraits::EncodeOutput(
+     Environment* env, const RandomBytesConfig& params, ByteSource* unused) {
+   return Undefined(env->isolate());
+ }
+ 
+@@ -84,49 +80,65 @@
+                                    const RandomBytesConfig& params,
+                                    ByteSource* unused,
+                                    CryptoJobMode mode,
+                                    CryptoErrorStore* errors) {
+   return ncrypto::CSPRNG(params.buffer, params.size);
+ }
+ 
+ void CheckPrimeConfig::MemoryInfo(MemoryTracker* tracker) const {
+-  tracker->TrackFieldWithSize("prime", candidate ? candidate.byteLength() : 0);
++  tracker->TrackFieldWithSize("prime", candidate.size());
+ }
+ 
+ Maybe<void> CheckPrimeTraits::AdditionalConfig(
+     CryptoJobMode mode,
+     const FunctionCallbackInfo<Value>& args,
+     unsigned int offset,
+     CheckPrimeConfig* params) {
+   ArrayBufferOrViewContents<unsigned char> candidate(args[offset]);
+ 
+-  params->candidate = BignumPointer(candidate.data(), candidate.size());
+-  if (!params->candidate) {
+-    ThrowCryptoError(
+-        Environment::GetCurrent(args), ERR_get_error(), "BignumPointer");
++  if (candidate.size() > INT_MAX) {
++    THROW_ERR_OUT_OF_RANGE(Environment::GetCurrent(args), "candidate is too large");
+     return Nothing<void>();
++  }
++  if (candidate.size() != 0) {
++    params->candidate = DataPointer::Alloc(candidate.size());
++    if (!params->candidate) {
++      THROW_ERR_MEMORY_ALLOCATION_FAILED(Environment::GetCurrent(args));
++      return Nothing<void>();
++    }
++    memcpy(params->candidate.get<unsigned char>(), candidate.data(), candidate.size());
+   }
+ 
+   CHECK(args[offset + 1]->IsInt32());  // Checks
+   params->checks = args[offset + 1].As<Int32>()->Value();
+   CHECK_GE(params->checks, 0);
+ 
+   return JustVoid();
+ }
+ 
+ bool CheckPrimeTraits::DeriveBits(Environment* env,
+                                   const CheckPrimeConfig& params,
+                                   ByteSource* out,
+                                   CryptoJobMode mode,
+                                   CryptoErrorStore* errors) {
+-  int ret = params.candidate.isPrime(params.checks, getPrimeCheckCallback(env));
+-  if (ret < 0) [[unlikely]]
++  int ret = gshim_prime_check(params.candidate.get<const uint8_t>(),
++                              params.candidate.size(), params.checks,
++                              PrimeCheckContinue, env);
++  if (ret < 0) [[unlikely]] {
++    errors->Insert(NodeCryptoError::DERIVING_BITS_FAILED);
++    errors->SetNodeErrorCode("ERR_CRYPTO_OPERATION_FAILED");
+     return false;
++  }
+   auto buf = DataPointer::Alloc(1);
++  if (!buf) [[unlikely]] {
++    errors->Insert(NodeCryptoError::DERIVING_BITS_FAILED);
++    errors->SetNodeErrorCode("ERR_CRYPTO_OPERATION_FAILED");
++    return false;
++  }
+   static_cast<char*>(buf.get())[0] = ret;
+   *out = ByteSource::Allocated(buf.release());
+   return true;
+ }
+ 
+ MaybeLocal<Value> CheckPrimeTraits::EncodeOutput(Environment* env,
+                                                  const CheckPrimeConfig& params,
+                                                  ByteSource* out) {
+--- a/src/crypto/crypto_random.h
++++ b/src/crypto/crypto_random.h
+@@ -41,17 +41,17 @@
+   static v8::MaybeLocal<v8::Value> EncodeOutput(Environment* env,
+                                                 const RandomBytesConfig& params,
+                                                 ByteSource* unused);
+ };
+ 
+ using RandomBytesJob = DeriveBitsJob<RandomBytesTraits>;
+ 
+ struct CheckPrimeConfig final : public MemoryRetainer {
+-  ncrypto::BignumPointer candidate;
++  ncrypto::DataPointer candidate;
+   int checks = 1;
+ 
+   void MemoryInfo(MemoryTracker* tracker) const override;
+   SET_MEMORY_INFO_NAME(CheckPrimeConfig)
+   SET_SELF_SIZE(CheckPrimeConfig)
+ };
+ 
+ struct CheckPrimeTraits final {

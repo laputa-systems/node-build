@@ -23,6 +23,8 @@ mod digest_tests;
 #[cfg(test)]
 mod scrypt_tests;
 #[cfg(test)]
+mod prime_tests;
+#[cfg(test)]
 mod argon2_tests;
 mod x509;
 mod x509_aux;
@@ -707,6 +709,30 @@ pub unsafe extern "C" fn gshim_aead_get_tag(aead: *const AeadHandle, out: *mut u
 pub unsafe extern "C" fn gshim_aead_free(aead: *mut AeadHandle) {
     // SAFETY: the caller passes null or an unreleased handle from gshim_aead_new.
     unsafe { release(aead) }
+}
+
+/// Test a public, unsigned big-endian candidate for probable primality.
+///
+/// # Safety
+/// `candidate` is readable for `length` bytes. `keep_running` and `context`
+/// must remain valid for the call; the callback must not unwind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_prime_check(
+    candidate: *const u8, length: usize, checks: u32,
+    keep_running: Option<unsafe extern "C" fn(*mut core::ffi::c_void) -> i32>,
+    context: *mut core::ffi::c_void,
+) -> i32 {
+    // SAFETY: candidate bytes are readable for the duration of the call.
+    let Some(candidate) = (unsafe { input(candidate, length) }) else { return -1 };
+    let Some(callback) = keep_running else { return -1 };
+    let result = graviola::prime::check(candidate, checks, || {
+        // SAFETY: the caller supplies a live, non-unwinding callback and context.
+        unsafe { callback(context) != 0 }
+    });
+    match result {
+        Ok(prime) => { record_service("prime-check"); i32::from(prime) }
+        Err(_) => -1,
+    }
 }
 
 /// # Safety

@@ -191,6 +191,7 @@ class VendorTest(unittest.TestCase):
                  patch.object(crypto_shim, "GRAVIOLA_RSA_LEGACY_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_WIDE_EXPONENT_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_LEGACY_FACTOR_FILES", {}), \
+                 patch.object(crypto_shim, "GRAVIOLA_PRIME_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_ED25519_FILES", {}):
                 crypto_shim.patch_graviola(root, vendor)
                 self.assertEqual(source.read_bytes(), changed)
@@ -234,6 +235,7 @@ class VendorTest(unittest.TestCase):
                  patch.object(crypto_shim, "GRAVIOLA_RSA_LEGACY_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_WIDE_EXPONENT_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_LEGACY_FACTOR_FILES", {}), \
+                 patch.object(crypto_shim, "GRAVIOLA_PRIME_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_ED25519_FILES", {}):
                 crypto_shim.patch_graviola_streaming(root, vendor)
                 self.assertEqual(source.read_bytes(), changed)
@@ -338,6 +340,35 @@ class VendorTest(unittest.TestCase):
                 crypto_shim.patch_graviola_rsa(root, vendor)
                 self.assertEqual(source.read_bytes(), b"after\n")
                 self.assertEqual((crate / "src/high/oaep.rs").read_bytes(), b"overlay\n")
+
+    def test_prime_patch_verifies_overlay_and_source(self):
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            vendor = self.vendor(root, {"graviola-0.4.4": "11" * 32})
+            crate = vendor / "graviola-0.4.4"
+            source = crate / "src/high/mod.rs"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"before\n")
+            digest = lambda value: hashlib.sha256(value).hexdigest()
+            old, new = digest(b"before\n"), digest(b"after\n")
+            record = crate / ".cargo-checksum.json"
+            record.write_text(json.dumps({"package": "11" * 32, "files": {"src/high/mod.rs": old}}))
+            patch_path = root / crypto_shim.GRAVIOLA_PRIME_PATCH
+            patch_path.parent.mkdir(parents=True)
+            patch_path.write_text("--- a/src/high/mod.rs\n+++ b/src/high/mod.rs\n@@ -1 +1 @@\n-before\n+after\n")
+            overlay = root / crypto_shim.GRAVIOLA_PRIME_OVERLAY
+            overlay.parent.mkdir(parents=True)
+            overlay.write_bytes(b"overlay\n")
+            with patch.object(crypto_shim, "GRAVIOLA_PRIME_FILES", {"src/high/mod.rs": (old, new)}), \
+                 patch.object(crypto_shim, "GRAVIOLA_PRIME_OVERLAY_SHA256", digest(b"overlay\n")):
+                overlay.write_bytes(b"tampered\n")
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "overlay"):
+                    crypto_shim.patch_graviola_prime(root, vendor)
+                overlay.write_bytes(b"overlay\n")
+                crypto_shim.patch_graviola_prime(root, vendor)
+                self.assertEqual(source.read_bytes(), b"after\n")
+                self.assertEqual((crate / "src/high/prime.rs").read_bytes(), b"overlay\n")
+                self.assertEqual(json.loads(record.read_text())["files"]["src/high/prime.rs"], digest(b"overlay\n"))
 
     def test_rsa_keys_patch_checks_source_and_overlay(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
@@ -592,7 +623,7 @@ class VendorTest(unittest.TestCase):
             patch_inputs = (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH,
                          crypto_shim.GRAVIOLA_RSA_PATCH, crypto_shim.GRAVIOLA_RSA_OVERLAY,
                          crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.GRAVIOLA_RSA_KEYS_PATCH,
-                         crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY, crypto_shim.GRAVIOLA_MLKEM_PATCH, crypto_shim.GRAVIOLA_ECDSA_PATCH, crypto_shim.GRAVIOLA_RSA_LEGACY_PATCH, crypto_shim.GRAVIOLA_WIDE_EXPONENT_PATCH, crypto_shim.GRAVIOLA_LEGACY_FACTOR_PATCH, crypto_shim.ARGON2_PATCH,
+                         crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY, crypto_shim.GRAVIOLA_MLKEM_PATCH, crypto_shim.GRAVIOLA_ECDSA_PATCH, crypto_shim.GRAVIOLA_RSA_LEGACY_PATCH, crypto_shim.GRAVIOLA_WIDE_EXPONENT_PATCH, crypto_shim.GRAVIOLA_LEGACY_FACTOR_PATCH, crypto_shim.GRAVIOLA_PRIME_PATCH, crypto_shim.GRAVIOLA_PRIME_OVERLAY, crypto_shim.ARGON2_PATCH,
                          crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.WEBPKI_DIRECT_CRL_PATCH, crypto_shim.WEBPKI_DIRECTORY_PATCH, crypto_shim.WEBPKI_BLOCKLIST_PATCH, crypto_shim.WEBPKI_V1_END_ENTITY_PATCH, crypto_shim.WEBPKI_V1_WILDCARD_PATCH, crypto_shim.WEBPKI_SELF_SIGNED_PATCH, crypto_shim.RUSTLS_FFI_SELF_SIGNED_PATCH, crypto_shim.PKCS5_PATCH,
                          crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH,
                          crypto_shim.RUSTLS_VERIFY_PATCH, crypto_shim.RUSTLS_GRAVIOLA_PATCH, crypto_shim.RUSTLS_FRAGMENT_PATCH,
@@ -708,7 +739,7 @@ class SymbolTest(unittest.TestCase):
         exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
         self.assertEqual(sorted(exported), self.declared)
 
-        self.assertEqual(len(self.declared), 132)
+        self.assertEqual(len(self.declared), 133)
 
 
     def nm(self, names, extra: str = "") -> str:
