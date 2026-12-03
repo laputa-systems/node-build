@@ -32,14 +32,26 @@ class KdfDigestTest(unittest.TestCase):
                                                               env=env, text=True, timeout=60))
                 self.assertEqual(actual, expected)
 
-    def test_dss1_does_not_change_generic_hash_or_hmac(self):
+    def test_dss1_generic_hash_and_hmac_match_stock_and_frozen(self):
         binary = os.environ.get("NODE_BUILD_TEST_BINARY")
-        baseline = os.environ.get("NODE_BUILD_BASELINE_BINARY")
-        if not binary or not baseline:
-            self.skipTest("candidate and baseline native Node binaries are required")
+        stock = os.environ.get("NODE_REFERENCE")
+        frozen = os.environ.get("NODE_FROZEN_REFERENCE")
+        if not binary or not stock or not frozen:
+            self.skipTest("candidate, stock and frozen native Node binaries are required")
         fixture = ROOT / "tests/fixtures/crypto/kdf-dss1-generic.cjs"
         env = os.environ.copy()
         env.pop("NODE_OPTIONS", None)
-        outputs = [subprocess.check_output([runtime, str(fixture)], text=True, timeout=15, env=env)
-                   for runtime in (baseline, binary)]
-        self.assertEqual(outputs[0], outputs[1])
+        env.pop("GRAVIOLA_SHIM_MARKER", None)
+        scratch = ROOT / ".work/tmp"
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as directory:
+            marker = Path(directory) / "services"
+            outputs = [subprocess.check_output([runtime, str(fixture)], text=True, timeout=15, env=env)
+                       for runtime in (stock, frozen)]
+            env["GRAVIOLA_SHIM_MARKER"] = str(marker)
+            outputs.append(subprocess.check_output([binary, str(fixture)], text=True, timeout=15, env=env))
+            self.assertEqual(outputs[0], outputs[1])
+            self.assertEqual(outputs[0], outputs[2])
+            services = marker.read_text().splitlines()
+            self.assertGreaterEqual(services.count("sha1"), 10)
+            self.assertGreaterEqual(services.count("hmac-sha1"), 5)
