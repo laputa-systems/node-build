@@ -3,9 +3,13 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 
 async function main() {
+  for (const make of [crypto.createCipheriv, crypto.createDecipheriv]) {
+    assert.throws(() => make('aes-192-gcm', Buffer.alloc(24), Buffer.alloc(12)),
+                  { code: 'ERR_OSSL_EVP_UNSUPPORTED' });
+  }
   const retired = [
     ['aes-128-ctr', 16, 16], ['aes-128-cfb', 16, 16], ['aes-128-ecb', 16, 0],
-    ['aes-192-gcm', 24, 12], ['des-ede3-cbc', 24, 8], ['sm4-cbc', 16, 16],
+    ['des-ede3-cbc', 24, 8], ['sm4-cbc', 16, 16],
   ];
   for (const [name, keyLength, ivLength] of retired) {
     const key = Buffer.alloc(keyLength);

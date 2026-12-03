@@ -4,7 +4,7 @@
    auto cipher =
        Cipher::FromName(cipher_type, env()->provider_cipher_cache.get());
    if (!cipher) return THROW_ERR_CRYPTO_UNKNOWN_CIPHER(env());
-+  if (!cipher.isOwnedNodeCipher()) {
++  if (!cipher.isOwnedNodeCipher() && !cipher.isGcmMode()) {
 +    return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
 +        env(), "cipher is not supported by this Node.js build");
 +  }
