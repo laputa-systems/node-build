@@ -57,6 +57,11 @@ RustCrypto provides the SHA-1 and MD5 digests and HMACs, including SHA-1 for
 the inspector WebSocket handshake. Signing and verifying with either digest
 raises `ERR_CRYPTO_INVALID_DIGEST`. The Rust OAEP provider performs the encryption and decryption. The ncrypto adapter still uses EVP to export its RSA key. The rustls adapter handles supported TLS client and server connections. Several certificate getters and peer fields use the Rust X.509 parser. OpenSSL still handles asymmetric key storage, signatures, parts of X.509 and TLS, other ciphers, and its own internal hashing and randomness. The Linux recipes link the shim; native Linux qualification is pending.
 
+Standalone `X509Certificate` input and legacy-object inspection use the owned
+parser for supported certificates, including RSA-PSS and canonical X25519
+public keys. Unsupported certificate encodings retain the OpenSSL fallback.
+These standalone inputs do not expand TLS peer certificate admission.
+
 Behavior that differs from upstream:
 
 - AEAD decryption `update()` returns an empty buffer; `final()` returns the
