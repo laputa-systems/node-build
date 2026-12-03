@@ -285,6 +285,37 @@ def _aes_kw_tap_failure(tap: str) -> bool:
     return _reviewed_tap_failure(tap, _AES_KW_TEST, _aes_kw_failure)
 
 
+_TLS_FINISHED_TEST = "parallel/test-tls-finished"
+_TLS_FINISHED_SOURCE_SHA256 = "2d96541dca2ed4da0daded589ea6d94eeb50867498c7e81831b666e19df6f9d3"
+_TLS_FINISHED_PROOF_SHA256 = "3d66166bdea8f2d50b43bd7baae0f4db9318baba66ff54f7dd49bbd0bbac8b01"
+_TLS_FINISHED_PROOF = "reviewed-retirement:tls-finished\n"
+
+
+def _tls_finished_failure(output: str) -> bool:
+    pattern = (
+        r"(?s)^\s*node:internal/tls/wrap:1190\s*\n"
+        r"\s*return ReflectApply\(this\._handle\[name\], this\._handle, args\);\s*\n"
+        r"\s*\^\s*\n\s*"
+        r"Error: TLS finished messages are not supported\s*\n"
+        r"\s*at TLSSocket\.socketMethodProxy \[as getPeerFinished\] "
+        r"\(node:internal/tls/wrap:1190:14\)\s*\n"
+        r"\s*at Server\.<anonymous> \([^\n]*test-tls-finished\.js:49:16\)\s*\n"
+        r"\s*at Server\.<anonymous> \([^\n]*test/common/index\.js:512:15\)\s*\n"
+        r"\s*at Server\.wrapper \(node:events:639:12\)\s*\n"
+        r"\s*at Server\.emit \(node:events:514:20\)\s*\n"
+        r"\s*at emitListeningNT \(node:net:2486:10\)\s*\n"
+        r"\s*at process\.processTicksAndRejections "
+        r"\(node:internal/process/task_queues:89:21\) \{\s*\n"
+        r"\s*code: 'ERR_CRYPTO_OPERATION_FAILED'\s*\n"
+        r"\s*\}\s*\n\s*Node\.js v26\.14\.0\s*$"
+    )
+    return re.fullmatch(pattern, output) is not None
+
+
+def _tls_finished_tap_failure(tap: str) -> bool:
+    return _reviewed_tap_failure(tap, _TLS_FINISHED_TEST, _tls_finished_failure)
+
+
 def reviewed_retirements(source: Path, repo_root: Path, suite: SuiteResult) -> tuple[set[str], dict[str, str]]:
     dsa, dsa_report = _reviewed_case(
         source, repo_root, suite, test_name=_DSA_TEST, source_sha256=_DSA_SOURCE_SHA256,
@@ -298,7 +329,14 @@ def reviewed_retirements(source: Path, repo_root: Path, suite: SuiteResult) -> t
         source, repo_root, suite, test_name=_AES_KW_TEST, source_sha256=_AES_KW_SOURCE_SHA256,
         proof_name="reviewed-aes-kw.cjs", proof_sha256=_AES_KW_PROOF_SHA256, proof_output=_AES_KW_PROOF,
         failure=_aes_kw_failure, tap_failure=_aes_kw_tap_failure, label="AES-KW")
-    return dsa | dh | aes_kw, dsa_report | dh_report | aes_kw_report
+    tls_finished, tls_finished_report = _reviewed_case(
+        source, repo_root, suite, test_name=_TLS_FINISHED_TEST,
+        source_sha256=_TLS_FINISHED_SOURCE_SHA256,
+        proof_name="reviewed-tls-finished.cjs", proof_sha256=_TLS_FINISHED_PROOF_SHA256,
+        proof_output=_TLS_FINISHED_PROOF, failure=_tls_finished_failure,
+        tap_failure=_tls_finished_tap_failure, label="TLS finished")
+    return (dsa | dh | aes_kw | tls_finished,
+            dsa_report | dh_report | aes_kw_report | tls_finished_report)
 
 
 def compare_census(observed: set[str], baseline: object) -> set[str]:
