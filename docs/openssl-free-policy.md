@@ -279,6 +279,10 @@ validates the staple. Both rustls roles export TLS keying
 material. Both roles throw `ERR_CRYPTO_OPERATION_FAILED` from `getFinished()`
 and `getPeerFinished()`. TLS trace requests throw `ERR_CRYPTO_UNSUPPORTED_OPERATION`
 from socket and server constructors or from a live socket’s `enableTrace()`.
+The focused retirement proof checks both methods on the client before its
+handshake and on both roles after an authorized loopback handshake. It also
+checks a fixed client payload and server response, so this retirement credit
+is granted only after the TLS connection and application-data exchange succeed.
 Client and server constructors reject external PSK callbacks and identity hints
 with the same unsupported-operation code. Server ticket keys are managed by
 rustls. Supplying valid 48-byte ticket keys through the constructor or
