@@ -48,10 +48,7 @@
  struct DhKeyGenTraits final {
 --- a/src/crypto/crypto_dh.cc
 +++ b/src/crypto/crypto_dh.cc
-@@ -2,261 +2,50 @@
- #include "async_wrap-inl.h"
- #include "base_object-inl.h"
- #include "crypto/crypto_keys.h"
+@@ -5,256 +5,45 @@
  #include "crypto/crypto_util.h"
  #include "env-inl.h"
  #include "memory_tracker-inl.h"
@@ -61,6 +58,7 @@
 -#include "openssl/bnerr.h"
 -#endif
 -#include "openssl/dh.h"
+ #include "openssl/proverr.h"
  #include "threadpoolwork-inl.h"
  #include "v8.h"
  
@@ -307,13 +305,7 @@
  // The input arguments to DhKeyPairGenJob can vary
  //   1. CryptoJobMode
  // and either
- //   2. Group name (as a string)
- // or
- //   2. Prime or Prime Length
-@@ -273,47 +62,18 @@
-     const FunctionCallbackInfo<Value>& args,
-     unsigned int*,
-     DhKeyPairGenConfig*) {
+@@ -277,41 +66,12 @@
    THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
        Environment::GetCurrent(args), "finite-field DH is not supported by this Node.js build");
    return Nothing<void>();
@@ -357,13 +349,7 @@
  Maybe<void> DHBitsTraits::AdditionalConfig(
      CryptoJobMode mode,
      const FunctionCallbackInfo<Value>& args,
-     unsigned int offset,
-     DHBitsConfig* params) {
-   auto public_key = KeyObjectData::GetPublicOrPrivateKeyFromJs(args, &offset);
-@@ -349,17 +109,17 @@
-     if (!gshim_x25519_agree(private_key, public_key, result.get<uint8_t>())) {
-       errors->Insert(NodeCryptoError::X25519_DERIVATION_FAILED);
-       errors->SetNodeErrorCode("ERR_OSSL_FAILED_DURING_DERIVATION");
+@@ -406,11 +166,11 @@
        return false;
      }
      *out = ByteSource::Allocated(result.release());
@@ -376,13 +362,7 @@
      return false;
    }
  
-   *out = ByteSource::Allocated(dp.release());
-   CHECK(!out->empty());
-   return true;
-@@ -373,70 +133,30 @@
- }
- 
- void DiffieHellman::Initialize(Environment* env, Local<Object> target) {
+@@ -430,39 +190,10 @@
    Isolate* isolate = env->isolate();
    Local<Context> context = env->context();
    auto make = [&](Local<String> name, FunctionCallback callback) {
@@ -422,12 +402,7 @@
  
    make(FIXED_ONE_BYTE_STRING(env->isolate(), "DiffieHellman"), New);
    make(FIXED_ONE_BYTE_STRING(env->isolate(), "DiffieHellmanGroup"),
-        DiffieHellmanGroup);
- 
-   DHKeyPairGenJob::Initialize(env, target);
-   DHBitsJob::Initialize(env, target);
- }
- 
+@@ -475,21 +206,10 @@
  void DiffieHellman::RegisterExternalReferences(
      ExternalReferenceRegistry* registry) {
    registry->Register(New);
@@ -449,7 +424,6 @@
  }
  
  }  // namespace crypto
- }  // namespace node
 --- a/deps/ncrypto/ncrypto.h
 +++ b/deps/ncrypto/ncrypto.h
 @@ -317,17 +317,16 @@

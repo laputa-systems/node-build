@@ -1,0 +1,149 @@
+--- a/src/high/ecdsa.rs
++++ b/src/high/ecdsa.rs
+@@ -12,6 +12,13 @@
+ use crate::low::{Entry, zeroise};
+ use crate::mid::rng::{RandomSource, SystemRandom};
+ 
++// Private encodings must be cleared on every return path.
++struct SecretBuffer<const N: usize>([u8; N]);
++
++impl<const N: usize> Drop for SecretBuffer<N> {
++    fn drop(&mut self) { zeroise(&mut self.0); }
++}
++
+ /// An ECDSA signing key, on curve `C`.
+ ///
+ /// You can make one of these by loading a key from a file
+@@ -66,8 +73,8 @@
+     pub fn to_pkcs8_der<'a>(&self, output: &'a mut [u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
+ 
+-        let mut sec1_buf = [0u8; MAX_SCALAR_LEN + MAX_UNCOMPRESSED_PUBLIC_KEY_LEN + 128];
+-        let sec1 = self.to_sec1_der_detail(None, &mut sec1_buf)?;
++        let mut sec1_buf = SecretBuffer([0u8; MAX_SCALAR_LEN + MAX_UNCOMPRESSED_PUBLIC_KEY_LEN + 128]);
++        let sec1 = self.to_sec1_der_detail(None, &mut sec1_buf.0)?;
+ 
+         pkcs8::Key::construct(
+             sec1,
+@@ -122,8 +129,8 @@
+         parameters: Option<asn1::ObjectId>,
+         output: &'a mut [u8],
+     ) -> Result<&'a [u8], Error> {
+-        let mut encoded_private_key_buf = [0u8; MAX_SCALAR_LEN];
+-        let encoded_private_key = self.private_key.encode(&mut encoded_private_key_buf)?;
++        let mut encoded_private_key_buf = SecretBuffer([0u8; MAX_SCALAR_LEN]);
++        let encoded_private_key = self.private_key.encode(&mut encoded_private_key_buf.0)?;
+ 
+         let mut encoded_public_key_buf = [0u8; MAX_UNCOMPRESSED_PUBLIC_KEY_LEN];
+         let encoded_public_key = self
+@@ -206,6 +213,22 @@
+         let fixed_sig = self.sign::<H>(message, &mut fixed_sig)?;
+ 
+         Self::fixed_to_asn1(fixed_sig, asn1_signature)
++    }
++
++    /// Sign an already computed digest, returning an ASN.1 signature.
++    /// `H` selects the HMAC used for nonce generation.
++    pub fn sign_prehashed_asn1<'a, H: Hash>(
++        &self,
++        digest: &[u8],
++        asn1_signature: &'a mut [u8],
++    ) -> Result<&'a [u8], Error> {
++        let _entry = Entry::new_secret();
++        if digest.is_empty() { return Err(Error::WrongLength); }
++        let mut random = [0u8; 16];
++        SystemRandom.fill(&mut random)?;
++        let mut fixed = [0u8; MAX_SCALAR_LEN * 2];
++        let fixed = self.rfc6979_sign_digest_with_random::<H>(digest, &random, &mut fixed)?;
++        Self::fixed_to_asn1(fixed, asn1_signature)
+     }
+ 
+     fn fixed_to_asn1<'a>(
+@@ -242,20 +265,29 @@
+         random: &[u8],
+         signature: &'a mut [u8],
+     ) -> Result<&'a [u8], Error> {
+-        let output = signature
+-            .get_mut(..C::Scalar::LEN_BYTES * 2)
+-            .ok_or(Error::WrongLength)?;
+-
++        if signature.len() < C::Scalar::LEN_BYTES * 2 { return Err(Error::WrongLength); }
+         let mut ctx = H::new();
+         for m in message {
+             ctx.update(m);
+         }
+         let hash = ctx.finish();
++        self.rfc6979_sign_digest_with_random::<H>(hash.as_ref(), random, signature)
++    }
+ 
+-        let mut encoded_private_key_buf = [0u8; MAX_SCALAR_LEN];
+-        let encoded_private_key = self.private_key.encode(&mut encoded_private_key_buf)?;
++    fn rfc6979_sign_digest_with_random<'a, H: Hash>(
++        &self,
++        digest: &[u8],
++        random: &[u8],
++        signature: &'a mut [u8],
++    ) -> Result<&'a [u8], Error> {
++        let output = signature
++            .get_mut(..C::Scalar::LEN_BYTES * 2)
++            .ok_or(Error::WrongLength)?;
+ 
+-        let e = hash_to_scalar::<C>(hash.as_ref())?;
++        let mut encoded_private_key_buf = SecretBuffer([0u8; MAX_SCALAR_LEN]);
++        let encoded_private_key = self.private_key.encode(&mut encoded_private_key_buf.0)?;
++
++        let e = hash_to_scalar::<C>(digest)?;
+         let mut e_bytes = [0u8; MAX_SCALAR_LEN];
+         e.write_bytes(&mut e_bytes[..C::Scalar::LEN_BYTES]);
+         let mut rng = HmacDrbg::<H>::new(
+@@ -263,7 +295,6 @@
+             &e_bytes[..C::Scalar::LEN_BYTES],
+             random,
+         );
+-        zeroise(&mut encoded_private_key_buf);
+ 
+         let (k, r) = loop {
+             let k = C::generate_random_key(&mut rng)?;
+@@ -328,6 +359,20 @@
+         self.public_key.raw_ecdsa_verify(&r, &s, &e)
+     }
+ 
++    /// Verify a fixed-length signature over an already computed digest.
++    pub fn verify_prehashed(&self, digest: &[u8], signature: &[u8]) -> Result<(), Error> {
++        let _entry = Entry::new_public();
++        if digest.is_empty() || signature.len() != C::Scalar::LEN_BYTES * 2 {
++            return Err(Error::WrongLength);
++        }
++        let r = C::Scalar::from_bytes_checked(&signature[..C::Scalar::LEN_BYTES])
++            .map_err(|_| Error::BadSignature)?;
++        let s = C::Scalar::from_bytes_checked(&signature[C::Scalar::LEN_BYTES..])
++            .map_err(|_| Error::BadSignature)?;
++        let e = hash_to_scalar::<C>(digest)?;
++        self.public_key.raw_ecdsa_verify(&r, &s, &e)
++    }
++
+     /// Verify an ECDSA ASN.1-encoded signature.
+     ///
+     /// This does a straightforward conversion from ASN.1 to fixed length,
+@@ -344,6 +389,21 @@
+         write_fixed(&mut fixed[..C::Scalar::LEN_BYTES], sig.r.as_ref())?;
+         write_fixed(&mut fixed[C::Scalar::LEN_BYTES..], sig.s.as_ref())?;
+         self.verify::<H>(message, fixed)
++    }
++
++    /// Verify an ASN.1 signature over an already computed digest.
++    pub fn verify_prehashed_asn1(&self, digest: &[u8], signature: &[u8]) -> Result<(), Error> {
++        let _entry = Entry::new_public();
++        let sig =
++            asn1::pkix::EcdsaSigValue::from_bytes(signature).map_err(|_| Error::BadSignature)?;
++        if sig.r.is_negative() || sig.s.is_negative() {
++            return Err(Error::BadSignature);
++        }
++
++        let fixed = &mut [0u8; MAX_SCALAR_LEN * 2][..C::Scalar::LEN_BYTES * 2];
++        write_fixed(&mut fixed[..C::Scalar::LEN_BYTES], sig.r.as_ref())?;
++        write_fixed(&mut fixed[C::Scalar::LEN_BYTES..], sig.s.as_ref())?;
++        self.verify_prehashed(digest, fixed)
+     }
+ }
+ 
