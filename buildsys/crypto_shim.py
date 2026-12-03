@@ -70,6 +70,10 @@ GRAVIOLA_RSA_PATCH = Path("patches/graviola/0003-rsa-oaep.patch")
 GRAVIOLA_RSA_KEYS_PATCH = Path("patches/graviola/0004-rsa-keys-signatures.patch")
 GRAVIOLA_RSA_KEYS_OVERLAY = Path("overlays/graviola/src/high/rsa_prehashed.rs")
 GRAVIOLA_RSA_KEYS_OVERLAY_SHA256 = "cb0c7bfa67a71e0df02c8a700a221e19f267ec9a2f98691aa8961c50ba9c65f2"
+GRAVIOLA_ECDSA_PATCH = Path("patches/graviola/0006-ecdsa-prehashed.patch")
+GRAVIOLA_ECDSA_FILES = {
+    "src/high/ecdsa.rs": ("af417795af2e57af28955d1a4a8f95e1bbe9bba732250819d9c94e2bfc6f8fde", "6e6b681dd8b6245ea4c7b915d68805c198c791d465ad7acf8bcaa00fb1448610"),
+}
 GRAVIOLA_MLKEM_PATCH = Path("patches/graviola/0005-mlkem-key-import.patch")
 GRAVIOLA_MLKEM_FILES = {
     "src/mid/mlkem768.rs": ("b1284cf2f117a489e60553a822f27044f3ac7fd8f22b916011b03a862e0ad28d", "196ce0d8ee3d45b12c1d22e5ac35f6d3ff20bca74f8b5e0b157f1eb81f85cac3"),
@@ -374,7 +378,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                     raise CryptoShimError(f"patched webpki source {source} does not match its pinned checksum")
         if name == GRAVIOLA_CRATE and patched:
             files = record.get("files")
-            for source, (_, result) in (GRAVIOLA_STREAM_FILES | GRAVIOLA_ED25519_FILES | GRAVIOLA_MLKEM_FILES).items():
+            for source, (_, result) in (GRAVIOLA_STREAM_FILES | GRAVIOLA_ED25519_FILES | GRAVIOLA_MLKEM_FILES | GRAVIOLA_ECDSA_FILES).items():
                 result = (GRAVIOLA_RSA_FILES | GRAVIOLA_RSA_KEYS_FILES).get(source, (None, result))[1]
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
@@ -818,6 +822,7 @@ def fetch(repo_root: Path) -> Path:
         patch_graviola_ed25519(repo_root, staging)
         patch_graviola_rsa_keys(repo_root, staging)
         patch_graviola_sources(repo_root, staging, GRAVIOLA_MLKEM_PATCH, GRAVIOLA_MLKEM_FILES, "ML-KEM")
+        patch_graviola_sources(repo_root, staging, GRAVIOLA_ECDSA_PATCH, GRAVIOLA_ECDSA_FILES, "ECDSA")
         patch_argon2(repo_root, staging)
         patch_webpki(repo_root, staging, WEBPKI_PATCH, WEBPKI_FILES)
         patch_webpki(repo_root, staging, WEBPKI_CRL_PATCH, WEBPKI_CRL_FILES)
@@ -847,7 +852,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
 
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
-                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH,
+                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, GRAVIOLA_ECDSA_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH,
                                   RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH, RUSTLS_FFI_SIGALG_PATCH,
                                   *(item[0] for item in RUSTLS_CRL_FILES.values()),
                                   *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
