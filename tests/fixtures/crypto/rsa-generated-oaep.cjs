@@ -14,6 +14,8 @@ function check({ publicKey, privateKey }) {
   assert.throws(() => crypto.privateDecrypt({ key: privateKey, oaepHash: 'sha256', oaepLabel: Buffer.from('wrong') }, ciphertext));
   const signature = crypto.sign('sha256', message, privateKey);
   assert(crypto.verify('sha256', message, publicKey, signature));
+  const recovered = crypto.privateEncrypt(privateKey, message);
+  assert.deepEqual(crypto.publicDecrypt(publicKey, recovered), message);
 }
 
 async function main() {

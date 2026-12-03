@@ -63,6 +63,18 @@ class NodeRsaOwnedNativeTest(unittest.TestCase):
                 set(marker.read_text(encoding="utf-8").splitlines())
             ))
 
+    def test_webcrypto_oaep_generated_and_imported_keys(self):
+        binary = Path(os.environ.get(
+            "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
+        ))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixture = REPO_ROOT / "tests/fixtures/crypto/rsa-webcrypto-oaep-contract.cjs"
+        for node in (reference, str(binary)):
+            with self.subTest(node=node):
+                subprocess.run([node, str(fixture)], check=True, timeout=60)
+
     def test_generated_key_oaep_matches_reference(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")

@@ -1,0 +1,239 @@
+--- a/src/crypto/crypto_rsa.cc
++++ b/src/crypto/crypto_rsa.cc
+@@ -224,62 +224,41 @@
+     case NID_sha384: return 3;
+     case NID_sha512: return 4;
+     case NID_sha3_256: return 5;
+     case NID_sha3_512: return 6;
+     case NID_sha3_384: return 7;
+     default: return 0;
+   }
+ }
+-using Cipher_t = DataPointer(const EVPKeyPointer& key,
+-                             const ncrypto::Rsa::CipherParams& params,
+-                             const ncrypto::Buffer<const void> in);
+-
+-template <Cipher_t cipher>
+-WebCryptoCipherStatus RSA_Cipher(Environment* env,
+-                                 const KeyObjectData& key_data,
++WebCryptoCipherStatus RSA_Cipher(const KeyObjectData& key_data,
+                                  const RSACipherConfig& params,
+                                  const ByteSource& in,
+-                                 ByteSource* out) {
++                                 ByteSource* out,
++                                 WebCryptoCipherMode mode) {
+   CHECK_NE(key_data.GetKeyType(), kKeyTypeSecret);
+   const auto* rsa = key_data.GetRsa();
+   OwnedRsaKey imported_rsa;
+   if (!rsa && params.padding == RSA_PKCS1_OAEP_PADDING) {
+     imported_rsa = key_data.ImportLegacyRsa();
+     rsa = imported_rsa.get();
+   }
+-  if (rsa) {
+-    const int hash = OwnedRsaOaepDigest(params.digest);
+-    if (!hash || params.padding != RSA_PKCS1_OAEP_PADDING) return WebCryptoCipherStatus::FAILED;
+-    auto data = DataPointer::Alloc(1024);
+-    if (!data) return WebCryptoCipherStatus::FAILED;
+-    size_t length = 0;
+-    const bool encrypt = cipher == ncrypto::Rsa::encrypt;
+-    if (!gshim_rsa_oaep_key(rsa, encrypt ? 1 : 0, hash, hash,
+-        params.label.data<const uint8_t>(), params.label.size(), in.data<const uint8_t>(), in.size(),
+-        data.get<uint8_t>(), data.size(), &length)) return WebCryptoCipherStatus::FAILED;
+-    auto exact = DataPointer::Alloc(length);
+-    if (!exact && length != 0) return WebCryptoCipherStatus::FAILED;
+-    if (length != 0) memcpy(exact.get(), data.get(), length);
+-    *out = ByteSource::Allocated(exact.release());
+-    return WebCryptoCipherStatus::OK;
+-  }
+-  const auto& m_pkey = key_data.GetAsymmetricKey();
+-  const ncrypto::Rsa::CipherParams nparams{
+-      .padding = params.padding,
+-      .digest = params.digest,
+-      .mgf1_digest = params.digest,
+-      .label = params.label,
+-  };
+-
+-  auto data = cipher(m_pkey, nparams, in);
++  const int hash = OwnedRsaOaepDigest(params.digest);
++  if (!rsa || !hash || params.padding != RSA_PKCS1_OAEP_PADDING)
++    return WebCryptoCipherStatus::FAILED;
++  auto data = DataPointer::Alloc(1024);
+   if (!data) return WebCryptoCipherStatus::FAILED;
+-  DCHECK(!data.isSecure());
+-
+-  *out = ByteSource::Allocated(data.release());
++  size_t length = 0;
++  if (!gshim_rsa_oaep_key(rsa, mode == kWebCryptoCipherEncrypt ? 1 : 0, hash, hash,
++      params.label.data<const uint8_t>(), params.label.size(), in.data<const uint8_t>(), in.size(),
++      data.get<uint8_t>(), data.size(), &length)) return WebCryptoCipherStatus::FAILED;
++  auto exact = DataPointer::Alloc(length);
++  if (!exact && length != 0) return WebCryptoCipherStatus::FAILED;
++  if (length != 0) memcpy(exact.get(), data.get(), length);
++  *out = ByteSource::Allocated(exact.release());
+   return WebCryptoCipherStatus::OK;
+ }
+ }  // namespace
+ 
+ RSACipherConfig::RSACipherConfig(RSACipherConfig&& other) noexcept
+     : label(std::move(other.label)),
+       padding(other.padding),
+       digest(other.digest) {}
+@@ -334,20 +313,20 @@
+                                                 const KeyObjectData& key_data,
+                                                 WebCryptoCipherMode cipher_mode,
+                                                 const RSACipherConfig& params,
+                                                 const ByteSource& in,
+                                                 ByteSource* out) {
+   switch (cipher_mode) {
+     case kWebCryptoCipherEncrypt:
+       CHECK_EQ(key_data.GetKeyType(), kKeyTypePublic);
+-      return RSA_Cipher<ncrypto::Rsa::encrypt>(env, key_data, params, in, out);
++      return RSA_Cipher(key_data, params, in, out, kWebCryptoCipherEncrypt);
+     case kWebCryptoCipherDecrypt:
+       CHECK_EQ(key_data.GetKeyType(), kKeyTypePrivate);
+-      return RSA_Cipher<ncrypto::Rsa::decrypt>(env, key_data, params, in, out);
++      return RSA_Cipher(key_data, params, in, out, kWebCryptoCipherDecrypt);
+   }
+   return WebCryptoCipherStatus::FAILED;
+ }
+ 
+ bool ExportJWKRsaKey(Environment* env,
+                      const KeyObjectData& key,
+                      Local<Object> target) {
+   if (const auto* owned = key.GetRsa()) {
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -676,28 +676,19 @@
+   bool setPublicKey(BignumPointer&& n, BignumPointer&& e);
+   bool setPrivateKey(BignumPointer&& d,
+                      BignumPointer&& q,
+                      BignumPointer&& p,
+                      BignumPointer&& dp,
+                      BignumPointer&& dq,
+                      BignumPointer&& qi,
+                      OtherPrimeInfoPointers&& other_prime_infos = {});
+-
+-  using CipherParams = Cipher::CipherParams;
+ 
+   BIOPointer derPublicKey() const;
+ 
+-  static DataPointer encrypt(const EVPKeyPointer& key,
+-                             const CipherParams& params,
+-                             const Buffer<const void> in);
+-  static DataPointer decrypt(const EVPKeyPointer& key,
+-                             const CipherParams& params,
+-                             const Buffer<const void> in);
+-
+  private:
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   bool rsa_ = false;
+   bool rsa_pss_ = false;
+   DeleteFnPtr<BIGNUM, BN_free> n_;
+   DeleteFnPtr<BIGNUM, BN_free> e_;
+   DeleteFnPtr<BIGNUM, BN_clear_free> d_;
+   DeleteFnPtr<BIGNUM, BN_clear_free> p_;
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -5733,61 +5733,18 @@
+ using EVP_PKEY_cipher_init_t = int(EVP_PKEY_CTX* ctx);
+ using EVP_PKEY_cipher_t = int(EVP_PKEY_CTX* ctx,
+                               unsigned char* out,
+                               size_t* outlen,
+                               const unsigned char* in,
+                               size_t inlen);
+ 
+ template <EVP_PKEY_cipher_init_t init, EVP_PKEY_cipher_t cipher>
+-DataPointer RSA_Cipher(const EVPKeyPointer& key,
+-                       const Rsa::CipherParams& params,
+-                       const Buffer<const void> in) {
+-  if (!key) return {};
+-  EVPKeyCtxPointer ctx = key.newCtx();
+-
+-  const Digest& mgf1_digest =
+-      params.mgf1_digest != nullptr ? params.mgf1_digest : params.digest;
+-  if (!ctx || init(ctx.get()) <= 0 || !ctx.setRsaPadding(params.padding) ||
+-      (params.digest != nullptr &&
+-       (!ctx.setRsaOaepMd(params.digest) || !ctx.setRsaMgf1Md(mgf1_digest)))) {
+-    return {};
+-  }
+-
+-  if (params.label.len != 0 && params.label.data != nullptr &&
+-      !ctx.setRsaOaepLabel(DataPointer::Copy(params.label))) {
+-    return {};
+-  }
+-
+-  size_t out_len = 0;
+-  if (cipher(ctx.get(),
+-             nullptr,
+-             &out_len,
+-             reinterpret_cast<const unsigned char*>(in.data),
+-             in.len) <= 0) {
+-    return {};
+-  }
+-
+-  auto buf = DataPointer::Alloc(out_len);
+-  if (!buf) return {};
+-
+-  if (cipher(ctx.get(),
+-             static_cast<unsigned char*>(buf.get()),
+-             &out_len,
+-             static_cast<const unsigned char*>(in.data),
+-             in.len) <= 0) {
+-    return {};
+-  }
+-
+-  return buf.resize(out_len);
+-}
+-
+-template <EVP_PKEY_cipher_init_t init, EVP_PKEY_cipher_t cipher>
+-DataPointer CipherImpl(const EVPKeyPointer& key,
+-                       const Rsa::CipherParams& params,
++DataPointer CipherImpl(const EVPKeyPointer& key,
++                       const Cipher::CipherParams& params,
+                        const Buffer<const void> in) {
+   if (!key) return {};
+   EVPKeyCtxPointer ctx = key.newCtx();
+   if (!ctx || init(ctx.get()) <= 0 || !ctx.setRsaPadding(params.padding) ||
+       (params.digest != nullptr && !ctx.setRsaOaepMd(params.digest)) ||
+       (params.mgf1_digest != nullptr &&
+        !ctx.setRsaMgf1Md(params.mgf1_digest))) {
+     return {};
+@@ -6230,38 +6187,18 @@
+       info.t.release();
+     }
+   }
+ #else
+   if (!other_prime_infos.empty()) return false;
+ #endif
+   return true;
+ #endif
+-}
+-
+-DataPointer Rsa::encrypt(const EVPKeyPointer& key,
+-                         const Rsa::CipherParams& params,
+-                         const Buffer<const void> in) {
+-  if (params.padding == RSA_PKCS1_OAEP_PADDING) {
+-    return {};
+-  }
+-  if (!key) return {};
+-  return RSA_Cipher<EVP_PKEY_encrypt_init, EVP_PKEY_encrypt>(key, params, in);
+ }
+ 
+-DataPointer Rsa::decrypt(const EVPKeyPointer& key,
+-                         const Rsa::CipherParams& params,
+-                         const Buffer<const void> in) {
+-  if (params.padding == RSA_PKCS1_OAEP_PADDING) {
+-    return {};
+-  }
+-  if (!key) return {};
+-  return RSA_Cipher<EVP_PKEY_decrypt_init, EVP_PKEY_decrypt>(key, params, in);
+-}
+-
+ DataPointer Cipher::encrypt(const EVPKeyPointer& key,
+                             const CipherParams& params,
+                             const Buffer<const void> in) {
+   if (params.padding == RSA_PKCS1_OAEP_PADDING) {
+     return {};
+   }
+   // public operation
+   return CipherImpl<EVP_PKEY_encrypt_init, EVP_PKEY_encrypt>(key, params, in);
