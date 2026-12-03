@@ -1,0 +1,29 @@
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -532,7 +532,7 @@
+   }
+   size_t length = 0;
+   const uint8_t* der = gshim_pbe_encrypted_data(encoded.get(), &length);
+-  if (!der) {
++  if (!der || length == 0) {
+     THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to encode X25519 key");
+     return {};
+   }
+@@ -564,7 +564,7 @@
+   }
+   size_t length = 0;
+   const uint8_t* der = gshim_pbe_encrypted_data(encoded.get(), &length);
+-  if (!der) {
++  if (!der || length == 0) {
+     THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to encode Ed25519 key");
+     return {};
+   }
+@@ -614,7 +614,7 @@
+   }
+   size_t length = 0;
+   const uint8_t* der = gshim_pbe_encrypted_data(encoded.get(), &length);
+-  if (!der) {
++  if (!der || length == 0) {
+     THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to encode ML-KEM key");
+     return {};
+   }
