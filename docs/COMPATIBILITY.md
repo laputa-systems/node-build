@@ -44,7 +44,7 @@ OpenSSL.
 | Surface | Served by the shim | Throws |
 | --- | --- | --- |
 | `createHash`, `crypto.hash`, `subtle.digest` | MD5 (Node), SHA-1, SHA-256/384/512, SHA3-256/384/512 | every other digest (`ERR_OSSL_EVP_UNSUPPORTED`) |
-| `createHmac`, WebCrypto HMAC | HMAC-MD5 (Node), HMAC-SHA-1/256/384/512 | every other digest |
+| `createHmac`, `createMac('hmac', …)`, WebCrypto HMAC | HMAC-MD5 (Node), HMAC-SHA-1/256/384/512 | every other digest |
 | `createCipheriv`/`createDecipheriv`, WebCrypto AES-GCM and ChaCha20-Poly1305 | AES-128/256-GCM and ChaCha20-Poly1305 with a 12-byte nonce and 16-byte tag | AES-192-GCM, any other GCM IV length, any other tag length |
 | `createCipheriv`/`createDecipheriv`, WebCrypto AES-CBC | AES-128/192/256-CBC with PKCS#7 padding or disabled padding | invalid padding and incomplete blocks |
 | `pbkdf2`, `hkdf`, WebCrypto PBKDF2/HKDF | SHA-1/256/384/512 PRFs | every other PRF |
@@ -52,6 +52,8 @@ OpenSSL.
 | Classic and WebCrypto RSA-OAEP | RSA keys up to 8192 bits, SHA-1, SHA-256/384/512 and SHA3-256/384/512 | unsupported digests and invalid OAEP ciphertext |
 | `scrypt` | parameters OpenSSL's scrypt accepts | parameters OpenSSL rejects (`ERR_CRYPTO_INVALID_SCRYPT_PARAMS`) |
 | `randomBytes`, `getRandomValues`, `randomUUID`, V8 entropy | system CSPRNG | — |
+
+Generic HMAC requests for recognized digests outside this set throw `ERR_CRYPTO_UNSUPPORTED_OPERATION`.
 
 RustCrypto provides the SHA-1 and MD5 digests and HMACs, including SHA-1 for
 the inspector WebSocket handshake. Signing and verifying with either digest

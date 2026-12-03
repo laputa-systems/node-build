@@ -1,0 +1,63 @@
+--- a/src/crypto/crypto_mac.cc
++++ b/src/crypto/crypto_mac.cc
+@@ -249,11 +249,12 @@
+   }
+ 
+   Utf8Value algorithm(isolate, args[0]);
+-  const OwnedDigestName* owned_digest = digest.has_value() &&
+-          ncrypto::CaseInsensitiveNameEqual{}(*algorithm, "HMAC")
+-      ? FindGenericHmacDigest(digest->out())
+-      : nullptr;
+-  if (owned_digest != nullptr) {
++  auto initialize_hmac = [&]() {
++    if (!digest.has_value()) {
++      THROW_ERR_INVALID_ARG_VALUE(
++          env, "The property 'options.digest' is required for HMAC");
++      return false;
++    }
+     const char* unsupported = cipher.has_value() ? "cipher" : has_iv ? "iv" :
+         has_customization ? "customization" : has_salt ? "salt" :
+         has_output_length ? "outputLength" : nullptr;
+@@ -263,6 +264,19 @@
+           unsupported, *algorithm);
+       return false;
+     }
++    const OwnedDigestName* owned_digest = FindGenericHmacDigest(digest->out());
++    if (owned_digest == nullptr) {
++      ncrypto::MarkPopErrorOnReturn mark_pop_error_on_return;
++      ncrypto::DeleteFnPtr<EVP_MD, EVP_MD_free> recognized(
++          EVP_MD_fetch(nullptr, digest->out(), nullptr));
++      if (!recognized) {
++        ThrowMacError(env, "Failed to initialize MAC");
++      } else {
++        THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
++            env, "HMAC digest %s is not supported by this Node.js build", digest->out());
++      }
++      return false;
++    }
+     output->owned.reset(gshim_hmac_new(
+         owned_digest->algorithm, key.data<unsigned char>(), key.size()));
+     if (!output->owned) {
+@@ -271,6 +285,9 @@
+     }
+     output->output_size = owned_digest->size;
+     return true;
++  };
++  if (ncrypto::CaseInsensitiveNameEqual{}(*algorithm, "HMAC")) {
++    return initialize_hmac();
+   }
+ 
+   ncrypto::EVPMacPointer mac_owner;
+@@ -293,10 +310,8 @@
+     return false;
+   }
+ 
+-  if (kind == ncrypto::MacKind::kHmac && !digest.has_value()) {
+-    THROW_ERR_INVALID_ARG_VALUE(
+-        env, "The property 'options.digest' is required for HMAC");
+-    return false;
++  if (kind == ncrypto::MacKind::kHmac) {
++    return initialize_hmac();
+   }
+   if (kind == ncrypto::MacKind::kCmac && !cipher.has_value()) {
+     THROW_ERR_INVALID_ARG_VALUE(
