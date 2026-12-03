@@ -9,6 +9,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from buildsys import node
@@ -203,7 +204,8 @@ def _dsa_tap_failure(tap: str) -> bool:
 def _reviewed_case(source: Path, repo_root: Path, suite: SuiteResult, *,
                    test_name: str, source_sha256: str, proof_name: str, proof_sha256: str,
                    proof_output: str, failure: Callable[[str], bool],
-                   tap_failure: Callable[[str], bool], label: str) -> tuple[set[str], dict[str, str]]:
+                   tap_failure: Callable[[str], bool], label: str,
+                   test_args: tuple[str, ...] = (), proof_args: tuple[str, ...] = ()) -> tuple[set[str], dict[str, str]]:
     if test_name not in suite.failures:
         return set(), {}
     def unresolved(reason: str) -> tuple[set[str], dict[str, str]]:
@@ -219,14 +221,14 @@ def _reviewed_case(source: Path, repo_root: Path, suite: SuiteResult, *,
             return unresolved(f"stock TAP does not identify the reviewed {label} failure")
         if _sha256(suite.binary) != suite.binary_sha256:
             return unresolved("Node binary changed since the suite")
-        stock = _run_suite_command([str(suite.binary), str(test_file)], source, timeout=30)
+        stock = _run_suite_command([str(suite.binary), *test_args, str(test_file)], source, timeout=30)
         if stock.returncode != 1 or stock.stdout or not failure(stock.stderr):
             return unresolved("direct stock test did not reproduce the reviewed failure")
         if not proof.is_file():
             return unresolved("product retirement proof is missing")
         if _sha256(proof) != proof_sha256:
             return unresolved("product retirement proof does not match the reviewed hash")
-        product = _run_suite_command([str(suite.binary), str(proof)], source, timeout=30)
+        product = _run_suite_command([str(suite.binary), *proof_args, str(proof)], source, timeout=30)
         if product.returncode != 0 or product.stdout != proof_output or product.stderr:
             return unresolved("product retirement proof did not pass cleanly")
         if (_sha256(suite.binary) != suite.binary_sha256 or _sha256(test_file) != source_sha256
@@ -316,6 +318,65 @@ def _tls_finished_tap_failure(tap: str) -> bool:
     return _reviewed_tap_failure(tap, _TLS_FINISHED_TEST, _tls_finished_failure)
 
 
+_TLS_ENGINE_TESTS = {
+    "parallel/test-tls-keyengine-unsupported": ("22318503a670ac919843cdbc5b676e66b1e5c2dbed119fe207163def0330cc40", "25:11"),
+    "parallel/test-tls-clientcertengine-unsupported": ("79ea81926e5d6d3ba542080d9a57be38b2b31b606ebdb74a5f3d225e072d49d8", "24:17"),
+}
+_TLS_ENGINE_PROOF_SHA256 = "2adacd1317ee945716ae0b6ee0c5f200d2894b9af186aa3c9cdb211f3a2e9c63"
+_TLS_ENGINE_PROOF = "reviewed-retirement:tls-engines\n"
+
+
+def _tls_engine_failure(output: str, test_name: str, call_site: str) -> bool:
+    filename = re.escape(test_name.rsplit("/", 1)[1] + ".js")
+    path = rf"[^\n]*{filename}"
+    # Strip only indentation.  Each remaining line and stack frame is checked,
+    # including the compared properties and both exact upstream call sites.
+    lines = [line.strip() for line in output.strip().splitlines() if line.strip()]
+    patterns = [
+        r"node:assert:456", r"throw err;", r"\^",
+        r"AssertionError \[ERR_ASSERTION\]: Expected values to be strictly deep-equal:",
+        r"\+ actual - expected", r"Comparison \{",
+        r"\+   code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION',",
+        r"\+   message: 'TLS engine keys is not supported by this Node\.js build'",
+        r"-   code: 'ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED',",
+        r"-   message: 'Custom engines not supported by this OpenSSL'", r"\}",
+        rf"at Object\.<anonymous> \({path}:23:10\)",
+        r"at Module\._compile \(node:internal/modules/cjs/loader:1968:14\)",
+        r"at Object\.\.js \(node:internal/modules/cjs/loader:2108:10\)",
+        r"at Module\.load \(node:internal/modules/cjs/loader:1690:32\)",
+        r"at Module\._load \(node:internal/modules/cjs/loader:1480:12\)",
+        r"at wrapModuleLoad \(node:internal/modules/cjs/loader:261:19\)",
+        r"at Module\.executeUserEntryPoint \[as runMain\] \(node:internal/modules/run_main:173:5\)",
+        r"at node:internal/main/run_main_module:33:47 \{", r"generatedMessage: true,",
+        r"code: 'ERR_ASSERTION',",
+        r"actual: Error \[ERR_CRYPTO_UNSUPPORTED_OPERATION\]: TLS engine keys is not supported by this Node\.js build",
+    ]
+    newer = r"at rejectEngineOption \(node:internal/tls/secure-context:129:11\)"
+    has_newer_frame = len(lines) > len(patterns) and re.fullmatch(newer, lines[len(patterns)]) is not None
+    if has_newer_frame:
+        patterns.append(newer)
+    patterns += [
+        r"at validateContextOptions \(node:internal/tls/secure-context:(?:13[467]|142):(?:3|11)\)",
+        r"at configSecureContext \(node:internal/tls/secure-context:(?:147|154):3\)",
+        r"at Object\.createSecureContext \(node:internal/tls/common:115:3\)",
+        rf"at assert\.throws\.code \({path}:{re.escape(call_site)}\)",
+        r"at getActual \(node:assert:580:5\)", r"at assert\.throws \(node:assert:728:24\)",
+        rf"at Object\.<anonymous> \({path}:23:10\)",
+        r"at Module\._compile \(node:internal/modules/cjs/loader:1968:14\)",
+        (r"at Object\.\.js \(node:internal/modules/cjs/loader:2108:10\) \{" if has_newer_frame else
+         r"at Object\.\.js \(node:internal/modules/cjs/loader:2108:10\)"),
+    ]
+    if not has_newer_frame:
+        patterns.append(r"at Module\.load \(node:internal/modules/cjs/loader:1690:32\) \{")
+    patterns += [
+        r"code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION'", r"\},", r"expected: \{",
+        r"code: 'ERR_CRYPTO_CUSTOM_ENGINE_NOT_SUPPORTED',",
+        r"message: 'Custom engines not supported by this OpenSSL'", r"\},",
+        r"operator: 'throws',", r"diff: 'simple'", r"\}", r"Node\.js v26\.14\.0",
+    ]
+    return len(lines) == len(patterns) and all(re.fullmatch(pattern, line) for pattern, line in zip(patterns, lines))
+
+
 def reviewed_retirements(source: Path, repo_root: Path, suite: SuiteResult) -> tuple[set[str], dict[str, str]]:
     dsa, dsa_report = _reviewed_case(
         source, repo_root, suite, test_name=_DSA_TEST, source_sha256=_DSA_SOURCE_SHA256,
@@ -335,8 +396,19 @@ def reviewed_retirements(source: Path, repo_root: Path, suite: SuiteResult) -> t
         proof_name="reviewed-tls-finished.cjs", proof_sha256=_TLS_FINISHED_PROOF_SHA256,
         proof_output=_TLS_FINISHED_PROOF, failure=_tls_finished_failure,
         tap_failure=_tls_finished_tap_failure, label="TLS finished")
-    return (dsa | dh | aes_kw | tls_finished,
-            dsa_report | dh_report | aes_kw_report | tls_finished_report)
+    proved = dsa | dh | aes_kw | tls_finished
+    report = dsa_report | dh_report | aes_kw_report | tls_finished_report
+    for name, (source_hash, call_site) in _TLS_ENGINE_TESTS.items():
+        failure = partial(_tls_engine_failure, test_name=name, call_site=call_site)
+        engine, engine_report = _reviewed_case(
+            source, repo_root, suite, test_name=name, source_sha256=source_hash,
+            proof_name="reviewed-tls-engines.cjs", proof_sha256=_TLS_ENGINE_PROOF_SHA256,
+            proof_output=_TLS_ENGINE_PROOF, failure=failure,
+            tap_failure=partial(_reviewed_tap_failure, test_name=name, failure=failure), label="TLS engine",
+            test_args=("--expose-internals",), proof_args=("--expose-internals", "--no-warnings"))
+        proved |= engine
+        report |= engine_report
+    return proved, report
 
 
 def compare_census(observed: set[str], baseline: object) -> set[str]:
