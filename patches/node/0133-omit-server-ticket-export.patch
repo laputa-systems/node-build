@@ -1,0 +1,27 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -1781,22 +1781,8 @@
+ void TLSWrap::GetTLSTicket(const FunctionCallbackInfo<Value>& args) {
+   TLSWrap* w;
+   ASSIGN_OR_RETURN_UNWRAP(&w, args.This());
+-  if (w->is_client()) return THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS client ticket export are not supported");
+-  Environment* env = w->env();
+-
+-  SSL_SESSION* sess = SSL_get_session(w->ssl_.get());
+-  if (sess == nullptr)
+-    return;
+-
+-  const unsigned char* ticket;
+-  size_t length;
+-  SSL_SESSION_get0_ticket(sess, &ticket, &length);
+-
+-  if (ticket != nullptr) {
+-    args.GetReturnValue().Set(
+-        Buffer::Copy(env, reinterpret_cast<const char*>(ticket), length)
+-            .FromMaybe(Local<Object>()));
+-  }
++  if (w->is_client())
++    THROW_ERR_CRYPTO_OPERATION_FAILED(w->env(), "TLS client ticket export is not supported");
+ }
+ 
+ void TLSWrap::NewSessionDone(const FunctionCallbackInfo<Value>& args) {

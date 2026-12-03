@@ -1,4 +1,5 @@
 'use strict';
+const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const https = require('node:https');
 const path = require('node:path');
@@ -6,7 +7,10 @@ const dir = process.argv[2];
 const read = (name) => fs.readFileSync(path.join(dir, name));
 function makeServer(options = {}) {
   return https.createServer({ cert: read('server.pem'), key: read('server-key.pem'), ...options },
-                            (req, res) => res.end(req.socket.isSessionReused() ? 'resumed' : 'full'));
+                            (req, res) => {
+                              assert.equal(req.socket.getTLSTicket(), undefined);
+                              res.end(req.socket.isSessionReused() ? 'resumed' : 'full');
+                            });
 }
 const first = makeServer();
 const second = makeServer();
