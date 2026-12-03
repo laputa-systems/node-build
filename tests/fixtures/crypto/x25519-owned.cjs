@@ -56,7 +56,7 @@ async function run() {
           sharedKey: encapsulated.sharedKey.toString('base64')}));
       });
     `], {input: JSON.stringify({key: alice.privateKey.export({format: 'pem', type: 'pkcs8'}),
-                                ciphertext: kem.ciphertext.toString('base64')}), encoding: 'utf8'});
+                                ciphertext: kem.ciphertext.toString('base64')}), encoding: 'utf8', timeout: 15000});
     assert.equal(child.status, 0, child.stderr);
     const reference = JSON.parse(child.stdout);
     assert.deepEqual(kem.sharedKey, Buffer.from(reference.secret, 'base64'));
