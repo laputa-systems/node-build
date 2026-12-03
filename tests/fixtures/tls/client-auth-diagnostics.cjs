@@ -17,7 +17,8 @@ async function one(version, scenario) {
     const result = { version, scenario, server: null, client: null, clientSecure: false, serverSecure: false, serverAuthorized: null };
     let client;
     let finished = false;
-    const server = tls.createServer({ key: serverKey, cert: serverCert, ca: (['untrusted', 'v1-untrusted', 'relaxed'].includes(scenario)) ? serverCA : scenario === 'v1-trusted' ? v1Cert : clientCA,
+    const server = tls.createServer({ key: serverKey, cert: serverCert, ca: scenario === 'empty-roots-crl' ? [] : (['untrusted', 'v1-untrusted', 'relaxed'].includes(scenario)) ? serverCA : scenario === 'v1-trusted' ? v1Cert : clientCA,
+      crl: scenario === 'empty-roots-crl' ? load('crl/revoked-crl.pem') : undefined,
       requestCert: true, rejectUnauthorized: scenario !== 'relaxed', minVersion: version, maxVersion: version });
     const timer = setTimeout(() => {
       client?.destroy();
@@ -46,6 +47,6 @@ async function one(version, scenario) {
 (async () => {
   const result = [];
   for (const version of ['TLSv1.2', 'TLSv1.3'])
-    for (const scenario of ['missing', 'untrusted', 'trusted', 'relaxed', 'server-untrusted', 'v1-untrusted', 'v1-trusted']) result.push(await one(version, scenario));
+    for (const scenario of ['missing', 'untrusted', 'trusted', 'relaxed', 'server-untrusted', 'v1-untrusted', 'v1-trusted', 'empty-roots-crl']) result.push(await one(version, scenario));
   console.log(JSON.stringify(result));
 })().catch((error) => { console.error(error); process.exitCode = 1; });

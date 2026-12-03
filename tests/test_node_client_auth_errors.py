@@ -48,6 +48,14 @@ class ClientAuthErrorTest(unittest.TestCase):
                     for field in ('server', 'serverSecure', 'serverAuthorized'):
                         self.assertEqual(product[version, scenario][field], stock[version, scenario][field])
 
+    def test_empty_client_roots_with_crl_is_configuration_failure(self):
+        _, product = self.outputs()
+        for version in ('TLSv1.2', 'TLSv1.3'):
+            with self.subTest(version=version):
+                result = product[version, 'empty-roots-crl']
+                self.assertEqual(result['server'], 'invalid peer certificate: UnknownIssuer')
+                self.assertFalse(result['serverSecure'])
+
 
 if __name__ == '__main__':
     unittest.main()
