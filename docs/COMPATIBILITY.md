@@ -40,6 +40,8 @@ In the development build the `node:crypto` and WebCrypto entry points below call
 `rust` (Graviola 0.4.4 and RustCrypto) through the numbered Node patches.
 A diverted call that the shim cannot serve throws; it never falls back to
 OpenSSL.
+Unsupported `crypto.hash()` digests throw even when `outputLength` is zero or
+digest customization options are present.
 
 | Surface | Served by the shim | Throws |
 | --- | --- | --- |
