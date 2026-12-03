@@ -32,8 +32,37 @@ function assertRsaError(run, reason, errorCode, number, recover = false) {
     reason: data(reason, true),
     code: data(errorCode, true),
   });
+  if (recover) {
+    assert.deepEqual(Object.getOwnPropertyDescriptors(properties.opensslErrorStack.value), {
+      0: data('error:030000EA:digital envelope routines::provider signature failure', true),
+      1: data('error:1C880004:Provider routines::RSA lib', true),
+      length: { value: 2, writable: true, enumerable: false, configurable: false },
+    });
+  }
 }
 
+
+function assertProviderError(run, reason, errorCode, number) {
+  let error;
+  try { run(); } catch (caught) { error = caught; }
+  assert.ok(error instanceof Error);
+  assert.equal(error.name, 'Error');
+  assert.equal(Object.getPrototypeOf(error), Error.prototype);
+  const properties = Object.getOwnPropertyDescriptors(error);
+  assert.equal(typeof error.stack, 'string');
+  assert.equal(typeof properties.stack.get, 'function');
+  assert.equal(typeof properties.stack.set, 'function');
+  assert.equal(properties.stack.enumerable, false);
+  assert.equal(properties.stack.configurable, true);
+  delete properties.stack;
+  const data = (value, enumerable) => ({ value, writable: true, enumerable, configurable: true });
+  assert.deepEqual(properties, {
+    message: data(`error:1C8000${number}:Provider routines::${reason}`, false),
+    library: data('Provider routines', true),
+    reason: data(reason, true),
+    code: data(errorCode, true),
+  });
+}
 
 function der(tag, content) {
   let length = content.length;
@@ -106,6 +135,19 @@ function unrestrictedPss(key) {
           ? 'ERR_CRYPTO_UNSUPPORTED_OPERATION' : 'ERR_OSSL_EVP_INVALID_DIGEST';
         assert.equal(invalid, expectedInvalid, `${size} decrypt ${name} invalid ${option}`);
       }
+    }
+    for (const padding of [crypto.constants.RSA_PKCS1_OAEP_PADDING,
+                           crypto.constants.RSA_PKCS1_PSS_PADDING,
+                           crypto.constants.RSA_SSLV23_PADDING, 99,
+                           crypto.constants.RSA_X931_PADDING]) {
+      const x931 = padding === crypto.constants.RSA_X931_PADDING;
+      assertProviderError(() => crypto.publicDecrypt({ key: publicKey, padding }, Buffer.alloc(width)),
+                          x931 ? 'invalid x931 digest' : 'illegal or unsupported padding mode',
+                          x931 ? 'ERR_OSSL_INVALID_X931_DIGEST' : 'ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE',
+                          x931 ? 'AA' : 'A5');
+      for (const option of ['oaepHash', 'mgf1Hash'])
+        assert.equal(code(() => crypto.publicDecrypt({ key: publicKey, padding, [option]: 'not-a-digest' }, Buffer.alloc(width))),
+                     'ERR_OSSL_EVP_INVALID_DIGEST', `${size} recover invalid ${option}`);
     }
     const signature = crypto.privateEncrypt({ key, padding: crypto.constants.RSA_PKCS1_PADDING }, message);
     assert.equal(code(() => crypto.publicDecrypt({ key: publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, signature)),
