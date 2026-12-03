@@ -237,14 +237,17 @@ TLS_SOURCES = ("node_peer_certificate.cc", "node_peer_certificate.h", "rustls_id
                "rustls_client.h", "rustls_server.cc", "rustls_server.h", "rustls_ffi.h",
                "trust_store.cc", "trust_store.h", "trust_state.h", "cipher_config.h", "signature_schemes.h")
 LINK_STAMP = ".graviola-shim.sha256"
+SLH_DSA_CRATE = "slh-dsa-0.2.0"
+SLH_DSA_PATCH = Path("patches/slh-dsa/0001-bounded-signatures.patch")
+SLH_DSA_FILES = {'src/fors.rs': ('bc9e3ef5d564033c8a9af0bb5933f611f6e13c885301c4f6dc68f112eb3b7e35', 'abc00dd7538128989c138d8aaf2fb42a7d0a2725f857e19d9a4056d60cdaba0e'), 'src/hypertree.rs': ('7553a95a35c9c7f71d5aa9f5f008f6bc8407df85be4885fb073516b06b26cf8e', '9ce9fcf0c88280fdfe8057b2f286c62d87726ff1c4e806f8aa564b56f355f184'), 'src/lib.rs': ('8d068038eb3a685971a4dbdf12ea87da276faddb63eec086a5f7c958191ef577', 'ae75196fa6914582a21673adba230a77ea7e59e294fe2b67485a5294ad77ab85'), 'src/signing_key.rs': ('2a826b1fec6b06dbba90ecf344a7db3a620229035399640e67cbf82a437fb99a', '7b39443f69cb610c499143ae92d095687798370a09b7d96cfbecd10f690d569b'), 'src/verifying_key.rs': ('b733025bcc1033da2a3315217d717fa372d08f918c696bf8f5694e54c690e5eb', '11623c0d6e4cb5eef7a508f3bf6679a76f1547e29d75875e2d1448375b884448'), 'src/xmss.rs': ('e4cef3274fc4c5fbcde28d8e29c9e6fcee90e47ba85a76ec0795d8a815cb5084', '7d659f7a9fb3f5b5cf61aa89900e1ca61955dbaa6c73d7143d74df035324a5cb')}
 LOCKED_CRATES = frozenset({
-    "aes", "argon2", "cbc", "graviola", "hkdf", "hmac", "md-5", "pbkdf2", "pkcs8", "scrypt", "sha1", "sha2", "subtle", "time", "x509-parser", "zeroize",
+    "aes", "argon2", "cbc", "graviola", "slh-dsa", "hkdf", "hmac", "md-5", "pbkdf2", "pkcs8", "scrypt", "sha1", "sha2", "subtle", "time", "x509-parser", "zeroize",
 })
 REQUIRED_CRATES = LOCKED_CRATES | {"rustls-ffi", "rustls-graviola"}
 ALLOWED_LICENSES = frozenset({
     "MIT OR Apache-2.0", "MIT/Apache-2.0", "Apache-2.0 OR MIT", "MIT", "Apache-2.0 OR ISC OR MIT-0",
     "Apache-2.0 OR MIT OR Zlib", "Unlicense OR MIT", "Apache-2.0 OR ISC OR MIT",
-    "ISC", "Unlicense/MIT", "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
+    "ISC", "BSD-2-Clause OR Apache-2.0 OR MIT", "Unlicense/MIT", "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
     "Apache-2.0 AND ISC", "BSD-3-Clause", "(MIT OR Apache-2.0) AND Unicode-3.0",
     "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT", "CDLA-Permissive-2.0",
 })
@@ -382,6 +385,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
             raise CryptoShimError(f"vendored {name} does not match its Cargo.lock checksum")
         for crate, source, result, label in (
             (GRAVIOLA_CRATE, GRAVIOLA_FILE, GRAVIOLA_PATCHED_SHA256, "Graviola"),
+            *((SLH_DSA_CRATE, source, result, "SLH-DSA") for source, (_, result) in SLH_DSA_FILES.items()),
             (ARGON2_CRATE, ARGON2_FILE, ARGON2_PATCHED_SHA256, "Argon2"),
             (RUSTLS_CRATE, RUSTLS_FILE, RUSTLS_PATCHED_SHA256, "rustls"),
             (RUSTLS_CRATE, RUSTLS_CLIENT_FILE, RUSTLS_CLIENT_PATCHED_SHA256, "rustls client"),
@@ -528,6 +532,31 @@ def patch_graviola_sources(repo_root: Path, vendor: Path, patch: Path, sources: 
         record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
     except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
         raise CryptoShimError(f"cannot patch Graviola {label}: {error}") from error
+
+
+def patch_slh_dsa(repo_root: Path, vendor: Path) -> None:
+    crate = vendor / SLH_DSA_CRATE
+    record_path = crate / ".cargo-checksum.json"
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if not isinstance(record, dict) or not isinstance(record.get("files"), dict):
+            raise CryptoShimError("original SLH-DSA checksum record is invalid")
+        files = record["files"]
+        patch = repo_root / SLH_DSA_PATCH
+        targets = {item.path for item in node_patches.parse_patch(patch.read_text(encoding="utf-8"))}
+        if targets != set(SLH_DSA_FILES):
+            raise CryptoShimError("SLH-DSA patch targets differ from the pinned files")
+        for source, (original, _) in SLH_DSA_FILES.items():
+            if hashing.sha256_file(crate / source) != original or files.get(source) != original:
+                raise CryptoShimError(f"original SLH-DSA {source} differs from its pinned checksum")
+        node_patches.apply_patch(crate, patch)
+        for source, (_, result) in SLH_DSA_FILES.items():
+            if hashing.sha256_file(crate / source) != result:
+                raise CryptoShimError(f"patched SLH-DSA {source} differs from its pinned checksum")
+            files[source] = result
+        record_path.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
+    except (OSError, ValueError, KeyError, node_patches.PatchError) as error:
+        raise CryptoShimError(f"cannot patch SLH-DSA: {error}") from error
 
 
 def patch_graviola_streaming(repo_root: Path, vendor: Path) -> None:
@@ -918,6 +947,7 @@ def fetch(repo_root: Path) -> Path:
               str(staging)], plan, env, "cargo vendor")
         check_vendor(staging, cargo_lock_text, patched=False)
         check_licenses(staging, entries)
+        patch_slh_dsa(repo_root, staging)
         patch_graviola(repo_root, staging)
         patch_graviola_streaming(repo_root, staging)
         patch_graviola_rsa(repo_root, staging)
@@ -971,7 +1001,7 @@ def fetch(repo_root: Path) -> Path:
 def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
     try:
         return tuple(f"--cfg=node_build_patch_{hashing.sha256_file(repo_root / path)}"
-                     for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
+                     for path in (SLH_DSA_PATCH, GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
 
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
                                   GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, GRAVIOLA_ECDSA_PATCH, GRAVIOLA_RSA_LEGACY_PATCH, GRAVIOLA_WIDE_EXPONENT_PATCH, GRAVIOLA_LEGACY_FACTOR_PATCH, GRAVIOLA_PRIME_PATCH, GRAVIOLA_PRIME_OVERLAY, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH, WEBPKI_BLOCKLIST_PATCH, WEBPKI_V1_END_ENTITY_PATCH, WEBPKI_V1_WILDCARD_PATCH, WEBPKI_SELF_SIGNED_PATCH, RUSTLS_FFI_SELF_SIGNED_PATCH,

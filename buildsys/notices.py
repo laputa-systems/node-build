@@ -106,7 +106,7 @@ def collect(repo_root: Path, triple: str, selected: set[str]) -> dict[str, bytes
     files: dict[str, bytes] = {}
     record = [f"Crypto dependency closure for {triple}", "Cargo edges: normal and build; includes build-time dependencies.", ""]
     modified = {
-        local, crypto_shim.GRAVIOLA_CRATE, crypto_shim.RUSTLS_GRAVIOLA_CRATE,
+        local, crypto_shim.GRAVIOLA_CRATE, crypto_shim.RUSTLS_GRAVIOLA_CRATE, crypto_shim.SLH_DSA_CRATE,
         crypto_shim.RUSTLS_CRATE, crypto_shim.WEBPKI_CRATE, crypto_shim.ARGON2_CRATE,
         crypto_shim.PKCS5_CRATE, *(item[0] for item in crypto_shim.PBE_SECRET_PATCHES),
     }

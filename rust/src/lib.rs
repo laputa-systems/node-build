@@ -3,6 +3,7 @@ mod ec_key;
 mod hpke;
 mod keys;
 mod mlkem;
+mod slh_dsa;
 mod x25519_key;
 mod pbe;
 mod cbc;

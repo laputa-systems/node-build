@@ -616,11 +616,40 @@ class VendorTest(unittest.TestCase):
                 crypto_shim.patch_rustls_alpn(root, vendor)
                 self.assertEqual([(crate / name).read_bytes() for name in paths], [after] * len(paths))
 
+    def test_slh_patch_rejects_source_and_checksum_drift(self):
+        before, after = b"before\n", b"after\n"
+        old_hash = hashlib.sha256(before).hexdigest()
+        new_hash = hashlib.sha256(after).hexdigest()
+        with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
+            root = Path(scratch)
+            vendor = root / "vendor"
+            crate = vendor / crypto_shim.SLH_DSA_CRATE
+            target = crate / "src/lib.rs"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(before)
+            record = crate / ".cargo-checksum.json"
+            record.write_text(json.dumps({"files": {"src/lib.rs": old_hash}}))
+            patch_file = root / crypto_shim.SLH_DSA_PATCH
+            patch_file.parent.mkdir(parents=True)
+            patch_file.write_text("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-before\n+after\n")
+            with patch.object(crypto_shim, "SLH_DSA_FILES", {"src/lib.rs": (old_hash, new_hash)}):
+                record.write_text(json.dumps({"files": {"src/lib.rs": "0" * 64}}))
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "original SLH-DSA"):
+                    crypto_shim.patch_slh_dsa(root, vendor)
+                record.write_text(json.dumps({"files": {"src/lib.rs": old_hash}}))
+                target.write_bytes(b"tampered\n")
+                with self.assertRaisesRegex(crypto_shim.CryptoShimError, "original SLH-DSA"):
+                    crypto_shim.patch_slh_dsa(root, vendor)
+                target.write_bytes(before)
+                crypto_shim.patch_slh_dsa(root, vendor)
+                self.assertEqual(target.read_bytes(), after)
+                self.assertEqual(json.loads(record.read_text())["files"]["src/lib.rs"], new_hash)
+
     def test_patch_rustflags_change_when_patch_changes(self):
         with tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             root = Path(scratch)
 
-            patch_inputs = (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH,
+            patch_inputs = (crypto_shim.SLH_DSA_PATCH, crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH,
                          crypto_shim.GRAVIOLA_RSA_PATCH, crypto_shim.GRAVIOLA_RSA_OVERLAY,
                          crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.GRAVIOLA_RSA_KEYS_PATCH,
                          crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY, crypto_shim.GRAVIOLA_MLKEM_PATCH, crypto_shim.GRAVIOLA_ECDSA_PATCH, crypto_shim.GRAVIOLA_RSA_LEGACY_PATCH, crypto_shim.GRAVIOLA_WIDE_EXPONENT_PATCH, crypto_shim.GRAVIOLA_LEGACY_FACTOR_PATCH, crypto_shim.GRAVIOLA_PRIME_PATCH, crypto_shim.GRAVIOLA_PRIME_OVERLAY, crypto_shim.ARGON2_PATCH,
@@ -680,6 +709,7 @@ class ClosureTest(unittest.TestCase):
 ├── sha1 v0.11.0
 ├── md-5 v0.11.0
 ├── sha2 v0.11.1 (*)
+├── slh-dsa v0.2.0
 ├── subtle v2.6.1
 ├── zeroize v1.9.2
 ├── time v0.3.55
@@ -739,7 +769,7 @@ class SymbolTest(unittest.TestCase):
         exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
         self.assertEqual(sorted(exported), self.declared)
 
-        self.assertEqual(len(self.declared), 133)
+        self.assertEqual(len(self.declared), 146)
 
 
     def nm(self, names, extra: str = "") -> str:

@@ -49,6 +49,7 @@ with exact context and no fuzz, and copies `rust/include/graviola_shim.h`
 into `deps/ncrypto`. A tree that holds a different revision of the patch fails
 and needs a clean build. The shim compiles offline with the pinned Rust
 toolchain from the crates `fetch` vendored into `build/crypto-shim/vendor`.
+The SLH-DSA patch reproduces [the owned fork commit](https://github.com/laputa-systems/signatures/commit/51413d41f980f02a8d907bfd18df2bad2018fc78) against the pinned crate; each modified source file is checked before and after patching.
 The same archive includes patched rustls-ffi for the adapter loopback. On Linux, GNU `ld.bfd -r` prelinks the archive and the pinned LLVM tools strip debug data and localize all globals outside the shim and rustls allowlist. The final Node link uses the target-specific mold 3.0.0 archive pinned in `sources.lock.json`: `fetch` verifies and caches it, and the build stages its executable offline. GCC receives `-fuse-ld=mold` and a `-B` path to that verified executable. The build receipt records the final linker input and the separate relocatable prelink. The Rust compiler uses the same CPU floors as the C/C++ recipes.
 
 For a musl builder without Rust, set `RUSTUP_HOME`, `CARGO_HOME`, and `TMPDIR` to writable locations, then run `sh bootstrap/musl-rust` and add `$CARGO_HOME/bin` to `PATH`. This installs the pinned Rust nightly with LLVM tools using a digest-verified rustup installer.

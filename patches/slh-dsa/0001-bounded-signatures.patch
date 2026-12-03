@@ -1,0 +1,349 @@
+--- a/src/fors.rs
++++ b/src/fors.rs
+@@ -186,6 +186,59 @@ pub(crate) trait ForsParams: HypertreeParams {
+         sig
+     }
+ 
++    fn fors_sign_into(
++        &self,
++        md: &Array<u8, Self::MD>,
++        sk_seed: &SkSeed<Self::N>,
++        adrs: &address::ForsTree,
++        out: &mut [u8],
++    ) {
++        assert_eq!(out.len(), ForsSignature::<Self>::SIZE);
++        let indices = base_2b::<Self::K, Self::A>(md);
++        for (i, part) in out.chunks_exact_mut(ForsMTSig::<Self>::SIZE).enumerate() {
++            let index = indices[i];
++            let tree = u32::try_from(i).expect("FORS tree index fits in u32");
++            let secret = self.fors_sk_gen(sk_seed, adrs, (tree << Self::A::U32) + u32::from(index));
++            part[..Self::N::USIZE].copy_from_slice(&secret);
++            for (j, auth) in part[Self::N::USIZE..].chunks_exact_mut(Self::N::USIZE).enumerate() {
++                let height = u32::try_from(j).expect("FORS height fits in u32");
++                let sibling = (index >> height) ^ 1;
++                let node = self.fors_node(sk_seed, (tree << (Self::A::U32 - height)) + u32::from(sibling), height, adrs);
++                auth.copy_from_slice(&node);
++            }
++        }
++    }
++
++    fn fors_pk_from_bytes(
++        &self,
++        bytes: &[u8],
++        md: &Array<u8, Self::MD>,
++        adrs: &address::ForsTree,
++    ) -> Option<Array<u8, Self::N>> {
++        if bytes.len() != ForsSignature::<Self>::SIZE { return None; }
++        let mut adrs = adrs.clone();
++        let indices = base_2b::<Self::K, Self::A>(md);
++        let mut roots = Array::<Array<u8, Self::N>, Self::K>::default();
++        for (i, part) in bytes.chunks_exact(ForsMTSig::<Self>::SIZE).enumerate() {
++            let sig = ForsMTSig::<Self>::try_from(part).ok()?;
++            adrs.tree_height.set(0);
++            let tree = u32::try_from(i).ok()?;
++            adrs.tree_index.set((tree << Self::A::U32) + u32::from(indices[i]));
++            let mut node = self.f(&adrs, &sig.sk);
++            for j in 0..Self::A::U32 {
++                adrs.tree_height.set(j + 1);
++                adrs.tree_index.set(adrs.tree_index.get() >> 1);
++                node = if (indices[i] >> j) & 1 == 0 {
++                    self.h(&adrs, &node, &sig.auth[j as usize])
++                } else {
++                    self.h(&adrs, &sig.auth[j as usize], &node)
++                };
++            }
++            roots[i] = node;
++        }
++        Some(self.t(&adrs.fors_roots(), &roots))
++    }
++
+     fn fors_pk_from_sig(
+         &self,
+         sig: &ForsSignature<Self>,
+--- a/src/hypertree.rs
++++ b/src/hypertree.rs
+@@ -103,6 +103,49 @@ pub(crate) trait HypertreeParams: XmssParams + Sized {
+         HypertreeSig(sig.iter().cloned().map(Option::unwrap).collect())
+     }
+ 
++    fn ht_sign_into(
++        &self, m: &Array<u8, Self::N>, sk_seed: &SkSeed<Self::N>,
++        mut idx_tree: u64, mut idx_leaf: u32, out: &mut [u8],
++    ) {
++        assert_eq!(out.len(), XmssSig::<Self>::SIZE * Self::D::USIZE);
++        let mut adrs = WotsHash::default();
++        adrs.tree_adrs_low.set(idx_tree);
++        let mut root = m.clone();
++        for (j, part) in out.chunks_exact_mut(XmssSig::<Self>::SIZE).enumerate() {
++            if j != 0 {
++                idx_leaf = (idx_tree & ((1 << Self::HPrime::U32) - 1)).try_into().unwrap();
++                idx_tree >>= Self::HPrime::U64;
++                adrs.layer_adrs.set(u32::try_from(j).expect("hypertree layer fits in u32"));
++                adrs.tree_adrs_low.set(idx_tree);
++            }
++            self.xmss_sign_into(&root, sk_seed, idx_leaf, &adrs, part);
++            if j + 1 != Self::D::USIZE {
++                root = self.xmss_pk_from_bytes(idx_leaf, part, &root, &adrs).expect("validated signature size");
++            }
++        }
++    }
++
++    fn ht_verify_bytes(
++        &self, m: &Array<u8, Self::N>, bytes: &[u8], mut idx_tree: u64,
++        mut idx_leaf: u32, pk_root: &Array<u8, Self::N>,
++    ) -> bool {
++        if bytes.len() != XmssSig::<Self>::SIZE * Self::D::USIZE { return false; }
++        let mut adrs = WotsHash::default();
++        adrs.tree_adrs_low.set(idx_tree);
++        let mut root = m.clone();
++        for (j, part) in bytes.chunks_exact(XmssSig::<Self>::SIZE).enumerate() {
++            if j != 0 {
++                idx_leaf = (idx_tree & ((1 << Self::HPrime::U32) - 1)).try_into().unwrap();
++                idx_tree >>= Self::HPrime::U64;
++                adrs.layer_adrs.set(u32::try_from(j).expect("hypertree layer fits in u32"));
++                adrs.tree_adrs_low.set(idx_tree);
++            }
++            let Some(next) = self.xmss_pk_from_bytes(idx_leaf, part, &root, &adrs) else { return false; };
++            root = next;
++        }
++        &root == pk_root
++    }
++
+     fn ht_verify(
+         &self,
+         m: &Array<u8, Self::N>,
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -97,6 +97,73 @@ mod tests {
+     }
+     test_parameter_sets!(test_sign_verify);
+ 
++    #[cfg(feature = "alloc")]
++    fn test_serialized_signature_interop<P: ParameterSet>() {
++        use typenum::Unsigned;
++        let mut rng = rand::rng();
++        let sk = SigningKey::<P>::new(&mut rng);
++        let vk = sk.verifying_key();
++        let message = b"signature interoperability";
++        let context = b"context";
++        let mut randomizer = alloc::vec![0; P::N::USIZE];
++        rng.fill(randomizer.as_mut_slice());
++        let expected = sk.try_sign_with_context(message, context, Some(&randomizer)).unwrap();
++        let mut out = alloc::vec![0; P::SigLen::USIZE];
++        sk.try_sign_into_with_context(message, context, &randomizer, &mut out).unwrap();
++        assert_eq!(out.as_slice(), expected.to_bytes().as_slice());
++        vk.try_verify_bytes_with_context(message, context, &out).unwrap();
++        assert!(vk.try_verify_bytes_with_context(b"wrong", context, &out).is_err());
++        assert!(vk.try_verify_bytes_with_context(message, b"wrong", &out).is_err());
++        assert!(vk.try_verify_bytes_with_context(message, context, &out[1..]).is_err());
++        out[0] ^= 1;
++        assert!(vk.try_verify_bytes_with_context(message, context, &out).is_err());
++        assert!(sk.try_sign_into_with_context(message, context, &randomizer[1..], &mut out).is_err());
++        assert!(sk.try_sign_into_with_context(message, &[0; 256], &randomizer, &mut out).is_err());
++        assert!(sk.try_sign_into_with_context(message, context, &randomizer, &mut out[1..]).is_err());
++        let maximum_context = [7; 255];
++        sk.try_sign_into_with_context(message, &maximum_context, &randomizer, &mut out).unwrap();
++        vk.try_verify_bytes_with_context(message, &maximum_context, &out).unwrap();
++    }
++    #[cfg(feature = "alloc")]
++    test_parameter_sets!(test_serialized_signature_interop);
++
++    #[cfg(feature = "zeroize")]
++    #[test]
++    fn fallible_entropy_is_reported_without_writing_signature() {
++        use core::fmt;
++        use signature::rand_core::{TryCryptoRng, TryRng};
++        #[derive(Debug)]
++        struct EntropyFailure;
++        impl fmt::Display for EntropyFailure {
++            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("entropy failure") }
++        }
++        impl core::error::Error for EntropyFailure {}
++        struct FailedRng(usize);
++        impl TryRng for FailedRng {
++            type Error = EntropyFailure;
++            fn try_next_u32(&mut self) -> core::result::Result<u32, Self::Error> { Err(EntropyFailure) }
++            fn try_next_u64(&mut self) -> core::result::Result<u64, Self::Error> { Err(EntropyFailure) }
++            fn try_fill_bytes(&mut self, out: &mut [u8]) -> core::result::Result<(), Self::Error> {
++                if self.0 == 0 { return Err(EntropyFailure); }
++                self.0 -= 1;
++                out.fill(42);
++                Ok(())
++            }
++        }
++        impl TryCryptoRng for FailedRng {}
++        for successful_reads in 0..3 {
++            assert!(SigningKey::<Shake128f>::try_new_with_rng(&mut FailedRng(successful_reads)).is_err());
++        }
++        let sk = SigningKey::<Shake128f>::new(&mut rand::rng());
++        let generated = SigningKey::<Shake128f>::try_new_with_rng(&mut rand::rng()).unwrap();
++        let mut signed = [0; 17088];
++        generated.try_sign_into_with_rng(&mut rand::rng(), b"message", b"ctx", &mut signed).unwrap();
++        generated.verifying_key().try_verify_bytes_with_context(b"message", b"ctx", &signed).unwrap();
++        let mut output = [0xa5; 17088];
++        assert!(sk.try_sign_into_with_rng(&mut FailedRng(0), b"message", b"", &mut output).is_err());
++        assert!(output.iter().all(|&byte| byte == 0xa5));
++    }
++
+     // Check signature fails on modified message
+     #[test]
+     fn test_sign_verify_shake_128f_fail_on_modified_message() {
+--- a/src/signing_key.rs
++++ b/src/signing_key.rs
+@@ -15,7 +15,7 @@ use pkcs8::{
+ use typenum::{U, U16, U24, U32, Unsigned};
+ 
+ #[cfg(feature = "zeroize")]
+-use zeroize::{Zeroize, ZeroizeOnDrop};
++use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+ 
+ #[cfg(feature = "alloc")]
+ use pkcs8::{
+@@ -112,6 +112,21 @@ impl<P: ParameterSet> SigningKey<P> {
+         Self::from_seed(sk_seed, sk_prf, pk_seed)
+     }
+ 
++    /// Generate a key using a fallible random source.
++    ///
++    /// # Errors
++    /// Returns the source error if any seed cannot be obtained.
++    #[cfg(feature = "zeroize")]
++    pub fn try_new_with_rng<R: TryCryptoRng + ?Sized>(rng: &mut R) -> Result<Self, R::Error> {
++        let mut seed = Zeroizing::new(Array::<u8, P::N>::default());
++        let mut prf = Zeroizing::new(Array::<u8, P::N>::default());
++        let mut public = Zeroizing::new(Array::<u8, P::N>::default());
++        rng.try_fill_bytes(seed.as_mut_slice())?;
++        rng.try_fill_bytes(prf.as_mut_slice())?;
++        rng.try_fill_bytes(public.as_mut_slice())?;
++        Ok(Self::from_seed(SkSeed::from(seed.as_slice()), SkPrf::from(prf.as_slice()), PkSeed::from(public.as_slice())))
++    }
++
+     fn from_seed(sk_seed: SkSeed<P::N>, sk_prf: SkPrf<P::N>, pk_seed: PkSeed<P::N>) -> Self {
+         let mut adrs = WotsHash::default();
+         adrs.layer_adrs.set(P::D::U32 - 1);
+@@ -200,6 +215,46 @@ impl<P: ParameterSet> SigningKey<P> {
+         Ok(self.raw_slh_sign_internal(&ctx_msg, opt_rand))
+     }
+ 
++    /// Sign into caller-provided storage using a randomizer of the parameter-set length.
++    ///
++    /// # Errors
++    /// Returns an error if the context, randomizer, or output length is invalid.
++    pub fn try_sign_into_with_context(&self, msg: &[u8], ctx: &[u8], rand: &[u8], out: &mut [u8]) -> Result<(), Error> {
++        use crate::{fors::ForsSignature, hypertree::HypertreeSig};
++        let ctx_len = u8::try_from(ctx.len()).map_err(|_| Error::new())?;
++        if rand.len() != P::N::USIZE || out.len() != P::SigLen::USIZE { return Err(Error::new()); }
++        let context_length = [ctx_len];
++        let msg = [&[&[0], &context_length, ctx][..], &[msg][..]];
++        let pk_seed = &self.verifying_key.pk_seed;
++        let ht = P::new_from_pk_seed(pk_seed);
++        let randomizer = P::prf_msg(&self.sk_prf, rand.try_into().map_err(|_| Error::new())?, &msg);
++        let digest = P::h_msg(&randomizer, pk_seed, &self.verifying_key.pk_root, &msg);
++        let (md, idx_tree, idx_leaf) = split_digest::<P>(&digest);
++        let adrs = ForsTree::new(idx_tree, idx_leaf);
++        let (r, rest) = out.split_at_mut(P::N::USIZE);
++        r.copy_from_slice(&randomizer);
++        let (f, h) = rest.split_at_mut(ForsSignature::<P>::SIZE);
++        ht.fors_sign_into(md, &self.sk_seed, &adrs, f);
++        let fors_pk = ht.fors_pk_from_bytes(f, md, &adrs).ok_or(Error::new())?;
++        debug_assert_eq!(h.len(), HypertreeSig::<P>::SIZE);
++        ht.ht_sign_into(&fors_pk, &self.sk_seed, idx_tree, idx_leaf, h);
++        Ok(())
++    }
++
++    /// Sign into caller-provided storage using a fallible random source.
++    ///
++    /// # Errors
++    /// Returns an error if the context or output length is invalid or the random source fails.
++    #[cfg(feature = "zeroize")]
++    pub fn try_sign_into_with_rng<R: TryCryptoRng + ?Sized>(
++        &self, rng: &mut R, msg: &[u8], ctx: &[u8], out: &mut [u8],
++    ) -> Result<(), Error> {
++        if ctx.len() > u8::MAX as usize || out.len() != P::SigLen::USIZE { return Err(Error::new()); }
++        let mut randomizer = Zeroizing::new(Array::<u8, P::N>::default());
++        rng.try_fill_bytes(randomizer.as_mut_slice()).map_err(|_| Error::new())?;
++        self.try_sign_into_with_context(msg, ctx, randomizer.as_slice(), out)
++    }
++
+     /// Serialize the signing key to a new stack-allocated array
+     ///
+     /// This clones the underlying fields
+--- a/src/verifying_key.rs
++++ b/src/verifying_key.rs
+@@ -118,6 +118,27 @@ impl<P: ParameterSet + VerifyingKeyLen> VerifyingKey<P> {
+         self.raw_slh_verify_internal(&ctx_msg, signature) // TODO - context processing
+     }
+ 
++    /// Verify a signature directly from its serialized bytes.
++    ///
++    /// # Errors
++    /// Returns an error if the context, signature length, or signature is invalid.
++    pub fn try_verify_bytes_with_context(&self, msg: &[u8], ctx: &[u8], bytes: &[u8]) -> Result<(), Error> {
++        use crate::fors::ForsSignature;
++        let ctx_len = u8::try_from(ctx.len()).map_err(|_| Error::new())?;
++        if bytes.len() != P::SigLen::USIZE { return Err(Error::new()); }
++        let context_length = [ctx_len];
++        let msg = [&[&[0], &context_length, ctx][..], &[msg][..]];
++        let (r, rest) = bytes.split_at(P::N::USIZE);
++        let randomizer = r.try_into().map_err(|_| Error::new())?;
++        let (f, h) = rest.split_at(ForsSignature::<P>::SIZE);
++        let ht = P::new_from_pk_seed(&self.pk_seed);
++        let digest = P::h_msg(randomizer, &self.pk_seed, &self.pk_root, &msg);
++        let (md, idx_tree, idx_leaf) = split_digest::<P>(&digest);
++        let adrs = ForsTree::new(idx_tree, idx_leaf);
++        let fors_pk = ht.fors_pk_from_bytes(f, md, &adrs).ok_or(Error::new())?;
++        ht.ht_verify_bytes(&fors_pk, h, idx_tree, idx_leaf, &self.pk_root).then_some(()).ok_or(Error::new())
++    }
++
+     /// Serialize the verifying key to a new stack-allocated array
+     ///
+     /// This clones the underlying fields
+--- a/src/xmss.rs
++++ b/src/xmss.rs
+@@ -108,6 +108,46 @@ pub(crate) trait XmssParams: WotsParams + Sized {
+         XmssSig { sig, auth }
+     }
+ 
++    fn xmss_sign_into(
++        &self, m: &Array<u8, Self::N>, sk_seed: &SkSeed<Self::N>,
++        idx: u32, adrs: &address::WotsHash, out: &mut [u8],
++    ) {
++        assert_eq!(out.len(), XmssSig::<Self>::SIZE);
++        let mut adrs = adrs.clone();
++        adrs.key_pair_adrs.set(idx);
++        let (wots, auth) = out.split_at_mut(WotsSig::<Self>::SIZE);
++        self.wots_sign(m, sk_seed, &adrs).write_to(wots);
++        let mut idx = idx;
++        for (height, part) in auth.chunks_exact_mut(Self::N::USIZE).enumerate() {
++            let height = u32::try_from(height).expect("XMSS height fits in u32");
++            let node = self.xmss_node(sk_seed, idx ^ 1, height, &adrs);
++            idx >>= 1;
++            part.copy_from_slice(&node);
++        }
++    }
++
++    fn xmss_pk_from_bytes(
++        &self, idx: u32, bytes: &[u8], m: &Array<u8, Self::N>, adrs: &address::WotsHash,
++    ) -> Option<Array<u8, Self::N>> {
++        if bytes.len() != XmssSig::<Self>::SIZE { return None; }
++        let (wots, auth) = bytes.split_at(WotsSig::<Self>::SIZE);
++        let sig = WotsSig::<Self>::try_from(wots).ok()?;
++        let mut adrs = adrs.clone();
++        adrs.key_pair_adrs.set(idx);
++        let mut node = self.wots_pk_from_sig(&sig, m, &adrs);
++        let mut adrs = adrs.tree_adrs();
++        let mut idx = idx;
++        for (j, bytes) in auth.chunks_exact(Self::N::USIZE).enumerate() {
++            adrs.tree_height.set(u32::try_from(j).ok()? + 1);
++            let rem = idx & 1;
++            idx >>= 1;
++            adrs.tree_index.set(idx);
++            let part = Array::<u8, Self::N>::try_from(bytes).ok()?;
++            node = if rem == 0 { self.h(&adrs, &node, &part) } else { self.h(&adrs, &part, &node) };
++        }
++        Some(node)
++    }
++
+     fn xmss_pk_from_sig(
+         &self,
+         idx: u32,

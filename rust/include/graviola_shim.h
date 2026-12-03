@@ -358,6 +358,7 @@ enum {
   GSHIM_KEY_ENCRYPTED_PKCS8 = 4,
   GSHIM_KEY_ALGORITHM_MLKEM768 = 5,
   GSHIM_KEY_ALGORITHM_X25519 = 6,
+  GSHIM_KEY_ALGORITHM_SLH_DSA = 7,
 };
 /* Classifies the algorithm identifier in SPKI (format 1) or PKCS#8 (format 3).
  * Encrypted PKCS#8 is classified before password handling or algorithm selection.
@@ -474,6 +475,22 @@ int gshim_scrypt(const uint8_t* pass,
                  uint64_t maxmem,
                  uint8_t* out,
                  size_t out_len);
+
+typedef struct gshim_slh_key gshim_slh_key;
+
+gshim_slh_key* gshim_slh_import(uint8_t algorithm, bool private_key, const uint8_t* raw, size_t len, const uint8_t* public_key, size_t public_len);
+gshim_slh_key* gshim_slh_generate(uint8_t algorithm);
+void gshim_slh_free(gshim_slh_key* key);
+uint8_t gshim_slh_algorithm(const gshim_slh_key* key);
+gshim_slh_key* gshim_slh_public_only(const gshim_slh_key* key);
+size_t gshim_slh_export(const gshim_slh_key* key, bool private_key, uint8_t* out, size_t len);
+size_t gshim_slh_raw_size(uint8_t algorithm, bool private_key);
+size_t gshim_slh_der_size(uint8_t algorithm, bool private_key);
+size_t gshim_slh_export_der(const gshim_slh_key* key, bool private_key, uint8_t* out, size_t len);
+int gshim_slh_import_der(bool private_key, const uint8_t* der, size_t len, gshim_slh_key** out);
+size_t gshim_slh_signature_size(uint8_t algorithm);
+int gshim_slh_sign(const gshim_slh_key* key, const uint8_t* data, size_t data_len, const uint8_t* context, size_t context_len, uint8_t* out, size_t out_len);
+int gshim_slh_verify(const gshim_slh_key* key, const uint8_t* data, size_t data_len, const uint8_t* context, size_t context_len, const uint8_t* signature, size_t signature_len);
 
 typedef struct gshim_mlkem_key gshim_mlkem_key;
 /* DER import returns 1 on success, -1 for malformed data, and -2 for an invalid
