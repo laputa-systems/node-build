@@ -5,10 +5,22 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from buildsys import ratchets
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class NodeMlkemImportNativeTest(unittest.TestCase):
+    def test_ncrypto_does_not_reconfigure_loaded_providers(self):
+        source = Path(os.environ.get("NODE_SOURCE", REPO_ROOT / "build/src/node-v26.14.0"))
+        obj = source / "out/Release/obj.target/ncrypto/deps/ncrypto/ncrypto.o"
+        if not obj.is_file():
+            self.skipTest("compiled ncrypto object is required")
+        output = subprocess.check_output(["nm", "-g", str(obj)], text=True, timeout=30)
+        names = ratchets.nm_symbols(output, undefined=True)
+        self.assertTrue(names, "expected undefined references from ncrypto")
+        self.assertFalse(names & {"OSSL_PROVIDER_do_all", "OSSL_PROVIDER_add_conf_parameter"})
+
     def test_import_and_encapsulation_match_reference(self):
         binary = Path(os.environ.get(
             "NODE_BUILD_TEST_BINARY", str(REPO_ROOT / "build/src/node-v26.14.0/out/Release/node")
