@@ -509,7 +509,7 @@ mod tests {
             return;
         };
         let hex = |bytes: &[u8]| bytes.iter().map(|v| format!("{v:02x}")).collect::<String>();
-        let js = r#"const c=require('crypto'); const [pkcs8,sec1,spki,signature,curve,algorithm]=process.argv.slice(1); const der=x=>Buffer.from(x,'hex'); const priv=c.createPrivateKey({key:der(pkcs8),format:'der',type:'pkcs8'}); const sec=c.createPrivateKey({key:der(sec1),format:'der',type:'sec1'}); const pub=c.createPublicKey({key:der(spki),format:'der',type:'spki'}); if(!c.verify(algorithm,Buffer.from('message'),pub,der(signature)))throw Error('signature'); const verifier=c.createVerify(algorithm);verifier.update('mes');verifier.update('sage');if(!verifier.verify(pub,der(signature)))throw Error('stream signature'); if(c.verify(algorithm,Buffer.from('bad'),pub,der(signature)))throw Error('accepted bad message'); if(!c.createPublicKey(sec).export({format:'der',type:'spki'}).equals(c.createPublicKey(priv).export({format:'der',type:'spki'})))throw Error('sec1'); const peer=c.generateKeyPairSync('ec',{namedCurve:curve}); const jwk=peer.publicKey.export({format:'jwk'}); const point=Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,'base64url'),Buffer.from(jwk.y,'base64url')]); const secret=c.diffieHellman({privateKey:peer.privateKey,publicKey:pub}); console.log(point.toString('hex'));console.log(secret.toString('hex'));const signer=c.createSign(algorithm);signer.update('mes');signer.update('sage');console.log(signer.sign(priv).toString('hex'));console.log(c.sign(algorithm,Buffer.from('message'),priv).toString('hex'));"#;
+        let js = r#"const c=require('crypto'); const [pkcs8,sec1,spki,signature,curve,algorithm]=require('fs').readFileSync(0,'utf8').split('\n'); const der=x=>Buffer.from(x,'hex'); const priv=c.createPrivateKey({key:der(pkcs8),format:'der',type:'pkcs8'}); const sec=c.createPrivateKey({key:der(sec1),format:'der',type:'sec1'}); const pub=c.createPublicKey({key:der(spki),format:'der',type:'spki'}); if(!c.verify(algorithm,Buffer.from('message'),pub,der(signature)))throw Error('signature'); const verifier=c.createVerify(algorithm);verifier.update('mes');verifier.update('sage');if(!verifier.verify(pub,der(signature)))throw Error('stream signature'); if(c.verify(algorithm,Buffer.from('bad'),pub,der(signature)))throw Error('accepted bad message'); if(!c.createPublicKey(sec).export({format:'der',type:'spki'}).equals(c.createPublicKey(priv).export({format:'der',type:'spki'})))throw Error('sec1'); const peer=c.generateKeyPairSync('ec',{namedCurve:curve}); const jwk=peer.publicKey.export({format:'jwk'}); const point=Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,'base64url'),Buffer.from(jwk.y,'base64url')]); const secret=c.diffieHellman({privateKey:peer.privateKey,publicKey:pub}); console.log(point.toString('hex'));console.log(secret.toString('hex'));const signer=c.createSign(algorithm);signer.update('mes');signer.update('sage');console.log(signer.sign(priv).toString('hex'));console.log(c.sign(algorithm,Buffer.from('message'),priv).toString('hex'));"#;
         for (curve, name) in [(256, "prime256v1"), (384, "secp384r1")] {
             let key = EcKey::generate(curve).unwrap();
             for algorithm in ["sha256", "sha384", "sha512"] {
@@ -525,19 +525,32 @@ mod tests {
                 assert!(public.verify_prehashed(&digest, &signature[..len]));
                 assert!(public.sign_prehashed(&digest, &mut [0; 160]).is_none());
                 assert!(!key.verify_prehashed(&[1; 32], &signature[..len]));
-                let result = std::process::Command::new(&node)
-                    .args([
-                        "-e",
-                        js,
-                        &hex(&key.export(0).unwrap()),
-                        &hex(&key.export(1).unwrap()),
-                        &hex(&key.export(2).unwrap()),
-                        &hex(&signature[..len]),
-                        name,
-                        algorithm,
-                    ])
-                    .output()
+                use std::io::Write;
+                let mut child = std::process::Command::new(&node)
+                    .args(["-e", js])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
                     .unwrap();
+                let pkcs8 = Zeroizing::new(hex(&key.export(0).unwrap()));
+                let sec1 = Zeroizing::new(hex(&key.export(1).unwrap()));
+                let input = Zeroizing::new(format!(
+                    "{}\n{}\n{}\n{}\n{}\n{}",
+                    *pkcs8,
+                    *sec1,
+                    hex(&key.export(2).unwrap()),
+                    hex(&signature[..len]),
+                    name,
+                    algorithm
+                ));
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(input.as_bytes())
+                    .unwrap();
+                let result = child.wait_with_output().unwrap();
                 assert!(
                     result.status.success(),
                     "{}",
