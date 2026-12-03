@@ -103,8 +103,14 @@ RUSTLS_CRL_FILES = {
     "src/webpki/client_verifier.rs": (Path("patches/rustls/0005-client-crl-directory.patch"), "c6051e79858a70ce746fb55208751a429c691c1bb76bcaca238be310ae11d652", "6e65bfd2f94f7cc69a83d3406c32f32f54b0c7b8080c3820e065b87147db014e"),
     "src/webpki/server_verifier.rs": (Path("patches/rustls/0006-server-crl-directory.patch"), "1678d02f7fa352b990915de691959e1d90309ba631b714992afd1e98600cb301", "8228764666e0b946c0b06d1d2934fbe2f614a0d3e80409357323e34031d60b95"),
 }
+RUSTLS_FFI_BLOCKLIST_PATCH = Path("patches/rustls-ffi/0025-node-spki-distrust.patch")
 RUSTLS_FFI_DIRECTORY_PATCH = Path("patches/rustls-ffi/0020-crl-directory.patch")
 WEBPKI_DIRECTORY_PATCH = Path("patches/webpki/0004-crl-directory.patch")
+WEBPKI_BLOCKLIST_PATCH = Path("patches/webpki/0005-node-spki-distrust.patch")
+WEBPKI_BLOCKLIST_FILES = {
+    "src/end_entity.rs": ("14a67e292987eb8df2e207effdfaac0fe9b56162bdd84868ed05eb4a4170eeec", "c16768e6fc39f129bd9ada0b046b512e86d1eacab4d2cb898af3d97b4e60a414"),
+    "src/verify_cert.rs": ("b2e9ac25d39447d4b6a7efdd530199e45fa7208791fdc6f53b7f523b0c72f117", "502d6829a95ea5a69ca5fec21039a31cdc09361192a111a6a73122a835b837b6"),
+}
 WEBPKI_DIRECTORY_FILES = {
     "src/crl/mod.rs": ("331d683dc7921c03b38be95cf98d9ad3af3c78e3eae42ca5e4e8d434b2c1aa2b", "d070a48652856b17e8b906ed61b99484663ac9e2144fbdb4b5827a4d4de41a7b"),
     "src/crl/types.rs": ("628aadd07d9d13e3d21acbe791b598dc8d40a617faf2515643a2cc3ff16dccbb", "53034fa164fe323bf75571a377bd3ae316befb00c5199e12e7bc1608886bfbb7"),
@@ -375,7 +381,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                     raise CryptoShimError(f"patched rustls signature source {source} does not match its pinned checksum")
         if name == WEBPKI_CRATE and patched:
             files = record.get("files")
-            for source, (_, result) in (WEBPKI_FILES | WEBPKI_CRL_FILES | WEBPKI_DIRECT_CRL_FILES | WEBPKI_DIRECTORY_FILES).items():
+            for source, (_, result) in (WEBPKI_FILES | WEBPKI_CRL_FILES | WEBPKI_DIRECT_CRL_FILES | WEBPKI_DIRECTORY_FILES | WEBPKI_BLOCKLIST_FILES).items():
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -833,6 +839,7 @@ def fetch(repo_root: Path) -> Path:
         patch_webpki(repo_root, staging, WEBPKI_CRL_PATCH, WEBPKI_CRL_FILES)
         patch_webpki(repo_root, staging, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECT_CRL_FILES)
         patch_webpki(repo_root, staging, WEBPKI_DIRECTORY_PATCH, WEBPKI_DIRECTORY_FILES)
+        patch_webpki(repo_root, staging, WEBPKI_BLOCKLIST_PATCH, WEBPKI_BLOCKLIST_FILES)
         patch_rustls(repo_root, staging)
         patch_rustls_crl(repo_root, staging)
         patch_rustls_alpn(repo_root, staging)
@@ -860,8 +867,8 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
 
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
-                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH,
-                                  RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH, RUSTLS_FFI_SIGALG_PATCH, RUSTLS_FFI_KX_PATCH,
+                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH, WEBPKI_BLOCKLIST_PATCH,
+                                  RUSTLS_FFI_BLOCKLIST_PATCH, RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH, RUSTLS_FFI_SIGALG_PATCH, RUSTLS_FFI_KX_PATCH,
                                   *(item[0] for item in RUSTLS_CRL_FILES.values()),
                                   *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
                                   PKCS5_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH,
