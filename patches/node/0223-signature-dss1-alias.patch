@@ -1,0 +1,10 @@
+--- a/src/crypto/crypto_sig.cc
++++ b/src/crypto/crypto_sig.cc
+@@ -72,6 +72,7 @@
+ }
+ 
+ const OwnedDigestName* FindOwnedSignatureDigest(const char* name) {
++  if (ncrypto::CaseInsensitiveNameEqual{}(name, "dss1")) return FindOwnedDigest("sha1");
+   if (const auto* digest = FindOwnedDigest(name)) return digest;
+   if (const auto* digest = FindOwnedKdfDigest(name)) return digest;
+   if (strcmp(name, "2.16.840.1.101.3.4.2.8") == 0) return FindOwnedDigest("sha3-256");
