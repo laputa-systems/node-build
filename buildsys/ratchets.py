@@ -7,6 +7,7 @@ import re
 import signal
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -183,8 +184,8 @@ def _dsa_failure(output: str) -> bool:
             re.search(r"test-crypto-keygen-async-dsa-key-object\.js:19:3\)", output) is not None)
 
 
-def _dsa_tap_failure(tap: str) -> bool:
-    name = re.escape(_DSA_TEST)
+def _reviewed_tap_failure(tap: str, test_name: str, failure: Callable[[str], bool]) -> bool:
+    name = re.escape(test_name)
     results = re.findall(rf"(?m)^(?:not ok|ok) \d+ {name}(?:\s|$)", tap)
     blocks = re.findall(rf"(?ms)^not ok \d+ {name}\s*\n(.*?^  \.\.\.\s*$)", tap)
     if len(results) != 1 or len(blocks) != 1:
@@ -192,41 +193,83 @@ def _dsa_tap_failure(tap: str) -> bool:
     match = re.fullmatch(
         r"(?s)  ---\n  duration_ms: [0-9.]+\n  severity: fail\n"
         r"  exitcode: 1\n  stack: \|-\n(.*?)\n  \.\.\.\s*", blocks[0])
-    return match is not None and _dsa_failure(match.group(1))
+    return match is not None and failure(match.group(1))
 
 
-def reviewed_retirements(source: Path, repo_root: Path, suite: SuiteResult) -> tuple[set[str], dict[str, str]]:
-    if _DSA_TEST not in suite.failures:
+def _dsa_tap_failure(tap: str) -> bool:
+    return _reviewed_tap_failure(tap, _DSA_TEST, _dsa_failure)
+
+
+def _reviewed_case(source: Path, repo_root: Path, suite: SuiteResult, *,
+                   test_name: str, source_sha256: str, proof_name: str, proof_sha256: str,
+                   proof_output: str, failure: Callable[[str], bool],
+                   tap_failure: Callable[[str], bool], label: str) -> tuple[set[str], dict[str, str]]:
+    if test_name not in suite.failures:
         return set(), {}
     def unresolved(reason: str) -> tuple[set[str], dict[str, str]]:
-        return set(), {_DSA_TEST: reason}
-    test_file = source / "test" / f"{_DSA_TEST}.js"
-    proof = repo_root / "tests/fixtures/crypto/reviewed-dsa-keygen.cjs"
+        return set(), {test_name: reason}
+    test_file = source / "test" / f"{test_name}.js"
+    proof = repo_root / "tests/fixtures/crypto" / proof_name
     if os.environ.get("NODE_OPTIONS"):
         return unresolved("NODE_OPTIONS may alter the stock test or product proof")
     try:
-        if _sha256(test_file) != _DSA_SOURCE_SHA256:
+        if _sha256(test_file) != source_sha256:
             return unresolved("stock test source does not match the reviewed hash")
-        if not _dsa_tap_failure(suite.stdout):
-            return unresolved("stock TAP does not identify the reviewed DSA failure")
+        if not tap_failure(suite.stdout):
+            return unresolved(f"stock TAP does not identify the reviewed {label} failure")
         if _sha256(suite.binary) != suite.binary_sha256:
             return unresolved("Node binary changed since the suite")
         stock = _run_suite_command([str(suite.binary), str(test_file)], source, timeout=30)
-        if stock.returncode != 1 or stock.stdout or not _dsa_failure(stock.stderr):
+        if stock.returncode != 1 or stock.stdout or not failure(stock.stderr):
             return unresolved("direct stock test did not reproduce the reviewed failure")
         if not proof.is_file():
             return unresolved("product retirement proof is missing")
-        if _sha256(proof) != _DSA_PROOF_SHA256:
+        if _sha256(proof) != proof_sha256:
             return unresolved("product retirement proof does not match the reviewed hash")
         product = _run_suite_command([str(suite.binary), str(proof)], source, timeout=30)
-        if product.returncode != 0 or product.stdout != _DSA_PROOF or product.stderr:
+        if product.returncode != 0 or product.stdout != proof_output or product.stderr:
             return unresolved("product retirement proof did not pass cleanly")
-        if (_sha256(suite.binary) != suite.binary_sha256 or _sha256(test_file) != _DSA_SOURCE_SHA256
-                or _sha256(proof) != _DSA_PROOF_SHA256):
+        if (_sha256(suite.binary) != suite.binary_sha256 or _sha256(test_file) != source_sha256
+                or _sha256(proof) != proof_sha256):
             return unresolved("Node binary, stock test or product proof changed during qualification")
     except (RatchetError, OSError, subprocess.SubprocessError) as error:
         return unresolved(f"reviewed retirement check failed: {error}")
-    return {_DSA_TEST}, {_DSA_TEST: "reviewed DSA retirement proved"}
+    return {test_name}, {test_name: f"reviewed {label} retirement proved"}
+
+
+_DH_TEST = "parallel/test-crypto-keygen-dh-classic"
+_DH_SOURCE_SHA256 = "d4400f81d7e20902fc5de410dcf07aba364affd44b6872faab9d4f4e91f95982"
+_DH_PROOF_SHA256 = "89bc160bde02f5712c2a8841d79d30ee8c3026e627e8c5d65ecbe93070ea2091"
+_DH_PROOF = "reviewed-retirement:dh-async-keygen\n"
+
+
+def _dh_failure(output: str) -> bool:
+    pattern = (
+        r"(?s)^\s*node:internal/crypto/keygen:\d+\s*\n"
+        r"\s*return new DhKeyPairGenJob\(\s*\n\s*\^\s*\n\s*"
+        r"Error(?: \[ERR_CRYPTO_UNSUPPORTED_OPERATION\])?: "
+        r"finite-field DH is not supported by this Node\.js build\s*\n"
+        r"(?:\s*at [^\n]+\n)+\s*code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION'\s*\n"
+        r"\s*}\s*\n\s*Node\.js v26\.14\.0\s*$"
+    )
+    return (re.fullmatch(pattern, output) is not None and
+            re.search(r"test-crypto-keygen-dh-classic\.js:19:3\)", output) is not None)
+
+
+def _dh_tap_failure(tap: str) -> bool:
+    return _reviewed_tap_failure(tap, _DH_TEST, _dh_failure)
+
+
+def reviewed_retirements(source: Path, repo_root: Path, suite: SuiteResult) -> tuple[set[str], dict[str, str]]:
+    dsa, dsa_report = _reviewed_case(
+        source, repo_root, suite, test_name=_DSA_TEST, source_sha256=_DSA_SOURCE_SHA256,
+        proof_name="reviewed-dsa-keygen.cjs", proof_sha256=_DSA_PROOF_SHA256, proof_output=_DSA_PROOF,
+        failure=_dsa_failure, tap_failure=_dsa_tap_failure, label="DSA")
+    dh, dh_report = _reviewed_case(
+        source, repo_root, suite, test_name=_DH_TEST, source_sha256=_DH_SOURCE_SHA256,
+        proof_name="reviewed-dh-keygen.cjs", proof_sha256=_DH_PROOF_SHA256, proof_output=_DH_PROOF,
+        failure=_dh_failure, tap_failure=_dh_tap_failure, label="DH")
+    return dsa | dh, dsa_report | dh_report
 
 
 def compare_census(observed: set[str], baseline: object) -> set[str]:

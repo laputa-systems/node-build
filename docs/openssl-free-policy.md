@@ -307,7 +307,11 @@ source changes, different failures, crashes, timeouts, missing proofs, and a
 nonempty `NODE_OPTIONS` stay unresolved. The first reviewed case is
 `parallel/test-crypto-keygen-async-dsa-key-object`: stock expects async DSA key
 generation to succeed, while the product assertion checks that this operation
-throws `ERR_CRYPTO_UNSUPPORTED_OPERATION`. Mixed cases are not qualified.
+throws `ERR_CRYPTO_UNSUPPORTED_OPERATION`. The independently reviewed
+`parallel/test-crypto-keygen-dh-classic` requires finite-field DH generation;
+its product proof checks the retirement error and a retained ECDH exchange.
+The stock prime test mixes retired generation with retained primality checks,
+so it remains unresolved. Mixed cases are not qualified.
 
 Both TLS roles check configured CRLs against peer certificates using webpki.
 With `--use-openssl-ca`, the context snapshots the default CA file when it
