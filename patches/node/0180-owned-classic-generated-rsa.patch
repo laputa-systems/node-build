@@ -1,0 +1,58 @@
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -1023,29 +1023,34 @@
+   if (args[offset + 4]->IsString()) {
+     Utf8Value mgf1_str(env->isolate(), args[offset + 4]);
+     mgf1_digest = Digest::FromName(*mgf1_str);
+     if (!mgf1_digest) return THROW_ERR_OSSL_EVP_INVALID_DIGEST(env);
+   }
+ 
+   const auto* rsa = data.GetRsa();
+   OwnedRsaKey imported_rsa;
+-  if (!rsa && padding == RSA_PKCS1_OAEP_PADDING) {
++  const bool sign = cipher == ncrypto::Cipher::sign && operation == PublicKeyCipher::kPrivate;
++  const bool recover = cipher == ncrypto::Cipher::recover && operation == PublicKeyCipher::kPublic;
++  if (!rsa && (padding == RSA_PKCS1_OAEP_PADDING ||
++               (padding == RSA_PKCS1_PADDING && (sign || recover)))) {
+     imported_rsa = data.ImportLegacyRsa();
+     rsa = imported_rsa.get();
+   }
+   if (rsa) {
+-    const bool sign = cipher == ncrypto::Cipher::sign && operation == PublicKeyCipher::kPrivate;
+-    const bool recover = cipher == ncrypto::Cipher::recover && operation == PublicKeyCipher::kPublic;
+     if (padding == RSA_PKCS1_PADDING && (sign || recover)) {
+       auto result = ncrypto::DataPointer::SecureAlloc(1024);
+       if (!result) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
+       size_t length = 0;
+       if (!gshim_rsa_pkcs1_message(rsa, sign ? GSHIM_RSA_SIGN_MESSAGE : GSHIM_RSA_RECOVER_MESSAGE,
+           buf.data(), buf.size(), result.get<uint8_t>(), result.size(), &length)) {
++        // The owned recovery API currently collapses distinct public errors.
++        // Preserve their diagnostics for converted legacy keys until it can
++        // report the underlying failure precisely.
++        if (recover && imported_rsa) goto legacy_cipher;
+         ERR_raise(ERR_LIB_RSA, sign ? RSA_R_DATA_TOO_LARGE_FOR_KEY_SIZE : RSA_R_INVALID_PADDING);
+         return ThrowCryptoError(env, ERR_get_error());
+       }
+       Local<Value> value;
+       if (Buffer::Copy(env, result.get<const char>(), length).ToLocal(&value))
+         args.GetReturnValue().Set(value);
+       return;
+     }
+@@ -1064,16 +1069,17 @@
+       ERR_raise(ERR_LIB_RSA, encrypt ? RSA_R_DATA_TOO_LARGE_FOR_KEY_SIZE : RSA_R_OAEP_DECODING_ERROR);
+       return ThrowCryptoError(env, ERR_get_error());
+     }
+     Local<Value> value;
+     if (Buffer::Copy(env, result.get<const char>(), length).ToLocal(&value))
+       args.GetReturnValue().Set(value);
+     return;
+   }
++legacy_cipher:
+   if (data.GetMlkem()) return ThrowKeyOperationUnsupported(env);
+   const auto& pkey = data.GetAsymmetricKey();
+   if (!pkey) return;
+   std::unique_ptr<BackingStore> out;
+   if (!Cipher<cipher>(
+           env, pkey, padding, digest, mgf1_digest, oaep_label, buf, &out)) {
+     return ThrowCryptoError(env, ERR_get_error());
+   }
