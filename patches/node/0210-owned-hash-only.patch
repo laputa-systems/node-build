@@ -1,0 +1,730 @@
+--- a/src/crypto/crypto_hash.h
++++ b/src/crypto/crypto_hash.h
+@@ -20,6 +20,7 @@
+ 
+ const OwnedDigestName* FindOwnedDigest(const char* name);
+ const OwnedDigestName* FindOwnedKdfDigest(const char* name);
++bool IsKnownUnservedDigest(const char* name);
+ 
+ // Like ncrypto::Digest::FromName(), but caches provider implementations per
+ // Environment so that later lookups do not have to fetch them again.
+@@ -48,10 +49,6 @@
+   SET_MEMORY_INFO_NAME(Hash)
+   SET_SELF_SIZE(Hash)
+ 
+-  bool HashInit(const EVP_MD* digest, v8::Maybe<unsigned int> xof_md_len);
+-  bool HashInit(const EVP_MD* digest,
+-                const CShakeOptions& options,
+-                v8::Maybe<unsigned int> xof_md_len);
+   bool HashUpdate(const char* data, size_t len);
+ 
+   static void GetHashes(const v8::FunctionCallbackInfo<v8::Value>& args);
+@@ -66,7 +63,6 @@
+   Hash(Environment* env, v8::Local<v8::Object> wrap);
+ 
+  private:
+-  ncrypto::EVPMDCtxPointer mdctx_{};
+   ncrypto::DeleteFnPtr<gshim_digest, gshim_digest_free> owned_{};
+   int owned_algorithm_ = 0;
+   unsigned int md_len_ = 0;
+@@ -75,9 +71,8 @@
+ 
+ struct HashConfig final : public MemoryRetainer {
+   ByteSource in;
+-  ncrypto::Digest digest;
+-  std::optional<CShakeOptions> options;
+-  unsigned int length;
++  int algorithm = 0;
++  unsigned int length = 0;
+ 
+   HashConfig() = default;
+ 
+--- a/src/crypto/crypto_hash.cc
++++ b/src/crypto/crypto_hash.cc
+@@ -16,7 +16,6 @@
+ namespace node {
+ 
+ using ncrypto::DataPointer;
+-using ncrypto::EVPMDCtxPointer;
+ using v8::ArrayBuffer;
+ using v8::Context;
+ using v8::FunctionCallbackInfo;
+@@ -44,21 +43,10 @@
+ }
+ 
+ void Hash::MemoryInfo(MemoryTracker* tracker) const {
+-  tracker->TrackFieldWithSize("mdctx", mdctx_ ? kSizeOf_EVP_MD_CTX : 0);
+   tracker->TraitTrackInline(digest_, "md");
+ }
+ 
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-const EVP_MD* GetCachedMDByID(Environment* env,
+-                              int32_t id,
+-                              Local<Object> algorithm_cache = Local<Object>()) {
+-  if (env->provider_digest_cache == nullptr) {
+-    return nullptr;
+-  }
+-  return env->provider_digest_cache->lookup(id)
+-      .digest;
+-}
+-
+ struct MaybeCachedMD {
+   const EVP_MD* cached_md = nullptr;
+   ncrypto::Digest digest;
+@@ -223,57 +211,6 @@
+   args.GetReturnValue().Set(result);
+ }
+ 
+-const EVP_MD* GetDigestImplementation(
+-    Environment* env,
+-    Local<Value> algorithm,
+-    Local<Value> cache_id_val,
+-    Local<Value> algorithm_cache,
+-    std::optional<ncrypto::Digest>& digest_owner) {
+-  CHECK(algorithm->IsString());
+-  CHECK(cache_id_val->IsInt32());
+-  CHECK(algorithm_cache->IsObject());
+-  DCHECK(!digest_owner.has_value());
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  Local<Object> cache = algorithm_cache.As<Object>();
+-  int32_t cache_id = cache_id_val.As<Int32>()->Value();
+-  if (cache_id != -1) {
+-    // Alias already cached, return the cached EVP_MD*.
+-    if (const EVP_MD* md = GetCachedMDByID(env, cache_id, cache)) return md;
+-    if (env->isolate()->HasPendingException()) return nullptr;
+-  }
+-
+-  // Only decode the algorithm when we don't have it cached to avoid
+-  // unnecessary overhead.
+-  Isolate* isolate = env->isolate();
+-  Utf8Value utf8(isolate, algorithm);
+-
+-  auto result = FetchAndMaybeCacheMD(env, *utf8, cache);
+-  if (env->isolate()->HasPendingException()) return nullptr;
+-  if (result.cache_id != -1) {
+-    // Add the alias to the JavaScript side to speed up the next lookup. The
+-    // native cache added it while inserting the implementation.
+-    if (algorithm_cache.As<Object>()
+-            ->Set(isolate->GetCurrentContext(),
+-                  algorithm,
+-                  Int32::New(isolate, result.cache_id))
+-            .IsNothing()) {
+-      return nullptr;
+-    }
+-  }
+-
+-  if (result.cached_md != nullptr) return result.cached_md;
+-  if (result.digest) {
+-    digest_owner.emplace(result.digest);
+-    return digest_owner->get();
+-  }
+-  return nullptr;
+-#else
+-  Utf8Value utf8(env->isolate(), algorithm);
+-  return ncrypto::getDigestByName(*utf8);
+-#endif
+-}
+-
+ const ncrypto::Digest GetDigest(Environment* env, const char* name) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   MaybeCachedMD result = FetchAndMaybeCacheMD(env, name);
+@@ -304,149 +241,63 @@
+   return ncrypto::HMACCtxPointer::New();
+ }
+ 
+-void MarkInvalidXofLength() {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  ERR_raise(ERR_LIB_EVP, EVP_R_NOT_XOF_OR_INVALID_LENGTH);
+-#else
+-  EVPerr(EVP_F_EVP_DIGESTFINALXOF, EVP_R_NOT_XOF_OR_INVALID_LENGTH);
+-#endif
+-}
+-
+-void OneShotDigestWithMD(Environment* env,
+-                         const FunctionCallbackInfo<Value>& args,
+-                         const EVP_MD* md,
+-                         const CShakeOptions* options) {
++const OwnedDigestName* FindOwnedHashDigest(const char* name) {
++  static constexpr std::pair<const char*, const char*> oids[] = {
++      {"1.2.840.113549.2.5", "md5"}, {"1.3.14.3.2.26", "sha1"},
++      {"2.16.840.1.101.3.4.2.1", "sha256"}, {"2.16.840.1.101.3.4.2.2", "sha384"},
++      {"2.16.840.1.101.3.4.2.3", "sha512"}, {"2.16.840.1.101.3.4.2.8", "sha3-256"},
++      {"2.16.840.1.101.3.4.2.9", "sha3-384"}, {"2.16.840.1.101.3.4.2.10", "sha3-512"},
++  };
++  for (const auto& [oid, canonical] : oids) {
++    if (strcmp(name, oid) == 0) return FindOwnedDigest(canonical);
++  }
++  return FindOwnedDigest(name);
++}
++
++bool IsKnownUnservedDigest(const char* name) {
++  if (name == nullptr) return false;
++  static constexpr const char* names[] = {
++      "RSA-RIPEMD160", "RSA-SHA224", "RSA-SHA3-224", "RSA-SHA512/224", "RSA-SHA512/256", "RSA-SM3",
++      "blake2b-512", "blake2b512", "blake2s-256", "blake2s256", "id-rsassa-pkcs1-v1_5-with-sha3-224",
++      "keccak-224", "keccak-256", "keccak-384", "keccak-512", "keccak-kmac-128", "keccak-kmac-256",
++      "keccak-kmac128", "keccak-kmac256", "md5-sha1", "ripemd", "ripemd-160", "ripemd160",
++      "ripemd160WithRSA", "rmd160", "sha-224", "sha-256/192", "sha-512/224", "sha-512/256",
++      "sha2-224", "sha2-256/192", "sha2-512/224", "sha2-512/256", "sha224", "sha224WithRSAEncryption",
++      "sha256-192", "sha3-224", "sha512-224", "sha512-224WithRSAEncryption", "sha512-256",
++      "sha512-256WithRSAEncryption", "shake-128", "shake-256", "shake128", "shake256", "sm3", "sm3WithRSAEncryption",
++      "2.16.840.1.101.3.4.2.4", "2.16.840.1.101.3.4.2.5", "2.16.840.1.101.3.4.2.6",
++      "2.16.840.1.101.3.4.2.7", "2.16.840.1.101.3.4.2.11", "2.16.840.1.101.3.4.2.12",
++      "1.2.156.10197.1.401", "1.3.36.3.2.1", "1.3.6.1.4.1.1722.12.2.1.16",
++  };
++  ncrypto::CaseInsensitiveNameEqual equal;
++  for (const char* candidate : names) if (equal(name, candidate)) return true;
++  return false;
++}
++
++void ThrowHashError(Environment* env, const char* message, const char* code) {
+   Isolate* isolate = env->isolate();
+-  if (md == nullptr) [[unlikely]] {
+-    Utf8Value method(isolate, args[0]);
+-    std::string message =
+-        "Digest method " + method.ToString() + " is not supported";
+-    return ThrowCryptoError(env, ERR_get_error(), message.c_str());
+-  }
+-
+-  enum encoding output_enc = ParseEncoding(isolate, args[4], args[5], HEX);
+-
+-  bool is_xof = (EVP_MD_flags(md) & EVP_MD_FLAG_XOF) != 0;
+-  OPENSSL_SIZE_T output_length = EVP_MD_size(md);
+-
+-  // This is to cause hash() to fail when an incorrect
+-  // outputLength option was passed for a non-XOF hash function.
+-  if (!is_xof && !args[6]->IsUndefined()) {
+-    output_length = args[6].As<Uint32>()->Value();
+-    if (output_length != EVP_MD_size(md)) {
+-      Utf8Value method(isolate, args[0]);
+-      std::string message =
+-          "Output length " + std::to_string(output_length) + " is invalid for ";
+-      message += method.ToString() + ", which does not support XOF";
+-      return ThrowCryptoError(env, ERR_get_error(), message.c_str());
+-    }
+-  } else if (is_xof) {
+-    if (!args[6]->IsUndefined()) {
+-      output_length = args[6].As<Uint32>()->Value();
+-    } else if (output_length == 0) {
+-      // This is to handle OpenSSL 3.4's breaking change in SHAKE128/256
+-      // default lengths
+-      // TODO(@panva): remove this behaviour when DEP0198 is End-Of-Life
+-      const char* name = OBJ_nid2sn(EVP_MD_type(md));
+-      if (name != nullptr) {
+-        if (strcmp(name, "SHAKE128") == 0) {
+-          output_length = 16;
+-        } else if (strcmp(name, "SHAKE256") == 0) {
+-          output_length = 32;
+-        }
+-      }
+-    }
+-  }
+-
+-  auto return_empty_output = [&]() {
+-    if (output_enc == BUFFER) {
+-      Local<Uint8Array> u8;
+-      if (Buffer::New(isolate, ArrayBuffer::New(isolate, 0), 0, 0)
+-              .ToLocal(&u8)) {
+-        args.GetReturnValue().Set(u8);
+-      }
+-    } else {
+-      args.GetReturnValue().Set(String::Empty(isolate));
+-    }
+-  };
+-
+-  const bool has_digest_options = options != nullptr && !options->empty();
+-  if (output_length == 0 && !has_digest_options) {
+-    return return_empty_output();
+-  }
+-
+-  if (!has_digest_options) {
+-    DataPointer output = ([&]() -> DataPointer {
+-      if (args[3]->IsString()) {
+-        Utf8Value utf8(isolate, args[3]);
+-        ncrypto::Buffer<const unsigned char> input = {
+-            .data = reinterpret_cast<const unsigned char*>(utf8.out()),
+-            .len = static_cast<size_t>(utf8.length()),
+-        };
+-        return is_xof ? ncrypto::xofHashDigest(input, md, output_length)
+-                      : ncrypto::hashDigest(input, md);
+-      }
+-
+-      ArrayBufferViewContents<unsigned char> input(args[3]);
+-      ncrypto::Buffer<const unsigned char> buffer = {
+-          .data = input.data(),
+-          .len = input.length(),
+-      };
+-      return is_xof ? ncrypto::xofHashDigest(buffer, md, output_length)
+-                    : ncrypto::hashDigest(buffer, md);
+-    })();
+-    if (!output) [[unlikely]] {
+-      return ThrowCryptoError(env, ERR_get_error());
+-    }
+-
+-    Local<Value> ret;
+-    if (StringBytes::Encode(env->isolate(),
+-                            static_cast<const char*>(output.get()),
+-                            output.size(),
+-                            output_enc)
+-            .ToLocal(&ret)) {
+-      args.GetReturnValue().Set(ret);
+-    }
+-    return;
+-  }
+-
+-  EVPMDCtxPointer ctx = EVPMDCtxPointer::New();
+-  if (!options->Initialize(&ctx, md)) {
+-    return ThrowCryptoError(
+-        env, ERR_get_error(), "Digest options are not supported");
+-  }
+-
+-  const bool updated = [&]() {
+-    if (args[3]->IsString()) {
+-      Utf8Value input(isolate, args[3]);
+-      return ctx.digestUpdate(ncrypto::Buffer<const void>{
+-          .data = input.out(),
+-          .len = static_cast<size_t>(input.length()),
+-      });
+-    }
+-
+-    ArrayBufferViewContents<unsigned char> input(args[3]);
+-    return ctx.digestUpdate(ncrypto::Buffer<const void>{
+-        .data = input.data(),
+-        .len = input.length(),
+-    });
+-  }();
+-  if (!updated) return ThrowCryptoError(env, ERR_get_error());
+-  if (output_length == 0) return return_empty_output();
+-  DataPointer output = ctx.digestFinal(output_length);
+-
+-  if (!output) [[unlikely]] {
+-    return ThrowCryptoError(env, ERR_get_error());
+-  }
+-
+-  Local<Value> ret;
+-  if (StringBytes::Encode(env->isolate(),
+-                          static_cast<const char*>(output.get()),
+-                          output.size(),
+-                          output_enc)
+-          .ToLocal(&ret)) {
+-    args.GetReturnValue().Set(ret);
+-  }
++  Local<Value> error = v8::Exception::Error(OneByteString(isolate, message));
++  if (code != nullptr) {
++    Local<Object> object = error.As<Object>();
++    const char* reason = strcmp(code, "ERR_OSSL_EVP_UNSUPPORTED") == 0
++        ? "unsupported" : "not XOF or invalid length";
++    if (object->Set(env->context(), env->code_string(), OneByteString(isolate, code)).IsNothing() ||
++        object->Set(env->context(), OneByteString(isolate, "library"),
++                    OneByteString(isolate, "digital envelope routines")).IsNothing() ||
++        object->Set(env->context(), OneByteString(isolate, "reason"),
++                    OneByteString(isolate, reason)).IsNothing()) return;
++  }
++  isolate->ThrowException(error);
++}
++
++void ThrowUnsupportedHash(Environment* env, const char* name, bool one_shot) {
++  if (IsKnownUnservedDigest(name)) {
++    return ThrowHashError(env, "error:0308010C:digital envelope routines::unsupported",
++                          "ERR_OSSL_EVP_UNSUPPORTED");
++  }
++  const std::string message = one_shot ? std::string("Digest method ") + name + " is not supported"
++                                       : "Digest method not supported";
++  ThrowHashError(env, message.c_str(), nullptr);
+ }
+ 
+ // crypto.digest(algorithm, algorithmId, algorithmCache, input, outputEncoding,
+@@ -460,7 +311,7 @@
+     std::string message = "Output length " +
+         std::to_string(args[6].As<Uint32>()->Value()) + " is invalid for ";
+     message += method.ToString() + ", which does not support XOF";
+-    return ThrowCryptoError(env, ERR_get_error(), message.c_str());
++    return ThrowCryptoError(env, 0, message.c_str());
+   }
+   unsigned char output[64];
+   const bool ok = [&]() {
+@@ -474,7 +325,7 @@
+     return gshim_digest_oneshot(digest.algorithm, input.data(), input.length(),
+                                 output, digest.size) == 1;
+   }();
+-  if (!ok) return ThrowCryptoError(env, ERR_get_error());
++  if (!ok) return ThrowCryptoError(env, 0);
+   enum encoding output_enc = ParseEncoding(isolate, args[4], args[5], HEX);
+   Local<Value> ret;
+   if (StringBytes::Encode(isolate, reinterpret_cast<const char*>(output),
+@@ -494,43 +345,15 @@
+   CHECK(args[5]->IsUint32() || args[5]->IsUndefined());  // outputEncodingId
+   CHECK(args[6]->IsUint32() || args[6]->IsUndefined());  // outputLength
+ 
+-  if (args.Length() == 7) {
+-    Utf8Value name(env->isolate(), args[0]);
+-    if (const auto* digest = FindOwnedDigest(*name)) {
+-      return OneShotOwnedDigest(env, args, *digest);
+-    }
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-    const int32_t cache_id = args[1].As<Int32>()->Value();
+-    if (cache_id != -1) {
+-      if (const EVP_MD* md =
+-              GetCachedMDByID(env, cache_id, args[2].As<Object>())) {
+-        return OneShotDigestWithMD(env, args, md, nullptr);
+-      }
+-      if (env->isolate()->HasPendingException()) return;
+-    }
+-#else
+-    Utf8Value utf8(env->isolate(), args[0]);
+-    return OneShotDigestWithMD(
+-        env, args, ncrypto::getDigestByName(*utf8), nullptr);
+-#endif
+-  }
+-
+-  if (args.Length() == 9) {
+-    CShakeOptions options;
+-    if (GetCShakeOptions(args, 7, &options).IsNothing()) return;
+-
+-    std::optional<ncrypto::Digest> digest_owner;
+-    const EVP_MD* md =
+-        GetDigestImplementation(env, args[0], args[1], args[2], digest_owner);
+-    if (env->isolate()->HasPendingException()) return;
+-    return OneShotDigestWithMD(env, args, md, &options);
+-  }
+-
+-  std::optional<ncrypto::Digest> digest_owner;
+-  const EVP_MD* md =
+-      GetDigestImplementation(env, args[0], args[1], args[2], digest_owner);
+-  if (env->isolate()->HasPendingException()) return;
+-  OneShotDigestWithMD(env, args, md, nullptr);
++  CShakeOptions options;
++  if (args.Length() == 9 && GetCShakeOptions(args, 7, &options).IsNothing()) return;
++  Utf8Value name(env->isolate(), args[0]);
++  const auto* digest = FindOwnedHashDigest(*name);
++  if (digest == nullptr) return ThrowUnsupportedHash(env, *name, true);
++  if (!args[6]->IsUndefined() && args[6].As<Uint32>()->Value() != digest->size)
++    return OneShotOwnedDigest(env, args, *digest);
++  if (!options.empty()) return ThrowCryptoError(env, 0, "Digest options are not supported");
++  OneShotOwnedDigest(env, args, *digest);
+ }
+ 
+ void Hash::Initialize(Environment* env, Local<Object> target) {
+@@ -568,172 +391,44 @@
+ void Hash::New(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   CHECK(args.Length() == 4 || args.Length() == 6);
+-
+-  Maybe<unsigned int> xof_md_len = Nothing<unsigned int>();
++  Maybe<unsigned int> output_length = Nothing<unsigned int>();
+   if (!args[1]->IsUndefined()) {
+     CHECK(args[1]->IsUint32());
+-    xof_md_len = Just<unsigned int>(args[1].As<Uint32>()->Value());
+-  }
+-
+-  if (args.Length() == 4) {
+-    const Hash* original = nullptr;
+-    int algorithm = 0;
+-    unsigned int length = 0;
+-    if (args[0]->IsString()) {
+-      Utf8Value name(env->isolate(), args[0]);
+-      if (const auto* digest = FindOwnedDigest(*name)) {
+-        algorithm = digest->algorithm;
+-        length = digest->size;
+-      }
+-    } else if (args[0]->IsObject()) {
+-      ASSIGN_OR_RETURN_UNWRAP(&original, args[0].As<Object>());
+-      if (original->owned_) {
+-        algorithm = original->owned_algorithm_;
+-        length = original->md_len_;
+-      }
+-    }
+-    if (algorithm != 0) {
+-      if (xof_md_len.IsJust() && xof_md_len.FromJust() != length) {
+-        MarkInvalidXofLength();
+-        return ThrowCryptoError(env, ERR_get_error(), "Digest method not supported");
+-      }
+-      Hash* hash = new Hash(env, args.This());
+-      hash->owned_.reset(gshim_digest_new(algorithm));
+-      if (!hash->owned_) {
+-        return ThrowCryptoError(env, ERR_get_error(), "Digest method not supported");
+-      }
+-      hash->owned_algorithm_ = algorithm;
+-      hash->md_len_ = length;
+-      if (original != nullptr &&
+-          gshim_digest_copy(hash->owned_.get(), original->owned_.get()) != 1) {
+-        return ThrowCryptoError(env, ERR_get_error(), "Digest copy error");
+-      }
+-      return;
+-    }
+-  }
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  // This is the common path after the first lookup. Avoid constructing a
+-  // digest owner when the Environment already owns the cached implementation.
+-  if (args.Length() == 4 && args[0]->IsString()) {
+-    CHECK(args[2]->IsInt32());
+-    const int32_t cache_id = args[2].As<Int32>()->Value();
+-    if (cache_id != -1) {
+-      if (const EVP_MD* md =
+-              GetCachedMDByID(env, cache_id, args[3].As<Object>())) {
+-        Hash* hash = new Hash(env, args.This());
+-        if (!hash->HashInit(md, xof_md_len)) {
+-          return ThrowCryptoError(
+-              env, ERR_get_error(), "Digest method not supported");
+-        }
+-        return;
+-      }
+-      if (env->isolate()->HasPendingException()) return;
+-    }
+-  }
+-#endif
+-
+-  const Hash* orig = nullptr;
+-  std::optional<ncrypto::Digest> digest_owner;
+-  const EVP_MD* md = nullptr;
+-  if (args[0]->IsObject()) {
+-    ASSIGN_OR_RETURN_UNWRAP(&orig, args[0].As<Object>());
+-    CHECK_NOT_NULL(orig);
+-    md = orig->mdctx_.getDigest();
++    output_length = Just<unsigned int>(args[1].As<Uint32>()->Value());
++  }
++  CShakeOptions options;
++  if (args.Length() == 6 && GetCShakeOptions(args, 4, &options).IsNothing()) return;
++  const Hash* original = nullptr;
++  int algorithm = 0;
++  unsigned int length = 0;
++  if (args[0]->IsString()) {
++    Utf8Value name(env->isolate(), args[0]);
++    const auto* digest = FindOwnedHashDigest(*name);
++    if (digest == nullptr) return ThrowUnsupportedHash(env, *name, false);
++    algorithm = digest->algorithm;
++    length = digest->size;
+   } else {
+-    md = GetDigestImplementation(env, args[0], args[2], args[3], digest_owner);
+-    if (env->isolate()->HasPendingException()) return;
+-  }
+-
++    ASSIGN_OR_RETURN_UNWRAP(&original, args[0].As<Object>());
++    algorithm = original->owned_algorithm_;
++    length = original->md_len_;
++  }
++  if (!options.empty()) return ThrowCryptoError(env, 0, "Digest method not supported");
++  if (output_length.IsJust() && output_length.FromJust() != length) {
++    return ThrowHashError(env, "error:030000B2:digital envelope routines::not XOF or invalid length",
++                          "ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH");
++  }
+   Hash* hash = new Hash(env, args.This());
+-  if (args.Length() == 4) {
+-    if (md == nullptr || !hash->HashInit(md, xof_md_len)) {
+-      return ThrowCryptoError(
+-          env, ERR_get_error(), "Digest method not supported");
+-    }
+-  } else {
+-    CShakeOptions options;
+-    if (GetCShakeOptions(args, 4, &options).IsNothing()) return;
+-    if (md == nullptr || !hash->HashInit(md, options, xof_md_len)) {
+-      return ThrowCryptoError(
+-          env, ERR_get_error(), "Digest method not supported");
+-    }
+-  }
+-
+-  if (orig != nullptr && !orig->mdctx_.copyTo(hash->mdctx_)) {
+-    return ThrowCryptoError(env, ERR_get_error(), "Digest copy error");
+-  }
+-}
+-
+-bool Hash::HashInit(const EVP_MD* digest, Maybe<unsigned int> xof_md_len) {
+-  mdctx_ = EVPMDCtxPointer::New();
+-  if (!mdctx_.digestInit(digest)) [[unlikely]] {
+-    mdctx_.reset();
+-    return false;
+-  }
+-
+-  md_len_ = mdctx_.getDigestSize();
+-
+-  // This is to handle OpenSSL 3.4's breaking change in SHAKE128/256
+-  // default lengths
+-  // TODO(@panva): remove this behaviour when DEP0198 is End-Of-Life
+-  if (mdctx_.hasXofFlag() && !xof_md_len.IsJust() && md_len_ == 0) {
+-    const char* name = OBJ_nid2sn(EVP_MD_type(digest));
+-    if (name != nullptr) {
+-      if (strcmp(name, "SHAKE128") == 0) {
+-        md_len_ = 16;
+-      } else if (strcmp(name, "SHAKE256") == 0) {
+-        md_len_ = 32;
+-      }
+-    }
+-  }
+-
+-  if (xof_md_len.IsJust() && xof_md_len.FromJust() != md_len_) {
+-    // This is a little hack to cause createHash to fail when an incorrect
+-    // hashSize option was passed for a non-XOF hash function.
+-    if (!mdctx_.hasXofFlag()) [[unlikely]] {
+-      MarkInvalidXofLength();
+-      mdctx_.reset();
+-      return false;
+-    }
+-    md_len_ = xof_md_len.FromJust();
+-  }
+-
+-  return true;
+-}
+-
+-bool Hash::HashInit(const EVP_MD* digest,
+-                    const CShakeOptions& options,
+-                    Maybe<unsigned int> xof_md_len) {
+-  mdctx_ = EVPMDCtxPointer::New();
+-  if (!options.Initialize(&mdctx_, digest)) [[unlikely]] {
+-    mdctx_.reset();
+-    return false;
+-  }
+-
+-  md_len_ = mdctx_.getDigestSize();
+-  if (xof_md_len.IsJust() && xof_md_len.FromJust() != md_len_) {
+-    // This is a little hack to cause createHash to fail when an incorrect
+-    // hashSize option was passed for a non-XOF hash function.
+-    if (!mdctx_.hasXofFlag()) [[unlikely]] {
+-      MarkInvalidXofLength();
+-      mdctx_.reset();
+-      return false;
+-    }
+-    md_len_ = xof_md_len.FromJust();
+-  }
+-
+-  return true;
++  hash->owned_.reset(gshim_digest_new(algorithm));
++  if (!hash->owned_) return ThrowCryptoError(env, 0, "Digest method not supported");
++  hash->owned_algorithm_ = algorithm;
++  hash->md_len_ = length;
++  if (original != nullptr && gshim_digest_copy(hash->owned_.get(), original->owned_.get()) != 1)
++    return ThrowCryptoError(env, 0, "Digest copy error");
+ }
+ 
+ bool Hash::HashUpdate(const char* data, size_t len) {
+-  if (owned_) return gshim_digest_update(owned_.get(),
++  return owned_ && gshim_digest_update(owned_.get(),
+       reinterpret_cast<const uint8_t*>(data), len) == 1;
+-  if (!mdctx_) return false;
+-  return mdctx_.digestUpdate(ncrypto::Buffer<const void>{
+-      .data = data,
+-      .len = len,
+-  });
+ }
+ 
+ void Hash::HashUpdate(const FunctionCallbackInfo<Value>& args) {
+@@ -774,13 +469,13 @@
+     // and Hash.digest can both be used to retrieve the digest,
+     // so we need to cache it.
+     // See https://github.com/nodejs/node/issues/28245.
+-    auto data = hash->owned_ ? DataPointer::Alloc(len) : hash->mdctx_.digestFinal(len);
+-    if (hash->owned_ && data &&
++    auto data = DataPointer::Alloc(len);
++    if (data &&
+         gshim_digest_final(hash->owned_.get(), static_cast<uint8_t*>(data.get()), len) != 1) {
+-      return ThrowCryptoError(env, ERR_get_error());
++      return ThrowCryptoError(env, 0);
+     }
+     if (!data) [[unlikely]] {
+-      return ThrowCryptoError(env, ERR_get_error());
++      return ThrowCryptoError(env, 0);
+     }
+     DCHECK(!data.isSecure());
+ 
+@@ -797,8 +492,7 @@
+ 
+ HashConfig::HashConfig(HashConfig&& other) noexcept
+     : in(std::move(other.in)),
+-      digest(other.digest),
+-      options(std::move(other.options)),
++      algorithm(other.algorithm),
+       length(other.length) {}
+ 
+ HashConfig& HashConfig::operator=(HashConfig&& other) noexcept {
+@@ -809,9 +503,6 @@
+ 
+ void HashConfig::MemoryInfo(MemoryTracker* tracker) const {
+   tracker->TraitTrackInline(in, "in");
+-  if (options.has_value()) {
+-    tracker->TrackField("options", *options);
+-  }
+ }
+ 
+ MaybeLocal<Value> HashTraits::EncodeOutput(Environment* env,
+@@ -829,40 +520,31 @@
+ 
+   CHECK(args[offset]->IsString());  // Hash algorithm
+   Utf8Value digest(env->isolate(), args[offset]);
+-  params->digest = ncrypto::Digest::FromName(*digest);
+-  if (!params->digest) [[unlikely]] {
+-    THROW_ERR_CRYPTO_INVALID_DIGEST(env, "Invalid digest: %s", digest);
++  const auto* owned = FindOwnedHashDigest(*digest);
++  if (owned == nullptr) {
++    THROW_ERR_CRYPTO_INVALID_DIGEST(env, "Invalid digest: %s", *digest);
+     return Nothing<void>();
+   }
+-
++  params->algorithm = owned->algorithm;
+   ArrayBufferOrViewContents<char> data(args[offset + 1]);
+   if (!data.CheckSizeInt32()) [[unlikely]] {
+     THROW_ERR_OUT_OF_RANGE(env, "data is too big");
+     return Nothing<void>();
+   }
+   params->in = IsCryptoJobAsync(mode) ? data.ToCopy() : data.ToByteSource();
+-
+   if (static_cast<unsigned int>(args.Length()) > offset + 3) {
+-    params->options.emplace();
+-    if (GetCShakeOptions(args, offset + 3, &*params->options).IsNothing()) {
++    CShakeOptions options;
++    if (GetCShakeOptions(args, offset + 3, &options).IsNothing()) return Nothing<void>();
++    if (!options.empty()) {
++      THROW_ERR_CRYPTO_INVALID_DIGEST(env, "Digest method not supported");
+       return Nothing<void>();
+     }
+   }
+-
+-  unsigned int expected = EVP_MD_size(params->digest.get());
+-  params->length = expected;
+-  if (args[offset + 2]->IsUint32()) [[unlikely]] {
+-    // length is expressed in terms of bits
+-    params->length =
+-        static_cast<uint32_t>(args[offset + 2].As<Uint32>()->Value()) /
+-        CHAR_BIT;
+-    if (params->length != expected) {
+-      if ((EVP_MD_flags(params->digest.get()) & EVP_MD_FLAG_XOF) == 0)
+-          [[unlikely]] {
+-        THROW_ERR_CRYPTO_INVALID_DIGEST(env, "Digest method not supported");
+-        return Nothing<void>();
+-      }
+-    }
++  params->length = owned->size;
++  if (args[offset + 2]->IsUint32() &&
++      args[offset + 2].As<Uint32>()->Value() / CHAR_BIT != owned->size) {
++    THROW_ERR_CRYPTO_INVALID_DIGEST(env, "Digest method not supported");
++    return Nothing<void>();
+   }
+ 
+   return JustVoid();
+@@ -873,21 +555,11 @@
+                             ByteSource* out,
+                             CryptoJobMode mode,
+                             CryptoErrorStore* errors) {
+-  auto ctx = EVPMDCtxPointer::New();
+-
+-  const bool initialized =
+-      params.options.has_value()
+-          ? params.options->Initialize(&ctx, params.digest.get())
+-          : ctx.digestInit(params.digest.get());
+-  if (!initialized || !ctx.digestUpdate(params.in)) [[unlikely]] {
+-    return false;
+-  }
+-
+-  if (params.length > 0) [[likely]] {
+-    auto data = ctx.digestFinal(params.length);
+-    if (!data) [[unlikely]]
+-      return false;
+-
++  if (params.length > 0) {
++    auto data = DataPointer::Alloc(params.length);
++    if (!data || gshim_digest_oneshot(params.algorithm,
++        reinterpret_cast<const uint8_t*>(params.in.data<char>()), params.in.size(),
++        data.get<uint8_t>(), params.length) != 1) return false;
+     DCHECK(!data.isSecure());
+     *out = ByteSource::Allocated(data.release());
+   }
