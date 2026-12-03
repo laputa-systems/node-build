@@ -1,0 +1,77 @@
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -4,6 +4,7 @@
+ #include "crypto/crypto_common.h"
+ #include "crypto/crypto_tls_certificates.h"
+ #include "crypto/crypto_util.h"
++#include "crypto/rustls/rustls_ffi.h"
+ #include "env-inl.h"
+ #include "memory_tracker-inl.h"
+ #include "ncrypto.h"
+@@ -1225,7 +1226,13 @@
+     std::string dirs;
+     if (!credentials::SafeGetenv(X509_get_default_cert_dir_env(), &dirs))
+       dirs = X509_get_default_cert_dir();
+-    trust.SetOpenSslPaths(std::move(dirs));
++    std::shared_ptr<const rustls_crl_directory> lookup;
++    if (!dirs.empty()) {
++      lookup.reset(rustls_crl_directory_new(
++                       reinterpret_cast<const uint8_t*>(dirs.data()), dirs.size()),
++                   rustls_crl_directory_free);
++    }
++    trust.SetOpenSslPaths(std::move(dirs), std::move(lookup));
+     std::string file;
+     if (!credentials::SafeGetenv(X509_get_default_cert_file_env(), &file))
+       file = X509_get_default_cert_file();
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -376,9 +376,9 @@
+     for (const auto& cert : certs) RecordCACertificate(&trust, cert.get());
+   }
+   if (trust.openssl_directories() && !trust.openssl_directories()->empty() &&
+-      trust.has_crls()) {
++      trust.has_crls() && !trust.crl_directory()) {
+     RustlsError({RUSTLS_RESULT_INVALID_PARAMETER,
+-                 "Cannot combine certificate revocation lists with OpenSSL default CA paths", false});
++                 "Cannot initialize certificate revocation directory lookup", false});
+     return nullptr;
+   }
+   if (trust.has_auxiliary_restrictions()) {
+@@ -432,6 +432,8 @@
+       rustls_ocsp_request_enabled_};
+   const auto& crls = sc_->rustls_trust().crls();
+   context_options.crls.assign(crls.begin(), crls.end());
++  if (!crls.empty())
++    context_options.crl_directory = sc_->rustls_trust().crl_directory().get();
+   context_options.max_send_fragment = rustls_max_send_fragment_;
+   rustls_context_ = node_rustls::ClientContext::Create(context_options, &error);
+   if (!rustls_context_) {
+@@ -484,6 +486,7 @@
+   std::string client_roots_pem;
+   std::optional<node_rustls::ClientAuthentication> client_auth;
+   std::vector<std::string> client_crls;
++  std::shared_ptr<const rustls_crl_directory> crl_directory;
+   if (rustls_request_cert_) {
+     client_crls = trust_owner->rustls_trust().crls();
+     roots = BuildRustlsRoots(&client_roots_pem, trust_owner);
+@@ -493,6 +496,10 @@
+                     ? node_rustls::ClientCertificateRequirement::kRequired
+                     : node_rustls::ClientCertificateRequirement::kRecord});
+     client_auth->crls.assign(client_crls.begin(), client_crls.end());
++    if (!client_crls.empty()) {
++      crl_directory = trust_owner->rustls_trust().crl_directory();
++      client_auth->crl_directory = crl_directory.get();
++    }
+   }
+   auto keylog = rustls_keylog_enabled_ ? node_rustls::KeyLogging::kEnabled
+                                        : node_rustls::KeyLogging::kDisabled;
+@@ -508,7 +515,8 @@
+       identity->certificate_chain(), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+       rustls_request_cert_, rustls_reject_unauthorized_, session_timeout,
+-      identity_owner->prefer_server_cipher_order(), std::move(client_crls)};
++      identity_owner->prefer_server_cipher_order(), std::move(client_crls),
++      std::move(crl_directory)};
+   rustls_server_context_ = sc_->FindRustlsServerContext(cache_key);
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(

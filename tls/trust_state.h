@@ -2,11 +2,14 @@
 #define NODE_BUILD_TLS_TRUST_STATE_H_
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
+
+struct rustls_crl_directory;
 
 namespace node_rustls {
 
@@ -36,7 +39,14 @@ class ContextTrust {
     if (std::find(crls_.begin(), crls_.end(), pem) == crls_.end())
       crls_.push_back(std::move(pem));
   }
-  void SetOpenSslPaths(std::string directories) { openssl_directories_ = std::move(directories); }
+  void SetOpenSslPaths(std::string directories,
+                       std::shared_ptr<const rustls_crl_directory> lookup) {
+    openssl_directories_ = std::move(directories);
+    crl_directory_ = std::move(lookup);
+  }
+  const std::shared_ptr<const rustls_crl_directory>& crl_directory() const {
+    return crl_directory_;
+  }
   void FailEncoding() { encoding_failed_ = true; }
   const std::optional<std::string>& openssl_directories() const { return openssl_directories_; }
   bool encoding_failed() const { return encoding_failed_; }
@@ -63,6 +73,7 @@ class ContextTrust {
   std::optional<std::vector<std::string>> default_crls_{std::in_place};
   std::vector<std::string> crls_;
   std::optional<std::string> openssl_directories_;
+  std::shared_ptr<const rustls_crl_directory> crl_directory_;
   bool encoding_failed_ = false;
 };
 

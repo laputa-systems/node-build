@@ -43,6 +43,7 @@ struct ServerContextCacheKey {
   std::optional<uint32_t> session_timeout_seconds;
   bool prefer_server_cipher_order;
   std::vector<std::string> crls = {};
+  std::shared_ptr<const rustls_crl_directory> crl_directory = nullptr;
   bool operator==(const ServerContextCacheKey&) const = default;
 };
 

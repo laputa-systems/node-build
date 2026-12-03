@@ -34,7 +34,7 @@ int main() {
   assert(!invalid_default.encoding_failed());
   invalid_default.AddCrl("explicit");
   assert(invalid_default.encoding_failed());
-  inherited.SetOpenSslPaths("first:second");
+  inherited.SetOpenSslPaths("first:second", nullptr);
   assert(inherited.openssl_directories() == "first:second");
   assert(!defaults.openssl_directories());
   inherited.FailEncoding();

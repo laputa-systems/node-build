@@ -255,11 +255,12 @@ JavaScript currently contain the certificates sent by the peer; completing
 issuer chains from the trust store remains part of T5b.
 
 Both TLS roles check configured CRLs against peer certificates using webpki.
-With `--use-openssl-ca` and an empty `SSL_CERT_DIR`, the context takes a
-snapshot of the default CA file when it acquires its root store. Adding an
-explicit CRL activates revocation checks using both the file's CRLs and the
-configured lists. Identical lists count once. An active CRL and a nonempty
-default CA directory still cause the handshake to fail during configuration.
+With `--use-openssl-ca`, the context snapshots the default CA file when it
+acquires its root store. Adding an explicit CRL activates the file's lists
+and the issuer-hashed CRL directories in `SSL_CERT_DIR`. Identical lists
+count once. Each store retains the directory entries it has loaded. Later
+handshakes check for new consecutive entries starting at the next suffix
+(`.r0`, `.r1`, and so on). A missing entry ends the search in that directory.
 Revocation checks cover the chain, including a self-issued certificate that
 exactly matches a configured trust anchor. The verifier checks CRL signatures
 and validity periods. Among applicable lists of the same scope, it uses the
