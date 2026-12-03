@@ -185,6 +185,7 @@ class VendorTest(unittest.TestCase):
                  patch.object(crypto_shim, "GRAVIOLA_STREAM_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_RSA_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_RSA_KEYS_FILES", {}), \
+                 patch.object(crypto_shim, "GRAVIOLA_MLKEM_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_ED25519_FILES", {}):
                 crypto_shim.patch_graviola(root, vendor)
                 self.assertEqual(source.read_bytes(), changed)
@@ -223,6 +224,7 @@ class VendorTest(unittest.TestCase):
                  patch.object(crypto_shim, "GRAVIOLA_PATCHED_SHA256", digest_hash), \
                  patch.object(crypto_shim, "GRAVIOLA_RSA_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_RSA_KEYS_FILES", {}), \
+                 patch.object(crypto_shim, "GRAVIOLA_MLKEM_FILES", {}), \
                  patch.object(crypto_shim, "GRAVIOLA_ED25519_FILES", {}):
                 crypto_shim.patch_graviola_streaming(root, vendor)
                 self.assertEqual(source.read_bytes(), changed)
@@ -545,7 +547,7 @@ class VendorTest(unittest.TestCase):
             for path in (crypto_shim.GRAVIOLA_PATCH, crypto_shim.GRAVIOLA_STREAM_PATCH,
                          crypto_shim.GRAVIOLA_RSA_PATCH, crypto_shim.GRAVIOLA_RSA_OVERLAY,
                          crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.GRAVIOLA_RSA_KEYS_PATCH,
-                         crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY, crypto_shim.ARGON2_PATCH,
+                         crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY, crypto_shim.GRAVIOLA_MLKEM_PATCH, crypto_shim.ARGON2_PATCH,
                          crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.WEBPKI_DIRECT_CRL_PATCH, crypto_shim.WEBPKI_DIRECTORY_PATCH, crypto_shim.PKCS5_PATCH,
                          crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH,
                          crypto_shim.RUSTLS_VERIFY_PATCH, crypto_shim.RUSTLS_GRAVIOLA_PATCH, crypto_shim.RUSTLS_FRAGMENT_PATCH,
@@ -559,7 +561,7 @@ class VendorTest(unittest.TestCase):
             (root / crypto_shim.GRAVIOLA_STREAM_PATCH).write_text("changed", encoding="utf-8")
             after = crypto_shim.patch_rustflags(root)
 
-            self.assertEqual(len(before), 23 + len(crypto_shim.PBE_SECRET_PATCHES))
+            self.assertEqual(len(before), 24 + len(crypto_shim.PBE_SECRET_PATCHES))
 
             self.assertEqual(before[0], after[0])
             self.assertNotEqual(before[1], after[1])
@@ -694,7 +696,7 @@ class SymbolTest(unittest.TestCase):
         exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
         self.assertEqual(sorted(exported), self.declared)
 
-        self.assertEqual(len(self.declared), 87)
+        self.assertEqual(len(self.declared), 95)
 
 
     def nm(self, names, extra: str = "") -> str:
