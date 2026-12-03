@@ -3,7 +3,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
@@ -249,6 +251,26 @@ class LoopbackTest(unittest.TestCase):
 
 
 class HarnessTest(unittest.TestCase):
+    def test_native_target_selects_archive_and_system_libraries(self):
+        for target, libc, expected in (
+            ("aarch64-apple-darwin", ("", ""), ("-framework", "Security", "-framework", "CoreFoundation", "-liconv")),
+            ("aarch64-unknown-linux-musl", ("musl", "1.2.6"), ("-lunwind", "-lc")),
+            ("x86_64-unknown-linux-musl", ("musl", "1.2.6"), ("-lunwind", "-lc")),
+        ):
+            with self.subTest(target=target), patch.object(rustls_adapter.targets, "native_target", return_value=SimpleNamespace(triple=target)), \
+                    patch.object(rustls_adapter.platform, "libc_ver", return_value=libc):
+                self.assertEqual(rustls_adapter.host_libraries(), expected)
+                self.assertEqual(rustls_adapter.archive_path(REPO_ROOT),
+                                 REPO_ROOT / "build" / "crypto-shim" / target / "libgraviola_node_shim.a")
+
+    def test_glibc_host_does_not_try_musl_archive(self):
+        with patch.object(rustls_adapter.targets, "native_target", return_value=SimpleNamespace(triple="aarch64-unknown-linux-musl")), \
+                patch.object(rustls_adapter.platform, "libc_ver", return_value=("glibc", "2.39")):
+            self.assertIsNone(rustls_adapter.host_libraries())
+            self.assertIsNotNone(rustls_adapter.unavailable_reason(REPO_ROOT))
+            with self.assertRaises(rustls_adapter.AdapterError):
+                rustls_adapter.archive_path(REPO_ROOT)
+
     def test_missing_archive_skips_with_build_instruction(self):
         if rustls_adapter.host_libraries() is None or shutil.which("clang++") is None:
             self.skipTest("host cannot link the loopback driver")

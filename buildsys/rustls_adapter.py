@@ -16,7 +16,7 @@ import subprocess
 from pathlib import Path
 from typing import Literal
 
-from buildsys import crypto_shim, rustls
+from buildsys import crypto_shim, rustls, targets
 
 
 class AdapterError(Exception):
@@ -28,10 +28,11 @@ DRIVER_SOURCE = "tests/tls/loopback.cc"
 FIXTURES = Path("tests") / "fixtures" / "tls"
 RUN_TIMEOUT = 60
 
-# `rustc --print native-static-libs` for the pinned archive. Only the qualified
-# host is listed; other hosts report themselves unavailable.
+# `rustc --print native-static-libs` for the pinned native targets.
 SYSTEM_LIBRARIES = {
-    ("Darwin", "arm64"): ("-framework", "Security", "-framework", "CoreFoundation", "-liconv"),
+    "aarch64-apple-darwin": ("-framework", "Security", "-framework", "CoreFoundation", "-liconv"),
+    "aarch64-unknown-linux-musl": ("-lunwind", "-lc"),
+    "x86_64-unknown-linux-musl": ("-lunwind", "-lc"),
 }
 
 
@@ -48,14 +49,24 @@ def header_dir(repo_root: Path) -> Path | None:
     return headers[0].parent if len(headers) == 1 else None
 
 
+def host_target() -> str | None:
+    try:
+        target = targets.native_target().triple
+    except targets.UnsupportedTargetError:
+        return None
+    if target.endswith("-linux-musl") and platform.libc_ver()[0] != "musl":
+        return None
+    return target if target in SYSTEM_LIBRARIES else None
+
+
 def host_libraries() -> tuple[str, ...] | None:
-    return SYSTEM_LIBRARIES.get((platform.system(), platform.machine()))
+    return SYSTEM_LIBRARIES.get(host_target())
 
 
 def unavailable_reason(repo_root: Path) -> str | None:
     if host_libraries() is None:
-        return (f"rustls adapter link line is qualified on aarch64-apple-darwin only, "
-                f"not {platform.system()} {platform.machine()}")
+        return (f"rustls adapter requires a supported native Darwin or musl target, "
+                f"not {platform.system()} {platform.machine()} ({platform.libc_ver()[0] or 'unknown libc'})")
     if shutil.which("clang++") is None:
         return "clang++ is not on PATH"
     if not archive_path(repo_root).is_file():
@@ -66,7 +77,10 @@ def unavailable_reason(repo_root: Path) -> str | None:
 
 
 def archive_path(repo_root: Path) -> Path:
-    return crypto_shim.work_dir(repo_root) / "aarch64-apple-darwin" / f"lib{crypto_shim.LIBRARY}.a"
+    target = host_target()
+    if target is None:
+        raise AdapterError("rustls adapter host is unsupported")
+    return crypto_shim.work_dir(repo_root) / target / f"lib{crypto_shim.LIBRARY}.a"
 
 
 def build_loopback(repo_root: Path) -> Path:
