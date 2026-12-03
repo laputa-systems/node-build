@@ -1,0 +1,3 @@
+Argon2 0.6.0 limits associated data in Params to 32 bytes. Node accepts longer associated data. This blocks a compatible implementation of Node’s Argon2 API when callers supply 33 or more bytes.
+
+The fork adds methods that take associated data as a separate slice, including the caller-provided memory path. The existing Params API is preserved. The regression checks Argon2d, i and id with long data and a secret against known results from Node. The proposed upstream contribution is a PR. [Patch and regression tests](https://github.com/laputa-systems/password-hashes/commit/13165fa12d89fdca0b8975b8c6fc1e6ebf6757af)

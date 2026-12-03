@@ -1,0 +1,3 @@
+A Node hash stream can be copied after an arbitrary update. In Graviola 0.4.4, the incremental SHA3-256 and SHA3-512 contexts cannot be cloned, so a consumer must retain the input to recover an earlier state. Calling `clone()` on either context fails to compile at `1b8653c28fafd6deb413e9dfd44ca0917f7fa34a`.
+
+The fork derives Clone on both contexts and their internal state. The test branches after partial and complete sponge blocks and feeds different suffixes to each copy. The proposed upstream contribution is a PR. [Patch and regression test](https://github.com/laputa-systems/graviola/commit/f2878000e68dccc59d6772b6d73d874a433b8868)
