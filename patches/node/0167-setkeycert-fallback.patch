@@ -1,0 +1,72 @@
+--- a/src/crypto/crypto_tls.h
++++ b/src/crypto/crypto_tls.h
+@@ -224,7 +224,7 @@
+   Environment* const env_;
+   Kind kind_;
+   bool open_ = true;
+-  ncrypto::X509Pointer initial_local_cert_;
++  ncrypto::X509Pointer fallback_local_cert_;
+   std::unique_ptr<node_rustls::ClientContext> rustls_context_;
+   std::shared_ptr<node_rustls::ServerContext> rustls_server_context_;
+   std::shared_ptr<node_rustls::ServerAcceptor> rustls_acceptor_;
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -252,7 +252,7 @@
+   X509* certificate = SSL_CTX_get0_certificate(sc_->ctx().get());
+   if (certificate) {
+     CHECK_EQ(X509_up_ref(certificate), 1);
+-    initial_local_cert_.reset(certificate);
++    fallback_local_cert_.reset(certificate);
+   }
+ 
+   StreamBase::AttachToObject(GetObject());
+@@ -1287,7 +1287,7 @@
+   local_identity_.reset();
+   key_cert_context_.reset();
+   rustls_server_context_.reset();
+-  initial_local_cert_.reset();
++  fallback_local_cert_.reset();
+ 
+   enc_in_ = nullptr;
+   enc_out_ = nullptr;
+@@ -1463,6 +1463,16 @@
+         w->local_identity_.reset();
+         w->key_cert_context_ = BaseObjectPtr<SecureContext>(sc);
+       }
++      // A certificate-only replacement remains observable even when installing
++      // its missing private key fails.
++      X509* certificate = SSL_CTX_get0_certificate(sc->ctx().get());
++      if (!certificate) return ThrowCryptoError(env, ERR_get_error(), "SetKeyCert");
++      CHECK_EQ(X509_up_ref(certificate), 1);
++      w->fallback_local_cert_.reset(certificate);
++      if (!SSL_CTX_get0_privatekey(sc->ctx().get())) {
++        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
++        return ThrowCryptoError(env, ERR_get_error(), "SetKeyCert");
++      }
+       return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Cannot encode TLS server identity");
+     }
+     w->local_identity_ = std::move(identity);
+@@ -1532,9 +1542,9 @@
+     return;
+   }
+ 
+-  if (!w->initial_local_cert_) return;
++  if (!w->fallback_local_cert_) return;
+   Local<Value> ret;
+-  if (X509Certificate::toObject(env, w->initial_local_cert_.view()).ToLocal(&ret))
++  if (X509Certificate::toObject(env, w->fallback_local_cert_.view()).ToLocal(&ret))
+     args.GetReturnValue().Set(ret);
+ }
+ 
+@@ -1550,9 +1560,9 @@
+       args.GetReturnValue().Set(value);
+     return;
+   }
+-  if (!w->initial_local_cert_) return;
++  if (!w->fallback_local_cert_) return;
+   Local<Object> ret;
+-  if (X509Certificate::New(env, w->initial_local_cert_.view().clone()).ToLocal(&ret))
++  if (X509Certificate::New(env, w->fallback_local_cert_.view().clone()).ToLocal(&ret))
+     args.GetReturnValue().Set(ret);
+ }
+ 
