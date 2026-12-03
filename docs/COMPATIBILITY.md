@@ -22,9 +22,12 @@ built-in SQLite.
 
 ## Crypto served by the Rust shim (aarch64-apple-darwin)
 
-Prime generation, PKCS#12 parsing, SPKAC, custom engines, FIPS mode, and the
-OpenSSL secure heap are unavailable. Their `node:crypto` entry points throw
-`ERR_CRYPTO_UNSUPPORTED_OPERATION`. Prime checking remains available.
+Prime generation, PKCS#12 parsing, SPKAC, custom engines, FIPS mode, and
+Node's secure heap controls are unavailable. Their `node:crypto` entry points
+throw `ERR_CRYPTO_UNSUPPORTED_OPERATION`. Prime checking remains available.
+While OpenSSL remains linked, a native addon can initialize its secure heap;
+internal OpenSSL-backed buffers retain their allocation provenance. V8 sandbox
+backing stores copy such buffers into V8-managed memory and clear the original.
 KMAC, TurboSHAKE, and KangarooTwelve are unavailable in both `node:crypto`
 and WebCrypto.
 RSA PKCS#1 v1.5 public encryption and private decryption are unavailable.

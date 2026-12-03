@@ -36,6 +36,8 @@ mod crl_name;
 mod x509_oids;
 #[cfg(test)]
 mod aead_tests;
+#[cfg(test)]
+mod zeroization_tests;
 use rustls_ffi as _;
 use zeroize::Zeroize;
 use sha1::{Digest, Sha1};
@@ -91,6 +93,18 @@ unsafe fn output<'a>(ptr: *mut u8, len: usize) -> Option<&'a mut [u8]> {
     }
     // SAFETY: non-null, nonzero length within isize::MAX; writability and exclusivity are the caller's precondition.
     Some(unsafe { core::slice::from_raw_parts_mut(ptr, len) })
+}
+
+/// Wipe a caller-owned mutable range using zeroize.
+///
+/// # Safety
+/// For nonzero `len`, `ptr` addresses `len` writable, exclusively held bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_zeroize(ptr: *mut u8, len: usize) {
+    // SAFETY: the caller supplies an exclusive writable range.
+    if let Some(bytes) = unsafe { output(ptr, len) } {
+        bytes.zeroize();
+    }
 }
 
 /// # Safety

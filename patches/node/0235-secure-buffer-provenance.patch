@@ -1,0 +1,189 @@
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -127,5 +127,5 @@
+       if (param->data != nullptr && param->data_type != OSSL_PARAM_UTF8_PTR &&
+           param->data_type != OSSL_PARAM_OCTET_PTR) {
+-        OPENSSL_cleanse(param->data, param->data_size);
++        gshim_zeroize(static_cast<uint8_t*>(param->data), param->data_size);
+       }
+     }
+@@ -372,5 +372,5 @@
+ void DataPointer::zero() {
+   if (!data_) return;
+-  OPENSSL_cleanse(data_, len_);
++  gshim_zeroize(static_cast<uint8_t*>(data_), len_);
+ }
+-
++
+@@ -385,4 +385,5 @@
+   data_ = data;
+   len_ = length;
++  secure_ = false;
+ }
+-
++
+@@ -398,4 +399,5 @@
+   data_ = nullptr;
+   len_ = 0;
++  secure_ = false;
+   return buf;
+ }
+@@ -405,10 +407,15 @@
+   if (actual_len == len_) return std::move(*this);
+-
++
+-  auto buf = release();
+-  if (actual_len == 0) return DataPointer(buf.data, actual_len);
+-
+-  buf.data = OPENSSL_realloc(buf.data, actual_len);
+-  buf.len = actual_len;
+-  return DataPointer(buf);
++  if (actual_len == 0) {
++    zero();
++    len_ = 0;
++    return std::move(*this);
++  }
++  if (data_ == nullptr) return {};
++  auto result = secure_ ? SecureAlloc(actual_len) : Alloc(actual_len);
++  if (!result) return {};
++  memcpy(result.get(), data_, actual_len);
++  reset();
++  return result;
+ }
+-
++
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -747,4 +747,5 @@
+   void zero();
+-
++
++  // Shrinks without retaining truncated bytes; never grows the buffer.
+   DataPointer resize(size_t len);
+-
++
+--- a/src/crypto/crypto_util.cc
++++ b/src/crypto/crypto_util.cc
+@@ -337,11 +337,21 @@
+ }
+-
++
++static void ClearByteSourceAllocation(void* data, size_t size) {
++#ifndef OPENSSL_IS_BORINGSSL
++  if (data != nullptr && CRYPTO_secure_allocated(data) == 1) {
++    OPENSSL_secure_clear_free(data, size);
++    return;
++  }
++#endif
++  OPENSSL_clear_free(data, size);
++}
++
+ ByteSource::~ByteSource() {
+-  OPENSSL_clear_free(allocated_data_, size_);
++  ClearByteSourceAllocation(allocated_data_, size_);
+ }
+-
++
+ ByteSource& ByteSource::operator=(ByteSource&& other) noexcept {
+   if (&other != this) {
+-    OPENSSL_clear_free(allocated_data_, size_);
++    ClearByteSourceAllocation(allocated_data_, size_);
+     data_ = other.data_;
+     allocated_data_ = other.allocated_data_;
+@@ -386,5 +396,5 @@
+       size(),
+       [](void* data, size_t length, void*) {
+-        OPENSSL_clear_free(data, length);
++        ClearByteSourceAllocation(data, length);
+       },
+       nullptr);
+@@ -735,9 +745,6 @@
+-
++
+ namespace {
+-// SecureBuffer uses OpenSSL's secure heap feature to allocate a
+-// Uint8Array. Without --secure-heap, OpenSSL's secure heap is disabled,
+-// in which case this has the same semantics as
+-// using OPENSSL_malloc. However, if the secure heap is
+-// initialized, SecureBuffer will automatically use it.
++// Allocate a zeroed Uint8Array. An OpenSSL secure heap initialized by an
++// embedder is honored, and its allocation provenance follows the backing store.
+ void SecureBuffer(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+@@ -749,8 +756,9 @@
+     return THROW_ERR_OPERATION_FAILED(env, "Allocation failed");
+   }
++  static int secure_allocation_marker;
++  void* provenance = data.isSecure() ? &secure_allocation_marker : nullptr;
+   auto released = data.release();
+-
++
+-  // Under V8_ENABLE_SANDBOX this ends up as a plain copy, which is fine:
+-  // --secure-heap is unavailable there, so SecureAlloc() is OPENSSL_malloc().
++  // A V8 sandbox copies the data and immediately invokes the original deleter.
+   std::shared_ptr<BackingStore> store = AdoptIntoBackingStore(
+       env->isolate(),
+@@ -765,7 +773,7 @@
+                 .len = len,
+             },
+-            true);
++            deleter_data != nullptr);
+       },
+-      nullptr);
++      provenance);
+   if (!store) {
+     return THROW_ERR_MEMORY_ALLOCATION_FAILED(env);
+--- a/test/cctest/test_node_crypto.cc
++++ b/test/cctest/test_node_crypto.cc
+@@ -1441,3 +1441,51 @@
+ #endif
+   EXPECT_EQ(BioContents(output), expected);
++}
++
++TEST(NodeCrypto, DataPointerSecureProvenanceAndWiping) {
++#ifndef OPENSSL_IS_BORINGSSL
++  if (CRYPTO_secure_malloc_initialized()) GTEST_SKIP() << "secure heap already owned";
++  ASSERT_EQ(CRYPTO_secure_malloc_init(32768, 16), 1);
++  struct HeapOwner {
++    ~HeapOwner() { EXPECT_EQ(CRYPTO_secure_malloc_done(), 1); }
++  } heap;
++  {
++    ncrypto::DataPointer missing(nullptr, 32);
++    EXPECT_FALSE(missing.resize(8));
++    auto plain = ncrypto::DataPointer::Alloc(32);
++    ASSERT_TRUE(plain);
++    EXPECT_FALSE(plain.isSecure());
++    for (size_t i = 0; i < plain.size(); ++i) EXPECT_EQ(plain.get<uint8_t>()[i], 0);
++    memset(plain.get(), 0xa5, plain.size());
++    plain.zero();
++    for (size_t i = 0; i < plain.size(); ++i) EXPECT_EQ(plain.get<uint8_t>()[i], 0);
++    memset(plain.get(), 0x5a, plain.size());
++    auto shorter = plain.resize(12);
++    ASSERT_TRUE(shorter);
++    EXPECT_EQ(shorter.size(), 12u);
++    for (size_t i = 0; i < shorter.size(); ++i) EXPECT_EQ(shorter.get<uint8_t>()[i], 0x5a);
++    auto empty = shorter.resize(0);
++    ASSERT_TRUE(empty);
++    EXPECT_EQ(empty.size(), 0u);
++    for (size_t i = 0; i < 12; ++i) EXPECT_EQ(empty.get<uint8_t>()[i], 0);
++    auto secure = ncrypto::DataPointer::SecureAlloc(32);
++    ASSERT_TRUE(secure);
++    EXPECT_TRUE(secure.isSecure());
++    EXPECT_EQ(CRYPTO_secure_allocated(secure.get()), 1);
++    memset(secure.get(), 0xa5, secure.size());
++    auto shrunk = secure.resize(12);
++    ASSERT_TRUE(shrunk);
++    EXPECT_TRUE(shrunk.isSecure());
++    EXPECT_EQ(CRYPTO_secure_allocated(shrunk.get()), 1);
++    for (size_t i = 0; i < shrunk.size(); ++i) EXPECT_EQ(shrunk.get<uint8_t>()[i], 0xa5);
++    auto released = shrunk.release();
++    EXPECT_FALSE(shrunk.isSecure());
++    ncrypto::DataPointer adopted(released, true);
++    adopted.reset();
++    EXPECT_FALSE(adopted.isSecure());
++  }
++  EXPECT_EQ(CRYPTO_secure_used(), 0u);
++#else
++  GTEST_SKIP() << "secure heap unavailable on BoringSSL";
++#endif
+ }
