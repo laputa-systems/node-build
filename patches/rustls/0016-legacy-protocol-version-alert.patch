@@ -1,0 +1,30 @@
+--- a/src/server/hs.rs
++++ b/src/server/hs.rs
+@@ -377,11 +377,6 @@
+             } else {
+                 ProtocolVersion::TLSv1_2
+             }
+-        } else if u16::from(client_hello.client_version) < u16::from(ProtocolVersion::TLSv1_2) {
+-            return Err(cx.common.send_fatal_alert(
+-                AlertDescription::ProtocolVersion,
+-                PeerIncompatible::Tls12NotOffered,
+-            ));
+         } else if cx.common.is_quic() {
+             return Err(cx.common.send_fatal_alert(
+                 AlertDescription::ProtocolVersion,
+@@ -812,6 +807,15 @@
+         return Err(PeerMisbehaved::ServerNameDifferedOnRetry.into());
+     }
+ 
++    if client_hello.supported_versions.is_none()
++        && u16::from(client_hello.client_version) < u16::from(ProtocolVersion::TLSv1_2)
++    {
++        return Err(cx.common.send_fatal_alert(
++            AlertDescription::ProtocolVersion,
++            PeerIncompatible::Tls12NotOffered,
++        ));
++    }
++
+     let sig_schemes = client_hello
+         .signature_schemes
+         .as_ref()
