@@ -47,6 +47,9 @@ fn hash_algorithm(input: &[u8]) -> Option<PssHash> {
         "2.16.840.1.101.3.4.2.1" => Some(PssHash::Sha256),
         "2.16.840.1.101.3.4.2.2" => Some(PssHash::Sha384),
         "2.16.840.1.101.3.4.2.3" => Some(PssHash::Sha512),
+        "2.16.840.1.101.3.4.2.8" => Some(PssHash::Sha3_256),
+        "2.16.840.1.101.3.4.2.9" => Some(PssHash::Sha3_384),
+        "2.16.840.1.101.3.4.2.10" => Some(PssHash::Sha3_512),
         _ => None,
     }
 }
@@ -77,7 +80,7 @@ pub(crate) fn restrictions(input: &[u8]) -> Option<PssRestrictions> {
             }
             0xa2 => {
                 value.minimum_salt = integer(content)?;
-                if value.minimum_salt > 1024 { return None; }
+                if value.minimum_salt > i32::MAX as usize { return None; }
             }
             0xa3 => if integer(content)? != 1 { return None; },
             _ => return None,
@@ -120,16 +123,70 @@ fn length(out: &mut Vec<u8>, len: usize) {
     out.extend_from_slice(&bytes[first..]);
 }
 
+fn der(tag: u8, body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(body.len() + 4);
+    out.push(tag);
+    length(&mut out, body.len());
+    out.extend_from_slice(body);
+    out
+}
+
+fn generated_hash(id: i32) -> Option<(PssHash, &'static [u8])> {
+    match id {
+        6 => Some((PssHash::Sha1, &[0x30, 9, 6, 5, 0x2b, 0x0e, 3, 2, 0x1a, 5, 0])),
+        1 => Some((PssHash::Sha256, &[0x30, 13, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 1, 5, 0])),
+        2 => Some((PssHash::Sha384, &[0x30, 13, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 2, 5, 0])),
+        3 => Some((PssHash::Sha512, &[0x30, 13, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 3, 5, 0])),
+        // RFC 9688 specifies absent parameters for SHA3 hash identifiers.
+        4 => Some((PssHash::Sha3_256, &[0x30, 11, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 8])),
+        8 => Some((PssHash::Sha3_384, &[0x30, 11, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 9])),
+        5 => Some((PssHash::Sha3_512, &[0x30, 11, 6, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 10])),
+        _ => None,
+    }
+}
+
+pub(crate) fn generated(hash: i32, mgf1: i32, salt: i32) -> Option<RsaAlgorithm> {
+    const PSS_OID: &[u8] = &[6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 10];
+    const MGF1_OID: &[u8] = &[6, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 1, 1, 8];
+    if hash == 0 && mgf1 == 0 && salt < 0 {
+        return Some(RsaAlgorithm::Pss { algorithm: der(0x30, PSS_OID), restrictions: None });
+    }
+    let (hash, hash_der) = generated_hash(if hash == 0 { 6 } else { hash })?;
+    let (mgf1, mgf1_der) = generated_hash(if mgf1 == 0 { hash.id() } else { mgf1 })?;
+    let minimum_salt = if salt < 0 { match hash { PssHash::Sha1 => 20, PssHash::Sha256 | PssHash::Sha3_256 => 32, PssHash::Sha384 | PssHash::Sha3_384 => 48, PssHash::Sha512 | PssHash::Sha3_512 => 64 } } else { usize::try_from(salt).ok()? };
+    let mut fields = Vec::new();
+    if hash != PssHash::Sha1 { fields.extend_from_slice(&der(0xa0, hash_der)); }
+    if mgf1 != PssHash::Sha1 {
+        let mut algorithm = MGF1_OID.to_vec();
+        algorithm.extend_from_slice(mgf1_der);
+        fields.extend_from_slice(&der(0xa1, &der(0x30, &algorithm)));
+    }
+    if minimum_salt != 20 {
+        let bytes = minimum_salt.to_be_bytes();
+        let first = bytes.iter().position(|&byte| byte != 0).unwrap_or(bytes.len() - 1);
+        let mut integer = Vec::with_capacity(bytes.len() + 1);
+        if bytes[first] & 0x80 != 0 { integer.push(0); }
+        integer.extend_from_slice(&bytes[first..]);
+        fields.extend_from_slice(&der(0xa2, &der(2, &integer)));
+    }
+    let mut algorithm = PSS_OID.to_vec();
+    algorithm.extend_from_slice(&der(0x30, &fields));
+    Some(RsaAlgorithm::Pss { algorithm: der(0x30, &algorithm), restrictions: Some(PssRestrictions { hash, mgf1, minimum_salt }) })
+}
+
 pub(crate) fn encode(algorithm: &[u8], private: bool, key: &[u8], out: &mut [u8]) -> Option<usize> {
-    if algorithm.len() > 512 || key.len() > 8192 { return None; }
-    let mut body = zeroize::Zeroizing::new(Vec::with_capacity(16384));
+    if algorithm.len() > 512 || key.len() > out.len() { return None; }
+    let cap = key.len().checked_add(algorithm.len())?.checked_add(32)?;
+    let mut body = zeroize::Zeroizing::new(Vec::new());
+    body.try_reserve_exact(cap).ok()?;
     if private { body.extend_from_slice(&[0x02, 0x01, 0x00]); }
     body.extend_from_slice(algorithm);
     body.push(if private { 0x04 } else { 0x03 });
     length(&mut body, key.len().checked_add(usize::from(!private))?);
     if !private { body.push(0); }
     body.extend_from_slice(key);
-    let mut encoded = zeroize::Zeroizing::new(Vec::with_capacity(16384));
+    let mut encoded = zeroize::Zeroizing::new(Vec::new());
+    encoded.try_reserve_exact(cap).ok()?;
     encoded.push(0x30);
     length(&mut encoded, body.len());
     encoded.extend_from_slice(&body);
@@ -140,7 +197,28 @@ pub(crate) fn encode(algorithm: &[u8], private: bool, key: &[u8], out: &mut [u8]
 
 #[cfg(test)]
 mod tests {
-    use super::{PssHash, RsaAlgorithm, decode, encode};
+    use super::{PssHash, RsaAlgorithm, decode, encode, generated};
+
+    #[test]
+    fn generated_pss_restrictions_roundtrip() {
+        for (hash, mgf, salt) in [(0, 0, -1), (1, 0, -1), (0, 2, -1), (0, 0, 30), (4, 8, -1), (1, 0, 1_000_000)] {
+            let expected = generated(hash, mgf, salt).unwrap();
+            let RsaAlgorithm::Pss { algorithm, .. } = &expected else { unreachable!() };
+            let mut encoded = [0; 8192];
+            let len = encode(algorithm, false, &[0x30, 0], &mut encoded).unwrap();
+            assert_eq!(decode(1, &encoded[..len]).unwrap().0, expected);
+        }
+        let (stock, _) = decode(1, include_bytes!("../../tests/fixtures/crypto/stock-pss-mgf384.spki")).unwrap();
+        assert_eq!(generated(1, 2, 32).unwrap(), stock);
+        let RsaAlgorithm::Pss { algorithm, .. } = generated(4, 8, 32).unwrap() else { unreachable!() };
+        assert_eq!(algorithm, [
+            0x30, 0x3d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0a,
+            0x30, 0x30, 0xa0, 0x0d, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x08,
+            0xa1, 0x1a, 0x30, 0x18, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x08,
+            0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x09,
+            0xa2, 0x03, 0x02, 0x01, 0x20,
+        ]);
+    }
 
     #[test]
     fn wrapper_exhaustion_matches_owned_key_policy() {
@@ -210,7 +288,7 @@ mod tests {
         let sha256_oid = [0x06, 9, 0x60, 0x86, 0x48, 1, 0x65, 3, 4, 2, 1];
         let at = sha3.windows(sha256_oid.len()).position(|value| value == sha256_oid).unwrap();
         sha3[at + sha256_oid.len() - 1] = 8;
-        assert!(decode(1, &sha3).is_none());
+        assert!(matches!(decode(1, &sha3), Some((RsaAlgorithm::Pss { restrictions: Some(super::PssRestrictions { hash: PssHash::Sha3_256, .. }), .. }, _))));
         let mut trailing = include_bytes!("../../tests/fixtures/crypto/stock-pss-mgf384.spki").to_vec();
         trailing.push(0);
         assert!(decode(1, &trailing).is_none());

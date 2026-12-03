@@ -1,9 +1,11 @@
 use graviola::public_key_encryption::rsa::{OaepPrivateKey, OaepPublicKey};
+use graviola::signing::rsa::WideSigningKey;
 use std::sync::Arc;
 
 pub(crate) enum RsaMaterial {
     Public(Arc<OaepPublicKey>),
     Private(Box<OaepPrivateKey>),
+    Wide(Box<WideSigningKey>),
 }
 
 pub struct RsaKey {
@@ -16,7 +18,24 @@ impl RsaKey {
         match &self.material {
             RsaMaterial::Public(key) => key.modulus_len_bytes(),
             RsaMaterial::Private(key) => key.modulus_len_bytes(),
+            RsaMaterial::Wide(key) => key.modulus_len_bytes(),
         }
+    }
+}
+
+fn wide_public(key: &WideSigningKey) -> Option<Arc<OaepPublicKey>> {
+    let public = key.try_public_key().ok()?;
+    let cap = key.modulus_len_bytes().checked_add(64)?;
+    let mut der = rsa_output_buffer(cap)?;
+    let der = public.to_spki_der(&mut der).ok()?;
+    OaepPublicKey::from_spki_der(der).ok().map(Arc::new)
+}
+
+fn public_key(key: &RsaKey) -> Option<Arc<OaepPublicKey>> {
+    match &key.material {
+        RsaMaterial::Public(key) => Some(Arc::clone(key)),
+        RsaMaterial::Private(key) => Some(Arc::new(key.public_key())),
+        RsaMaterial::Wide(key) => wide_public(key),
     }
 }
 
@@ -26,6 +45,45 @@ fn rsa_output_buffer(width: usize) -> Option<zeroize::Zeroizing<Vec<u8>>> {
     buffer.try_reserve_exact(width).ok()?;
     buffer.resize(width, 0);
     Some(zeroize::Zeroizing::new(buffer))
+}
+
+fn wide_private_pkcs1(der: &[u8]) -> bool {
+    let Some((0x30, sequence, [])) = crate::x509::tlv(der) else { return false };
+    let Some((0x02, _, rest)) = crate::x509::tlv(sequence) else { return false };
+    let Some((0x02, modulus, _)) = crate::x509::tlv(rest) else { return false };
+    modulus.iter().skip_while(|&&byte| byte == 0).count() > 1024
+}
+
+fn wide_private_pkcs8(der: &[u8]) -> bool {
+    let Ok(info) = pkcs8::PrivateKeyInfoRef::try_from(der) else { return false };
+    wide_private_pkcs1(info.private_key.as_bytes())
+}
+
+/// Generate an owned RSA key for the isolated experimental consumer.
+#[unsafe(no_mangle)]
+pub extern "C" fn gshim_rsa_generate(bits: u32, exponent: u32, pss: i32,
+                                     hash: i32, mgf1: i32, salt: i32) -> *mut RsaKey {
+    if bits < 2048 || exponent < 3 || exponent & 1 == 0 { return core::ptr::null_mut(); }
+    let algorithm = match pss {
+        0 => crate::rsa_pss::RsaAlgorithm::Rsa,
+        1 => match crate::rsa_pss::generated(hash, mgf1, salt) {
+            Some(value) => value,
+            None => return core::ptr::null_mut(),
+        },
+        _ => return core::ptr::null_mut(),
+    };
+    let material = if bits > 8192 {
+        WideSigningKey::generate_with_parameters(bits as usize, exponent).ok().map(|key| RsaMaterial::Wide(Box::new(key)))
+    } else {
+        let Ok(key) = graviola::signing::rsa::SigningKey::generate_with_parameters(bits as usize, exponent) else { return core::ptr::null_mut() };
+        let Some(cap) = (bits as usize).div_ceil(8).checked_mul(8).and_then(|value| value.checked_add(256)) else { return core::ptr::null_mut() };
+        let Some(mut der) = rsa_output_buffer(cap) else { return core::ptr::null_mut() };
+        let Ok(der) = key.to_pkcs1_der(&mut der) else { return core::ptr::null_mut() };
+        OaepPrivateKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Private(Box::new(key)))
+    };
+    let Some(material) = material else { return core::ptr::null_mut() };
+    super::record_service("rsa-keygen");
+    Box::into_raw(Box::new(RsaKey { material, algorithm }))
 }
 
 /// # Safety
@@ -41,6 +99,7 @@ pub unsafe extern "C" fn gshim_rsa_import_pkcs1(
     let Some(der) = first_pkcs1_object(der) else { return core::ptr::null_mut() };
     let material = match is_private {
         0 => OaepPublicKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
+        1 if wide_private_pkcs1(der) => WideSigningKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Wide(Box::new(key))),
         1 => OaepPrivateKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Private(Box::new(key))),
         _ => None,
     };
@@ -55,10 +114,7 @@ pub unsafe extern "C" fn gshim_rsa_import_pkcs1(
 pub unsafe extern "C" fn gshim_rsa_public_only(key: *const RsaKey) -> *mut RsaKey {
     // SAFETY: the caller retains a live handle during the call.
     let Some(key) = (unsafe { super::shared(key) }) else { return core::ptr::null_mut() };
-    let public = match &key.material {
-        RsaMaterial::Public(key) => Arc::clone(key),
-        RsaMaterial::Private(key) => Arc::new(key.public_key()),
-    };
+    let Some(public) = public_key(key) else { return core::ptr::null_mut() };
     Box::into_raw(Box::new(RsaKey { material: RsaMaterial::Public(public), algorithm: key.algorithm.clone() }))
 }
 
@@ -103,11 +159,17 @@ pub unsafe extern "C" fn gshim_rsa_oaep_key(
     // SAFETY: the caller provides a valid, disjoint data buffer.
     let Some(data) = (unsafe { super::input(data, data_len) }) else { return 0 };
     let params = graviola::public_key_encryption::rsa::OaepParameters { digest: hash, mgf1_digest: mgf1_hash };
+    // The pinned reference rejects oversized public RSA operations; private
+    // generation and private decryption have separate contracts.
+    if encrypt == 1 && key.modulus_len() > 2048 { return 0; }
     let Some(mut result) = rsa_output_buffer(key.modulus_len()) else { return 0 };
     let length = match (&key.material, encrypt) {
         (RsaMaterial::Public(key), 1) => key.encrypt(data, label, params, &mut result).map(|v| v.len()),
         (RsaMaterial::Private(key), 1) => key.public_key().encrypt(data, label, params, &mut result).map(|v| v.len()),
         (RsaMaterial::Private(key), 0) => key.decrypt(data, label, params, &mut result).map(|v| v.len()),
+        (RsaMaterial::Wide(key), 1) => wide_public(key).ok_or(graviola::Error::OutOfRange)
+            .and_then(|public| public.encrypt(data, label, params, &mut result).map(|v| v.len())),
+        (RsaMaterial::Wide(key), 0) => key.decrypt_oaep(data, label, params, &mut result).map(|v| v.len()),
         _ => Err(graviola::Error::DecryptFailed),
     };
     match length {
@@ -144,6 +206,7 @@ pub unsafe extern "C" fn gshim_rsa_import_der(
     let (algorithm, material) = if let Some((algorithm, pkcs1)) = pss {
         let material = match format {
             1 => OaepPublicKey::from_pkcs1_der(pkcs1).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
+            3 if wide_private_pkcs1(pkcs1) => WideSigningKey::from_pkcs1_der(pkcs1).ok().map(|key| RsaMaterial::Wide(Box::new(key))),
             3 => OaepPrivateKey::from_pkcs1_der(pkcs1).ok().map(|key| RsaMaterial::Private(Box::new(key))),
             _ => None,
         };
@@ -152,7 +215,9 @@ pub unsafe extern "C" fn gshim_rsa_import_der(
         let material = match format {
             0 => OaepPublicKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
             1 => OaepPublicKey::from_spki_der(der).ok().map(|key| RsaMaterial::Public(Arc::new(key))),
+            2 if wide_private_pkcs1(der) => WideSigningKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Wide(Box::new(key))),
             2 => OaepPrivateKey::from_pkcs1_der(der).ok().map(|key| RsaMaterial::Private(Box::new(key))),
+            3 if wide_private_pkcs8(der) => WideSigningKey::from_pkcs8_der(der).ok().map(|key| RsaMaterial::Wide(Box::new(key))),
             3 => OaepPrivateKey::from_pkcs8_der(der).ok().map(|key| RsaMaterial::Private(Box::new(key))),
             _ => None,
         };
@@ -174,21 +239,24 @@ pub unsafe extern "C" fn gshim_rsa_import_der(
 pub unsafe extern "C" fn gshim_rsa_export_der(
     key: *const RsaKey, format: i32, out: *mut u8, out_cap: usize, out_len: *mut usize,
 ) -> i32 {
-    if out_len.is_null() || out.is_null() || out_cap > 16384 { return 0; }
+    if out_len.is_null() || out.is_null() { return 0; }
     // SAFETY: the caller provides a writable out_len pointer.
     unsafe { *out_len = 0; }
     // SAFETY: the caller retains a live key handle.
     let Some(key) = (unsafe { super::shared(key) }) else { return 0 };
-    let mut scratch = vec![0u8; out_cap];
+    let Some(mut scratch) = rsa_output_buffer(out_cap) else { return 0 };
     if let crate::rsa_pss::RsaAlgorithm::Pss { algorithm, .. } = &key.algorithm {
-        let mut pkcs1 = zeroize::Zeroizing::new(vec![0u8; 8192]);
+        let Some(cap) = key.modulus_len().checked_mul(8).and_then(|value| value.checked_add(256)) else { return 0 };
+        let Some(mut pkcs1) = rsa_output_buffer(cap) else { return 0 };
         let encoded = match (&key.material, format) {
-            (RsaMaterial::Public(key), 1) => key.to_pkcs1_der(&mut pkcs1),
-            (RsaMaterial::Private(key), 1) => key.public_key().to_pkcs1_der(&mut pkcs1),
-            (RsaMaterial::Private(key), 3) => key.to_pkcs1_der(&mut pkcs1),
+            (RsaMaterial::Public(key), 1) => key.to_pkcs1_der(&mut pkcs1).map(|value| value.len()),
+            (RsaMaterial::Private(key), 1) => key.public_key().to_pkcs1_der(&mut pkcs1).map(|value| value.len()),
+            (RsaMaterial::Private(key), 3) => key.to_pkcs1_der(&mut pkcs1).map(|value| value.len()),
+            (RsaMaterial::Wide(key), 1) => key.try_public_key().and_then(|public| public.to_pkcs1_der(&mut pkcs1).map(|value| value.len())),
+            (RsaMaterial::Wide(key), 3) => key.to_pkcs1_der(&mut pkcs1).map(|value| value.len()),
             _ => Err(graviola::Error::WrongLength),
         };
-        let length = encoded.ok().and_then(|value| crate::rsa_pss::encode(algorithm, format == 3, value, &mut scratch));
+        let length = encoded.ok().and_then(|len| crate::rsa_pss::encode(algorithm, format == 3, &pkcs1[..len], &mut scratch));
         if let Some(length) = length {
             // SAFETY: output is writable and disjoint from the other buffers.
             unsafe { core::ptr::copy_nonoverlapping(scratch.as_ptr(), out, length); }
@@ -200,15 +268,19 @@ pub unsafe extern "C" fn gshim_rsa_export_der(
         return i32::from(length.is_some());
     }
     let encoded = match (&key.material, format) {
-        (RsaMaterial::Public(key), 0) => key.to_pkcs1_der(&mut scratch),
-        (RsaMaterial::Public(key), 1) => key.to_spki_der(&mut scratch),
-        (RsaMaterial::Private(key), 0) => key.public_key().to_pkcs1_der(&mut scratch),
-        (RsaMaterial::Private(key), 1) => key.public_key().to_spki_der(&mut scratch),
-        (RsaMaterial::Private(key), 2) => key.to_pkcs1_der(&mut scratch),
-        (RsaMaterial::Private(key), 3) => key.to_pkcs8_der(&mut scratch),
+        (RsaMaterial::Public(key), 0) => key.to_pkcs1_der(&mut scratch).map(|value| value.len()),
+        (RsaMaterial::Public(key), 1) => key.to_spki_der(&mut scratch).map(|value| value.len()),
+        (RsaMaterial::Private(key), 0) => key.public_key().to_pkcs1_der(&mut scratch).map(|value| value.len()),
+        (RsaMaterial::Private(key), 1) => key.public_key().to_spki_der(&mut scratch).map(|value| value.len()),
+        (RsaMaterial::Private(key), 2) => key.to_pkcs1_der(&mut scratch).map(|value| value.len()),
+        (RsaMaterial::Private(key), 3) => key.to_pkcs8_der(&mut scratch).map(|value| value.len()),
+        (RsaMaterial::Wide(key), 0) => key.try_public_key().and_then(|public| public.to_pkcs1_der(&mut scratch).map(|value| value.len())),
+        (RsaMaterial::Wide(key), 1) => key.try_public_key().and_then(|public| public.to_spki_der(&mut scratch).map(|value| value.len())),
+        (RsaMaterial::Wide(key), 2) => key.to_pkcs1_der(&mut scratch).map(|value| value.len()),
+        (RsaMaterial::Wide(key), 3) => key.to_pkcs8_der(&mut scratch).map(|value| value.len()),
         _ => Err(graviola::Error::WrongLength),
     };
-    let length = encoded.ok().map(|bytes| bytes.len());
+    let length = encoded.ok();
     if let Some(length) = length {
         // SAFETY: the caller provides a disjoint writable output buffer.
         unsafe { core::ptr::copy_nonoverlapping(scratch.as_ptr(), out, length); }
@@ -258,11 +330,14 @@ pub unsafe extern "C" fn gshim_rsa_sign_prehashed(
     unsafe { *out_len = 0; }
     // SAFETY: key is live and input is readable.
     let (Some(key), Some(hash)) = (unsafe { super::shared(key) }, unsafe { super::input(hash, hash_len) }) else { return 0 };
-    let (RsaMaterial::Private(private), Some(algorithm)) = (&key.material, signature_digest(digest)) else { return 0 };
+    let Some(algorithm) = signature_digest(digest) else { return 0 };
     let Some(mut result) = rsa_output_buffer(key.modulus_len()) else { return 0 };
     let signed = match (padding, salt_len) {
-        (1, _) if matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) =>
-            private.signing_key().sign_pkcs1_prehashed(algorithm, hash, &mut result),
+        (1, _) if matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) => match &key.material {
+            RsaMaterial::Private(private) => private.signing_key().sign_pkcs1_prehashed(algorithm, hash, &mut result),
+            RsaMaterial::Wide(private) => private.sign_pkcs1_prehashed(algorithm, hash, &mut result),
+            _ => Err(graviola::Error::WrongLength),
+        },
         (6, salt) => {
             let Some((params, minimum)) = pss_parameters(key, digest, algorithm) else { return 0 };
             let Some((bits, _)) = public_parameters(key) else { return 0 };
@@ -276,7 +351,11 @@ pub unsafe extern "C" fn gshim_rsa_sign_prehashed(
                 _ => return 0,
             };
             if requested < minimum || requested > maximum { return 0; }
-            private.signing_key().sign_pss_prehashed_with_mgf1(params, hash, PssSignSalt::Exact(requested), &mut result)
+            match &key.material {
+                RsaMaterial::Private(private) => private.signing_key().sign_pss_prehashed_with_mgf1(params, hash, PssSignSalt::Exact(requested), &mut result),
+                RsaMaterial::Wide(private) => private.sign_pss_prehashed_with_mgf1(params, hash, PssSignSalt::Exact(requested), &mut result),
+                _ => Err(graviola::Error::WrongLength),
+            }
         }
         _ => Err(graviola::Error::WrongLength),
     };
@@ -302,11 +381,9 @@ pub unsafe extern "C" fn gshim_rsa_verify_prehashed(
     // SAFETY: the key and input buffers are valid for the call.
     let (Some(key), Some(hash), Some(signature)) = (unsafe { super::shared(key) },
         unsafe { super::input(hash, hash_len) }, unsafe { super::input(signature, signature_len) }) else { return 0 };
+    if key.modulus_len() > 2048 { return 0; }
     let Some(algorithm) = signature_digest(digest) else { return 0 };
-    let public = match &key.material {
-        RsaMaterial::Public(key) => Arc::clone(key),
-        RsaMaterial::Private(key) => Arc::new(key.public_key()),
-    };
+    let Some(public) = public_key(key) else { return 0 };
     let verify = public.verifying_key();
     let result = match (padding, salt_len) {
         (1, _) if matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) =>
@@ -339,11 +416,9 @@ pub(crate) fn verify_certificate_signature(
 ) -> Option<bool> {
     use crate::rsa_pss::RsaAlgorithm;
     use graviola::signing::rsa::{PssParameters, PssVerifySalt};
+    if key.modulus_len() > 2048 { return Some(false); }
     let algorithm = signature_digest(digest)?;
-    let public = match &key.material {
-        RsaMaterial::Public(key) => Arc::clone(key),
-        RsaMaterial::Private(key) => Arc::new(key.public_key()),
-    };
+    let public = public_key(key)?;
     let verifier = public.verifying_key();
     let result = match pss {
         None if matches!(key.algorithm, RsaAlgorithm::Rsa) =>
@@ -363,11 +438,8 @@ pub(crate) fn verify_certificate_signature(
 }
 
 fn public_parameters(key: &RsaKey) -> Option<(u32, u32)> {
-    let public = match &key.material {
-        RsaMaterial::Public(key) => Arc::clone(key),
-        RsaMaterial::Private(key) => Arc::new(key.public_key()),
-    };
-    let mut der = [0u8; 1100];
+    let public = public_key(key)?;
+    let mut der = rsa_output_buffer(key.modulus_len().checked_add(64)?)?;
     let der = public.to_pkcs1_der(&mut der).ok()?;
     let (0x30, sequence, []) = crate::x509::tlv(der)? else { return None };
     let (0x02, modulus, rest) = crate::x509::tlv(sequence)? else { return None };
@@ -451,10 +523,12 @@ pub unsafe extern "C" fn gshim_rsa_import_components(
     if components.is_null() || !matches!(count, 2 | 8) { return core::ptr::null_mut(); }
     // SAFETY: the caller provides exactly count initialized component records.
     let components = unsafe { core::slice::from_raw_parts(components, count) };
-    let mut body = zeroize::Zeroizing::new(Vec::with_capacity(16384));
+    let Some(cap) = components.iter().try_fold(32usize, |total, item| total.checked_add(item.len)?.checked_add(12)) else { return core::ptr::null_mut() };
+    let mut body = zeroize::Zeroizing::new(Vec::new());
+    if body.try_reserve_exact(cap).is_err() { return core::ptr::null_mut(); }
     if count == 8 { body.extend_from_slice(&[0x02, 0x01, 0]); }
     for component in components {
-        if component.len == 0 || component.len > 1025 { return core::ptr::null_mut(); }
+        if component.len == 0 { return core::ptr::null_mut(); }
         // SAFETY: the caller provides a readable component buffer.
         let Some(value) = (unsafe { super::input(component.data, component.len) }) else { return core::ptr::null_mut() };
         let Some(first) = value.iter().position(|&byte| byte != 0) else { return core::ptr::null_mut() };
@@ -465,12 +539,15 @@ pub unsafe extern "C" fn gshim_rsa_import_components(
         if pad != 0 { body.push(0); }
         body.extend_from_slice(value);
     }
-    let mut der = zeroize::Zeroizing::new(Vec::with_capacity(16384));
+    let mut der = zeroize::Zeroizing::new(Vec::new());
+    if der.try_reserve_exact(cap).is_err() { return core::ptr::null_mut(); }
     der.push(0x30);
     der_length(&mut der, body.len());
     der.extend_from_slice(&body);
     let key = if count == 2 {
         OaepPublicKey::from_pkcs1_der(&der).ok().map(|key| RsaMaterial::Public(Arc::new(key)))
+    } else if wide_private_pkcs1(&der) {
+        WideSigningKey::from_pkcs1_der(&der).ok().map(|key| RsaMaterial::Wide(Box::new(key)))
     } else {
         OaepPrivateKey::from_pkcs1_der(&der).ok().map(|key| RsaMaterial::Private(Box::new(key)))
     };
@@ -487,16 +564,18 @@ pub unsafe extern "C" fn gshim_rsa_import_components(
 pub unsafe extern "C" fn gshim_rsa_export_component(
     key: *const RsaKey, index: usize, out: *mut u8, out_cap: usize, out_len: *mut usize,
 ) -> i32 {
-    if out.is_null() || out_len.is_null() || out_cap > 1025 { return 0; }
+    if out.is_null() || out_len.is_null() { return 0; }
     // SAFETY: out_len is aligned, writable, and disjoint.
     unsafe { *out_len = 0; }
     // SAFETY: the caller retains a live key handle.
     let Some(key) = (unsafe { super::shared(key) }) else { return 0 };
     if !matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) { return 0; }
-    let mut der = zeroize::Zeroizing::new(vec![0u8; 8192]);
+    let Some(cap) = key.modulus_len().checked_mul(8).and_then(|value| value.checked_add(256)) else { return 0 };
+    let Some(mut der) = rsa_output_buffer(cap) else { return 0 };
     let (encoded, skip) = match &key.material {
         RsaMaterial::Private(key) => (key.to_pkcs1_der(&mut der), 1),
         RsaMaterial::Public(key) if index < 2 => (key.to_pkcs1_der(&mut der), 0),
+        RsaMaterial::Wide(key) => (key.to_pkcs1_der(&mut der), 1),
         _ => return 0,
     };
     let Ok(encoded) = encoded else { return 0 };
@@ -589,14 +668,18 @@ pub unsafe extern "C" fn gshim_rsa_pkcs1_message(
     // SAFETY: the key is live and input buffer readable.
     let (Some(key), Some(data)) = (unsafe { super::shared(key) }, unsafe { super::input(data, data_len) }) else { return 0 };
     if !matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) { return 0; }
+    if operation == 2 && key.modulus_len() > 2048 { return 0; }
     let Some(mut result) = rsa_output_buffer(key.modulus_len()) else { return 0 };
     let signed = match (&key.material, operation) {
-        (RsaMaterial::Private(key), 1) => key.signing_key().sign_pkcs1_message(data, &mut result),
-        (RsaMaterial::Public(key), 2) => key.verifying_key().recover_pkcs1_message(data, &mut result),
-        (RsaMaterial::Private(key), 2) => key.public_key().verifying_key().recover_pkcs1_message(data, &mut result),
+        (RsaMaterial::Private(key), 1) => key.signing_key().sign_pkcs1_message(data, &mut result).map(|value| value.len()),
+        (RsaMaterial::Public(key), 2) => key.verifying_key().recover_pkcs1_message(data, &mut result).map(|value| value.len()),
+        (RsaMaterial::Private(key), 2) => key.public_key().verifying_key().recover_pkcs1_message(data, &mut result).map(|value| value.len()),
+        (RsaMaterial::Wide(key), 1) => key.sign_pkcs1_message(data, &mut result).map(|value| value.len()),
+        (RsaMaterial::Wide(key), 2) => wide_public(key).ok_or(graviola::Error::OutOfRange)
+            .and_then(|public| public.verifying_key().recover_pkcs1_message(data, &mut result).map(|value| value.len())),
         _ => Err(graviola::Error::BadSignature),
     };
-    let length = signed.ok().map(|v| v.len()).filter(|&length| length <= out_cap);
+    let length = signed.ok().filter(|&length| length <= out_cap);
     if let Some(length) = length {
         // SAFETY: the output is writable and disjoint.
         unsafe { core::ptr::copy_nonoverlapping(result.as_ptr(), out, length); }
@@ -615,14 +698,10 @@ pub unsafe extern "C" fn gshim_rsa_public_equals(left: *const RsaKey, right: *co
     let (Some(left), Some(right)) = (unsafe { super::shared(left) }, unsafe { super::shared(right) }) else { return 0 };
     if matches!(left.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) !=
        matches!(right.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) { return 0; }
-    let public = |key: &RsaKey| match &key.material {
-        RsaMaterial::Public(value) => Arc::clone(value),
-        RsaMaterial::Private(value) => Arc::new(value.public_key()),
-    };
-    let left = public(left);
-    let right = public(right);
-    let mut left_der = [0u8; 1100];
-    let mut right_der = [0u8; 1100];
-    let (Ok(left_der), Ok(right_der)) = (left.to_pkcs1_der(&mut left_der), right.to_pkcs1_der(&mut right_der)) else { return 0 };
+    let Some(left_public) = public_key(left) else { return 0 };
+    let Some(right_public) = public_key(right) else { return 0 };
+    let Some(mut left_der) = left.modulus_len().checked_add(64).and_then(rsa_output_buffer) else { return 0 };
+    let Some(mut right_der) = right.modulus_len().checked_add(64).and_then(rsa_output_buffer) else { return 0 };
+    let (Ok(left_der), Ok(right_der)) = (left_public.to_pkcs1_der(&mut left_der), right_public.to_pkcs1_der(&mut right_der)) else { return 0 };
     i32::from(left_der == right_der)
 }

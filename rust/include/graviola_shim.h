@@ -367,6 +367,8 @@ int gshim_key_classify_der(int format, const uint8_t* der, size_t len);
 
 /* The DER input is PKCS#1; is_private is exactly 0 or 1. */
 gshim_rsa_key* gshim_rsa_import_pkcs1(int is_private, const uint8_t* der, size_t len);
+gshim_rsa_key* gshim_rsa_generate(uint32_t bits, uint32_t exponent, int pss,
+                                  int hash, int mgf1, int salt);
 enum {
   GSHIM_RSA_PUBLIC_PKCS1 = 0,
   GSHIM_RSA_PUBLIC_SPKI = 1,

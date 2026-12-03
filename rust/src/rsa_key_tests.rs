@@ -1,6 +1,94 @@
 use crate::rsa_key::{RsaMaterial, gshim_rsa_free, gshim_rsa_import_pkcs1, gshim_rsa_oaep_key, gshim_rsa_public_only};
 
 #[test]
+fn experimental_owned_generation_keeps_odd_width_and_pss_restrictions() {
+    let key = crate::rsa_key::gshim_rsa_generate(2049, 3, 1, 1, 2, 32);
+    assert!(!key.is_null());
+    let (mut bits, mut exponent) = (0, 0);
+    // SAFETY: key and the disjoint output pointers remain live for the call.
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_public_details(key, &mut bits, &mut exponent) }, 1);
+    assert_eq!((bits, exponent), (2049, 3));
+    let (mut hash, mut mgf, mut salt) = (0, 0, 0);
+    // SAFETY: key and disjoint output pointers remain live for the call.
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_pss_details(key, &mut hash, &mut mgf, &mut salt) }, 2);
+    assert_eq!((hash, mgf, salt), (1, 2, 32));
+    // SAFETY: the key is released exactly once.
+    unsafe { gshim_rsa_free(key); }
+    assert!(crate::rsa_key::gshim_rsa_generate(2047, 65537, 0, 0, 0, -1).is_null());
+    assert!(crate::rsa_key::gshim_rsa_generate(2049, 2, 0, 0, 0, -1).is_null());
+}
+
+#[test]
+fn experimental_wide_key_matches_stock_signature_and_oaep() {
+    use sha2::{Digest, Sha256};
+    let der = include_bytes!("../../tests/fixtures/crypto/rsa8256.stock.pkcs1.der");
+    // SAFETY: fixture bytes are readable for the call.
+    let key = unsafe { gshim_rsa_import_pkcs1(1, der.as_ptr(), der.len()) };
+    assert!(!key.is_null());
+    let (mut bits, mut exponent) = (0, 0);
+    // SAFETY: key and disjoint outputs remain live.
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_public_details(key, &mut bits, &mut exponent) }, 1);
+    assert_eq!((bits, exponent), (8256, 65537));
+    let hash = Sha256::digest(b"wide rsa interop");
+    let mut signature = [0u8; 1032];
+    let mut length = 0;
+    // SAFETY: the key and disjoint buffers remain valid for the call.
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_sign_prehashed(key, 1, 1, -1,
+        hash.as_ptr(), hash.len(), signature.as_mut_ptr(), signature.len(), &mut length) }, 1);
+    assert_eq!(&signature[..length], include_bytes!("../../tests/fixtures/crypto/rsa8256.stock.pkcs1.sig"));
+    // SAFETY: the key and input buffers remain readable.
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_verify_prehashed(key, 1, 1, -1,
+        hash.as_ptr(), hash.len(), signature.as_ptr(), length) }, 1);
+    let stock_pss = include_bytes!("../../tests/fixtures/crypto/rsa8256.stock.pss.sig");
+    // SAFETY: the key and input buffers remain readable.
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_verify_prehashed(key, 1, 6, 32,
+        hash.as_ptr(), hash.len(), stock_pss.as_ptr(), stock_pss.len()) }, 1);
+    let message = b"wide raw message";
+    // SAFETY: the key and disjoint buffers remain valid.
+    assert_eq!(unsafe { crate::rsa_key::gshim_rsa_pkcs1_message(key, 1, message.as_ptr(), message.len(),
+        signature.as_mut_ptr(), signature.len(), &mut length) }, 1);
+    assert_eq!(&signature[..length], include_bytes!("../../tests/fixtures/crypto/rsa8256.stock.message.sig"));
+    let ciphertext = include_bytes!("../../tests/fixtures/crypto/rsa8256.stock.oaep.bin");
+    let label = b"wide label";
+    let mut plaintext = [0xa5u8; 64];
+    // SAFETY: the key and disjoint buffers remain valid for the call.
+    assert_eq!(unsafe { gshim_rsa_oaep_key(key, 0, 2, 2, label.as_ptr(), label.len(),
+        ciphertext.as_ptr(), ciphertext.len(), plaintext.as_mut_ptr(), plaintext.len(), &mut length) }, 1);
+    assert_eq!(&plaintext[..length], b"wide oaep stock");
+    // SAFETY: the key is released exactly once.
+    unsafe { gshim_rsa_free(key); }
+}
+
+#[test]
+fn experimental_public_operations_preserve_stock_16384_bit_boundary() {
+    for bits in [16384usize, 16385] {
+        let width = bits.div_ceil(8);
+        let mut modulus = vec![0u8; width];
+        modulus[0] = 1 << ((bits - 1) % 8);
+        *modulus.last_mut().unwrap() = 1;
+        let pad = usize::from(modulus[0] & 0x80 != 0);
+        let encoded_modulus = width + pad;
+        let mut body = vec![0x02, 0x82, (encoded_modulus >> 8) as u8, encoded_modulus as u8];
+        if pad != 0 { body.push(0); }
+        body.extend_from_slice(&modulus);
+        body.extend_from_slice(&[0x02, 0x03, 0x01, 0x00, 0x01]);
+        let mut der = vec![0x30, 0x82, (body.len() >> 8) as u8, body.len() as u8];
+        der.extend_from_slice(&body);
+        // SAFETY: the synthetic public-key bytes remain readable.
+        let key = unsafe { gshim_rsa_import_pkcs1(0, der.as_ptr(), der.len()) };
+        assert!(!key.is_null());
+        let mut output = vec![0u8; width];
+        let mut length = 0;
+        // SAFETY: the key and disjoint buffers are valid for the call.
+        let result = unsafe { gshim_rsa_oaep_key(key, 1, 2, 2, core::ptr::null(), 0,
+            b"x".as_ptr(), 1, output.as_mut_ptr(), output.len(), &mut length) };
+        assert_eq!(result, i32::from(bits == 16384));
+        // SAFETY: the key is released exactly once.
+        unsafe { gshim_rsa_free(key); }
+    }
+}
+
+#[test]
 fn import_and_public_projection_own_independent_handles() {
     let private_der = include_bytes!("../../tests/fixtures/oaep-rsa-private.der");
     let public_der = include_bytes!("../../tests/fixtures/oaep-rsa-public.der");

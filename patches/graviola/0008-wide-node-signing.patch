@@ -1,0 +1,156 @@
+--- a/src/high/rsa.rs
++++ b/src/high/rsa.rs
+@@ -1023,60 +1023,88 @@
+         };
+         Ok(&output[..len])
+     }
+ 
+     /// Construct the matching public key, returning an allocation error if it cannot be copied.
+     pub fn try_public_key(&self) -> Result<VerifyingKey, Error> {
+         let _entry = Entry::new_public();
+         let source = &self.0.public;
+         let mut modulus = Vec::new();
+         modulus.try_reserve_exact(source.modulus.len()).map_err(|_| Error::OutOfRange)?;
+         modulus.extend_from_slice(&source.modulus);
+         Ok(VerifyingKey(PublicKey::Wide(WidePublicComponents {
+             modulus, exponent: source.exponent, modulus_bytes: source.modulus_bytes,
+         })))
+     }
+ 
+     /// Return the modulus length in bytes, which is also the signature length.
+     pub fn modulus_len_bytes(&self) -> usize { self.0.public.modulus_bytes }
+ 
+     /// Sign a message using RSASSA-PKCS1-v1_5 with SHA-256.
+     ///
+     /// `signature` must have at least [`Self::modulus_len_bytes`] bytes.
+     /// Returns `WrongLength` when the buffer is too small.
+     pub fn sign_pkcs1_sha256<'a>(&self, signature: &'a mut [u8], message: &[u8]) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
+         let k = self.0.public.modulus_bytes;
+         if signature.len() < k { return Err(Error::WrongLength); }
+         let mut encoded = WideSecretBytes(wide_bytes(k)?);
+         let digest = hash::Sha256::hash(message);
+         pkcs1::encode_pkcs1_sig(&mut encoded.0, pkcs1::DIGESTINFO_SHA256, digest.as_ref());
++        self.0.blinded_private_op_unqualified(&encoded.0, &mut signature[..k], &mut SystemRandom)?;
++        Ok(&signature[..k])
++    }
++
++    /// Sign a precomputed digest using RSASSA-PKCS1-v1_5.
++    pub fn sign_pkcs1_prehashed<'a>(
++        &self, digest: super::rsa_prehashed::SignatureDigest, hash: &[u8], signature: &'a mut [u8],
++    ) -> Result<&'a [u8], Error> {
++        let _entry = Entry::new_secret();
++        super::rsa_prehashed::validate_hash(digest, hash)?;
++        let k = self.modulus_len_bytes();
++        if signature.len() < k { return Err(Error::WrongLength); }
++        let mut encoded = WideSecretBytes(wide_bytes(k)?);
++        pkcs1::encode_pkcs1_sig(&mut encoded.0, digest.digest_info(), hash);
++        self.0.blinded_private_op_unqualified(&encoded.0, &mut signature[..k], &mut SystemRandom)?;
++        Ok(&signature[..k])
++    }
++
++    /// Sign caller data using the PKCS#1 v1.5 type-1 encoding.
++    pub fn sign_pkcs1_message<'a>(&self, message: &[u8], signature: &'a mut [u8]) -> Result<&'a [u8], Error> {
++        let _entry = Entry::new_secret();
++        let k = self.modulus_len_bytes();
++        if signature.len() < k || message.len() > k.saturating_sub(11) { return Err(Error::WrongLength); }
++        let mut encoded = WideSecretBytes(wide_bytes(k)?);
++        encoded.0[1] = 1;
++        let delimiter = k - message.len() - 1;
++        encoded.0[2..delimiter].fill(0xff);
++        encoded.0[delimiter + 1..].copy_from_slice(message);
+         self.0.blinded_private_op_unqualified(&encoded.0, &mut signature[..k], &mut SystemRandom)?;
+         Ok(&signature[..k])
+     }
+ 
+     /// Sign a precomputed digest using RSA-PSS and an independently chosen MGF1 hash.
+     ///
+     /// `signature` must have at least [`Self::modulus_len_bytes`] bytes.
+     pub fn sign_pss_prehashed_with_mgf1<'a>(
+         &self, params: super::rsa_prehashed::PssParameters, digest: &[u8],
+         salt: super::rsa_prehashed::PssSignSalt, signature: &'a mut [u8],
+     ) -> Result<&'a [u8], Error> {
+         let _entry = Entry::new_secret();
+         super::rsa_prehashed::validate_hash(params.digest, digest)?;
+         let (k, em_len, mask) = super::rsa_prehashed::modulus_and_em_len(self.0.public.modulus_bits())?;
+         if signature.len() < k { return Err(Error::WrongLength); }
+         let mut encoded = WideSecretBytes(wide_bytes(k)?);
+         super::rsa_prehashed::emsa_pss_encode(params, digest, salt, mask, &mut encoded.0[k - em_len..])?;
+         self.0.blinded_private_op_unqualified(&encoded.0, &mut signature[..k], &mut SystemRandom)?;
+         Ok(&signature[..k])
+     }
+ 
+     /// Decrypt RSAES-OAEP ciphertext, writing plaintext only after validation.
+     pub fn decrypt_oaep<'a>(
+         &self, ciphertext: &[u8], label: &[u8], params: crate::high::oaep::OaepParameters,
+         output: &'a mut [u8],
+     ) -> Result<&'a [u8], Error> {
+         use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
+         let _entry = Entry::new_secret();
+         let k = self.modulus_len_bytes();
+         let h = params.digest.size();
+--- a/src/high/rsa_prehashed.rs
++++ b/src/high/rsa_prehashed.rs
+@@ -13,61 +13,61 @@
+ /// Hash algorithm used for a prehashed RSA signature.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ #[non_exhaustive]
+ pub enum SignatureDigest {
+     /// SHA-256.
+     Sha256,
+     /// SHA-384.
+     Sha384,
+     /// SHA-512.
+     Sha512,
+     /// SHA3-256.
+     Sha3_256,
+     /// SHA3-384.
+     Sha3_384,
+     /// SHA3-512.
+     Sha3_512,
+ }
+ 
+ impl SignatureDigest {
+     fn hash(self) -> OaepDigest {
+         match self {
+             Self::Sha256 => OaepDigest::Sha256,
+             Self::Sha384 => OaepDigest::Sha384,
+             Self::Sha512 => OaepDigest::Sha512,
+             Self::Sha3_256 => OaepDigest::Sha3_256,
+             Self::Sha3_384 => OaepDigest::Sha3_384,
+             Self::Sha3_512 => OaepDigest::Sha3_512,
+         }
+     }
+ 
+-    fn digest_info(self) -> &'static [u8] {
++    pub(super) fn digest_info(self) -> &'static [u8] {
+         match self {
+             Self::Sha256 => pkcs1::DIGESTINFO_SHA256,
+             Self::Sha384 => pkcs1::DIGESTINFO_SHA384,
+             Self::Sha512 => pkcs1::DIGESTINFO_SHA512,
+             Self::Sha3_256 => &[0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x08, 0x05, 0x00, 0x04, 0x20],
+             Self::Sha3_384 => &[0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x09, 0x05, 0x00, 0x04, 0x30],
+             Self::Sha3_512 => &[0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x0a, 0x05, 0x00, 0x04, 0x40],
+         }
+     }
+ }
+ 
+ /// Salt selection for PSS signing.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ #[non_exhaustive]
+ pub enum PssSignSalt {
+     /// Use a salt as long as the message digest.
+     Digest,
+     /// Use the largest salt that fits the modulus and digest.
+     Maximum,
+     /// Use exactly this many bytes.
+     Exact(usize),
+ }
+ 
+ /// Salt selection for PSS verification.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ #[non_exhaustive]
+ pub enum PssVerifySalt {
+     /// Require a salt as long as the message digest.
+     Digest,
+     /// Accept the salt length encoded in the signature.
