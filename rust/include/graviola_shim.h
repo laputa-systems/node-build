@@ -164,6 +164,8 @@ enum {
  * uncompressed points on their respective curves.
  * RSA_MODULUS and RSA_EXPONENT are present only for supported positive,
  * canonical RSA public keys; the exponent includes the 0x prefix. */
+/* Returns 1 for nonempty trust or reject lists, 0 when absent, or -1 on malformed input. */
+int gshim_x509_aux_restricted(const uint8_t* data, size_t len);
 gshim_x509* gshim_x509_new(const uint8_t* data, size_t len);
 /* new_input accepts a conservative single PEM or DER subset and returns NULL
  * for all other input. It does not verify trust or signatures. */
