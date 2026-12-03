@@ -1,28 +1,31 @@
 --- a/src/crypto/crypto_cipher.cc
 +++ b/src/crypto/crypto_cipher.cc
-@@ -1271,12 +1271,21 @@
+@@ -1271,14 +1271,22 @@
    uint32_t padding;
    if (!args[offset + 1]->Uint32Value(env->context()).To(&padding)) return;
  
    if (padding == RSA_PKCS1_PADDING &&
        ((cipher == ncrypto::Cipher::encrypt && operation == PublicKeyCipher::kPublic) ||
         (cipher == ncrypto::Cipher::decrypt && operation == PublicKeyCipher::kPrivate))) {
+-    return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+-        env, "PKCS#1 v1.5 encryption is not supported by this Node.js build");
++    bool check_public_bound = false;
 +    if (operation == PublicKeyCipher::kPublic) {
 +      if (const auto* rsa = data.GetRsa(); rsa && GetOwnedRsaPssInfo(rsa).kind == 0) {
 +        const int guard = gshim_rsa_public_operation_guard(rsa);
-+        if (guard == 2 || guard == 3) {
-+          ERR_raise(ERR_LIB_RSA, guard == 2 ? RSA_R_MODULUS_TOO_LARGE : RSA_R_BAD_E_VALUE);
-+          return ThrowCryptoError(env, ERR_get_error());
-+        }
++        check_public_bound = guard == 2 || guard == 3;
 +      }
 +    }
-     return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
-         env, "PKCS#1 v1.5 encryption is not supported by this Node.js build");
++    if (!check_public_bound)
++      return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
++          env, "PKCS#1 v1.5 encryption is not supported by this Node.js build");
    }
  
    Digest digest;
    if (args[offset + 2]->IsString()) {
-@@ -1307,12 +1316,21 @@
+     Utf8Value oaep_str(env->isolate(), args[offset + 2]);
+     digest = Digest::FromName(*oaep_str);
+@@ -1307,12 +1315,21 @@
      imported_rsa = data.ImportLegacyRsa();
      rsa = imported_rsa.get();
    }

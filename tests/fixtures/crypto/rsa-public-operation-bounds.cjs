@@ -61,6 +61,21 @@ function unrestrictedPss(key) {
       const expected = rejected ? 'ERR_OSSL_RSA_BAD_E_VALUE' :
         product && name !== 'oaep' ? 'ERR_CRYPTO_UNSUPPORTED_OPERATION' : 'ok';
       assert.equal(actual, expected, `${size} encrypt ${name}`);
+      for (const option of ['oaepHash', 'mgf1Hash']) {
+        const invalid = code(() => crypto.publicEncrypt({ key: publicKey, padding, [option]: 'not-a-digest' }, data));
+        const expectedInvalid = product && !rejected && name === 'pkcs1'
+          ? 'ERR_CRYPTO_UNSUPPORTED_OPERATION' : 'ERR_OSSL_EVP_INVALID_DIGEST';
+        assert.equal(invalid, expectedInvalid, `${size} encrypt ${name} invalid ${option}`);
+      }
+    }
+    for (const [name, padding] of [['oaep', crypto.constants.RSA_PKCS1_OAEP_PADDING],
+                                    ['pkcs1', crypto.constants.RSA_PKCS1_PADDING]]) {
+      for (const option of ['oaepHash', 'mgf1Hash']) {
+        const invalid = code(() => crypto.privateDecrypt({ key, padding, [option]: 'not-a-digest' }, Buffer.alloc(1)));
+        const expectedInvalid = product && name === 'pkcs1'
+          ? 'ERR_CRYPTO_UNSUPPORTED_OPERATION' : 'ERR_OSSL_EVP_INVALID_DIGEST';
+        assert.equal(invalid, expectedInvalid, `${size} decrypt ${name} invalid ${option}`);
+      }
     }
     const signature = crypto.privateEncrypt({ key, padding: crypto.constants.RSA_PKCS1_PADDING }, message);
     assert.equal(code(() => crypto.publicDecrypt({ key: publicKey, padding: crypto.constants.RSA_PKCS1_PADDING }, signature)),
