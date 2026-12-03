@@ -108,6 +108,9 @@ WEBPKI_DIRECTORY_FILES = {
     "src/lib.rs": ("15886ab5354f3dfc5a2298b442e588f718af989cfd13e3ec7e55b0cb5fdd87da", "297d38fb9312ef29b22e4b93d747bd76b44e43a46a99e9e734d822a797113558"),
 }
 RUSTLS_FFI_ALPN_PATCH = Path("patches/rustls-ffi/0021-tls12-alpn-selection.patch")
+RUSTLS_ALPN_FRAGMENT_PATCH = Path("patches/rustls/0009-alpn-fragment-size.patch")
+RUSTLS_ALPN_FRAGMENT_FILE = "src/server/tls12.rs"
+RUSTLS_ALPN_FRAGMENT_SHA256 = "282e08900c1ea07e9e6de8f1d1c9830819a473d4b043e19879139a6072813dff"
 RUSTLS_ALPN_PATCH = Path("patches/rustls/0007-tls12-alpn-selection.patch")
 RUSTLS_ALPN_FILES = {
     "src/server/server_conn.rs": (RUSTLS_PATCHED_SHA256, "17ec580b3073b64036de1b030ced385d8ab2559ee58b334c32c84b80dce23bef"),
@@ -317,6 +320,8 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
         if name == RUSTLS_CRATE and patched:
             files = record.get("files")
             for source, (_, result) in RUSTLS_ALPN_FILES.items():
+                if source == RUSTLS_ALPN_FRAGMENT_FILE:
+                    result = RUSTLS_ALPN_FRAGMENT_SHA256
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -542,6 +547,13 @@ def patch_rustls_alpn(repo_root: Path, vendor: Path) -> None:
         raise CryptoShimError(f"cannot patch rustls ALPN: {error}") from error
 
 
+def patch_rustls_alpn_fragment(repo_root: Path, vendor: Path) -> None:
+    patch_crate(repo_root, vendor, crate_name=RUSTLS_CRATE, source=RUSTLS_ALPN_FRAGMENT_FILE,
+                patch=RUSTLS_ALPN_FRAGMENT_PATCH,
+                original=RUSTLS_ALPN_FILES[RUSTLS_ALPN_FRAGMENT_FILE][1],
+                result=RUSTLS_ALPN_FRAGMENT_SHA256, label="rustls ALPN fragment size")
+
+
 def patch_rustls_graviola(repo_root: Path, vendor: Path) -> None:
     crate = vendor / RUSTLS_GRAVIOLA_CRATE
     record_path = crate / ".cargo-checksum.json"
@@ -754,6 +766,7 @@ def fetch(repo_root: Path) -> Path:
         patch_rustls(repo_root, staging)
         patch_rustls_crl(repo_root, staging)
         patch_rustls_alpn(repo_root, staging)
+        patch_rustls_alpn_fragment(repo_root, staging)
         patch_rustls_graviola(repo_root, staging)
         patch_pkcs5(repo_root, staging)
         patch_pbe_secrets(repo_root, staging)
@@ -778,7 +791,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                                   *(item[0] for item in RUSTLS_CRL_FILES.values()),
                                   *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
                                   PKCS5_PATCH, RUSTLS_PATCH, RUSTLS_CLIENT_PATCH, RUSTLS_VERIFY_PATCH,
-                                  RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH, RUSTLS_ALPN_PATCH,
+                                  RUSTLS_GRAVIOLA_PATCH, RUSTLS_FRAGMENT_PATCH, RUSTLS_ALPN_PATCH, RUSTLS_ALPN_FRAGMENT_PATCH,
 
                                   *(entry[2] for entry in PBE_SECRET_PATCHES)))
     except OSError as error:

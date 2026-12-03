@@ -1,0 +1,16 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -583,6 +583,13 @@
+   if (!matched || !wrap->SelectRustlsAlpn() || !wrap->ssl_) return false;
+   wrap->rustls_alpn_callback_done_ = true;
+   if (!wrap->PrepareRustlsServerContext(false, false)) return false;
++  node_rustls::Error error;
++  auto sized = wrap->rustls_server_context_->WithMaxSendFragment(wrap->rustls_max_send_fragment_, &error);
++  if (!sized) {
++    wrap->RustlsError(error);
++    return false;
++  }
++  wrap->rustls_server_context_ = std::move(sized);
+   *config = wrap->rustls_server_context_->config();
+   *key = wrap->local_identity_->get();
+   return true;
