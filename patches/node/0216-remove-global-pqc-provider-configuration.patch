@@ -1,0 +1,52 @@
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -2252,25 +2252,6 @@
+ #endif
+ }  // namespace
+ 
+-void ConfigurePqcEncoding() {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER && OPENSSL_VERSION_PREREQ(3, 5)
+-  // Configure all loaded providers to prefer seed-only format for ML-KEM and
+-  // ML-DSA private keys in PKCS#8 export, falling back to priv-only when a
+-  // seed is not available. The provider encoder reads these parameters at
+-  // encoding time via ossl_prov_ctx_get_param().
+-  OSSL_PROVIDER_do_all(
+-      nullptr,
+-      [](OSSL_PROVIDER* provider, void*) -> int {
+-        OSSL_PROVIDER_add_conf_parameter(
+-            provider, "ml-kem.output_formats", "seed-only,priv-only");
+-        OSSL_PROVIDER_add_conf_parameter(
+-            provider, "ml-dsa.output_formats", "seed-only,priv-only");
+-        return 1;
+-      },
+-      nullptr);
+-#endif
+-}
+-
+ bool KeyAlgorithm::isAvailable() const {
+   MarkPopErrorOnReturn mark_pop_error_on_return;
+   return static_cast<bool>(EVPKeyCtxPointer::NewFromName(name_));
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -1896,11 +1896,6 @@
+ // FIPS
+ bool isFipsEnabled();
+ 
+-// Configure seed-preserving PQC private-key encoding when the backend supports
+-// it.
+-void ConfigurePqcEncoding();
+-
+-
+ // ============================================================================
+ // Various utilities
+ 
+--- a/src/crypto/crypto_util.cc
++++ b/src/crypto/crypto_util.cc
+@@ -210,7 +210,6 @@
+ void InitCryptoOnce() {
+ #ifndef OPENSSL_IS_BORINGSSL
+   OPENSSL_init_ssl(0, nullptr);
+-  ncrypto::ConfigurePqcEncoding();
+ #endif  // OPENSSL_IS_BORINGSSL
+ 
+   // Turn off compression. Saves memory and protects against CRIME attacks.
