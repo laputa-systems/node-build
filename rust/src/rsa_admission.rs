@@ -3,11 +3,11 @@
 //! The quantity tracked here is a conservative charge for shim-owned requested
 //! allocations, not resident memory. External inputs, caller buffers, allocator
 //! overhead, other algorithms, and changes in host pressure remain outside it.
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Default)]
 pub(crate) struct Ledger {
-    charged: Mutex<u64>,
+    charged: AtomicU64,
 }
 
 pub(crate) struct Reservation<'a> {
@@ -21,10 +21,10 @@ impl Ledger {
     pub(crate) fn try_reserve(&self, amount: u64, available: Option<u64>) -> Option<Reservation<'_>> {
         let available = available?;
         if amount == 0 || available == 0 { return None; }
-        let mut total = self.charged.lock().ok()?;
-        let next = total.checked_add(amount)?;
-        if next > available { return None; }
-        *total = next;
+        self.charged.fetch_update(Ordering::AcqRel, Ordering::Acquire, |total| {
+            let next = total.checked_add(amount)?;
+            (next <= available).then_some(next)
+        }).ok()?;
         Some(Reservation { ledger: self, amount })
     }
 }
@@ -34,11 +34,7 @@ impl Reservation<'_> {
     /// generation-only portion after every temporary has been destroyed.
     pub(crate) fn retain(&mut self, amount: u64) -> bool {
         if amount > self.amount { return false; }
-        let mut total = match self.ledger.charged.lock() {
-            Ok(total) => total,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        *total -= self.amount - amount;
+        self.ledger.charged.fetch_sub(self.amount - amount, Ordering::AcqRel);
         self.amount = amount;
         true
     }
@@ -46,11 +42,7 @@ impl Reservation<'_> {
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        let mut total = match self.ledger.charged.lock() {
-            Ok(total) => total,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        *total -= self.amount;
+        self.ledger.charged.fetch_sub(self.amount, Ordering::AcqRel);
     }
 }
 
