@@ -90,6 +90,9 @@ class NoticeTest(unittest.TestCase):
         self.assertIn(b"Copyright Amazon.com, Inc.", files["graviola-0.4.4/SOURCE-ATTRIBUTIONS.txt"])
         self.assertEqual(files["graviola-0.4.4/LICENSE"], self.fallback.read_bytes())
         self.assertIn(b"graviola-0.4.4", files["README.txt"])
+        self.assertIn(b"graviola-0.4.4: Apache-2.0 OR ISC OR MIT-0\n  modified locally", files["README.txt"])
+        self.assertIn(b"rustls-ffi-0.15.7: MIT\n  modified locally", files["README.txt"])
+        self.assertIn(b"LIEF's bundled mbedTLS is a non-OpenSSL exception", files["README.txt"])
         self.assertEqual(files, notices.collect(self.root, TRIPLE, self.selected))
 
     def test_package_contains_notices_offline_and_is_reproducible(self):

@@ -105,6 +105,11 @@ def collect(repo_root: Path, triple: str, selected: set[str]) -> dict[str, bytes
         raise NoticeError(f"unlocked crypto closure: {sorted(unknown)}; rustls-ffi present: {local in selected}")
     files: dict[str, bytes] = {}
     record = [f"Crypto dependency closure for {triple}", "Cargo edges: normal and build; includes build-time dependencies.", ""]
+    modified = {
+        local, crypto_shim.GRAVIOLA_CRATE, crypto_shim.RUSTLS_GRAVIOLA_CRATE,
+        crypto_shim.RUSTLS_CRATE, crypto_shim.WEBPKI_CRATE, crypto_shim.ARGON2_CRATE,
+        crypto_shim.PKCS5_CRATE, *(item[0] for item in crypto_shim.PBE_SECRET_PATCHES),
+    }
     for key in sorted(selected):
         if key == local:
             entry = rustls_entry
@@ -132,7 +137,10 @@ def collect(repo_root: Path, triple: str, selected: set[str]) -> dict[str, bytes
             raise NoticeError(f"no license file for {key}")
         for relative, data in sorted(notices.items()):
             files[f"{key}/{relative}"] = data
-        record.extend((f"{key}: {entry.license}", f"  source: {entry.url}", f"  sha256: {entry.sha256}",
+        record.append(f"{key}: {entry.license}")
+        if key in modified:
+            record.append("  modified locally")
+        record.extend((f"  source: {entry.url}", f"  sha256: {entry.sha256}",
                        *(f"  notice: {key}/{relative}" for relative in sorted(notices)), ""))
     archive = verified(repo_root, node_entry, node.cached_source(repo_root, node_entry))
     node_notices = archive_notices(archive, f"node-v{node_entry.version}")
@@ -145,9 +153,10 @@ def collect(repo_root: Path, triple: str, selected: set[str]) -> dict[str, bytes
                      if relative.startswith("deps/LIEF/") or relative == "deps/openssl/openssl/LICENSE.txt"]
     for relative in included_node:
         files[f"node/{relative}"] = node_notices[relative]
-    record.extend((f"Node {node_entry.version}: {node_entry.url}", f"  sha256: {node_entry.sha256}",
+    record.extend((f"Node {node_entry.version}: {node_entry.url}", "  modified locally", f"  sha256: {node_entry.sha256}",
                    *(f"  notice: node/{relative}" for relative in included_node),
                    "LIEF and its vendored third-party licenses are under node/deps/LIEF/.",
+                   "LIEF's bundled mbedTLS is a non-OpenSSL exception for single-executable tooling.",
                    "The generated X.509 object table derives from OpenSSL obj_dat.h,",
                    "Copyright 1995-2025 The OpenSSL Project Authors, Apache-2.0;",
                    "the source license is node/deps/openssl/openssl/LICENSE.txt.",
