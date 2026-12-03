@@ -1,8 +1,7 @@
 --- a/src/crypto/crypto_context.h
 +++ b/src/crypto/crypto_context.h
-@@ -104,7 +104,6 @@
-   }
- #endif
+@@ -86,6 +86,5 @@
+   const std::vector<uint16_t>& rustls_cert_compression() const { return rustls_cert_compression_; }
  
 -  ncrypto::SSLPointer CreateSSL();
  
