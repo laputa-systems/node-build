@@ -1,0 +1,225 @@
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -56,7 +56,6 @@
+ namespace {
+ using BignumCtxPointer = DeleteFnPtr<BN_CTX, BN_CTX_free>;
+ using BignumGenCallbackPointer = DeleteFnPtr<BN_GENCB, BN_GENCB_free>;
+-using NetscapeSPKIPointer = DeleteFnPtr<NETSCAPE_SPKI, NETSCAPE_SPKI_free>;
+ 
+ struct ASN1SequenceDeleter final {
+   void operator()(ASN1_SEQUENCE_ANY* sequence) const {
+@@ -979,73 +979,6 @@
+          t->tm_sec;
+ }
+ #endif
+-
+-// ============================================================================
+-// SPKAC
+-
+-bool VerifySpkac(const char* input, size_t length) {
+-  ClearErrorOnReturn clear_error_on_return;
+-#ifdef OPENSSL_IS_BORINGSSL
+-  // OpenSSL uses EVP_DecodeBlock, which explicitly removes trailing characters,
+-  // while BoringSSL uses EVP_DecodedLength and EVP_DecodeBase64, which do not.
+-  // As such, we trim those characters here for compatibility.
+-  //
+-  // find_last_not_of can return npos, which is the maximum value of size_t.
+-  // The + 1 will force a roll-ver to 0, which is the correct value. in that
+-  // case.
+-  length = std::string_view(input, length).find_last_not_of(" \n\r\t") + 1;
+-#endif
+-  NetscapeSPKIPointer spki(NETSCAPE_SPKI_b64_decode(input, length));
+-  if (!spki) return false;
+-
+-  EVPKeyPointer pkey(X509_PUBKEY_get(spki->spkac->pubkey));
+-  return pkey ? NETSCAPE_SPKI_verify(spki.get(), pkey.get()) > 0 : false;
+-}
+-
+-BIOPointer ExportPublicKey(const char* input, size_t length) {
+-  ClearErrorOnReturn clear_error_on_return;
+-  BIOPointer bio(BIO_new(BIO_s_mem()));
+-  if (!bio) return {};
+-
+-#ifdef OPENSSL_IS_BORINGSSL
+-  // OpenSSL uses EVP_DecodeBlock, which explicitly removes trailing characters,
+-  // while BoringSSL uses EVP_DecodedLength and EVP_DecodeBase64, which do not.
+-  // As such, we trim those characters here for compatibility.
+-  length = std::string_view(input, length).find_last_not_of(" \n\r\t") + 1;
+-#endif
+-  NetscapeSPKIPointer spki(NETSCAPE_SPKI_b64_decode(input, length));
+-  if (!spki) return {};
+-
+-  EVPKeyPointer pkey(NETSCAPE_SPKI_get_pubkey(spki.get()));
+-  if (!pkey) return {};
+-
+-  if (PEM_write_bio_PUBKEY(bio.get(), pkey.get()) <= 0) return {};
+-
+-  return bio;
+-}
+-
+-Buffer<char> ExportChallenge(const char* input, size_t length) {
+-  ClearErrorOnReturn clear_error_on_return;
+-#ifdef OPENSSL_IS_BORINGSSL
+-  // OpenSSL uses EVP_DecodeBlock, which explicitly removes trailing characters,
+-  // while BoringSSL uses EVP_DecodedLength and EVP_DecodeBase64, which do not.
+-  // As such, we trim those characters here for compatibility.
+-  length = std::string_view(input, length).find_last_not_of(" \n\r\t") + 1;
+-#endif
+-  NetscapeSPKIPointer sp(NETSCAPE_SPKI_b64_decode(input, length));
+-  if (!sp) return {};
+-
+-  unsigned char* buf = nullptr;
+-  int buf_size = ASN1_STRING_to_UTF8(&buf, sp->spkac->challenge);
+-  if (buf_size >= 0) {
+-    return {
+-        .data = reinterpret_cast<char*>(buf),
+-        .len = static_cast<size_t>(buf_size),
+-    };
+-  }
+-
+-  return {};
+-}
+ 
+ // ============================================================================
+ namespace {
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -2244,15 +2244,6 @@
+ bool SafeX509InfoAccessPrint(const BIOPointer& out, const X509_EXTENSION* ext);
+ 
+ // ============================================================================
+-// SPKAC
+-
+-bool VerifySpkac(const char* input, size_t length);
+-BIOPointer ExportPublicKey(const char* input, size_t length);
+-
+-// The caller takes ownership of the returned Buffer<char>
+-Buffer<char> ExportChallenge(const char* input, size_t length);
+-
+-// ============================================================================
+ // KDF
+ 
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+--- a/src/crypto/crypto_spkac.cc
++++ b/src/crypto/crypto_spkac.cc
+@@ -1,16 +1,11 @@
+ #include "crypto/crypto_spkac.h"
+-#include "crypto/crypto_common.h"
+-#include "crypto/crypto_util.h"
+ #include "env-inl.h"
+-#include "memory_tracker-inl.h"
+-#include "ncrypto.h"
+ #include "node.h"
+-#include "string_bytes.h"
++#include "node_errors.h"
+ #include "v8.h"
+ 
+ namespace node {
+ 
+-using ncrypto::BIOPointer;
+ using v8::Context;
+ using v8::FunctionCallbackInfo;
+ using v8::Local;
+@@ -20,70 +15,21 @@
+ namespace crypto {
+ namespace SPKAC {
+ 
+-void VerifySpkac(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-  ArrayBufferOrViewContents<char> input(args[0]);
+-  if (input.empty()) return args.GetReturnValue().SetEmptyString();
+-
+-  if (!input.CheckSizeInt32()) [[unlikely]]
+-    return THROW_ERR_OUT_OF_RANGE(env, "spkac is too large");
+-
+-  args.GetReturnValue().Set(ncrypto::VerifySpkac(input.data(), input.size()));
+-}
+-
+-void ExportPublicKey(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-
+-  ArrayBufferOrViewContents<char> input(args[0]);
+-  if (input.empty()) return args.GetReturnValue().SetEmptyString();
+-
+-  if (!input.CheckSizeInt32()) [[unlikely]]
+-    return THROW_ERR_OUT_OF_RANGE(env, "spkac is too large");
+-
+-  BIOPointer bio = ncrypto::ExportPublicKey(input.data(), input.size());
+-  if (!bio) return args.GetReturnValue().SetEmptyString();
+-
+-  auto pkey = ByteSource::FromBIO(bio);
+-  args.GetReturnValue().Set(pkey.ToBuffer(env).FromMaybe(Local<Value>()));
+-}
+-
+-void ExportChallenge(const FunctionCallbackInfo<Value>& args) {
+-  Environment* env = Environment::GetCurrent(args);
+-
+-  ArrayBufferOrViewContents<char> input(args[0]);
+-  if (input.empty()) return args.GetReturnValue().SetEmptyString();
+-
+-  if (!input.CheckSizeInt32()) [[unlikely]] {
+-    return THROW_ERR_OUT_OF_RANGE(env, "spkac is too large");
+-  }
+-
+-  auto cert = ByteSource::Allocated(
+-      ncrypto::ExportChallenge(input.data(), input.size()));
+-  if (!cert) {
+-    return args.GetReturnValue().SetEmptyString();
+-  }
+-
+-  Local<Value> outString;
+-  if (StringBytes::Encode(
+-          env->isolate(), cert.data<char>(), cert.size(), BUFFER)
+-          .ToLocal(&outString)) {
+-    args.GetReturnValue().Set(outString);
+-  }
++static void Reject(const FunctionCallbackInfo<Value>& args) {
++  THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(Environment::GetCurrent(args), "SPKAC");
+ }
+ 
+ void Initialize(Environment* env, Local<Object> target) {
+   Local<Context> context = env->context();
+-  SetMethodNoSideEffect(context, target, "certVerifySpkac", VerifySpkac);
++  SetMethodNoSideEffect(context, target, "certVerifySpkac", Reject);
+   SetMethodNoSideEffect(
+-      context, target, "certExportPublicKey", ExportPublicKey);
++      context, target, "certExportPublicKey", Reject);
+   SetMethodNoSideEffect(
+-      context, target, "certExportChallenge", ExportChallenge);
++      context, target, "certExportChallenge", Reject);
+ }
+ 
+ void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
+-  registry->Register(VerifySpkac);
+-  registry->Register(ExportPublicKey);
+-  registry->Register(ExportChallenge);
++  registry->Register(Reject);
+ }
+ }  // namespace SPKAC
+ }  // namespace crypto
+--- a/test/cctest/test_node_crypto.cc
++++ b/test/cctest/test_node_crypto.cc
+@@ -110,23 +110,6 @@
+ 
+   EXPECT_FALSE(node::crypto::TryGetIntCipherOutputLength(
+       0, static_cast<size_t>(INT_MAX) + 1, &output_len));
+-}
+-
+-TEST(NodeCrypto, SpkacOperationsClearErrorQueue) {
+-  ncrypto::ClearErrorOnReturn clear_errors;
+-  constexpr std::string_view invalid = "garbage";
+-
+-  EXPECT_FALSE(ncrypto::VerifySpkac(invalid.data(), invalid.size()));
+-  EXPECT_EQ(ERR_peek_error(), 0UL);
+-
+-  EXPECT_FALSE(ncrypto::ExportPublicKey(invalid.data(), invalid.size()));
+-  EXPECT_EQ(ERR_peek_error(), 0UL);
+-
+-  const auto challenge =
+-      ncrypto::ExportChallenge(invalid.data(), invalid.size());
+-  EXPECT_EQ(challenge.data, nullptr);
+-  EXPECT_EQ(challenge.len, 0UL);
+-  EXPECT_EQ(ERR_peek_error(), 0UL);
+ }
+ 
+ TEST(NodeCrypto, PrivateKeyParsingIgnoresUnrelatedErrors) {
