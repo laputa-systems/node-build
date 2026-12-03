@@ -1,0 +1,17 @@
+--- a/test/cctest/test_node_crypto.cc
++++ b/test/cctest/test_node_crypto.cc
+@@ -1037,11 +1037,13 @@
+   EXPECT_TRUE(ctx.init(assigned.cipher, true, key, iv));
+ }
+ 
+ TEST(NodeCrypto, PrivateKeyEncodingProviderOnlyCipher) {
+   ncrypto::ClearErrorOnReturn clear_errors;
+-  const auto available = ncrypto::Cipher::FromName("AES-128-CBC-CTS");
++  EXPECT_FALSE(ncrypto::Cipher::FromOwnedName("AES-128-CBC-CTS"));
++  ncrypto::DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free> available(
++      EVP_CIPHER_fetch(nullptr, "AES-128-CBC-CTS", nullptr));
+   if (!available) GTEST_SKIP();
+   const auto cipher =
+       ncrypto::Cipher::FromNameForKeyEncoding("AES-128-CBC-CTS");
+   ASSERT_TRUE(cipher);
+   EXPECT_NE(EVP_CIPHER_get0_provider(cipher.get()), nullptr);
