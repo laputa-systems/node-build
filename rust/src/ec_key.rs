@@ -1,5 +1,7 @@
 //! Owned NIST EC key generation and operations using Graviola.
-use graviola::hashing::{Sha256, Sha384, Sha512};
+#[cfg(test)]
+use graviola::hashing::Sha512;
+use graviola::hashing::{Sha256, Sha384};
 use graviola::key_agreement::{p256, p384};
 use graviola::signing::ecdsa::{P256, P384, SigningKey, VerifyingKey};
 use zeroize::Zeroizing;
@@ -165,6 +167,7 @@ impl EcKey {
         }
     }
 
+    #[cfg(test)]
     fn sign(&self, digest: u32, message: &[u8], out: &mut [u8]) -> Option<usize> {
         macro_rules! run {
             ($k:expr) => {
@@ -378,36 +381,6 @@ pub unsafe extern "C" fn gshim_ec_derive(
 }
 
 /// # Safety
-/// `key` is live; `message` is readable for `len` bytes; `out` is writable for `out_len` bytes and disjoint.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn gshim_ec_sign_message(
-    key: *const EcKey,
-    digest: u32,
-    message: *const u8,
-    len: usize,
-    out: *mut u8,
-    out_len: usize,
-) -> usize {
-    // SAFETY: the caller supplies a live handle or null.
-    let Some(key) = (unsafe { crate::shared(key) }) else {
-        return 0;
-    };
-    // SAFETY: the caller supplies a readable input buffer.
-    let Some(message) = (unsafe { crate::input(message, len) }) else {
-        return 0;
-    };
-    // SAFETY: the caller supplies a writable, disjoint output buffer.
-    let Some(out) = (unsafe { crate::output(out, out_len) }) else {
-        return 0;
-    };
-    let Some(len) = key.sign(digest, message, out) else {
-        return 0;
-    };
-    crate::record_service("ec-sign");
-    len
-}
-
-/// # Safety
 /// `key` is live, `digest` is readable for `len` bytes, and `out` is disjoint and writable for `out_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_ec_sign_digest(
@@ -591,6 +564,16 @@ mod tests {
     #[ignore = "requires stock Node 26.14.0 via NODE_REFERENCE"]
     fn generated_keys_interoperate_with_reference_node() {
         let node = std::env::var_os("NODE_REFERENCE").expect("NODE_REFERENCE is required");
+        struct ChildGuard(Option<std::process::Child>);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                if let Some(child) = self.0.as_mut() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+
         let hex = |bytes: &[u8]| bytes.iter().map(|v| format!("{v:02x}")).collect::<String>();
         let js = r#"const c=require('crypto'); const [pkcs8,sec1,spki,signature,curve,algorithm]=require('fs').readFileSync(0,'utf8').split('\n'); const der=x=>Buffer.from(x,'hex'); const priv=c.createPrivateKey({key:der(pkcs8),format:'der',type:'pkcs8'}); const sec=c.createPrivateKey({key:der(sec1),format:'der',type:'sec1'}); const pub=c.createPublicKey({key:der(spki),format:'der',type:'spki'}); if(!c.verify(algorithm,Buffer.from('message'),pub,der(signature)))throw Error('signature'); const verifier=c.createVerify(algorithm);verifier.update('mes');verifier.update('sage');if(!verifier.verify(pub,der(signature)))throw Error('stream signature'); if(c.verify(algorithm,Buffer.from('bad'),pub,der(signature)))throw Error('accepted bad message'); if(!c.createPublicKey(sec).export({format:'der',type:'spki'}).equals(c.createPublicKey(priv).export({format:'der',type:'spki'})))throw Error('sec1'); const peer=c.generateKeyPairSync('ec',{namedCurve:curve}); const jwk=peer.publicKey.export({format:'jwk'}); const point=Buffer.concat([Buffer.from([4]),Buffer.from(jwk.x,'base64url'),Buffer.from(jwk.y,'base64url')]); const secret=c.diffieHellman({privateKey:peer.privateKey,publicKey:pub}); console.log(point.toString('hex'));console.log(secret.toString('hex'));const signer=c.createSign(algorithm);signer.update('mes');signer.update('sage');console.log(signer.sign(priv).toString('hex'));console.log(c.sign(algorithm,Buffer.from('message'),priv).toString('hex'));"#;
         for (curve, name) in [(256, "prime256v1"), (384, "secp384r1")] {
@@ -609,13 +592,15 @@ mod tests {
                 assert!(public.sign_prehashed(&digest, &mut [0; 160]).is_none());
                 assert!(!key.verify_prehashed(&[1; 32], &signature[..len]));
                 use std::io::Write;
-                let mut child = std::process::Command::new(&node)
-                    .args(["-e", js])
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped())
-                    .spawn()
-                    .unwrap();
+                let mut child = ChildGuard(Some(
+                    std::process::Command::new(&node)
+                        .args(["-e", js])
+                        .stdin(std::process::Stdio::piped())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::piped())
+                        .spawn()
+                        .unwrap(),
+                ));
                 let pkcs8 = Zeroizing::new(hex(&key.export(0).unwrap()));
                 let sec1 = Zeroizing::new(hex(&key.export(1).unwrap()));
                 let input = Zeroizing::new(format!(
@@ -628,12 +613,20 @@ mod tests {
                     algorithm
                 ));
                 child
+                    .0
+                    .as_mut()
+                    .unwrap()
                     .stdin
                     .take()
                     .unwrap()
                     .write_all(input.as_bytes())
                     .unwrap();
-                let result = child.wait_with_output().unwrap();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                while child.0.as_mut().unwrap().try_wait().unwrap().is_none() {
+                    assert!(std::time::Instant::now() < deadline, "stock Node timed out");
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                let result = child.0.take().unwrap().wait_with_output().unwrap();
                 assert!(
                     result.status.success(),
                     "{}",
