@@ -196,6 +196,13 @@ mod tests {
                     let mut der = Zeroizing::new(vec![0; der_len]);
                     assert_eq!(gshim_slh_export_der(key, is_private, der.as_mut_ptr(), der.len()), der_len);
                     let mut parsed = core::ptr::null_mut();
+                    if !is_private {
+                        let original = der[14];
+                        der[14] = 0x13;
+                        assert_eq!(gshim_slh_import_der(false, der.as_ptr(), der.len(), &mut parsed), 0);
+                        assert!(parsed.is_null());
+                        der[14] = original;
+                    }
                     let mut extra = der.to_vec();
                     extra.push(0);
                     assert_eq!(gshim_slh_import_der(is_private, extra.as_ptr(), extra.len(), &mut parsed), 1);
