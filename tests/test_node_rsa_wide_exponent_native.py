@@ -36,6 +36,16 @@ const wrongExponent={...k,e:'AQAAAAM'};assert.throws(()=>c.createPrivateKey({key
 """
             subprocess.run([str(binary), "-e", invalid], cwd=ROOT, env=env, check=True, timeout=30)
 
+    def test_exponent_bit_patterns_match_stock_signatures(self):
+        binary = Path(os.environ.get("NODE_BUILD_TEST_BINARY", ROOT / "build/src/node-v26.14.0/out/Release/node"))
+        reference = os.environ.get("NODE_REFERENCE")
+        if not binary.is_file() or not reference:
+            self.skipTest("native Node and NODE_REFERENCE are required")
+        fixture = ROOT / "tests/fixtures/crypto/rsa-exponent-window.cjs"
+        for node in (reference, str(binary)):
+            result = subprocess.run([node, str(fixture)], capture_output=True, text=True, check=True, timeout=30)
+            self.assertEqual(result.stdout, "verified 24 exponent vectors\n")
+
     def test_tls_accepts_wide_exponents_within_stock_public_operation_bounds(self):
         binary = Path(os.environ.get("NODE_BUILD_TEST_BINARY", ROOT / "build/src/node-v26.14.0/out/Release/node"))
         reference = os.environ.get("NODE_REFERENCE")

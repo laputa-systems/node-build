@@ -1,0 +1,46 @@
+--- a/src/mid/rsa_pub.rs
++++ b/src/mid/rsa_pub.rs
+@@ -77,10 +77,43 @@
+         // accumulator is 1 * 1 in montgomery domain, ie, just M
+         let mut accum: SecretRsaPosInt = self.one.clone().into();
+ 
+         let mut encoded = [0u8; MAX_PUBLIC_MODULUS_BYTES];
+         let bytes = self.e.to_bytes(&mut encoded).expect("validated exponent width");
++        if self.e.len_bits() > 64 {
++            let square: SecretRsaPosInt = c_mont.mont_sqr(&self.n, self.n0).into();
++            let mut odd_powers: Vec<SecretRsaPosInt> = Vec::with_capacity(16);
++            odd_powers.push((*c_mont).clone().into());
++            for index in 1..16 {
++                odd_powers.push(odd_powers[index - 1].mont_mul(&square, &self.n, self.n0).into());
++            }
++            let bit_count = self.e.len_bits();
++            let offset = bytes.len() * 8 - bit_count;
++            let get_bit = |index: usize| (bytes[(offset + index) / 8] >> (7 - (offset + index) % 8)) & 1;
++            let mut index = 0;
++            let mut first = true;
++            while index < bit_count {
++                if get_bit(index) == 0 {
++                    accum = accum.mont_sqr(&self.n, self.n0).into();
++                    index += 1;
++                    continue;
++                }
++                let mut width = (bit_count - index).min(5);
++                while get_bit(index + width - 1) == 0 { width -= 1; }
++                let mut window = 0usize;
++                for bit in index..index + width { window = (window << 1) | usize::from(get_bit(bit)); }
++                if first {
++                    accum = (*odd_powers[(window - 1) / 2]).clone().into();
++                    first = false;
++                } else {
++                    for _ in 0..width { accum = accum.mont_sqr(&self.n, self.n0).into(); }
++                    accum = accum.mont_mul(&odd_powers[(window - 1) / 2], &self.n, self.n0).into();
++                }
++                index += width;
++            }
++            return accum.from_montgomery(&self.n);
++        }
+         let mut first = true;
+         for byte in bytes {
+             for bit in (0..8).rev() {
+                 let set = byte & (1 << bit) != 0;
+                 if first && !set { continue; }
