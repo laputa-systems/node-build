@@ -135,6 +135,11 @@ WEBPKI_SELF_SIGNED_FILES = {
     "src/error.rs": ("58b48a22613efb9e88b1161c29c7665d773033f3570291ec7abb06752e38a323", "d11a2e2646010c531e149b8ddb9850b7aaccf8389141725a6e658af6e401fd39"),
     "src/verify_cert.rs": ("502d6829a95ea5a69ca5fec21039a31cdc09361192a111a6a73122a835b837b6", "e11d88ee7c9ff62e4e805967a3abe5cff1c65ed82c23148611acbd714055aad4"),
 }
+WEBPKI_PARTIAL_DIRECT_PATCH = Path("patches/webpki/0009-partial-direct-trust.patch")
+WEBPKI_PARTIAL_DIRECT_FILES = {
+    "src/end_entity.rs": ("1b82afb9627d466f4faee73a00b3a6350cb5ec56cdfbaa2ffb9fb6646be36179", "c1ec07e8d43e35df66270a390d73e8f499548e6ef1f4c5c4300d5478502904d3"),
+}
+RUSTLS_FFI_PARTIAL_PATCH = Path("patches/rustls-ffi/0027-trust-intermediate-candidates.patch")
 RUSTLS_FFI_SELF_SIGNED_PATCH = Path("patches/rustls-ffi/0026-selfsigned-path-diagnostic.patch")
 WEBPKI_V1_END_ENTITY_PATCH = Path("patches/webpki/0006-v1-end-entity.patch")
 WEBPKI_V1_END_ENTITY_FILES = {
@@ -432,7 +437,7 @@ def check_vendor(vendor: Path, cargo_lock_text: str, *, patched: bool = True) ->
                     raise CryptoShimError(f"patched rustls signature source {source} does not match its pinned checksum")
         if name == WEBPKI_CRATE and patched:
             files = record.get("files")
-            for source, (_, result) in (WEBPKI_FILES | WEBPKI_CRL_FILES | WEBPKI_DIRECT_CRL_FILES | WEBPKI_DIRECTORY_FILES | WEBPKI_BLOCKLIST_FILES | WEBPKI_V1_END_ENTITY_FILES | WEBPKI_V1_WILDCARD_FILES | WEBPKI_SELF_SIGNED_FILES).items():
+            for source, (_, result) in (WEBPKI_FILES | WEBPKI_CRL_FILES | WEBPKI_DIRECT_CRL_FILES | WEBPKI_DIRECTORY_FILES | WEBPKI_BLOCKLIST_FILES | WEBPKI_V1_END_ENTITY_FILES | WEBPKI_V1_WILDCARD_FILES | WEBPKI_SELF_SIGNED_FILES | WEBPKI_PARTIAL_DIRECT_FILES).items():
                 try:
                     actual = hashing.sha256_file(vendor / name / source)
                 except OSError as error:
@@ -898,6 +903,7 @@ def fetch(repo_root: Path) -> Path:
         patch_webpki(repo_root, staging, WEBPKI_V1_END_ENTITY_PATCH, WEBPKI_V1_END_ENTITY_FILES)
         patch_webpki(repo_root, staging, WEBPKI_V1_WILDCARD_PATCH, WEBPKI_V1_WILDCARD_FILES)
         patch_webpki(repo_root, staging, WEBPKI_SELF_SIGNED_PATCH, WEBPKI_SELF_SIGNED_FILES)
+        patch_webpki(repo_root, staging, WEBPKI_PARTIAL_DIRECT_PATCH, WEBPKI_PARTIAL_DIRECT_FILES)
         patch_rustls(repo_root, staging)
         patch_rustls_crl(repo_root, staging)
         patch_rustls_alpn(repo_root, staging)
@@ -931,7 +937,7 @@ def patch_rustflags(repo_root: Path) -> tuple[str, ...]:
                      for path in (GRAVIOLA_PATCH, GRAVIOLA_STREAM_PATCH, GRAVIOLA_RSA_PATCH,
 
                                   GRAVIOLA_RSA_OVERLAY, GRAVIOLA_ED25519_PATCH, GRAVIOLA_RSA_KEYS_PATCH,
-                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, GRAVIOLA_ECDSA_PATCH, GRAVIOLA_RSA_LEGACY_PATCH, GRAVIOLA_WIDE_EXPONENT_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH, WEBPKI_BLOCKLIST_PATCH, WEBPKI_V1_END_ENTITY_PATCH, WEBPKI_V1_WILDCARD_PATCH, WEBPKI_SELF_SIGNED_PATCH, RUSTLS_FFI_SELF_SIGNED_PATCH,
+                                  GRAVIOLA_RSA_KEYS_OVERLAY, GRAVIOLA_MLKEM_PATCH, GRAVIOLA_ECDSA_PATCH, GRAVIOLA_RSA_LEGACY_PATCH, GRAVIOLA_WIDE_EXPONENT_PATCH, ARGON2_PATCH, WEBPKI_PATCH, WEBPKI_CRL_PATCH, WEBPKI_DIRECT_CRL_PATCH, WEBPKI_DIRECTORY_PATCH, WEBPKI_BLOCKLIST_PATCH, WEBPKI_V1_END_ENTITY_PATCH, WEBPKI_V1_WILDCARD_PATCH, WEBPKI_SELF_SIGNED_PATCH, WEBPKI_PARTIAL_DIRECT_PATCH, RUSTLS_FFI_SELF_SIGNED_PATCH, RUSTLS_FFI_PARTIAL_PATCH,
                                   RUSTLS_FFI_BLOCKLIST_PATCH, RUSTLS_FFI_DIRECTORY_PATCH, RUSTLS_FFI_ALPN_PATCH, RUSTLS_FFI_SIGALG_PATCH, RUSTLS_FFI_KX_PATCH, RUSTLS_FFI_CERT_COMP_PATCH,
                                   *(item[0] for item in RUSTLS_CRL_FILES.values()),
                                   *(item[0] for item in RUSTLS_CERT_FILES.values()),

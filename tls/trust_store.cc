@@ -60,7 +60,7 @@ std::unique_ptr<TrustStore> TrustStore::Build(const TrustSources& sources,
     }
     return nullptr;
   }
-  return std::unique_ptr<TrustStore>(new TrustStore(store, empty, std::move(direct_trust_pem), std::move(intermediate_pem)));
+  return std::unique_ptr<TrustStore>(new TrustStore(store, empty, sources.allow_partial_chain, std::move(direct_trust_pem), std::move(intermediate_pem)));
 }
 
 }

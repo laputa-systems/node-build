@@ -176,7 +176,8 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     for (const std::string& pem : authentication.roots.direct_trust_pem()) {
       if (result != RUSTLS_RESULT_OK) break;
       result = rustls_server_config_builder_add_direct_trust_anchors(
-          builder, reinterpret_cast<const uint8_t*>(pem.data()), pem.size());
+          builder, reinterpret_cast<const uint8_t*>(pem.data()), pem.size(),
+          authentication.roots.allow_partial_chain());
       if (result != RUSTLS_RESULT_OK) break;
     }
     for (std::string_view crl : authentication.crls) {

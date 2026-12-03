@@ -1,6 +1,6 @@
 --- a/src/crypto/crypto_context.cc
 +++ b/src/crypto/crypto_context.cc
-@@ -2490,12 +2490,13 @@
+@@ -2490,12 +2490,15 @@
  
  void SecureContext::SetAllowPartialTrustChain(
      const FunctionCallbackInfo<Value>& args) {
@@ -8,6 +8,8 @@
    ASSIGN_OR_RETURN_UNWRAP(&sc, args.This());
    sc->SetX509StoreFlag(X509_V_FLAG_PARTIAL_CHAIN);
 +  sc->rustls_trust_->AllowPartialChain();
++  sc->rustls_server_cache_key_.reset();
++  sc->rustls_server_cache_.reset();
  }
  
  void SecureContext::SetCACert(const BIOPointer& bio) {
@@ -72,7 +74,7 @@
    node_rustls::ContextTrust trust = owner->rustls_trust();
    if (trust.openssl_directories()) {
      std::vector<CertificateWithTrust> certs;
-@@ -492,13 +522,31 @@
+@@ -492,13 +522,32 @@
    auto certificates = trust.certificates();
    if (pem_out) {
      pem_out->clear();
@@ -80,6 +82,7 @@
    }
    node_rustls::TrustSources sources;
 -  sources.context_ca = certificates;
++  sources.allow_partial_chain = trust.allow_partial_chain();
 +  std::vector<std::string_view> anchors;
 +  for (auto pem : certificates) {
 +    if (trust.allow_partial_chain()) {
@@ -105,7 +108,23 @@
    return store;
  }
  
-@@ -1760,12 +1808,15 @@
+@@ -629,13 +678,14 @@
+   node_rustls::ServerContextCacheKey cache_key{
+       std::move(certificate_key), std::move(client_roots_pem), identity_owner->session_id_context(), ocsp_response,
+       rustls_alpn_, restrictions->ciphers, restrictions->versions, keylog,
+       rustls_request_cert_, rustls_reject_unauthorized_, session_timeout,
+       identity_owner->prefer_server_cipher_order(), std::move(client_crls),
+       std::move(crl_directory), identity_owner->rustls_signature_schemes(),
+-      identity_owner->rustls_kx_groups(), identity_owner->rustls_cert_compression()};
++      identity_owner->rustls_kx_groups(), identity_owner->rustls_cert_compression(),
++      trust_owner->rustls_trust().allow_partial_chain()};
+   rustls_server_context_ = cache ? sc_->FindRustlsServerContext(cache_key) : nullptr;
+   if (!rustls_server_context_) {
+     rustls_server_context_ = node_rustls::ServerContext::Create(
+         {*identity, rustls_alpn_, restrictions->versions, restrictions->ciphers,
+          client_auth, keylog, session_timeout, ocsp_response,
+          identity_owner->prefer_server_cipher_order(), additional_identities,
+@@ -1760,12 +1810,15 @@
            case RUSTLS_RESULT_CERT_BAD_SIGNATURE: x509_verify_error = X509_V_ERR_CERT_SIGNATURE_FAILURE; break;
            case RUSTLS_RESULT_CERT_SELF_SIGNED_IN_CHAIN:
              x509_verify_error = X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN;

@@ -1,0 +1,37 @@
+--- a/src/end_entity.rs
++++ b/src/end_entity.rs
+@@ -125,23 +125,30 @@
+     #[cfg(feature = "alloc")]
+     pub fn verify_direct_trust_usage(
+         &self,
+         supported_sig_algs: &[&dyn SignatureVerificationAlgorithm],
+         time: UnixTime,
+         client_auth: bool,
++        allow_non_self_issued: bool,
+         crls: &[pki_types::CertificateRevocationListDer<'_>],
+         lookup: Option<&dyn crate::CrlLookup>,
+     ) -> Result<(), Error> {
+-        if !crate::public_values_eq(self.inner.issuer, self.inner.subject) {
++        let self_issued = crate::public_values_eq(self.inner.issuer, self.inner.subject);
++        if !self_issued && !allow_non_self_issued {
+             return Err(Error::UnknownIssuer);
++        }
++        if !self_issued && (!crls.is_empty() || lookup.is_some()) {
++            return Err(Error::UnknownRevocationStatus);
+         }
+         self.inner.validity.read_all(Error::BadDer, |input| verify_cert::check_validity(input, time))?;
+         let mut budget = verify_cert::Budget::default();
+-        signed_data::verify_signed_data(
+-            supported_sig_algs, self.inner.spki, &self.inner.signed_data, &mut budget,
+-        )?;
++        if self_issued {
++            signed_data::verify_signed_data(
++                supported_sig_algs, self.inner.spki, &self.inner.signed_data, &mut budget,
++            )?;
++        }
+         let usage = if client_auth { crate::KeyUsage::client_auth() } else { crate::KeyUsage::server_auth() };
+         untrusted::read_all_optional(self.inner.eku, Error::BadDer, |input| {
+             verify_cert::check_eku(input, &usage)
+         })?;
+         if let Some(input) = self.inner.key_usage {
+             let bits = input.read_all(Error::BadDer, |reader| {
