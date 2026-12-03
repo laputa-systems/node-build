@@ -531,7 +531,8 @@ class VendorTest(unittest.TestCase):
             with patch.object(crypto_shim, "WEBPKI_FILES", {}), \
                  patch.object(crypto_shim, "WEBPKI_CRL_FILES", files), \
                  patch.object(crypto_shim, "WEBPKI_DIRECT_CRL_FILES", {}), \
-                 patch.object(crypto_shim, "WEBPKI_DIRECTORY_FILES", {}):
+                 patch.object(crypto_shim, "WEBPKI_DIRECTORY_FILES", {}), \
+                 patch.object(crypto_shim, "WEBPKI_BLOCKLIST_FILES", {}):
                 crypto_shim.patch_webpki(root, vendor, crypto_shim.WEBPKI_CRL_PATCH, files)
                 crypto_shim.check_vendor(vendor, cargo)
                 for name in files:
@@ -579,10 +580,10 @@ class VendorTest(unittest.TestCase):
                          crypto_shim.GRAVIOLA_RSA_PATCH, crypto_shim.GRAVIOLA_RSA_OVERLAY,
                          crypto_shim.GRAVIOLA_ED25519_PATCH, crypto_shim.GRAVIOLA_RSA_KEYS_PATCH,
                          crypto_shim.GRAVIOLA_RSA_KEYS_OVERLAY, crypto_shim.GRAVIOLA_MLKEM_PATCH, crypto_shim.ARGON2_PATCH,
-                         crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.WEBPKI_DIRECT_CRL_PATCH, crypto_shim.WEBPKI_DIRECTORY_PATCH, crypto_shim.PKCS5_PATCH,
+                         crypto_shim.WEBPKI_PATCH, crypto_shim.WEBPKI_CRL_PATCH, crypto_shim.WEBPKI_DIRECT_CRL_PATCH, crypto_shim.WEBPKI_DIRECTORY_PATCH, crypto_shim.WEBPKI_BLOCKLIST_PATCH, crypto_shim.PKCS5_PATCH,
                          crypto_shim.RUSTLS_PATCH, crypto_shim.RUSTLS_CLIENT_PATCH,
                          crypto_shim.RUSTLS_VERIFY_PATCH, crypto_shim.RUSTLS_GRAVIOLA_PATCH, crypto_shim.RUSTLS_FRAGMENT_PATCH,
-                         crypto_shim.RUSTLS_FFI_DIRECTORY_PATCH, crypto_shim.RUSTLS_FFI_ALPN_PATCH, crypto_shim.RUSTLS_FFI_SIGALG_PATCH, crypto_shim.RUSTLS_FFI_KX_PATCH, crypto_shim.RUSTLS_ALPN_PATCH, crypto_shim.RUSTLS_ALPN_FRAGMENT_PATCH, crypto_shim.RUSTLS_SIGALG_PATCH, crypto_shim.RUSTLS_KX_PATCH,
+                         crypto_shim.RUSTLS_FFI_BLOCKLIST_PATCH, crypto_shim.RUSTLS_FFI_DIRECTORY_PATCH, crypto_shim.RUSTLS_FFI_ALPN_PATCH, crypto_shim.RUSTLS_FFI_SIGALG_PATCH, crypto_shim.RUSTLS_FFI_KX_PATCH, crypto_shim.RUSTLS_ALPN_PATCH, crypto_shim.RUSTLS_ALPN_FRAGMENT_PATCH, crypto_shim.RUSTLS_SIGALG_PATCH, crypto_shim.RUSTLS_KX_PATCH,
                          *(item[0] for item in crypto_shim.RUSTLS_CRL_FILES.values()),
                          *(Path("rust/src") / name for name in ("crl_directory.rs", "crl_name.rs", "owned_crl_lookup.rs")),
                          *(entry[2] for entry in crypto_shim.PBE_SECRET_PATCHES))

@@ -1,0 +1,10 @@
+--- a/src/crypto/crypto_tls.cc
++++ b/src/crypto/crypto_tls.cc
+@@ -738,6 +738,7 @@
+   Context::Scope context_scope(env()->context());
+   Local<Value> err = Exception::Error(OneByteString(env()->isolate(), error.message));
+   const char* code = nullptr;
++  if (error.code == RUSTLS_RESULT_CERT_REVOKED) code = "CERT_REVOKED";
+   if (error.code == RUSTLS_RESULT_NO_APPLICATION_PROTOCOL)
+     code = "ERR_SSL_NO_APPLICATION_PROTOCOL";
+   if (error.code == RUSTLS_RESULT_ALERT_NO_APPLICATION_PROTOCOL)

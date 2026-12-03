@@ -1,0 +1,88 @@
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -79,0 +80 @@
++    reject_empty_client_roots: bool,
+@@ -157,0 +159 @@
++                reject_empty_client_roots: false,
+@@ -225,0 +228 @@
++                reject_empty_client_roots: false,
+@@ -274,0 +278,11 @@
++    /// Request a mandatory client certificate and reject it when the root store is empty.
++    #[no_mangle]
++    pub extern "C" fn rustls_server_config_builder_reject_empty_client_roots(
++        builder: *mut rustls_server_config_builder,
++    ) {
++        ffi_panic_boundary! {
++            let builder = try_mut_from_ptr!(builder);
++            builder.reject_empty_client_roots = true;
++        }
++    }
++
+@@ -541,7 +555,8 @@
+-            let verifier: Arc<dyn ClientCertVerifier> = if builder.direct_trust_anchors.is_empty() {
+-                builder.verifier
+-            } else {
+-                Arc::new(DirectTrustClientCertVerifier::new(
+-                    builder.verifier, builder.direct_trust_anchors, builder.direct_trust_crls, builder.crl_lookup,
+-                    provider.signature_verification_algorithms.all,
+-                ))
++            if builder.reject_empty_client_roots &&
++                (record_client_verdict.is_some() || !builder.direct_trust_anchors.is_empty()) {
++                return rustls_result::InvalidParameter;
++            }
++            let inner: Arc<dyn ClientCertVerifier> = if builder.reject_empty_client_roots {
++                Arc::new(EmptyClientCertVerifier::new(provider.clone()))
++            } else {
++                builder.verifier
+@@ -548,0 +564,4 @@
++            let verifier: Arc<dyn ClientCertVerifier> = Arc::new(DirectTrustClientCertVerifier::new(
++                inner, builder.direct_trust_anchors, builder.direct_trust_crls, builder.crl_lookup,
++                provider.signature_verification_algorithms.all,
++            ));
+@@ -576,0 +596 @@
++                && !builder.reject_empty_client_roots
+--- a/src/verdict.rs
++++ b/src/verdict.rs
+@@ -84,0 +85,19 @@
++// OpenSSL checks the selected chain, then every peer-sent certificate when
++// verification failed. Keep the successful-path decision in webpki so an
++// unused peer certificate cannot reject an otherwise valid chain.
++fn blocked_failure<T>(result: Result<T, Error>, leaf: &CertificateDer<'_>, chain: &[CertificateDer<'_>]) -> Result<T, Error> {
++    let Err(error) = result else { return result };
++    let selected_blocked = matches!(&error,
++        Error::InvalidCertificate(CertificateError::Other(other))
++            if matches!(other.0.downcast_ref::<webpki::Error>(), Some(webpki::Error::CertDistrusted)));
++    let peer_blocked = std::iter::once(leaf).chain(chain).any(|der| {
++        webpki::anchor_from_trusted_cert(der)
++            .is_ok_and(|anchor| webpki::EndEntityCert::is_distrusted_spki(anchor.subject_public_key_info.as_ref()))
++    });
++    if selected_blocked || peer_blocked {
++        Err(Error::InvalidCertificate(CertificateError::Revoked))
++    } else {
++        Err(error)
++    }
++}
++
+@@ -94 +113,3 @@
+-        .and_then(|parsed| parsed.verify_direct_trust_usage(algorithms, now, client_auth, crls, lookup.map(|x| x as &dyn webpki::CrlLookup)))
++        .and_then(|parsed| if parsed.is_distrusted() { Err(webpki::Error::CertRevoked) } else {
++            parsed.verify_direct_trust_usage(algorithms, now, client_auth, crls, lookup.map(|x| x as &dyn webpki::CrlLookup))
++        })
+@@ -178,0 +200 @@
++        let chain = blocked_failure(chain, end_entity, intermediates);
+@@ -295 +317 @@
+-        match self.inner.verify_client_cert(cert, intermediates, now) {
++        let result = match self.inner.verify_client_cert(cert, intermediates, now) {
+@@ -303 +325,2 @@
+-        }
++        };
++        blocked_failure(result, cert, intermediates)
+@@ -333 +356 @@
+-        let result = self.inner.verify_client_cert(end_entity, intermediates, now);
++        let result = blocked_failure(self.inner.verify_client_cert(end_entity, intermediates, now), end_entity, intermediates);
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -2749,0 +2750,3 @@
++/** Request a mandatory client certificate and reject it with an empty trust store. */
++void rustls_server_config_builder_reject_empty_client_roots(struct rustls_server_config_builder *builder);
++

@@ -166,6 +166,8 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
     }
     if (authentication.requirement == ClientCertificateRequirement::kRecord)
       rustls_server_config_builder_record_client_verdict(builder, authentication.roots.empty());
+    if (authentication.requirement == ClientCertificateRequirement::kRequired && authentication.roots.empty())
+      rustls_server_config_builder_reject_empty_client_roots(builder);
     for (const std::string& pem : authentication.roots.direct_trust_pem()) {
       if (result != RUSTLS_RESULT_OK) break;
       result = rustls_server_config_builder_add_direct_trust_anchors(
@@ -201,7 +203,7 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
         rustls_server_config_builder_set_client_verifier(builder, verifier);
         rustls_client_cert_verifier_free(verifier);
       }
-    } else if (result == RUSTLS_RESULT_OK && authentication.requirement != ClientCertificateRequirement::kRecord) {
+    } else if (result == RUSTLS_RESULT_OK && authentication.requirement == ClientCertificateRequirement::kOptional) {
       result = RUSTLS_RESULT_CERT_UNKNOWN_ISSUER;
     }
   }

@@ -298,7 +298,6 @@ and SHA3-224 signatures. ECDSA/SHA-224 and ECDSA/SHA-3, other EC curves and
 EC key extraction still use OpenSSL. This method does not perform certificate
 chain or trust verification.
 
-
 Reviewed stock-test retirements do not change the frozen suite baseline or
 hide raw results. The `node-suite` command records complete runner output and
 reports all raw failures. A review qualifies only the exact pinned stock test
@@ -308,6 +307,20 @@ nonempty `NODE_OPTIONS` stay unresolved. The first reviewed case is
 `parallel/test-crypto-keygen-async-dsa-key-object`: stock expects async DSA key
 generation to succeed, while the product assertion checks that this operation
 throws `ERR_CRYPTO_UNSUPPORTED_OPERATION`. Mixed cases are not qualified.
+
+The owned TLS verifier enforces the nine pinned Node SPKI distrust entries,
+including its public test fixture. A match in the selected chain yields
+`CERT_REVOKED`; when verification fails, peer-sent certificates are also
+checked and a match takes precedence over the original error. A blocked trust
+anchor omitted by the peer is not yet guaranteed to override an earlier
+chain-building error because webpki does not expose the failed path. An empty strict
+client-auth trust store uses a mandatory, always-rejecting verifier so it can
+report the reason without accepting a connection; resumption is disabled for
+that configuration. The legacy OpenSSL callback
+remains installed on `SecureContext` and in the inactive DTLS and QUIC source
+paths. A client using an unsupported v1 certificate may still fail the TLS
+handshake before a recorded server-side verdict reaches JavaScript; it is not
+accepted on that path.
 
 Both TLS roles check configured CRLs against peer certificates using webpki.
 With `--use-openssl-ca`, the context snapshots the default CA file when it
