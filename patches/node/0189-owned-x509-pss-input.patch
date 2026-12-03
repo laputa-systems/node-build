@@ -126,12 +126,7 @@
      auto result = X509Pointer::Parse(ncrypto::Buffer<const unsigned char>{
          .data = buf.data(),
          .len = buf.length(),
-@@ -2537,41 +2554,44 @@
- 
-   if (!cert) return {};
-   return New(env, std::move(cert), ssl_certs, issuers_start);
- }
- 
+@@ -2542,36 +2559,39 @@
  v8::MaybeLocal<v8::Value> X509Certificate::OwnedToObject(Environment* env,
                                                              const uint8_t* der,
                                                              size_t len,
