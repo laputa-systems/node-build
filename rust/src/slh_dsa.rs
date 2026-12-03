@@ -232,6 +232,11 @@ mod tests {
             }
         }
         assert!(gshim_slh_generate(12).is_null());
+        let mut output = core::ptr::dangling_mut();
+        unsafe {
+            assert_eq!(gshim_slh_import_der(false, core::ptr::null(), 1, &mut output), -1);
+            assert!(output.is_null());
+        }
     }
 }
 
@@ -268,9 +273,11 @@ fn key_oid(algorithm: u8) -> Option<u8> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn gshim_slh_import_der(private: bool, der: *const u8, len: usize, out: *mut *mut SlhKey) -> i32 {
     use pkcs8::der::Decode;
-    // SAFETY: caller supplies a writable output slot and readable DER bytes.
-    let (Some(out), Some(der)) = (unsafe { out.as_mut() }, unsafe { crate::input(der, len) }) else { return -1 };
+    // SAFETY: caller supplies an initialized, writable output slot.
+    let Some(out) = (unsafe { out.as_mut() }) else { return -1 };
     *out = core::ptr::null_mut();
+    // SAFETY: caller supplies readable DER bytes disjoint from the output slot.
+    let Some(der) = (unsafe { crate::input(der, len) }) else { return -1 };
     let Ok(mut reader) = pkcs8::der::SliceReader::new(der) else { return -1 };
     let (algorithm, raw, public) = if private {
         let Ok(info) = pkcs8::PrivateKeyInfoRef::decode(&mut reader) else { return -1 };
