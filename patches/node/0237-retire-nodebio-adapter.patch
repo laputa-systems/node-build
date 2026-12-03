@@ -1,0 +1,713 @@
+--- a/src/crypto/crypto_bio.cc
++++ b/src/crypto/crypto_bio.cc
+@@ -19,89 +19,22 @@
+ // OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+ // USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 
+ #include "crypto/crypto_bio.h"
+ #include "base_object-inl.h"
+ #include "memory_tracker-inl.h"
+ #include "util-inl.h"
+ 
+-#include <openssl/bio.h>
+-
+-#include <climits>
+ #include <cstring>
+ 
+ namespace node {
+ 
+-using ncrypto::BIOPointer;
+-
+ namespace crypto {
+ 
+-BIOPointer NodeBIO::New(Environment* env) {
+-  auto bio = BIOPointer::New(GetMethod());
+-  if (bio && env != nullptr)
+-    NodeBIO::FromBIO(bio.get())->env_ = env;
+-  return bio;
+-}
+-
+-
+-BIOPointer NodeBIO::NewFixed(const char* data, size_t len, Environment* env) {
+-  BIOPointer bio = New(env);
+-
+-  if (!bio || len > INT_MAX ||
+-      BIOPointer::Write(&bio, std::string_view(data, len)) !=
+-          static_cast<int>(len) ||
+-      BIO_set_mem_eof_return(bio.get(), 0) != 1) {
+-    return BIOPointer();
+-  }
+-
+-  return bio;
+-}
+-
+-
+-int NodeBIO::New(BIO* bio) {
+-  BIO_set_data(bio, new NodeBIO());
+-  BIO_set_init(bio, 1);
+-
+-  return 1;
+-}
+-
+-
+-int NodeBIO::Free(BIO* bio) {
+-  if (bio == nullptr)
+-    return 0;
+-
+-  if (BIO_get_shutdown(bio)) {
+-    if (BIO_get_init(bio) && BIO_get_data(bio) != nullptr) {
+-      delete FromBIO(bio);
+-      BIO_set_data(bio, nullptr);
+-    }
+-  }
+-
+-  return 1;
+-}
+-
+-
+-int NodeBIO::Read(BIO* bio, char* out, int len) {
+-  BIO_clear_retry_flags(bio);
+-
+-  NodeBIO* nbio = FromBIO(bio);
+-  int bytes = nbio->Read(out, len);
+-
+-  if (bytes == 0) {
+-    bytes = nbio->eof_return();
+-    if (bytes != 0) {
+-      BIO_set_retry_read(bio);
+-    }
+-  }
+-
+-  return bytes;
+-}
+-
+-
+ char* NodeBIO::Peek(size_t* size) {
+   *size = read_head_->write_pos_ - read_head_->read_pos_;
+   return read_head_->data_.get() + read_head_->read_pos_;
+ }
+ 
+ 
+ size_t NodeBIO::PeekMultiple(char** out, size_t* size, size_t* count) {
+   Buffer* pos = read_head_;
+@@ -122,130 +55,19 @@
+   }
+ 
+   if (i == max)
+     *count = i;
+   else
+     *count = i + 1;
+ 
+   return total;
+-}
+-
+-
+-int NodeBIO::Write(BIO* bio, const char* data, int len) {
+-  BIO_clear_retry_flags(bio);
+-
+-  FromBIO(bio)->Write(data, len);
+-
+-  return len;
+-}
+-
+-
+-int NodeBIO::Puts(BIO* bio, const char* str) {
+-  return Write(bio, str, strlen(str));
+-}
+-
+-
+-int NodeBIO::Gets(BIO* bio, char* out, int size) {
+-  NodeBIO* nbio = FromBIO(bio);
+-
+-  if (nbio->Length() == 0)
+-    return 0;
+-
+-  int i = nbio->IndexOf('\n', size);
+-
+-  // Include '\n', if it's there.  If not, don't read off the end.
+-  if (i < size && i >= 0 && static_cast<size_t>(i) < nbio->Length())
+-    i++;
+-
+-  // Shift `i` a bit to nullptr-terminate string later
+-  if (size == i)
+-    i--;
+-
+-  // Flush read data
+-  nbio->Read(out, i);
+-
+-  out[i] = 0;
+-
+-  return i;
+-}
+-
+-
+-long NodeBIO::Ctrl(BIO* bio, int cmd, long num,  // NOLINT(runtime/int)
+-                   void* ptr) {
+-  NodeBIO* nbio;
+-  long ret;  // NOLINT(runtime/int)
+-
+-  nbio = FromBIO(bio);
+-  ret = 1;
+-
+-  switch (cmd) {
+-    case BIO_CTRL_RESET:
+-      nbio->Reset();
+-      break;
+-    case BIO_CTRL_EOF:
+-      ret = nbio->Length() == 0;
+-      break;
+-    case BIO_C_SET_BUF_MEM_EOF_RETURN:
+-      nbio->set_eof_return(num);
+-      break;
+-    case BIO_CTRL_INFO:
+-      ret = nbio->Length();
+-      if (ptr != nullptr)
+-        *reinterpret_cast<void**>(ptr) = nullptr;
+-      break;
+-    case BIO_C_SET_BUF_MEM:
+-      UNREACHABLE("Can't use SET_BUF_MEM_PTR with NodeBIO");
+-    case BIO_C_GET_BUF_MEM_PTR:
+-      UNREACHABLE("Can't use GET_BUF_MEM_PTR with NodeBIO");
+-    case BIO_CTRL_GET_CLOSE:
+-      ret = BIO_get_shutdown(bio);
+-      break;
+-    case BIO_CTRL_SET_CLOSE:
+-      BIO_set_shutdown(bio, num);
+-      break;
+-    case BIO_CTRL_WPENDING:
+-      ret = 0;
+-      break;
+-    case BIO_CTRL_PENDING:
+-      ret = nbio->Length();
+-      break;
+-    case BIO_CTRL_DUP:
+-    case BIO_CTRL_FLUSH:
+-      ret = 1;
+-      break;
+-    case BIO_CTRL_PUSH:
+-    case BIO_CTRL_POP:
+-    default:
+-      ret = 0;
+-      break;
+-  }
+-  return ret;
+ }
+ 
+ 
+-const BIO_METHOD* NodeBIO::GetMethod() {
+-  // Static initialization ensures that this is safe to use concurrently.
+-  static const BIO_METHOD* method = [&]() {
+-    BIO_METHOD* method = BIO_meth_new(BIO_TYPE_MEM, "node.js SSL buffer");
+-    CHECK_NOT_NULL(method);
+-    BIO_meth_set_write(method, Write);
+-    BIO_meth_set_read(method, Read);
+-    BIO_meth_set_puts(method, Puts);
+-    BIO_meth_set_gets(method, Gets);
+-    BIO_meth_set_ctrl(method, Ctrl);
+-    BIO_meth_set_create(method, New);
+-    BIO_meth_set_destroy(method, Free);
+-    return method;
+-  }();
+-
+-  return method;
+-}
+-
+-
+ void NodeBIO::TryMoveReadHead() {
+   // `read_pos_` and `write_pos_` means the position of the reader and writer
+   // inside the buffer, respectively. When they're equal - its safe to reset
+   // them, because both reader and writer will continue doing their stuff
+   // from new (zero) positions.
+   while (read_head_->read_pos_ != 0 &&
+          read_head_->read_pos_ == read_head_->write_pos_) {
+     // Reset positions
+@@ -310,56 +132,16 @@
+     CHECK_NE(cur, write_head_);
+     CHECK_EQ(cur->write_pos_, cur->read_pos_);
+ 
+     Buffer* next = cur->next_;
+     delete cur;
+     cur = next;
+   }
+   prev->next_ = cur;
+-}
+-
+-
+-size_t NodeBIO::IndexOf(char delim, size_t limit) {
+-  size_t bytes_read = 0;
+-  size_t max = Length() > limit ? limit : Length();
+-  size_t left = limit;
+-  Buffer* current = read_head_;
+-
+-  while (bytes_read < max) {
+-    CHECK_LE(current->read_pos_, current->write_pos_);
+-    size_t avail = current->write_pos_ - current->read_pos_;
+-    if (avail > left)
+-      avail = left;
+-
+-    // Walk through data
+-    char* tmp = current->data_.get() + current->read_pos_;
+-    size_t off = 0;
+-    while (off < avail && *tmp != delim) {
+-      off++;
+-      tmp++;
+-    }
+-
+-    // Move pointers
+-    bytes_read += off;
+-    left -= off;
+-
+-    // Found `delim`
+-    if (off != avail) {
+-      return bytes_read;
+-    }
+-
+-    // Move to next buffer
+-    if (current->read_pos_ + avail == current->len_) {
+-      current = current->next_;
+-    }
+-  }
+-  CHECK_EQ(max, bytes_read);
+-
+-  return max;
+ }
+ 
+ 
+ void NodeBIO::Write(const char* data, size_t size) {
+   size_t offset = 0;
+   size_t left = size;
+ 
+   // Allocate initial buffer if the ring is empty
+@@ -456,50 +238,26 @@
+     } else {
+       next->next_ = w->next_;
+       w->next_ = next;
+     }
+   }
+ }
+ 
+ 
+-void NodeBIO::Reset() {
+-  if (read_head_ == nullptr)
+-    return;
+-
+-  while (read_head_->read_pos_ != read_head_->write_pos_) {
+-    CHECK(read_head_->write_pos_ > read_head_->read_pos_);
+-
+-    length_ -= read_head_->write_pos_ - read_head_->read_pos_;
+-    read_head_->write_pos_ = 0;
+-    read_head_->read_pos_ = 0;
+-
+-    read_head_ = read_head_->next_;
+-  }
+-  write_head_ = read_head_;
+-  CHECK_EQ(length_, 0);
+-}
+-
+-
+ NodeBIO::~NodeBIO() {
+   if (read_head_ == nullptr)
+     return;
+ 
+   Buffer* current = read_head_;
+   do {
+     Buffer* next = current->next_;
+     delete current;
+     current = next;
+   } while (current != read_head_);
+ 
+   read_head_ = nullptr;
+   write_head_ = nullptr;
+ }
+ 
+ 
+-NodeBIO* NodeBIO::FromBIO(BIO* bio) {
+-  CHECK_NOT_NULL(BIO_get_data(bio));
+-  return static_cast<NodeBIO*>(BIO_get_data(bio));
+-}
+-
+-
+ }  // namespace crypto
+ }  // namespace node
+--- a/src/crypto/crypto_bio.h
++++ b/src/crypto/crypto_bio.h
+@@ -20,38 +20,29 @@
+ // USE OR OTHER DEALINGS IN THE SOFTWARE.
+ 
+ #ifndef SRC_CRYPTO_CRYPTO_BIO_H_
+ #define SRC_CRYPTO_CRYPTO_BIO_H_
+ 
+ #if defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
+ 
+ #include "node_crypto.h"
+-#include "openssl/bio.h"
+ #include "util.h"
+ #include "v8.h"
+ 
+ namespace node {
+ 
+ class Environment;
+ 
+ namespace crypto {
+ class NodeBIO : public MemoryRetainer {
+  public:
+   explicit NodeBIO(Environment* env = nullptr) : env_(env) {}
+   ~NodeBIO() override;
+ 
+-  static ncrypto::BIOPointer New(Environment* env = nullptr);
+-
+-  // NewFixed takes a copy of `len` bytes from `data` and returns a BIO that,
+-  // when read from, returns those bytes followed by EOF.
+-  static ncrypto::BIOPointer NewFixed(const char* data,
+-                                      size_t len,
+-                                      Environment* env = nullptr);
+-
+   // Move read head to next buffer if needed
+   void TryMoveReadHead();
+ 
+   // Allocate new buffer for write if needed
+   void TryAllocateForWrite(size_t hint);
+ 
+   // Read `len` bytes maximum into `out`, return actual number of read bytes
+   size_t Read(char* out, size_t size);
+@@ -63,23 +54,16 @@
+   // Return pointer to internal data and amount of
+   // contiguous data available to read
+   char* Peek(size_t* size);
+ 
+   // Return pointers and sizes of multiple internal data chunks available for
+   // reading
+   size_t PeekMultiple(char** out, size_t* size, size_t* count);
+ 
+-  // Find first appearance of `delim` in buffer or `limit` if `delim`
+-  // wasn't found.
+-  size_t IndexOf(char delim, size_t limit);
+-
+-  // Discard all available data
+-  void Reset();
+-
+   // Put `len` bytes from `data` into buffer
+   void Write(const char* data, size_t size);
+ 
+   // Return pointer to contiguous block of reserved data and the size available
+   // for future writes. Call Commit() once the write is complete.
+   char* PeekWritable(size_t* size);
+ 
+   // Specify how much data was written into the block returned by
+@@ -102,49 +86,28 @@
+   // next allocation this overhead is removed.
+   inline void set_allocate_tls_hint(size_t size) {
+     constexpr size_t kThreshold = 16 * 1024;
+     if (size >= kThreshold) {
+       allocate_hint_ = (size / kThreshold + 1) * (kThreshold + 5 + 32);
+     }
+   }
+ 
+-  inline void set_eof_return(int num) {
+-    eof_return_ = num;
+-  }
+-
+-  inline int eof_return() {
+-    return eof_return_;
+-  }
+-
+   inline void set_initial(size_t initial) {
+     initial_ = initial;
+   }
+ 
+-  static NodeBIO* FromBIO(BIO* bio);
+-
+   void MemoryInfo(MemoryTracker* tracker) const override {
+     tracker->TrackFieldWithSize("buffer", length_, "NodeBIO::Buffer");
+   }
+ 
+   SET_MEMORY_INFO_NAME(NodeBIO)
+   SET_SELF_SIZE(NodeBIO)
+ 
+  private:
+-  static int New(BIO* bio);
+-  static int Free(BIO* bio);
+-  static int Read(BIO* bio, char* out, int len);
+-  static int Write(BIO* bio, const char* data, int len);
+-  static int Puts(BIO* bio, const char* str);
+-  static int Gets(BIO* bio, char* out, int size);
+-  static long Ctrl(BIO* bio, int cmd, long num,  // NOLINT(runtime/int)
+-                   void* ptr);
+-
+-  static const BIO_METHOD* GetMethod();
+-
+   // Enough to handle the most of the client hellos
+   static const size_t kInitialBufferLength = 1024;
+   static const size_t kThroughputBufferLength = 16384;
+ 
+   class Buffer {
+    public:
+     Buffer(Environment* env, size_t len)
+         : env_(env),
+@@ -171,17 +134,16 @@
+     Buffer* next_;
+     std::unique_ptr<char[]> data_;
+   };
+ 
+   Environment* env_ = nullptr;
+   size_t initial_ = kInitialBufferLength;
+   size_t length_ = 0;
+   size_t allocate_hint_ = 0;
+-  int eof_return_ = -1;
+   Buffer* read_head_ = nullptr;
+   Buffer* write_head_ = nullptr;
+ };
+ 
+ }  // namespace crypto
+ }  // namespace node
+ 
+ #endif  // defined(NODE_WANT_INTERNALS) && NODE_WANT_INTERNALS
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1,12 +1,11 @@
+ #include "crypto/crypto_context.h"
+ #include "crypto/rustls/signature_schemes.h"
+ #include "base_object-inl.h"
+-#include "crypto/crypto_bio.h"
+ #include "crypto/crypto_common.h"
+ #include "crypto/crypto_tls_certificates.h"
+ #include "crypto/crypto_util.h"
+ #include "crypto/rustls/rustls_ffi.h"
+ #include "env-inl.h"
+ #include "memory_tracker-inl.h"
+ #include "ncrypto.h"
+ #include "node.h"
+@@ -955,17 +954,17 @@
+ static std::vector<ncrypto::X509Pointer> InitializeBundledRootCertificates() {
+   // Read the bundled certificates in node_root_certs.h into
+   // bundled_root_certs_vector.
+   std::vector<ncrypto::X509Pointer> bundled_root_certs;
+   size_t bundled_root_cert_count = arraysize(root_certs);
+   bundled_root_certs.reserve(bundled_root_cert_count);
+   for (size_t i = 0; i < bundled_root_cert_count; i++) {
+     ncrypto::X509Pointer x509(PEM_read_bio_X509(
+-        NodeBIO::NewFixed(root_certs[i], strlen(root_certs[i])).get(),
++        BIOPointer::NewReadOnly(root_certs[i], strlen(root_certs[i])).get(),
+         nullptr,  // no re-use of X509 structure
+         NoPasswordCallback,
+         nullptr));  // no callback data
+ 
+     // Parse errors from the built-in roots are fatal.
+     CHECK(x509);
+ 
+     bundled_root_certs.emplace_back(std::move(x509));
+--- a/src/dtls/dtls_context.cc
++++ b/src/dtls/dtls_context.cc
+@@ -1,15 +1,14 @@
+ #include "dtls_context.h"
+ #include "dtls_session.h"
+ 
+ #if HAVE_OPENSSL && HAVE_DTLS
+ 
+ #include <base_object-inl.h>
+-#include <crypto/crypto_bio.h>
+ #include <crypto/crypto_client_hello.h>
+ #include <crypto/crypto_context.h>
+ #include <crypto/crypto_tls_certificates.h>
+ #include <crypto/crypto_util.h>
+ #include <env-inl.h>
+ #include <memory_tracker-inl.h>
+ #include <node_errors.h>
+ #include <node_sockaddr-inl.h>
+@@ -295,17 +294,17 @@
+   Environment* env = ctx->env();
+ 
+   if (!args[0]->IsString()) {
+     return THROW_ERR_INVALID_ARG_TYPE(env, "cert must be a string (PEM)");
+   }
+ 
+   Utf8Value cert_pem(env->isolate(), args[0]);
+ 
+-  auto bio = crypto::NodeBIO::NewFixed(*cert_pem, cert_pem.length());
++  auto bio = ncrypto::BIOPointer::NewReadOnly(*cert_pem, cert_pem.length());
+   if (!bio) {
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to create BIO");
+   }
+ 
+   ncrypto::X509Pointer cert;
+   ncrypto::X509Pointer issuer;
+   if (crypto::SSL_CTX_use_certificate_chain(
+           ctx->ctx_.get(), std::move(bio), &cert, &issuer) != 1) {
+@@ -319,17 +318,17 @@
+   Environment* env = ctx->env();
+ 
+   if (!args[0]->IsString()) {
+     return THROW_ERR_INVALID_ARG_TYPE(env, "key must be a string (PEM)");
+   }
+ 
+   Utf8Value key_pem(env->isolate(), args[0]);
+ 
+-  auto bio = crypto::NodeBIO::NewFixed(*key_pem, key_pem.length());
++  auto bio = ncrypto::BIOPointer::NewReadOnly(*key_pem, key_pem.length());
+   if (!bio) {
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to create BIO");
+   }
+ 
+   // Optional passphrase for an encrypted key. Absent is not the same as
+   // empty: UsePrivateKey() substitutes an empty ByteSource when given
+   // nullptr, and OpenSSL reports a decryption failure either way.
+   crypto::ByteSource passphrase;
+@@ -361,17 +360,17 @@
+   Environment* env = ctx->env();
+ 
+   if (!args[0]->IsString()) {
+     return THROW_ERR_INVALID_ARG_TYPE(env, "ca must be a string (PEM)");
+   }
+ 
+   Utf8Value ca_pem(env->isolate(), args[0]);
+ 
+-  auto bio = crypto::NodeBIO::NewFixed(*ca_pem, ca_pem.length());
++  auto bio = ncrypto::BIOPointer::NewReadOnly(*ca_pem, ca_pem.length());
+   if (!bio) {
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to create BIO");
+   }
+ 
+   ncrypto::ClearErrorOnReturn clear_error_on_return;
+   if (crypto::AddCACertificates(env, ctx->ctx_.get(), bio) == 0) {
+     return THROW_ERR_CRYPTO_OPERATION_FAILED(
+         env, "No CA certificates found in PEM data");
+--- a/src/quic/tlscontext.cc
++++ b/src/quic/tlscontext.cc
+@@ -601,30 +601,30 @@
+     if (options_.ca.empty()) {
+       crypto::UseDefaultRootCertStore(env, ctx.get());
+     } else {
+       for (const auto& ca : options_.ca) {
+         uv_buf_t buf = ca;
+         if (buf.len == 0) {
+           crypto::UseDefaultRootCertStore(env, ctx.get());
+         } else {
+-          BIOPointer bio = crypto::NodeBIO::NewFixed(buf.base, buf.len);
++          BIOPointer bio = BIOPointer::NewReadOnly(buf.base, buf.len);
+           CHECK(bio);
+           crypto::AddCACertificates(env, ctx.get(), bio);
+         }
+       }
+     }
+   }
+ 
+   {
+     ClearErrorOnReturn clear_error_on_return;
+     for (const auto& cert : options_.certs) {
+       uv_buf_t buf = cert;
+       if (buf.len > 0) {
+-        BIOPointer bio = crypto::NodeBIO::NewFixed(buf.base, buf.len);
++        BIOPointer bio = BIOPointer::NewReadOnly(buf.base, buf.len);
+         CHECK(bio);
+         cert_.reset();
+         issuer_.reset();
+         if (crypto::SSL_CTX_use_certificate_chain(
+                 ctx.get(), std::move(bio), &cert_, &issuer_) == 0) {
+           validation_error_ = "Invalid certificate";
+           return SSLCtxPointer();
+         }
+@@ -683,17 +683,17 @@
+       }
+     }
+   }
+ 
+   {
+     ClearErrorOnReturn clear_error_on_return;
+     for (const auto& crl : options_.crl) {
+       uv_buf_t buf = crl;
+-      BIOPointer bio = crypto::NodeBIO::NewFixed(buf.base, buf.len);
++      BIOPointer bio = BIOPointer::NewReadOnly(buf.base, buf.len);
+       if (!crypto::AddCRL(env, ctx.get(), bio)) {
+         validation_error_ = "Invalid CRL";
+         return SSLCtxPointer();
+       }
+     }
+   }
+ 
+   {
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -1725,16 +1725,21 @@
+   if (method == nullptr) return {};
+   return BIOPointer(BIO_new(method));
+ }
+ 
+ BIOPointer BIOPointer::New(const void* data, size_t len) {
+   return BIOPointer(BIO_new_mem_buf(data, len));
+ }
+ 
++BIOPointer BIOPointer::NewReadOnly(const void* data, size_t len) {
++  if (len > INT_MAX || (data == nullptr && len != 0)) return {};
++  return New(len == 0 ? "" : data, len);
++}
++
+ BIOPointer BIOPointer::NewFile(const char* filename, const char* mode) {
+   return BIOPointer(BIO_new_file(filename, mode));
+ }
+ 
+ BIOPointer BIOPointer::NewFp(FILE* fd, int close_flag) {
+   return BIOPointer(BIO_new_fp(fd, close_flag));
+ }
+ 
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -770,16 +770,18 @@
+ };
+ 
+ class BIOPointer final {
+  public:
+   static BIOPointer NewMem();
+   static BIOPointer NewSecMem();
+   static BIOPointer New(const BIO_METHOD* method);
+   static BIOPointer New(const void* data, size_t len);
++  // Borrows the input until the BIO is destroyed; accepts empty input.
++  static BIOPointer NewReadOnly(const void* data, size_t len);
+   static BIOPointer New(const BIGNUM* bn);
+   static BIOPointer NewFile(const char* filename, const char* mode);
+   static BIOPointer NewFp(FILE* fd, int flags);
+ 
+   template <typename T>
+   static BIOPointer New(const Buffer<T>& buf) {
+     return New(buf.data, buf.len);
+   }
+--- a/test/cctest/test_node_crypto.cc
++++ b/test/cctest/test_node_crypto.cc
+@@ -1028,15 +1028,38 @@
+   const auto cipher =
+       ncrypto::Cipher::FromNameForKeyEncoding("AES-128-CBC-CTS");
+   ASSERT_TRUE(cipher);
+   EXPECT_NE(EVP_CIPHER_get0_provider(cipher.get()), nullptr);
+   EXPECT_EQ(EVP_CIPHER_is_a(cipher.get(), "AES-128-CBC-CTS"), 1);
+ }
+ #endif
+ 
++TEST(NodeCrypto, BIOPointerReadOnlyInput) {
++  char data[] = "first\nsecond";
++  auto bio = ncrypto::BIOPointer::NewReadOnly(data, sizeof(data) - 1);
++  ASSERT_TRUE(bio);
++  data[0] = 'F';
++  char result[16] = {};
++  EXPECT_EQ(BIO_gets(bio.get(), result, sizeof(result)), 6);
++  EXPECT_STREQ(result, "First\n");
++  EXPECT_EQ(BIO_read(bio.get(), result, sizeof(result)), 6);
++  EXPECT_EQ(std::string_view(result, 6), "second");
++  EXPECT_EQ(BIO_read(bio.get(), result, sizeof(result)), 0);
++  auto empty = ncrypto::BIOPointer::NewReadOnly(nullptr, 0);
++  ASSERT_TRUE(empty);
++  EXPECT_EQ(BIO_read(empty.get(), result, sizeof(result)), 0);
++  const char binary[] = {'a', '\0', 'b'};
++  auto binary_bio = ncrypto::BIOPointer::NewReadOnly(binary, sizeof(binary));
++  ASSERT_TRUE(binary_bio);
++  EXPECT_EQ(BIO_read(binary_bio.get(), result, sizeof(result)), 3);
++  EXPECT_EQ(std::string_view(result, 3), std::string_view(binary, 3));
++  EXPECT_FALSE(ncrypto::BIOPointer::NewReadOnly(nullptr, 1));
++  EXPECT_FALSE(ncrypto::BIOPointer::NewReadOnly(data, static_cast<size_t>(INT_MAX) + 1));
++}
++
+ TEST(NodeCrypto, BIOPointerRequiresCompleteWrites) {
+   BIO* raw_output = nullptr;
+   BIO* raw_input = nullptr;
+   ASSERT_EQ(BIO_new_bio_pair(&raw_output, 1, &raw_input, 1), 1);
+   ncrypto::BIOPointer output(raw_output);
+   ncrypto::BIOPointer input(raw_input);
+   EXPECT_FALSE(ncrypto::BIOPointer::WriteAll(output, "ab"));
