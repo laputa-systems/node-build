@@ -485,8 +485,8 @@ typedef struct gshim_slh_key gshim_slh_key;
  * An optional public_key passed to import must match the public portion of raw.
  * public_only returns a newly owned public handle. free accepts NULL.
  *
- * DER import returns 1 for success, 0 for an unrecognized algorithm, and -1
- * for malformed input or allocation failure. Its initialized output slot is
+ * DER import returns 1 for success, 0 for an unrecognized algorithm, -1 for
+ * malformed input, and -2 for allocation failure. Its initialized output slot is
  * set to NULL on failure and must not overlap the input. Private DER is PKCS#8;
  * public DER is SPKI. DER import accepts trailing bytes after the first object.
  * Exports return the number of bytes written or 0 on failure. Use the size

@@ -297,7 +297,7 @@ pub unsafe extern "C" fn gshim_slh_import_der(private: bool, der: *const u8, len
     };
     let Some(key) = import(algorithm, private, raw, public) else { return -1 };
     *out = allocate(key);
-    if (*out).is_null() { -1 } else { 1 }
+    if (*out).is_null() { -2 } else { 1 }
 }
 
 #[unsafe(no_mangle)]
