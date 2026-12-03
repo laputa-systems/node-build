@@ -1,0 +1,803 @@
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -518,33 +518,22 @@
+ 
+   bool isSupportedAuthenticatedMode() const;
+ 
+   static const Cipher FromOwnedName(const char* name);
+   static const Cipher FromOwnedNid(int nid);
+-  static const Cipher FromName(const char* name);
+   static const Cipher FromNameForKeyEncoding(const char* name);
+-  static const Cipher FromNid(int nid);
+   static const Cipher FromCtx(const CipherCtxPointer& ctx);
+   static void ForEachOwned(const std::function<void(const char*)>& callback);
+ 
+   // Lazily resolves common ciphers. If the underlying implementation does not
+   // support the requested cipher, the returned Cipher will be empty.
+   static const Cipher& AES_128_CBC();
+   static const Cipher& AES_192_CBC();
+   static const Cipher& AES_256_CBC();
+-  static const Cipher& AES_128_CTR();
+-  static const Cipher& AES_192_CTR();
+-  static const Cipher& AES_256_CTR();
+   static const Cipher& AES_128_GCM();
+   static const Cipher& AES_192_GCM();
+   static const Cipher& AES_256_GCM();
+-  static const Cipher& AES_128_KW();
+-  static const Cipher& AES_192_KW();
+-  static const Cipher& AES_256_KW();
+-  static const Cipher& AES_128_OCB();
+-  static const Cipher& AES_192_OCB();
+-  static const Cipher& AES_256_OCB();
+   static const Cipher& CHACHA20_POLY1305();
+ 
+   struct CipherParams {
+     int padding;
+     Digest digest;
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -3744,44 +3744,10 @@
+ constexpr char AsciiToLower(char c) {
+   return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+ }
+ 
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-constexpr auto kUnsupportedCipherFlags =
+-    EVP_CIPH_FLAG_CIPHER_WITH_MAC | EVP_CIPH_FLAG_TLS1_1_MULTIBLOCK;
+-
+-bool HasUnsupportedCipherFlags(const EVP_CIPHER* cipher) {
+-  return (EVP_CIPHER_get_flags(cipher) & kUnsupportedCipherFlags) != 0;
+-}
+-
+-bool IsSupportedLegacyCipher(const EVP_CIPHER* cipher) {
+-  return cipher != nullptr && cipher != EVP_enc_null() &&
+-         !HasUnsupportedCipherFlags(cipher);
+-}
+-
+-bool IsSupportedFetchedCipher(const EVP_CIPHER* cipher) {
+-  if (cipher == nullptr || EVP_CIPHER_is_a(cipher, "NULL") ||
+-      HasUnsupportedCipherFlags(cipher)) {
+-    return false;
+-  }
+-
+-#ifdef OSSL_CIPHER_PARAM_ENCRYPT_THEN_MAC
+-  int encrypt_then_mac = 0;
+-  OSSL_PARAM params[] = {
+-      OSSL_PARAM_construct_int(OSSL_CIPHER_PARAM_ENCRYPT_THEN_MAC,
+-                               &encrypt_then_mac),
+-      OSSL_PARAM_construct_end(),
+-  };
+-  if (EVP_CIPHER_get_params(const_cast<EVP_CIPHER*>(cipher), params) == 1 &&
+-      encrypt_then_mac != 0) {
+-    return false;
+-  }
+-#endif
+-
+-  return true;
+-}
+-
+ void PushAlgorithmAlias(const char* name, void* arg) {
+   if (name == nullptr) return;
+   static_cast<std::vector<std::string>*>(arg)->emplace_back(name);
+ }
+ #endif
+@@ -3964,33 +3930,10 @@
+     if (nid == entry.nid) return Cipher(nid);
+   }
+   return Cipher();
+ }
+ 
+-const Cipher Cipher::FromName(const char* name) {
+-  const Cipher owned = FromOwnedName(name);
+-  if (owned) return owned;
+-  const EVP_CIPHER* cipher = EVP_get_cipherbyname(name);
+-  if (cipher != nullptr) {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-    if (!IsSupportedLegacyCipher(cipher)) return Cipher();
+-#endif
+-    return Cipher(cipher);
+-  }
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  MarkPopErrorOnReturn mark_pop_error_on_return;
+-  DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free> fetched(
+-      EVP_CIPHER_fetch(nullptr, name, nullptr));
+-  if (!IsSupportedFetchedCipher(fetched.get())) return Cipher();
+-
+-  return Cipher(std::move(fetched));
+-#else
+-  return Cipher();
+-#endif
+-}
+-
+ const Cipher Cipher::FromNameForKeyEncoding(const char* name) {
+   // Key serializers have their own cipher restrictions. Preserve their policy
+   // instead of applying the filters used by the general cipher operations.
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   MarkPopErrorOnReturn mark_pop_error_on_return;
+@@ -4000,37 +3943,18 @@
+ #endif
+   // Preserve serializer errors for known ciphers that cannot be fetched.
+   return Cipher(EVP_get_cipherbyname(name));
+ }
+ 
+-const Cipher Cipher::FromNid(int nid) {
+-  const Cipher owned = FromOwnedNid(nid);
+-  if (owned) return owned;
+-  const EVP_CIPHER* cipher = EVP_get_cipherbynid(nid);
+-  if (cipher != nullptr) {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-    if (!IsSupportedLegacyCipher(cipher)) return Cipher();
+-#endif
+-    return Cipher(cipher);
+-  }
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  const char* name = OBJ_nid2sn(nid);
+-  if (name != nullptr) return FromName(name);
+-#endif
+-
+-  return Cipher();
+-}
+-
+ const Cipher Cipher::FromCtx(const CipherCtxPointer& ctx) {
+   return Cipher(ctx.cipher());
+ }
+ 
+ namespace {
+ template <int nid>
+ const Cipher& GetPredefinedCipher() {
+-  static const Cipher cipher = Cipher::FromNid(nid);
++  static const Cipher cipher = Cipher::FromOwnedNid(nid);
+   return cipher;
+ }
+ }  // namespace
+ 
+ const Cipher& Cipher::AES_128_CBC() {
+@@ -4043,60 +3967,23 @@
+ 
+ const Cipher& Cipher::AES_256_CBC() {
+   return GetPredefinedCipher<NID_aes_256_cbc>();
+ }
+ 
+-const Cipher& Cipher::AES_128_CTR() {
+-  return GetPredefinedCipher<NID_aes_128_ctr>();
+-}
+-
+-const Cipher& Cipher::AES_192_CTR() {
+-  return GetPredefinedCipher<NID_aes_192_ctr>();
+-}
+-
+-const Cipher& Cipher::AES_256_CTR() {
+-  return GetPredefinedCipher<NID_aes_256_ctr>();
+-}
+-
+ const Cipher& Cipher::AES_128_GCM() {
+   return GetPredefinedCipher<NID_aes_128_gcm>();
+ }
+ 
+ const Cipher& Cipher::AES_192_GCM() {
+-  return GetPredefinedCipher<NID_aes_192_gcm>();
++  static const Cipher cipher(NID_aes_192_gcm);
++  return cipher;
+ }
+ 
+ const Cipher& Cipher::AES_256_GCM() {
+   return GetPredefinedCipher<NID_aes_256_gcm>();
+ }
+ 
+-const Cipher& Cipher::AES_128_KW() {
+-  return GetPredefinedCipher<NID_id_aes128_wrap>();
+-}
+-
+-const Cipher& Cipher::AES_192_KW() {
+-  return GetPredefinedCipher<NID_id_aes192_wrap>();
+-}
+-
+-const Cipher& Cipher::AES_256_KW() {
+-  return GetPredefinedCipher<NID_id_aes256_wrap>();
+-}
+-
+-#ifndef OPENSSL_IS_BORINGSSL
+-const Cipher& Cipher::AES_128_OCB() {
+-  return GetPredefinedCipher<NID_aes_128_ocb>();
+-}
+-
+-const Cipher& Cipher::AES_192_OCB() {
+-  return GetPredefinedCipher<NID_aes_192_ocb>();
+-}
+-
+-const Cipher& Cipher::AES_256_OCB() {
+-  return GetPredefinedCipher<NID_aes_256_ocb>();
+-}
+-#endif
+-
+ const Cipher& Cipher::CHACHA20_POLY1305() {
+   return GetPredefinedCipher<NID_chacha20_poly1305>();
+ }
+ 
+ bool Cipher::isGcmMode() const {
+@@ -4162,11 +4049,11 @@
+ }
+ 
+ int Cipher::getMode() const {
+   if (!*this) return 0;
+   if (owned_nid_) return owned_nid_ == NID_chacha20_poly1305 ? EVP_CIPH_STREAM_CIPHER :
+-      (owned_nid_ == NID_aes_128_gcm || owned_nid_ == NID_aes_256_gcm ? EVP_CIPH_GCM_MODE : EVP_CIPH_CBC_MODE);
++      (owned_nid_ == NID_aes_128_gcm || owned_nid_ == NID_aes_192_gcm || owned_nid_ == NID_aes_256_gcm ? EVP_CIPH_GCM_MODE : EVP_CIPH_CBC_MODE);
+   return EVP_CIPHER_mode(cipher_);
+ }
+ 
+ int Cipher::getIvLength() const {
+   if (!*this) return 0;
+@@ -4177,11 +4064,11 @@
+ int Cipher::getKeyLength() const {
+   if (!*this) return 0;
+   if (owned_nid_) {
+     switch (owned_nid_) {
+       case NID_aes_128_cbc: case NID_aes_128_gcm: return 16;
+-      case NID_aes_192_cbc: return 24;
++      case NID_aes_192_cbc: case NID_aes_192_gcm: return 24;
+       default: return 32;
+     }
+   }
+   return EVP_CIPHER_key_length(cipher_);
+ }
+--- a/src/crypto/crypto_aes.h
++++ b/src/crypto/crypto_aes.h
+@@ -11,40 +11,31 @@
+ 
+ namespace node::crypto {
+ constexpr unsigned kNoAuthTagLength = static_cast<unsigned>(-1);
+ 
+ #define VARIANTS_COMMON(V)                                                     \
+-  V(CTR_128, AES_CTR_Cipher, ncrypto::Cipher::AES_128_CTR())                   \
+-  V(CTR_192, AES_CTR_Cipher, ncrypto::Cipher::AES_192_CTR())                   \
+-  V(CTR_256, AES_CTR_Cipher, ncrypto::Cipher::AES_256_CTR())                   \
++  V(CTR_128, AES_Unsupported, static_cast<const EVP_CIPHER*>(nullptr))                   \
++  V(CTR_192, AES_Unsupported, static_cast<const EVP_CIPHER*>(nullptr))                   \
++  V(CTR_256, AES_Unsupported, static_cast<const EVP_CIPHER*>(nullptr))                   \
+   V(CBC_128, AES_Cipher, ncrypto::Cipher::AES_128_CBC())                       \
+   V(CBC_192, AES_Cipher, ncrypto::Cipher::AES_192_CBC())                       \
+   V(CBC_256, AES_Cipher, ncrypto::Cipher::AES_256_CBC())                       \
+   V(GCM_128, AES_Cipher, ncrypto::Cipher::AES_128_GCM())                       \
+   V(GCM_192, AES_Cipher, ncrypto::Cipher::AES_192_GCM())                       \
+   V(GCM_256, AES_Cipher, ncrypto::Cipher::AES_256_GCM())                       \
+   VARIANTS_KW(V)
+ 
+-#ifdef OPENSSL_IS_BORINGSSL
+-// BoringSSL does not expose EVP_aes_*_wrap via the EVP_CIPHER registry.
+-// Route AES-KW through low-level AES_wrap_key / AES_unwrap_key instead.
+ #define VARIANTS_KW(V)                                                         \
+-  V(KW_128, AES_KW_Cipher, static_cast<const EVP_CIPHER*>(nullptr))            \
+-  V(KW_192, AES_KW_Cipher, static_cast<const EVP_CIPHER*>(nullptr))            \
+-  V(KW_256, AES_KW_Cipher, static_cast<const EVP_CIPHER*>(nullptr))
+-#else
+-#define VARIANTS_KW(V)                                                         \
+-  V(KW_128, AES_Cipher, ncrypto::Cipher::AES_128_KW())                         \
+-  V(KW_192, AES_Cipher, ncrypto::Cipher::AES_192_KW())                         \
+-  V(KW_256, AES_Cipher, ncrypto::Cipher::AES_256_KW())
+-#endif
++  V(KW_128, AES_Unsupported, static_cast<const EVP_CIPHER*>(nullptr))                                \
++  V(KW_192, AES_Unsupported, static_cast<const EVP_CIPHER*>(nullptr))                                \
++  V(KW_256, AES_Unsupported, static_cast<const EVP_CIPHER*>(nullptr))
+ 
+ #if OPENSSL_WITH_AES_OCB
+ #define VARIANTS_OCB(V)                                                        \
+-  V(OCB_128, AES_Cipher, ncrypto::Cipher::AES_128_OCB())                       \
+-  V(OCB_192, AES_Cipher, ncrypto::Cipher::AES_192_OCB())                       \
+-  V(OCB_256, AES_Cipher, ncrypto::Cipher::AES_256_OCB())
++  V(OCB_128, AES_Unsupported, static_cast<const EVP_CIPHER*>(nullptr))                       \
++  V(OCB_192, AES_Unsupported, static_cast<const EVP_CIPHER*>(nullptr))                       \
++  V(OCB_256, AES_Unsupported, static_cast<const EVP_CIPHER*>(nullptr))
+ #else
+ #define VARIANTS_OCB(V)
+ #endif
+ 
+ #define VARIANTS(V)                                                            \
+@@ -59,11 +50,11 @@
+ 
+ struct AESCipherConfig final : public MemoryRetainer {
+   AESKeyVariant variant;
+   ncrypto::Cipher cipher;
+   size_t length;
+-  ByteSource iv;  // Used for both iv or counter
++  ByteSource iv;
+   ByteSource additional_data;
+ 
+   AESCipherConfig() = default;
+ 
+   AESCipherConfig(AESCipherConfig&& other) noexcept;
+--- a/src/crypto/crypto_aes.cc
++++ b/src/crypto/crypto_aes.cc
+@@ -7,18 +7,13 @@
+ #include "env-inl.h"
+ #include "memory_tracker-inl.h"
+ #include "threadpoolwork-inl.h"
+ #include "v8.h"
+ 
+-#include <openssl/bn.h>
+-#include <openssl/aes.h>
+ 
+-#include <vector>
+-
+ namespace node {
+ 
+-using ncrypto::BignumPointer;
+ using ncrypto::Cipher;
+ using ncrypto::CipherCtxPointer;
+ using ncrypto::DataPointer;
+ using v8::FunctionCallbackInfo;
+ using v8::Just;
+@@ -30,12 +25,10 @@
+ using v8::Uint32;
+ using v8::Value;
+ 
+ namespace crypto {
+ namespace {
+-constexpr size_t kAesBlockSize = 16;
+-constexpr const char* kDefaultWrapIV = "\xa6\xa6\xa6\xa6\xa6\xa6\xa6\xa6";
+ 
+ // Implements general AES encryption and decryption for CBC
+ // The key_data must be a secret key.
+ // On success, this function sets out to a new ByteSource
+ // instance containing the results and returns WebCryptoCipherStatus::OK.
+@@ -46,31 +39,25 @@
+                                  const ByteSource& in,
+                                  ByteSource* out) {
+   CHECK_EQ(key_data.GetKeyType(), kKeyTypeSecret);
+ 
+   const bool encrypt = cipher_mode == kWebCryptoCipherEncrypt;
+-  // AES-KW requires at least two 64-bit plaintext blocks, plus the
+-  // 64-bit integrity check value when unwrapping.
+-  if (params.cipher.isWrapMode() && in.size() < (encrypt ? 16u : 24u)) {
++  if (!params.cipher.isOwnedNodeCipher()) {
++    ERR_raise(ERR_LIB_EVP, ERR_R_UNSUPPORTED);
+     return WebCryptoCipherStatus::FAILED;
+   }
+-
+   auto ctx = CipherCtxPointer::New();
+   if (!ctx) {
+     return WebCryptoCipherStatus::FAILED;
+   }
+ 
+-  if (params.cipher.isWrapMode()) {
+-    ctx.setAllowWrap();
+-  }
+-
+   if (!ctx.init(params.cipher, encrypt)) {
+     // Cipher init failed
+     return WebCryptoCipherStatus::FAILED;
+   }
+ 
+-  if ((params.cipher.isGcmMode() || params.cipher.isOcbMode()) &&
++  if (params.cipher.isGcmMode() &&
+       !ctx.setIvLength(params.iv.size())) {
+     return WebCryptoCipherStatus::FAILED;
+   }
+ 
+   if (!ctx.setKeyLength(key_data.GetSymmetricKeySize()) ||
+@@ -83,44 +70,32 @@
+   }
+ 
+   size_t tag_len = 0;
+   size_t data_len = in.size();
+ 
+-  if (params.cipher.isGcmMode() || params.cipher.isOcbMode()) {
++  if (params.cipher.isGcmMode()) {
+     tag_len = params.length;
+     switch (cipher_mode) {
+       case kWebCryptoCipherDecrypt: {
+         // In decrypt mode, the auth tag is appended to the end of the
+         // ciphertext. Split it off and set it on the cipher context.
+         if (data_len < tag_len) {
+           return WebCryptoCipherStatus::FAILED;
+         }
+         data_len -= tag_len;
+ 
+-        if (params.cipher.isOcbMode()) {
+-          if (!ctx.setAeadTagLength(tag_len)) {
+-            return WebCryptoCipherStatus::FAILED;
+-          }
+-        }
+-
+         ncrypto::Buffer<const char> buffer = {
+             .data = in.data<char>() + data_len,
+             .len = tag_len,
+         };
+         if (!ctx.setAeadTag(buffer)) {
+           return WebCryptoCipherStatus::FAILED;
+         }
+         break;
+       }
+-      case kWebCryptoCipherEncrypt: {
+-        if (params.cipher.isOcbMode()) {
+-          if (!ctx.setAeadTagLength(tag_len)) {
+-            return WebCryptoCipherStatus::FAILED;
+-          }
+-        }
++      case kWebCryptoCipherEncrypt:
+         break;
+-      }
+       default:
+         UNREACHABLE();
+     }
+   }
+ 
+@@ -140,11 +115,11 @@
+ 
+   ncrypto::Buffer<const unsigned char> buffer = {
+       .data = params.additional_data.data<unsigned char>(),
+       .len = params.additional_data.size(),
+   };
+-  if ((params.cipher.isGcmMode() || params.cipher.isOcbMode()) &&
++  if (params.cipher.isGcmMode() &&
+       params.additional_data.size() && !ctx.update(buffer, nullptr, &out_len)) {
+     return WebCryptoCipherStatus::FAILED;
+   }
+ 
+   auto buf = DataPointer::Alloc(buf_len);
+@@ -175,13 +150,11 @@
+   if (!ctx.update({}, ptr + total, &out_len, true)) {
+     return WebCryptoCipherStatus::FAILED;
+   }
+   total += out_len;
+ 
+-  // If using AES_GCM or AES_OCB, grab the generated auth tag and append
+-  // it to the end of the ciphertext.
+-  if (encrypt && (params.cipher.isGcmMode() || params.cipher.isOcbMode())) {
++  if (encrypt && params.cipher.isGcmMode()) {
+     if (!ctx.getAeadTag(tag_len, ptr + total)) {
+       return WebCryptoCipherStatus::FAILED;
+     }
+     total += tag_len;
+   }
+@@ -196,239 +169,16 @@
+   *out = ByteSource::Allocated(buf.release());
+ 
+   return WebCryptoCipherStatus::OK;
+ }
+ 
+-#ifdef OPENSSL_IS_BORINGSSL
+-// AES Key Wrap using BoringSSL's low-level AES_wrap_key / AES_unwrap_key.
+-// BoringSSL does not expose EVP_aes_*_wrap via the
+-// EVP_CIPHER registry, so the EVP-based AES_Cipher path is unusable for
+-// AES-KW. This matches Chromium's WebCrypto AES-KW implementation.
+-WebCryptoCipherStatus AES_KW_Cipher(Environment* env,
+-                                    const KeyObjectData& key_data,
+-                                    WebCryptoCipherMode cipher_mode,
+-                                    const AESCipherConfig& params,
+-                                    const ByteSource& in,
+-                                    ByteSource* out) {
+-  CHECK_EQ(key_data.GetKeyType(), kKeyTypeSecret);
+-
+-  const unsigned key_bits =
+-      static_cast<unsigned>(key_data.GetSymmetricKeySize()) * 8;
+-  const auto key_bytes =
+-      reinterpret_cast<const unsigned char*>(key_data.GetSymmetricKey());
+-  const bool encrypt = cipher_mode == kWebCryptoCipherEncrypt;
+-
+-  AES_KEY aes_key;
+-  if (encrypt) {
+-    // Input must be a multiple of 8 bytes and at least 16 bytes.
+-    if (in.size() < 16 || in.size() % 8 != 0) {
+-      return WebCryptoCipherStatus::FAILED;
+-    }
+-    if (AES_set_encrypt_key(key_bytes, key_bits, &aes_key) != 0) {
+-      return WebCryptoCipherStatus::FAILED;
+-    }
+-    auto buf = DataPointer::Alloc(in.size() + 8);
+-    int len = AES_wrap_key(&aes_key,
+-                           nullptr,
+-                           static_cast<unsigned char*>(buf.get()),
+-                           in.data<unsigned char>(),
+-                           in.size());
+-    if (len < 0 || static_cast<size_t>(len) != in.size() + 8) {
+-      return WebCryptoCipherStatus::FAILED;
+-    }
+-    *out = ByteSource::Allocated(buf.release());
+-  } else {
+-    // Input must be a multiple of 8 bytes and at least 24 bytes.
+-    if (in.size() < 24 || in.size() % 8 != 0) {
+-      return WebCryptoCipherStatus::FAILED;
+-    }
+-    if (AES_set_decrypt_key(key_bytes, key_bits, &aes_key) != 0) {
+-      return WebCryptoCipherStatus::FAILED;
+-    }
+-    auto buf = DataPointer::Alloc(in.size() - 8);
+-    int len = AES_unwrap_key(&aes_key,
+-                             nullptr,
+-                             static_cast<unsigned char*>(buf.get()),
+-                             in.data<unsigned char>(),
+-                             in.size());
+-    if (len < 0 || static_cast<size_t>(len) != in.size() - 8) {
+-      return WebCryptoCipherStatus::FAILED;
+-    }
+-    *out = ByteSource::Allocated(buf.release());
+-  }
+-
+-  return WebCryptoCipherStatus::OK;
+-}
+-#endif  // OPENSSL_IS_BORINGSSL
+-
+-// The AES_CTR implementation here takes it's inspiration from the chromium
+-// implementation here:
+-// https://github.com/chromium/chromium/blob/7af6cfd/components/webcrypto/algorithms/aes_ctr.cc
+-
+-template <std::integral T>
+-T CeilDiv(T a, T b) {
+-  return a == 0 ? 0 : 1 + (a - 1) / b;
+-}
+-
+-BignumPointer GetCounter(const AESCipherConfig& params) {
+-  unsigned int remainder = (params.length % CHAR_BIT);
+-  const unsigned char* data = params.iv.data<unsigned char>();
+-
+-  if (remainder == 0) {
+-    unsigned int byte_length = params.length / CHAR_BIT;
+-    return BignumPointer(data + params.iv.size() - byte_length, byte_length);
+-  }
+-
+-  unsigned int byte_length =
+-      CeilDiv(params.length, static_cast<size_t>(CHAR_BIT));
+-
+-  std::vector<unsigned char> counter(
+-      data + params.iv.size() - byte_length,
+-      data + params.iv.size());
+-  counter[0] &= ~(0xFF << remainder);
+-
+-  return BignumPointer(counter.data(), counter.size());
+-}
+-
+-std::vector<unsigned char> BlockWithZeroedCounter(
+-    const AESCipherConfig& params) {
+-  unsigned int length_bytes = params.length / CHAR_BIT;
+-  unsigned int remainder = params.length % CHAR_BIT;
+-
+-  const unsigned char* data = params.iv.data<unsigned char>();
+-
+-  std::vector<unsigned char> new_counter_block(data, data + params.iv.size());
+-
+-  size_t index = new_counter_block.size() - length_bytes;
+-  memset(&new_counter_block.front() + index, 0, length_bytes);
+-
+-  if (remainder)
+-    new_counter_block[index - 1] &= 0xFF << remainder;
+-
+-  return new_counter_block;
+-}
+-
+-WebCryptoCipherStatus AES_CTR_Cipher2(const KeyObjectData& key_data,
+-                                      WebCryptoCipherMode cipher_mode,
+-                                      const AESCipherConfig& params,
+-                                      const ByteSource& in,
+-                                      unsigned const char* counter,
+-                                      unsigned char* out) {
+-  auto ctx = CipherCtxPointer::New();
+-  if (!ctx) {
+-    return WebCryptoCipherStatus::FAILED;
+-  }
+-
+-  if (!ctx.init(
+-          params.cipher,
+-          cipher_mode == kWebCryptoCipherEncrypt,
+-          reinterpret_cast<const unsigned char*>(key_data.GetSymmetricKey()),
+-          counter)) {
+-    // Cipher init failed
+-    return WebCryptoCipherStatus::FAILED;
+-  }
+-
+-  int out_len = 0;
+-  int final_len = 0;
+-  ncrypto::Buffer<const unsigned char> buffer = {
+-      .data = in.data<unsigned char>(),
+-      .len = in.size(),
+-  };
+-  if (!ctx.update(buffer, out, &out_len) ||
+-      !ctx.update({}, out + out_len, &final_len, true)) {
+-    return WebCryptoCipherStatus::FAILED;
+-  }
+-
+-  return static_cast<unsigned>(out_len + final_len) != in.size()
+-             ? WebCryptoCipherStatus::FAILED
+-             : WebCryptoCipherStatus::OK;
++WebCryptoCipherStatus AES_Unsupported(Environment*, const KeyObjectData&,
++                                      WebCryptoCipherMode, const AESCipherConfig&,
++                                      const ByteSource&, ByteSource*) {
++  return WebCryptoCipherStatus::FAILED;
+ }
+ 
+-WebCryptoCipherStatus AES_CTR_Cipher(Environment* env,
+-                                     const KeyObjectData& key_data,
+-                                     WebCryptoCipherMode cipher_mode,
+-                                     const AESCipherConfig& params,
+-                                     const ByteSource& in,
+-                                     ByteSource* out) {
+-  auto num_counters = BignumPointer::NewLShift(params.length);
+-  if (!num_counters) return WebCryptoCipherStatus::FAILED;
+-
+-  BignumPointer current_counter = GetCounter(params);
+-
+-  auto num_output = BignumPointer::New();
+-
+-  if (!num_output.setWord(CeilDiv(in.size(), kAesBlockSize))) {
+-    return WebCryptoCipherStatus::FAILED;
+-  }
+-
+-  // Just like in chromium's implementation, if the counter will
+-  // be incremented more than there are counter values, we fail.
+-  if (num_output > num_counters) return WebCryptoCipherStatus::FAILED;
+-
+-  auto remaining_until_reset =
+-      BignumPointer::NewSub(num_counters, current_counter);
+-  if (!remaining_until_reset) {
+-    return WebCryptoCipherStatus::FAILED;
+-  }
+-
+-  // Output size is identical to the input size.
+-  auto buf = DataPointer::Alloc(in.size());
+-
+-  // Also just like in chromium's implementation, if we can process
+-  // the input without wrapping the counter, we'll do it as a single
+-  // call here. If we can't, we'll fallback to the a two-step approach
+-  if (remaining_until_reset >= num_output) {
+-    auto status = AES_CTR_Cipher2(key_data,
+-                                  cipher_mode,
+-                                  params,
+-                                  in,
+-                                  params.iv.data<unsigned char>(),
+-                                  static_cast<unsigned char*>(buf.get()));
+-    if (status == WebCryptoCipherStatus::OK) {
+-      *out = ByteSource::Allocated(buf.release());
+-    }
+-    return status;
+-  }
+-
+-  std::optional<BN_ULONG> remaining_blocks = remaining_until_reset.getWord();
+-  CHECK(remaining_blocks.has_value());
+-  BN_ULONG input_size_part1 = remaining_blocks.value() * kAesBlockSize;
+-
+-  // Encrypt the first part...
+-  auto status =
+-      AES_CTR_Cipher2(key_data,
+-                      cipher_mode,
+-                      params,
+-                      ByteSource::Foreign(in.data<char>(), input_size_part1),
+-                      params.iv.data<unsigned char>(),
+-                      static_cast<unsigned char*>(buf.get()));
+-
+-  if (status != WebCryptoCipherStatus::OK) {
+-    return status;
+-  }
+-
+-  // Wrap the counter around to zero
+-  std::vector<unsigned char> new_counter_block = BlockWithZeroedCounter(params);
+-
+-  auto ptr = static_cast<unsigned char*>(buf.get()) + input_size_part1;
+-  // Encrypt the second part...
+-  status =
+-      AES_CTR_Cipher2(key_data,
+-                      cipher_mode,
+-                      params,
+-                      ByteSource::Foreign(in.data<char>() + input_size_part1,
+-                                          in.size() - input_size_part1),
+-                      new_counter_block.data(),
+-                      ptr);
+-
+-  if (status == WebCryptoCipherStatus::OK) {
+-    *out = ByteSource::Allocated(buf.release());
+-  }
+-
+-  return status;
+-}
+-
+ bool ValidateIV(
+     Environment* env,
+     CryptoJobMode mode,
+     Local<Value> value,
+     AESCipherConfig* params) {
+@@ -439,25 +189,10 @@
+   }
+   params->iv = (IsCryptoJobAsync(mode)) ? iv.ToCopy() : iv.ToByteSource();
+   return true;
+ }
+ 
+-bool ValidateCounter(
+-  Environment* env,
+-  Local<Value> value,
+-  AESCipherConfig* params) {
+-  CHECK(value->IsUint32());  // Length
+-  params->length = value.As<Uint32>()->Value();
+-  if (params->iv.size() != 16 ||
+-      params->length == 0 ||
+-      params->length > 128) {
+-    THROW_ERR_CRYPTO_INVALID_COUNTER(env);
+-    return false;
+-  }
+-  return true;
+-}
+-
+ bool ValidateAuthTag(Environment* env,
+                      Local<Value> value,
+                      AESCipherConfig* params) {
+   if (!value->IsUint32()) {
+     THROW_ERR_CRYPTO_INVALID_TAG_LENGTH(env);
+@@ -488,13 +223,10 @@
+                                   : additional.ToByteSource();
+   }
+   return true;
+ }
+ 
+-void UseDefaultIV(AESCipherConfig* params) {
+-  params->iv = ByteSource::Foreign(kDefaultWrapIV, strlen(kDefaultWrapIV));
+-}
+ }  // namespace
+ 
+ AESCipherConfig::AESCipherConfig(AESCipherConfig&& other) noexcept
+     : variant(other.variant),
+       cipher(other.cipher),
+@@ -535,57 +267,30 @@
+     default:
+       UNREACHABLE();
+   }
+ #undef V
+ 
+-#ifdef OPENSSL_IS_BORINGSSL
+-  // On BoringSSL the KW variants have no backing EVP_CIPHER; they use
+-  // low-level AES_wrap_key / AES_unwrap_key instead.
+-  const bool is_kw = params->variant == AESKeyVariant::KW_128 ||
+-                     params->variant == AESKeyVariant::KW_192 ||
+-                     params->variant == AESKeyVariant::KW_256;
+-
+-  if (is_kw) {
+-    UseDefaultIV(params);
+-    return JustVoid();
+-  }
+-#endif
+-
+   if (!params->cipher) {
+-    THROW_ERR_CRYPTO_UNKNOWN_CIPHER(env);
++    THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env, "cipher is not supported by this Node.js build");
+     return Nothing<void>();
+   }
+ 
+-  if (!params->cipher.isWrapMode()) {
+-    if (!ValidateIV(env, mode, args[offset + 1], params)) {
++  if (!ValidateIV(env, mode, args[offset + 1], params)) {
++    return Nothing<void>();
++  }
++  if (params->cipher.isGcmMode()) {
++    if (!ValidateAuthTag(env, args[offset + 2], params) ||
++        !ValidateAdditionalData(env, mode, args[offset + 3], params)) {
+       return Nothing<void>();
+     }
+-    if (params->cipher.isCtrMode()) {
+-      if (!ValidateCounter(env, args[offset + 2], params)) {
+-        return Nothing<void>();
+-      }
+-    } else if (params->cipher.isGcmMode() || params->cipher.isOcbMode()) {
+-      if (!ValidateAuthTag(env, args[offset + 2], params) ||
+-          !ValidateAdditionalData(env, mode, args[offset + 3], params)) {
+-        return Nothing<void>();
+-      }
+-    }
+-  } else {
+-    UseDefaultIV(params);
+   }
+ 
+   if (params->cipher.isGcmMode()) {
+     if (params->iv.size() == 0) {
+       THROW_ERR_CRYPTO_INVALID_IV(env);
+       return Nothing<void>();
+     }
+-  } else if (params->cipher.isOcbMode()) {
+-    // For OCB mode, allow variable IV lengths (1-15 bytes).
+-    if (params->iv.size() == 0 || params->iv.size() > 15) {
+-      THROW_ERR_CRYPTO_INVALID_IV(env);
+-      return Nothing<void>();
+-    }
+   } else {
+     // For other modes, check against the cipher's expected IV length
+     if (params->iv.size() < static_cast<size_t>(params->cipher.getIvLength())) {
+       THROW_ERR_CRYPTO_INVALID_IV(env);
+       return Nothing<void>();
