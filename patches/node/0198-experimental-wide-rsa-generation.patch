@@ -113,13 +113,17 @@
  
  #include <algorithm>
  #include <string>
-@@ -1310,6 +1311,49 @@
+@@ -1310,6 +1311,53 @@
    if (rsa) {
      const size_t width = gshim_rsa_modulus_len(rsa);
      if (width == 0) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
-+    if (width > 2048 && (recover || (cipher == ncrypto::Cipher::encrypt && operation == PublicKeyCipher::kPublic))) {
-+      ERR_raise(ERR_LIB_RSA, RSA_R_MODULUS_TOO_LARGE);
-+      return ThrowCryptoError(env, ERR_get_error());
++    if (recover || (cipher == ncrypto::Cipher::encrypt && operation == PublicKeyCipher::kPublic)) {
++      const int guard = gshim_rsa_public_operation_guard(rsa);
++      if (guard == 2 || guard == 3) {
++        ERR_raise(ERR_LIB_RSA, guard == 2 ? RSA_R_MODULUS_TOO_LARGE : RSA_R_BAD_E_VALUE);
++        return ThrowCryptoError(env, ERR_get_error());
++      }
++      if (guard != 1) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
 +    }
 +    if (GetOwnedRsaPssInfo(rsa).kind != 0) {
 +      ERR_raise(ERR_LIB_PROV, sign ? PROV_R_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE
@@ -163,7 +167,7 @@
      if (padding == RSA_PKCS1_PADDING && (sign || recover)) {
        auto result = ncrypto::DataPointer::SecureAlloc(width);
        if (!result) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
-@@ -1320,7 +1364,37 @@
+@@ -1320,7 +1368,37 @@
          // Preserve their diagnostics for converted legacy keys until it can
          // report the underlying failure precisely.
          if (recover && imported_rsa) goto legacy_cipher;

@@ -1,0 +1,55 @@
+--- a/src/crypto/crypto_rsa.cc
++++ b/src/crypto/crypto_rsa.cc
+@@ -455,23 +455,22 @@
+ 
+ bool GetRsaKeyDetail(Environment* env,
+                      const KeyObjectData& key,
+                      Local<Object> target) {
+   if (const auto* owned = key.GetRsa()) {
+-    uint32_t bits = 0, exponent = 0;
+-    if (!gshim_rsa_public_details(owned, &bits, &exponent)) return false;
++    uint32_t bits = 0;
++    const size_t exponent_capacity = gshim_rsa_modulus_len(owned);
++    auto exponent = ncrypto::DataPointer::Alloc(exponent_capacity);
++    if (!exponent) return false;
++    size_t exponent_length = 0;
++    if (!gshim_rsa_public_details_full(owned, &bits, exponent.get<uint8_t>(), exponent_capacity,
++                                       &exponent_length)) return false;
+     if (target->Set(env->context(), env->modulus_length_string(),
+                     Number::New(env->isolate(), bits)).IsNothing()) return false;
+-    unsigned char bytes[4] = {static_cast<unsigned char>(exponent >> 24),
+-                              static_cast<unsigned char>(exponent >> 16),
+-                              static_cast<unsigned char>(exponent >> 8),
+-                              static_cast<unsigned char>(exponent)};
+-    size_t start = 0;
+-    while (start < 3 && bytes[start] == 0) ++start;
+-    auto value = ArrayBuffer::NewBackingStore(env->isolate(), 4 - start,
++    auto value = ArrayBuffer::NewBackingStore(env->isolate(), exponent_length,
+                                               BackingStoreInitializationMode::kUninitialized);
+-    memcpy(value->Data(), bytes + start, 4 - start);
++    memcpy(value->Data(), exponent.get<uint8_t>(), exponent_length);
+     if (target->Set(env->context(), env->public_exponent_string(),
+                     ArrayBuffer::New(env->isolate(), std::move(value))).IsNothing()) return false;
+     const auto pss = GetOwnedRsaPssInfo(owned);
+     if (pss.kind < 0) return false;
+     if (pss.kind == 2) {
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -879,11 +879,16 @@
+   if (config.format != EVPKeyPointer::PKFormatType::DER &&
+       config.format != EVPKeyPointer::PKFormatType::PEM) {
+     THROW_ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS(env);
+     return {};
+   }
+-  auto encoded = ncrypto::DataPointer::SecureAlloc(16384);
++  const size_t width = gshim_rsa_modulus_len(key.GetRsa());
++  if (width == 0 || width > (SIZE_MAX - 256) / 8) {
++    THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA key export failed");
++    return {};
++  }
++  auto encoded = ncrypto::DataPointer::SecureAlloc(width * 8 + 256);
+   size_t size = 0;
+   if (!encoded || !gshim_rsa_export_der(key.GetRsa(), format, encoded.get<uint8_t>(), encoded.size(), &size)) {
+     THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA key export failed");
+     return {};
+   }

@@ -25,10 +25,10 @@ impl RsaKey {
 
 fn wide_public(key: &WideSigningKey) -> Option<Arc<OaepPublicKey>> {
     let public = key.try_public_key().ok()?;
-    let cap = key.modulus_len_bytes().checked_add(64)?;
+    let cap = key.modulus_len_bytes().checked_mul(2)?.checked_add(64)?;
     let mut der = rsa_output_buffer(cap)?;
     let der = public.to_spki_der(&mut der).ok()?;
-    OaepPublicKey::from_spki_der(der).ok().map(Arc::new)
+    OaepPublicKey::from_spki_der_legacy(der).ok().map(Arc::new)
 }
 
 fn public_key(key: &RsaKey) -> Option<Arc<OaepPublicKey>> {
@@ -50,8 +50,15 @@ fn rsa_output_buffer(width: usize) -> Option<zeroize::Zeroizing<Vec<u8>>> {
 fn wide_private_pkcs1(der: &[u8]) -> bool {
     let Some((0x30, sequence, [])) = crate::x509::tlv(der) else { return false };
     let Some((0x02, _, rest)) = crate::x509::tlv(sequence) else { return false };
-    let Some((0x02, modulus, _)) = crate::x509::tlv(rest) else { return false };
-    modulus.iter().skip_while(|&&byte| byte == 0).count() > 1024
+    let Some((0x02, modulus, mut rest)) = crate::x509::tlv(rest) else { return false };
+    if modulus.iter().skip_while(|&&byte| byte == 0).count() > 1024 { return true; }
+    for _ in 0..2 {
+        let Some((0x02, _, next)) = crate::x509::tlv(rest) else { return false };
+        rest = next;
+    }
+    let Some((0x02, p, rest)) = crate::x509::tlv(rest) else { return false };
+    let Some((0x02, q, _)) = crate::x509::tlv(rest) else { return false };
+    [p, q].iter().any(|factor| factor.iter().skip_while(|&&byte| byte == 0).count() > 512)
 }
 
 fn wide_private_pkcs8(der: &[u8]) -> bool {
@@ -161,7 +168,7 @@ pub unsafe extern "C" fn gshim_rsa_oaep_key(
     let params = graviola::public_key_encryption::rsa::OaepParameters { digest: hash, mgf1_digest: mgf1_hash };
     // The pinned reference rejects oversized public RSA operations; private
     // generation and private decryption have separate contracts.
-    if encrypt == 1 && key.modulus_len() > 2048 { return 0; }
+    if encrypt == 1 && public_operation_guard(key) != Some(1) { return 0; }
     let Some(mut result) = rsa_output_buffer(key.modulus_len()) else { return 0 };
     let length = match (&key.material, encrypt) {
         (RsaMaterial::Public(key), 1) => key.encrypt(data, label, params, &mut result).map(|v| v.len()),
@@ -381,7 +388,7 @@ pub unsafe extern "C" fn gshim_rsa_verify_prehashed(
     // SAFETY: the key and input buffers are valid for the call.
     let (Some(key), Some(hash), Some(signature)) = (unsafe { super::shared(key) },
         unsafe { super::input(hash, hash_len) }, unsafe { super::input(signature, signature_len) }) else { return 0 };
-    if key.modulus_len() > 2048 { return 0; }
+    if public_operation_guard(key) != Some(1) { return 0; }
     let Some(algorithm) = signature_digest(digest) else { return 0 };
     let Some(public) = public_key(key) else { return 0 };
     let verify = public.verifying_key();
@@ -416,7 +423,7 @@ pub(crate) fn verify_certificate_signature(
 ) -> Option<bool> {
     use crate::rsa_pss::RsaAlgorithm;
     use graviola::signing::rsa::{PssParameters, PssVerifySalt};
-    if key.modulus_len() > 2048 { return Some(false); }
+    if public_operation_guard(key)? != 1 { return Some(false); }
     let algorithm = signature_digest(digest)?;
     let public = public_key(key)?;
     let verifier = public.verifying_key();
@@ -437,9 +444,9 @@ pub(crate) fn verify_certificate_signature(
     Some(result.is_ok())
 }
 
-fn public_parameters(key: &RsaKey) -> Option<(u32, u32)> {
+fn public_parameters(key: &RsaKey) -> Option<(u32, Vec<u8>)> {
     let public = public_key(key)?;
-    let mut der = rsa_output_buffer(key.modulus_len().checked_add(64)?)?;
+    let mut der = rsa_output_buffer(key.modulus_len().checked_mul(2)?.checked_add(64)?)?;
     let der = public.to_pkcs1_der(&mut der).ok()?;
     let (0x30, sequence, []) = crate::x509::tlv(der)? else { return None };
     let (0x02, modulus, rest) = crate::x509::tlv(sequence)? else { return None };
@@ -447,11 +454,29 @@ fn public_parameters(key: &RsaKey) -> Option<(u32, u32)> {
     let first_nonzero = modulus.iter().position(|&byte| byte != 0)?;
     let modulus = &modulus[first_nonzero..];
     let bit_length = modulus.len() * 8 - modulus[0].leading_zeros() as usize;
-    let mut value = 0u32;
-    for &byte in public_exponent.iter().skip_while(|&&byte| byte == 0) {
-        value = value.checked_mul(256)?.checked_add(u32::from(byte))?;
-    }
-    Some((u32::try_from(bit_length).ok()?, value))
+    let start = public_exponent.iter().position(|&byte| byte != 0)?;
+    let bytes = &public_exponent[start..];
+    let mut exponent = Vec::new();
+    exponent.try_reserve_exact(bytes.len()).ok()?;
+    exponent.extend_from_slice(bytes);
+    Some((u32::try_from(bit_length).ok()?, exponent))
+}
+
+// Mirror the pinned reference's separate public-operation bounds.
+fn public_operation_guard(key: &RsaKey) -> Option<i32> {
+    let (bits, exponent) = public_parameters(key)?;
+    Some(if bits > 16384 { 2 } else if bits > 3072 && exponent.len() > 8 { 3 } else { 1 })
+}
+
+/// Return 1 for an allowed public operation, 2 for oversized modulus,
+/// 3 for oversized exponent, or 0 on failure.
+/// # Safety
+/// The key must be a live handle for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_public_operation_guard(key: *const RsaKey) -> i32 {
+    // SAFETY: the caller retains a live key handle.
+    let Some(key) = (unsafe { super::shared(key) }) else { return 0 };
+    public_operation_guard(key).unwrap_or(0)
 }
 
 /// # Safety
@@ -464,11 +489,35 @@ pub unsafe extern "C" fn gshim_rsa_public_details(
     if bits.is_null() || exponent.is_null() { return 0; }
     // SAFETY: the caller retains a live key handle.
     let Some(key) = (unsafe { super::shared(key) }) else { return 0 };
-    let Some((bit_length, value)) = public_parameters(key) else { return 0 };
+    let Some((bit_length, bytes)) = public_parameters(key) else { return 0 };
+    let mut value = 0u32;
+    for byte in bytes { let Some(next) = value.checked_mul(256).and_then(|v| v.checked_add(u32::from(byte))) else { return 0 }; value = next; }
     // SAFETY: the caller provides aligned, writable, disjoint output pointers.
     unsafe { *bits = bit_length; }
     // SAFETY: the caller provides aligned, writable, disjoint output pointers.
     unsafe { *exponent = value; }
+    1
+}
+
+/// # Safety
+/// The key must be live. `bits` and `length` must be aligned and writable;
+/// `exponent` must be writable for `cap` bytes. All outputs must be disjoint
+/// from each other and the key for the duration of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_public_details_full(
+    key: *const RsaKey, bits: *mut u32, exponent: *mut u8, cap: usize, length: *mut usize,
+) -> i32 {
+    if bits.is_null() || exponent.is_null() || length.is_null() { return 0; }
+    // SAFETY: the caller retains a live key handle.
+    let Some(key) = (unsafe { super::shared(key) }) else { return 0 };
+    let Some((bit_length, bytes)) = public_parameters(key) else { return 0 };
+    if bytes.len() > cap { return 0; }
+    // SAFETY: bits is writable and disjoint.
+    unsafe { *bits = bit_length; }
+    // SAFETY: length is writable and disjoint.
+    unsafe { *length = bytes.len(); }
+    // SAFETY: exponent has capacity for the bytes and is disjoint.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), exponent, bytes.len()); }
     1
 }
 
@@ -668,7 +717,7 @@ pub unsafe extern "C" fn gshim_rsa_pkcs1_message(
     // SAFETY: the key is live and input buffer readable.
     let (Some(key), Some(data)) = (unsafe { super::shared(key) }, unsafe { super::input(data, data_len) }) else { return 0 };
     if !matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) { return 0; }
-    if operation == 2 && key.modulus_len() > 2048 { return 0; }
+    if operation == 2 && public_operation_guard(key) != Some(1) { return 0; }
     let Some(mut result) = rsa_output_buffer(key.modulus_len()) else { return 0 };
     let signed = match (&key.material, operation) {
         (RsaMaterial::Private(key), 1) => key.signing_key().sign_pkcs1_message(data, &mut result).map(|value| value.len()),
@@ -694,7 +743,7 @@ fn raw_input_in_range(key: &RsaKey, input: &[u8]) -> Option<bool> {
     use subtle::{Choice, ConstantTimeEq, ConstantTimeLess};
     let public = public_key(key)?;
     let width = key.modulus_len();
-    let mut der = rsa_output_buffer(width.checked_add(64)?)?;
+    let mut der = rsa_output_buffer(width.checked_mul(2)?.checked_add(64)?)?;
     let der = public.to_pkcs1_der(&mut der).ok()?;
     let (0x30, sequence, []) = crate::x509::tlv(der)? else { return None };
     let (0x02, modulus, _) = crate::x509::tlv(sequence)? else { return None };
@@ -727,7 +776,7 @@ pub unsafe extern "C" fn gshim_rsa_raw(
     let (Some(key), Some(data)) = (unsafe { super::shared(key) }, unsafe { super::input(data, data_len) }) else { return 0 };
     if !matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) { return 0; }
     let width = key.modulus_len();
-    if data.len() > width || out_cap < width || (private == 0 && width > 2048) { return 0; }
+    if data.len() > width || out_cap < width || (private == 0 && public_operation_guard(key) != Some(1)) { return 0; }
     match raw_input_in_range(key, data) {
         Some(true) => {},
         Some(false) => return 2,
@@ -763,8 +812,8 @@ pub unsafe extern "C" fn gshim_rsa_public_equals(left: *const RsaKey, right: *co
        matches!(right.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) { return 0; }
     let Some(left_public) = public_key(left) else { return 0 };
     let Some(right_public) = public_key(right) else { return 0 };
-    let Some(mut left_der) = left.modulus_len().checked_add(64).and_then(rsa_output_buffer) else { return 0 };
-    let Some(mut right_der) = right.modulus_len().checked_add(64).and_then(rsa_output_buffer) else { return 0 };
+    let Some(mut left_der) = left.modulus_len().checked_mul(2).and_then(|n| n.checked_add(64)).and_then(rsa_output_buffer) else { return 0 };
+    let Some(mut right_der) = right.modulus_len().checked_mul(2).and_then(|n| n.checked_add(64)).and_then(rsa_output_buffer) else { return 0 };
     let (Ok(left_der), Ok(right_der)) = (left_public.to_pkcs1_der(&mut left_der), right_public.to_pkcs1_der(&mut right_der)) else { return 0 };
     i32::from(left_der == right_der)
 }

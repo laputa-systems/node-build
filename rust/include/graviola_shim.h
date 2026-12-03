@@ -392,10 +392,14 @@ int gshim_rsa_pss_details(const gshim_rsa_key* key, int* hash, int* mgf1_hash, s
 int gshim_rsa_public_equals(const gshim_rsa_key* left, const gshim_rsa_key* right);
 /* Returns public modulus bit length and exponent for either key type. */
 int gshim_rsa_public_details(const gshim_rsa_key* key, uint32_t* bits, uint32_t* exponent);
+int gshim_rsa_public_details_full(const gshim_rsa_key* key, uint32_t* bits, uint8_t* exponent,
+                                  size_t capacity, size_t* length);
 /* Returns a separately owned public-only handle. */
 gshim_rsa_key* gshim_rsa_public_only(const gshim_rsa_key* key);
 /* Returns the modulus width in bytes, or zero for a null key. */
 size_t gshim_rsa_modulus_len(const gshim_rsa_key* key);
+/* 1 allowed; 2 modulus too large; 3 exponent too large; 0 failure. */
+int gshim_rsa_public_operation_guard(const gshim_rsa_key* key);
 void gshim_rsa_free(gshim_rsa_key* key);
 /* RSA signatures consume a digest identified by GSHIM_SHA*. Padding is 1 for
  * PKCS#1 v1.5 or 6 for PSS. PSS salt -1 means digest length; -2 means maximum
