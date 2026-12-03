@@ -1551,6 +1551,26 @@ mod tests {
     }
 
     #[test]
+    fn raw_fingerprint_ffi_hashes_exact_bytes_and_rejects_invalid_fields() {
+        use super::{fingerprint, gshim_x509_fingerprint, gshim_x509_value_free, X509Value};
+        use crate::DigestAlg;
+        let data = b"not a certificate";
+        for (field, algorithm) in [(9, DigestAlg::Sha1), (10, DigestAlg::Sha256), (11, DigestAlg::Sha512)] {
+            let mut value = std::ptr::null_mut::<X509Value>();
+            // SAFETY: data and output slot are live and disjoint.
+            assert_eq!(unsafe { gshim_x509_fingerprint(data.as_ptr(), data.len(), field, &mut value) }, 1);
+            // SAFETY: success returns a live value owned by the caller.
+            assert_eq!(unsafe { &(*value).bytes }, fingerprint(data, algorithm).as_bytes());
+            // SAFETY: value has not been released.
+            unsafe { gshim_x509_value_free(value) };
+        }
+        let mut value = std::ptr::dangling_mut::<X509Value>();
+        // SAFETY: data and output slot are live and disjoint.
+        assert_eq!(unsafe { gshim_x509_fingerprint(data.as_ptr(), data.len(), 99, &mut value) }, -1);
+        assert!(value.is_null());
+    }
+
+    #[test]
     fn serial_numbers_match_node_for_sign_and_minimal_integer_encoding() {
         use super::serial_number;
         for (bytes, expected) in [
@@ -1945,6 +1965,10 @@ fn certificate_pem(der: &[u8]) -> Vec<u8> {
     encoded
 }
 
+fn fingerprint_algorithm(field: i32) -> Option<super::DigestAlg> {
+    match field { 9 => Some(super::DigestAlg::Sha1), 10 => Some(super::DigestAlg::Sha256), 11 => Some(super::DigestAlg::Sha512), _ => None }
+}
+
 fn fingerprint(data: &[u8], algorithm: super::DigestAlg) -> String {
     let mut digest = super::DigestState::new(algorithm);
     digest.update(data);
@@ -1959,6 +1983,21 @@ fn fingerprint(data: &[u8], algorithm: super::DigestAlg) -> String {
         output.push(char::from(HEX[usize::from(byte & 0x0f)]));
     }
     output
+}
+
+/// # Safety
+/// `data` is readable for `len` bytes and `value` is a writable, disjoint slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_x509_fingerprint(data: *const u8, len: usize, field: i32, value: *mut *mut X509Value) -> i32 {
+    // SAFETY: the caller provides a writable output slot.
+    let Some(value) = (unsafe { value.as_mut() }) else { return -1 };
+    *value = std::ptr::null_mut();
+    // SAFETY: the caller provides a readable input span disjoint from the slot.
+    let Some(data) = (unsafe { super::input(data, len) }) else { return -1 };
+    let Some(algorithm) = fingerprint_algorithm(field) else { return -1 };
+    *value = Box::into_raw(Box::new(X509Value { bytes: fingerprint(data, algorithm).into_bytes() }));
+    super::record_service("x509:fingerprint-raw");
+    1
 }
 
 fn serial_number(input: &[u8]) -> Option<String> {
@@ -2415,7 +2454,7 @@ fn field_value(cert: &X509Handle, field: i32) -> Result<Option<Vec<u8>>, ()> {
             return Ok(Some(if field == 23 { rsa.modulus.as_bytes() } else { rsa.exponent.as_bytes() }.to_vec()));
         }
         9..=11 => {
-            let algorithm = match field { 9 => super::DigestAlg::Sha1, 10 => super::DigestAlg::Sha256, 11 => super::DigestAlg::Sha512, _ => return Err(()) };
+            let algorithm = fingerprint_algorithm(field).ok_or(())?;
             return Ok(Some(fingerprint(&cert.raw_der, algorithm).into_bytes()));
         }
         _ => return Err(()),
