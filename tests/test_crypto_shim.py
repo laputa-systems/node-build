@@ -695,7 +695,7 @@ class SymbolTest(unittest.TestCase):
         exported = re.findall(r'#\[unsafe\(no_mangle\)\]\npub (?:unsafe )?extern "C" fn (\w+)', source)
         self.assertEqual(sorted(exported), self.declared)
 
-        self.assertEqual(len(self.declared), 124)
+        self.assertEqual(len(self.declared), 127)
 
 
     def nm(self, names, extra: str = "") -> str:
