@@ -1,0 +1,774 @@
+--- a/deps/ncrypto/ncrypto.h
++++ b/deps/ncrypto/ncrypto.h
+@@ -510,17 +510,18 @@
+   inline Cipher& operator=(const EVP_CIPHER* cipher) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+     fetched_cipher_.reset();
+ #endif
+     cipher_ = cipher;
++    owned_nid_ = 0;
+     return *this;
+   }
+   NCRYPTO_DISALLOW_MOVE(Cipher)
+ 
+   inline const EVP_CIPHER* get() const { return cipher_; }
+   inline operator const EVP_CIPHER*() const { return cipher_; }
+-  inline operator bool() const { return cipher_ != nullptr; }
++  inline operator bool() const { return cipher_ != nullptr || owned_nid_ != 0; }
+ 
+   int getNid() const;
+   bool isOwnedNodeCipher() const;
+   int getMode() const;
+   int getIvLength() const;
+@@ -549,10 +550,11 @@
+ 
+   static const Cipher FromName(const char* name, CipherCache* cache = nullptr);
+   static const Cipher FromNameForKeyEncoding(const char* name);
+   static const Cipher FromNid(int nid, CipherCache* cache = nullptr);
+   static const Cipher FromCtx(const CipherCtxPointer& ctx);
++  static void ForEachOwned(const std::function<void(const char*)>& callback);
+ 
+   // Lazily resolves common ciphers. If the underlying implementation does not
+   // support the requested cipher, the returned Cipher will be empty.
+   static const Cipher& AES_128_CBC();
+   static const Cipher& AES_192_CBC();
+@@ -596,11 +598,13 @@
+   static constexpr bool IsValidGCMTagLength(unsigned int tag_len) {
+     return tag_len == 4 || tag_len == 8 || (tag_len >= 12 && tag_len <= 16);
+   }
+ 
+  private:
++  explicit Cipher(int owned_nid) : owned_nid_(owned_nid) {}
+   const EVP_CIPHER* cipher_ = nullptr;
++  int owned_nid_ = 0;
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   explicit Cipher(DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free> cipher);
+   DeleteFnPtr<EVP_CIPHER, EVP_CIPHER_free> fetched_cipher_;
+ #endif
+ };
+@@ -962,24 +966,22 @@
+ class CipherCtxPointer final {
+  public:
+   static CipherCtxPointer New();
+ 
+   CipherCtxPointer() = default;
+-  explicit CipherCtxPointer(EVP_CIPHER_CTX* ctx);
++  explicit CipherCtxPointer(bool active);
+   CipherCtxPointer(CipherCtxPointer&& other) noexcept;
+   CipherCtxPointer& operator=(CipherCtxPointer&& other) noexcept;
+   NCRYPTO_DISALLOW_COPY(CipherCtxPointer)
+   ~CipherCtxPointer();
+ 
+   inline bool operator==(std::nullptr_t) const noexcept {
+-    return ctx_ == nullptr;
++    return !active_;
+   }
+-  inline operator bool() const { return ctx_ != nullptr; }
+-  inline EVP_CIPHER_CTX* get() const { return ctx_.get(); }
+-  inline operator EVP_CIPHER_CTX*() const { return ctx_.get(); }
+-  void reset(EVP_CIPHER_CTX* ctx = nullptr);
+-  EVP_CIPHER_CTX* release();
++  inline operator bool() const { return active_; }
++  const Cipher& cipher() const { return cipher_; }
++  void reset();
+ 
+   void setAllowWrap();
+ 
+   bool setKeyLength(size_t length);
+   bool setIvLength(size_t length);
+@@ -1015,11 +1017,13 @@
+               bool finalize = false);
+   bool getAeadTag(size_t len, unsigned char* out);
+   size_t finalOutputSize() const;
+ 
+  private:
+-  DeleteFnPtr<EVP_CIPHER_CTX, EVP_CIPHER_CTX_free> ctx_;
++  bool active_ = false;
++  Cipher cipher_;
++  size_t iv_length_ = 0;
+   DeleteFnPtr<gshim_aead, gshim_aead_free> shim_;
+   DeleteFnPtr<gshim_cbc, gshim_cbc_free> cbc_;
+ };
+ 
+ // Known key algorithms are identified by provider names, never synthetic NIDs.
+--- a/deps/ncrypto/ncrypto.cc
++++ b/deps/ncrypto/ncrypto.cc
+@@ -62,18 +62,10 @@
+ }
+ using StoreCtxPointer = DeleteFnPtr<OSSL_STORE_CTX, CloseStoreCtx>;
+ using UIMethodPointer = DeleteFnPtr<UI_METHOD, UI_destroy_method>;
+ #endif
+ 
+-const EVP_CIPHER* GetCipherCtxCipher(const EVP_CIPHER_CTX* ctx) {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  return EVP_CIPHER_CTX_get0_cipher(ctx);
+-#else
+-  return EVP_CIPHER_CTX_cipher(ctx);
+-#endif
+-}
+-
+ const EVP_MD* GetDigestCtxMd(const EVP_MD_CTX* ctx) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER || NCRYPTO_USE_BORINGSSL
+   return EVP_MD_CTX_get0_md(ctx);
+ #else
+   return EVP_MD_CTX_md(ctx);
+@@ -117,12 +109,12 @@
+   return false;
+ }
+ 
+ constexpr size_t kShimNonceLength = 12;
+ 
+-int ShimAead(const EVP_CIPHER* cipher) {
+-  switch (EVP_CIPHER_get_nid(cipher)) {
++int ShimAead(int nid) {
++  switch (nid) {
+     case NID_aes_128_gcm:
+       return GSHIM_AES_128_GCM;
+     case NID_aes_256_gcm:
+       return GSHIM_AES_256_GCM;
+     case NID_chacha20_poly1305:
+@@ -4176,11 +4168,11 @@
+ 
+   return ciphers_[id].get();
+ }
+ #endif
+ 
+-Cipher::Cipher(const Cipher& other) : cipher_(other.cipher_) {
++Cipher::Cipher(const Cipher& other) : cipher_(other.cipher_), owned_nid_(other.owned_nid_) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+   if (other.fetched_cipher_ != nullptr) {
+     if (EVP_CIPHER_up_ref(other.fetched_cipher_.get()) == 1) {
+       fetched_cipher_.reset(other.fetched_cipher_.get());
+     } else {
+@@ -4204,14 +4196,44 @@
+   } else {
+     fetched_cipher_.reset();
+   }
+ #endif
+   cipher_ = other.cipher_;
++  owned_nid_ = other.owned_nid_;
+   return *this;
+ }
+ 
++namespace {
++struct OwnedCipherName { const char* name; int nid; bool listed; };
++constexpr OwnedCipherName kOwnedCipherNames[] = {
++    {"aes-128-cbc", NID_aes_128_cbc, true},
++    {"aes-128-gcm", NID_aes_128_gcm, true},
++    {"aes-192-cbc", NID_aes_192_cbc, true},
++    {"aes-256-cbc", NID_aes_256_cbc, true},
++    {"aes-256-gcm", NID_aes_256_gcm, true},
++    {"aes128", NID_aes_128_cbc, true},
++    {"aes192", NID_aes_192_cbc, true},
++    {"aes256", NID_aes_256_cbc, true},
++    {"chacha20-poly1305", NID_chacha20_poly1305, true},
++    {"id-aes128-gcm", NID_aes_128_gcm, true},
++    {"id-aes256-gcm", NID_aes_256_gcm, true},
++    {"2.16.840.1.101.3.4.1.2", NID_aes_128_cbc, false},
++    {"2.16.840.1.101.3.4.1.22", NID_aes_192_cbc, false},
++    {"2.16.840.1.101.3.4.1.42", NID_aes_256_cbc, false},
++    {"2.16.840.1.101.3.4.1.6", NID_aes_128_gcm, false},
++    {"2.16.840.1.101.3.4.1.46", NID_aes_256_gcm, false},
++};
++}  // namespace
++
++void Cipher::ForEachOwned(const std::function<void(const char*)>& callback) {
++  for (const auto& entry : kOwnedCipherNames) if (entry.listed) callback(entry.name);
++}
++
+ const Cipher Cipher::FromName(const char* name, CipherCache* cache) {
++  for (const auto& entry : kOwnedCipherNames) {
++    if (CaseInsensitiveNameEqual()(name, entry.name)) return Cipher(entry.nid);
++  }
+   const EVP_CIPHER* cipher = EVP_get_cipherbyname(name);
+   if (cipher != nullptr) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+     if (!IsSupportedLegacyCipher(cipher)) return Cipher();
+ #endif
+@@ -4256,10 +4278,16 @@
+   // Preserve serializer errors for known ciphers that cannot be fetched.
+   return Cipher(EVP_get_cipherbyname(name));
+ }
+ 
+ const Cipher Cipher::FromNid(int nid, CipherCache* cache) {
++  switch (nid) {
++    case NID_aes_128_cbc: case NID_aes_192_cbc: case NID_aes_256_cbc:
++    case NID_aes_128_gcm: case NID_aes_256_gcm: case NID_chacha20_poly1305:
++      return Cipher(nid);
++    default: break;
++  }
+   const EVP_CIPHER* cipher = EVP_get_cipherbynid(nid);
+   if (cipher != nullptr) {
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+     if (!IsSupportedLegacyCipher(cipher)) return Cipher();
+ #endif
+@@ -4275,11 +4303,11 @@
+ 
+   return Cipher();
+ }
+ 
+ const Cipher Cipher::FromCtx(const CipherCtxPointer& ctx) {
+-  return Cipher(GetCipherCtxCipher(ctx.get()));
++  return Cipher(ctx.cipher());
+ }
+ 
+ namespace {
+ template <int nid>
+ const Cipher& GetPredefinedCipher() {
+@@ -4353,93 +4381,105 @@
+ const Cipher& Cipher::CHACHA20_POLY1305() {
+   return GetPredefinedCipher<NID_chacha20_poly1305>();
+ }
+ 
+ bool Cipher::isGcmMode() const {
+-  if (!cipher_) return false;
++  if (!*this) return false;
+   return getMode() == EVP_CIPH_GCM_MODE;
+ }
+ 
+ bool Cipher::isWrapMode() const {
+-  if (!cipher_) return false;
++  if (!*this) return false;
+   return getMode() == EVP_CIPH_WRAP_MODE;
+ }
+ 
+ bool Cipher::isCtrMode() const {
+-  if (!cipher_) return false;
++  if (!*this) return false;
+   return getMode() == EVP_CIPH_CTR_MODE;
+ }
+ 
+ bool Cipher::isCcmMode() const {
+-  if (!cipher_) return false;
++  if (!*this) return false;
+   return getMode() == EVP_CIPH_CCM_MODE;
+ }
+ 
+ bool Cipher::isCtsMode() const {
+-  if (!cipher_) return false;
++  if (!*this) return false;
+ #if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  return (EVP_CIPHER_get_flags(cipher_) & EVP_CIPH_FLAG_CTS) != 0;
++  return cipher_ && (EVP_CIPHER_get_flags(cipher_) & EVP_CIPH_FLAG_CTS) != 0;
+ #else
+   return false;
+ #endif
+ }
+ 
+ bool Cipher::isOcbMode() const {
+-  if (!cipher_) return false;
++  if (!*this) return false;
+   return getMode() == EVP_CIPH_OCB_MODE;
+ }
+ 
+ bool Cipher::isSivMode() const {
+-  if (!cipher_) return false;
++  if (!*this) return false;
+ #if OPENSSL_WITH_AES_SIV
+   return getMode() == EVP_CIPH_SIV_MODE;
+ #else
+   return false;
+ #endif
+ }
+ 
+ bool Cipher::isGcmSivMode() const {
+-  if (!cipher_) return false;
++  if (!*this) return false;
+ #if OPENSSL_WITH_AES_GCM_SIV
+   return getMode() == EVP_CIPH_GCM_SIV_MODE;
+ #else
+   return false;
+ #endif
+ }
+ 
+ bool Cipher::isStreamMode() const {
+-  if (!cipher_) return false;
++  if (!*this) return false;
+   return getMode() == EVP_CIPH_STREAM_CIPHER;
+ }
+ 
+ bool Cipher::isChaCha20Poly1305() const {
+-  if (!cipher_) return false;
++  if (!*this) return false;
+   return getNid() == NID_chacha20_poly1305;
+ }
+ 
+ int Cipher::getMode() const {
+-  if (!cipher_) return 0;
++  if (!*this) return 0;
++  if (owned_nid_) return owned_nid_ == NID_chacha20_poly1305 ? EVP_CIPH_STREAM_CIPHER :
++      (owned_nid_ == NID_aes_128_gcm || owned_nid_ == NID_aes_256_gcm ? EVP_CIPH_GCM_MODE : EVP_CIPH_CBC_MODE);
+   return EVP_CIPHER_mode(cipher_);
+ }
+ 
+ int Cipher::getIvLength() const {
+-  if (!cipher_) return 0;
++  if (!*this) return 0;
++  if (owned_nid_) return getMode() == EVP_CIPH_CBC_MODE ? 16 : 12;
+   return EVP_CIPHER_iv_length(cipher_);
+ }
+ 
+ int Cipher::getKeyLength() const {
+-  if (!cipher_) return 0;
++  if (!*this) return 0;
++  if (owned_nid_) {
++    switch (owned_nid_) {
++      case NID_aes_128_cbc: case NID_aes_128_gcm: return 16;
++      case NID_aes_192_cbc: return 24;
++      default: return 32;
++    }
++  }
+   return EVP_CIPHER_key_length(cipher_);
+ }
+ 
+ int Cipher::getBlockSize() const {
+-  if (!cipher_) return 0;
++  if (!*this) return 0;
++  if (owned_nid_) return getMode() == EVP_CIPH_CBC_MODE ? 16 : 1;
+   return EVP_CIPHER_block_size(cipher_);
+ }
+ 
+ int Cipher::getNid() const {
+-  if (!cipher_) return 0;
++  if (!*this) return 0;
++  if (owned_nid_) return owned_nid_;
+   return EVP_CIPHER_nid(cipher_);
+ }
+ 
+ bool Cipher::isOwnedNodeCipher() const {
+   switch (getNid()) {
+@@ -4454,11 +4494,11 @@
+       return false;
+   }
+ }
+ 
+ std::string_view Cipher::getModeLabel() const {
+-  if (!cipher_) return {};
++  if (!*this) return {};
+   switch (getMode()) {
+     case EVP_CIPH_CCM_MODE:
+       return "ccm";
+     case EVP_CIPH_CFB_MODE:
+       return "cfb";
+@@ -4491,11 +4531,22 @@
+   }
+   return "{unknown}";
+ }
+ 
+ const char* Cipher::getName() const {
+-  if (!cipher_) return {};
++  if (!*this) return {};
++  if (owned_nid_) {
++    switch (owned_nid_) {
++      case NID_aes_128_cbc: return "AES-128-CBC";
++      case NID_aes_192_cbc: return "AES-192-CBC";
++      case NID_aes_256_cbc: return "AES-256-CBC";
++      case NID_aes_128_gcm: return "id-aes128-GCM";
++      case NID_aes_256_gcm: return "id-aes256-GCM";
++      case NID_chacha20_poly1305: return "ChaCha20-Poly1305";
++      default: return nullptr;
++    }
++  }
+   // OBJ_nid2sn(EVP_CIPHER_nid(cipher)) is used here instead of
+   // EVP_CIPHER_name(cipher) for compatibility with BoringSSL.
+   const int nid = getNid();
+   if (nid != NID_undef) {
+     const char* name = OBJ_nid2sn(nid);
+@@ -4538,254 +4589,120 @@
+ }
+ 
+ // ============================================================================
+ 
+ CipherCtxPointer CipherCtxPointer::New() {
+-  auto ret = CipherCtxPointer(EVP_CIPHER_CTX_new());
+-  if (!ret) return {};
+-  EVP_CIPHER_CTX_reset(ret.get());
+-  return ret;
++  return CipherCtxPointer(true);
+ }
+ 
+-CipherCtxPointer::CipherCtxPointer(EVP_CIPHER_CTX* ctx) : ctx_(ctx) {}
++CipherCtxPointer::CipherCtxPointer(bool active) : active_(active) {}
+ 
+ CipherCtxPointer::CipherCtxPointer(CipherCtxPointer&& other) noexcept
+-    : ctx_(other.release()), shim_(std::move(other.shim_)),
+-      cbc_(std::move(other.cbc_)) {}
++    : active_(other.active_), cipher_(other.cipher_), iv_length_(other.iv_length_),
++      shim_(std::move(other.shim_)), cbc_(std::move(other.cbc_)) {
++  other.active_ = false;
++}
+ 
+-CipherCtxPointer& CipherCtxPointer::operator=(
+-    CipherCtxPointer&& other) noexcept {
++CipherCtxPointer& CipherCtxPointer::operator=(CipherCtxPointer&& other) noexcept {
+   if (this == &other) return *this;
+   this->~CipherCtxPointer();
+   return *new (this) CipherCtxPointer(std::move(other));
+ }
+ 
+-CipherCtxPointer::~CipherCtxPointer() {
+-  reset();
+-}
++CipherCtxPointer::~CipherCtxPointer() { reset(); }
+ 
+-void CipherCtxPointer::reset(EVP_CIPHER_CTX* ctx) {
+-  ctx_.reset(ctx);
++void CipherCtxPointer::reset() {
++  active_ = false;
++  cipher_ = static_cast<const EVP_CIPHER*>(nullptr);
++  iv_length_ = 0;
+   shim_.reset();
+   cbc_.reset();
+ }
+ 
+-EVP_CIPHER_CTX* CipherCtxPointer::release() {
+-  return ctx_.release();
+-}
++void CipherCtxPointer::setAllowWrap() {}
+ 
+-void CipherCtxPointer::setAllowWrap() {
+-  if (!ctx_) return;
+-  EVP_CIPHER_CTX_set_flags(ctx_.get(), EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+-}
+-
+ bool CipherCtxPointer::setKeyLength(size_t length) {
+-  if (!ctx_ || shim_) return false;
+-  return EVP_CIPHER_CTX_set_key_length(ctx_.get(), length);
++  return active_ && cipher_ && length == static_cast<size_t>(cipher_.getKeyLength());
+ }
+ 
+ bool CipherCtxPointer::setIvLength(size_t length) {
+-  if (!ctx_ || shim_) return false;
+-  return EVP_CIPHER_CTX_ctrl(
+-      ctx_.get(), EVP_CTRL_AEAD_SET_IVLEN, length, nullptr);
++  if (!active_ || !cipher_ || length == 0 || length > INT_MAX) return false;
++  iv_length_ = length;
++  return true;
+ }
+ 
+ bool CipherCtxPointer::setAeadTag(const Buffer<const char>& tag) {
+-  if (!ctx_) return false;
+-  if (shim_) {
+-    return gshim_aead_set_tag(shim_.get(),
+-                              reinterpret_cast<const uint8_t*>(tag.data),
+-                              tag.len) == 1;
+-  }
+-  return EVP_CIPHER_CTX_ctrl(
+-      ctx_.get(), EVP_CTRL_AEAD_SET_TAG, tag.len, const_cast<char*>(tag.data));
++  return active_ && shim_ &&
++      gshim_aead_set_tag(shim_.get(), reinterpret_cast<const uint8_t*>(tag.data), tag.len) == 1;
+ }
+ 
+ bool CipherCtxPointer::setAeadTagLength(size_t length) {
+-  if (!ctx_ || shim_) return false;
+-  return EVP_CIPHER_CTX_ctrl(
+-      ctx_.get(), EVP_CTRL_AEAD_SET_TAG, length, nullptr);
+-}
+-
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-namespace {
+-// OSSL_CIPHER_PARAM_XTS_STANDARD is not defined by OpenSSL 3.0. Use its
+-// parameter name directly so custom 3.0 providers can advertise it too.
+-constexpr char kCipherParamXtsStandard[] = "xts_standard";
+-
+-bool SetCipherCtxStringParam(EVP_CIPHER_CTX* ctx,
+-                             const char* key,
+-                             const char* value) {
+-  if (ctx == nullptr || value == nullptr) return false;
+-
+-  const OSSL_PARAM* settable = EVP_CIPHER_CTX_settable_params(ctx);
+-  const OSSL_PARAM* descriptor =
+-      settable == nullptr ? nullptr : OSSL_PARAM_locate_const(settable, key);
+-  if (descriptor == nullptr ||
+-      descriptor->data_type != OSSL_PARAM_UTF8_STRING) {
+-    return false;
+-  }
+-
+-  OSSL_PARAM params[] = {
+-      OSSL_PARAM_construct_utf8_string(key, const_cast<char*>(value), 0),
+-      OSSL_PARAM_END,
+-  };
+-  return EVP_CIPHER_CTX_set_params(ctx, params) == 1;
++  return active_ && cipher_.isChaCha20Poly1305() && length > 0 && length <= 16;
+ }
+-}  // namespace
+-#endif
+ 
+ bool CipherCtxPointer::setCtsMode(const char* mode) {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  return SetCipherCtxStringParam(ctx_.get(), OSSL_CIPHER_PARAM_CTS_MODE, mode);
+-#else
+   static_cast<void>(mode);
+   return false;
+-#endif
+ }
+ 
+ bool CipherCtxPointer::setPadding(bool padding) {
+-  if (!ctx_) return false;
++  if (!active_) return false;
+   if (cbc_) return gshim_cbc_set_padding(cbc_.get(), padding ? 1 : 0) == 1;
+-  return EVP_CIPHER_CTX_set_padding(ctx_.get(), padding);
++  return shim_ != nullptr;
+ }
+ 
+ bool CipherCtxPointer::setXtsStandard(const char* standard) {
+-#if NCRYPTO_USE_OPENSSL3_PROVIDER
+-  return SetCipherCtxStringParam(ctx_.get(), kCipherParamXtsStandard, standard);
+-#else
+   static_cast<void>(standard);
+   return false;
+-#endif
+ }
+ 
+-int CipherCtxPointer::getBlockSize() const {
+-  if (!ctx_) return 0;
+-  return EVP_CIPHER_CTX_block_size(ctx_.get());
+-}
+-
+-int CipherCtxPointer::getMode() const {
+-  if (!ctx_) return 0;
+-  return EVP_CIPHER_CTX_mode(ctx_.get());
+-}
+-
+-bool CipherCtxPointer::isGcmMode() const {
+-  if (!ctx_) return false;
+-  return getMode() == EVP_CIPH_GCM_MODE;
+-}
+-
+-bool CipherCtxPointer::isOcbMode() const {
+-  if (!ctx_) return false;
+-  return getMode() == EVP_CIPH_OCB_MODE;
+-}
+-
+-bool CipherCtxPointer::isCcmMode() const {
+-  if (!ctx_) return false;
+-  return getMode() == EVP_CIPH_CCM_MODE;
+-}
+-
+-bool CipherCtxPointer::isCtsMode() const {
+-  if (!ctx_) return false;
+-  return Cipher::FromCtx(*this).isCtsMode();
+-}
+-
+-bool CipherCtxPointer::isXtsMode() const {
+-  if (!ctx_) return false;
+-  return getMode() == EVP_CIPH_XTS_MODE;
+-}
+-
+-bool CipherCtxPointer::isWrapMode() const {
+-  if (!ctx_) return false;
+-  return getMode() == EVP_CIPH_WRAP_MODE;
+-}
+-
+-bool CipherCtxPointer::isSivMode() const {
+-  if (!ctx_) return false;
+-#if OPENSSL_WITH_AES_SIV
+-  return getMode() == EVP_CIPH_SIV_MODE;
+-#else
+-  return false;
+-#endif
+-}
+-
+-bool CipherCtxPointer::isGcmSivMode() const {
+-  if (!ctx_) return false;
+-#if OPENSSL_WITH_AES_GCM_SIV
+-  return getMode() == EVP_CIPH_GCM_SIV_MODE;
+-#else
+-  return false;
+-#endif
+-}
+-
+-bool CipherCtxPointer::isChaCha20Poly1305() const {
+-  if (!ctx_) return false;
+-  return getNid() == NID_chacha20_poly1305;
+-}
++int CipherCtxPointer::getBlockSize() const { return active_ ? cipher_.getBlockSize() : 0; }
++int CipherCtxPointer::getMode() const { return active_ ? cipher_.getMode() : 0; }
++int CipherCtxPointer::getNid() const { return active_ ? cipher_.getNid() : 0; }
++bool CipherCtxPointer::isGcmMode() const { return active_ && cipher_.isGcmMode(); }
++bool CipherCtxPointer::isOcbMode() const { return active_ && cipher_.isOcbMode(); }
++bool CipherCtxPointer::isCcmMode() const { return active_ && cipher_.isCcmMode(); }
++bool CipherCtxPointer::isCtsMode() const { return active_ && cipher_.isCtsMode(); }
++bool CipherCtxPointer::isXtsMode() const { return active_ && getMode() == EVP_CIPH_XTS_MODE; }
++bool CipherCtxPointer::isWrapMode() const { return active_ && cipher_.isWrapMode(); }
++bool CipherCtxPointer::isSivMode() const { return active_ && cipher_.isSivMode(); }
++bool CipherCtxPointer::isGcmSivMode() const { return active_ && cipher_.isGcmSivMode(); }
++bool CipherCtxPointer::isChaCha20Poly1305() const { return active_ && cipher_.isChaCha20Poly1305(); }
+ 
+-int CipherCtxPointer::getNid() const {
+-  if (!ctx_) return 0;
+-  return EVP_CIPHER_CTX_nid(ctx_.get());
+-}
+-
+-bool CipherCtxPointer::init(const Cipher& cipher,
+-                            bool encrypt,
+-                            const unsigned char* key,
+-                            const unsigned char* iv) {
+-  if (!ctx_) return false;
++bool CipherCtxPointer::init(const Cipher& cipher, bool encrypt,
++                            const unsigned char* key, const unsigned char* iv) {
++  if (!active_) return false;
+   shim_.reset();
+   cbc_.reset();
+-  const EVP_CIPHER* type =
+-      cipher ? cipher.get() : GetCipherCtxCipher(ctx_.get());
+-  if (type == nullptr || !Cipher(type).isOwnedNodeCipher()) return RefuseUnserved();
+-  const int nid = type == nullptr ? NID_undef : EVP_CIPHER_get_nid(type);
+-  const bool cbc = nid == NID_aes_128_cbc || nid == NID_aes_192_cbc ||
+-                   nid == NID_aes_256_cbc;
+-  if (cbc && (key != nullptr || iv != nullptr)) {
+-    if (cipher && EVP_CipherInit_ex(ctx_.get(), cipher, nullptr, nullptr,
+-                                    nullptr, encrypt ? 1 : 0) != 1) return false;
+-    const int key_len = EVP_CIPHER_CTX_get_key_length(ctx_.get());
+-    const int iv_len = EVP_CIPHER_CTX_get_iv_length(ctx_.get());
+-    if (key == nullptr || iv == nullptr || key_len <= 0 || iv_len != 16)
+-      return RefuseUnserved();
++  if (cipher) {
++    if (!cipher.isOwnedNodeCipher()) return RefuseUnserved();
++    cipher_ = cipher;
++    iv_length_ = cipher.getIvLength();
++  }
++  if (!cipher_) return RefuseUnserved();
++  if (key == nullptr && iv == nullptr) return true;
++  if (key == nullptr || iv == nullptr) return RefuseUnserved();
++  const int nid = cipher_.getNid();
++  if (nid == NID_aes_128_cbc || nid == NID_aes_192_cbc || nid == NID_aes_256_cbc) {
++    if (iv_length_ != 16) return RefuseUnserved();
+     cbc_.reset(gshim_cbc_new(encrypt ? 1 : 0, key,
+-                              static_cast<size_t>(key_len), iv, 16));
++                              static_cast<size_t>(cipher_.getKeyLength()), iv, 16));
+     return cbc_ ? true : RefuseUnserved();
+   }
+-  if (key == nullptr && iv == nullptr) {
+-    return EVP_CipherInit_ex(
+-               ctx_.get(), cipher, nullptr, key, iv, encrypt ? 1 : 0) == 1;
+-  }
+-  if (cipher && EVP_CipherInit_ex(ctx_.get(),
+-                                  cipher,
+-                                  nullptr,
+-                                  nullptr,
+-                                  nullptr,
+-                                  encrypt ? 1 : 0) != 1) {
+-    return false;
+-  }
+-  const int alg = ShimAead(type);
+-  const int key_len = EVP_CIPHER_CTX_get_key_length(ctx_.get());
+-  const int iv_len = EVP_CIPHER_CTX_get_iv_length(ctx_.get());
+-  if (alg == 0 || key == nullptr || iv == nullptr || key_len <= 0 ||
+-      iv_len != static_cast<int>(kShimNonceLength)) {
+-    return RefuseUnserved();
+-  }
+-  shim_.reset(gshim_aead_new(alg,
+-                             encrypt ? 1 : 0,
+-                             key,
+-                             static_cast<size_t>(key_len),
+-                             iv,
++  const int alg = ShimAead(cipher_.getNid());
++  if (alg == 0 || iv_length_ != kShimNonceLength) return RefuseUnserved();
++  shim_.reset(gshim_aead_new(alg, encrypt ? 1 : 0, key,
++                             static_cast<size_t>(cipher_.getKeyLength()), iv,
+                              kShimNonceLength));
+-  if (!shim_) return RefuseUnserved();
+-  return true;
++  return shim_ ? true : RefuseUnserved();
+ }
+ 
+ bool CipherCtxPointer::update(const Buffer<const unsigned char>& in,
+                               unsigned char* out,
+                               int* out_len,
+                               bool finalize) {
+-  if (!ctx_) return false;
++  if (!active_) return false;
+   if (cbc_) {
+     size_t written = 0;
+     if (finalize) {
+       const size_t capacity = *out_len > 0 ? static_cast<size_t>(*out_len) : 0;
+       *out_len = 0;
+@@ -4831,17 +4748,17 @@
+   }
+   return RefuseUnserved();
+ }
+ 
+ bool CipherCtxPointer::getAeadTag(size_t len, unsigned char* out) {
+-  if (!ctx_) return false;
++  if (!active_) return false;
+   if (shim_) return gshim_aead_get_tag(shim_.get(), out, len) == 1;
+   return RefuseUnserved();
+ }
+ 
+ size_t CipherCtxPointer::finalOutputSize() const {
+-  if (!ctx_) return 0;
++  if (!active_) return 0;
+   const size_t block = static_cast<size_t>(getBlockSize());
+   if (!shim_) return block;
+   return block + gshim_aead_pending(shim_.get());
+ }
+ 
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -212,35 +212,21 @@
+   args.GetReturnValue().Set(Array::New(env->isolate(), arr.data(), arr.size()));
+ }
+ 
+ void CipherBase::GetCiphers(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+-  static const std::vector<std::string> cipher_names = {
+-      "aes-128-cbc",
+-      "aes-128-gcm",
+-      "aes-192-cbc",
+-      "aes-256-cbc",
+-      "aes-256-gcm",
+-      "aes128",
+-      "aes192",
+-      "aes256",
+-      "chacha20-poly1305",
+-      "id-aes128-gcm",
+-      "id-aes256-gcm",
+-  };
+-
+   LocalVector<Value> ciphers(env->isolate());
+   bool errored = false;
+-  for (const std::string& name : cipher_names) {
+-    if (errored) break;
++  Cipher::ForEachOwned([&](const char* name) {
++    if (errored) return;
+     Local<Value> val;
+-    if (!ToV8Value(env->context(), name, env->isolate()).ToLocal(&val)) {
++    if (!ToV8Value(env->context(), std::string_view(name), env->isolate()).ToLocal(&val)) {
+       errored = true;
+-      break;
++      return;
+     }
+     ciphers.push_back(val);
+-  }
++  });
+ 
+   // If errored is true here, then we encountered a JavaScript error
+   // while trying to create the V8 String from the std::string_view
+   // in the iteration callback. That means we need to throw.
+   if (!errored) {
+@@ -249,22 +235,22 @@
+   }
+ }
+ 
+ CipherBase::CipherBase(Environment* env, Local<Object> wrap, CipherKind kind)
+     : BaseObject(env, wrap),
+-      ctx_(nullptr),
++      ctx_(),
+       kind_(kind),
+       auth_tag_state_(kAuthTagUnknown),
+       auth_tag_len_(kNoAuthTagLength),
+       pending_auth_failed_(false),
+       has_one_shot_update_(false),
+       siv_aad_components_(0) {
+   MakeWeak();
+ }
+ 
+ void CipherBase::MemoryInfo(MemoryTracker* tracker) const {
+-  tracker->TrackFieldWithSize("context", ctx_ ? kSizeOf_EVP_CIPHER_CTX : 0);
++  tracker->TrackFieldWithSize("context", 0);
+ }
+ 
+ void CipherBase::Initialize(Environment* env, Local<Object> target) {
+   Isolate* isolate = env->isolate();
+   Local<Context> context = env->context();
