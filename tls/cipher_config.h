@@ -89,6 +89,8 @@ class CipherConfig {
     return true;
   }
 
+  bool tls12_empty() const { return tls12_.empty(); }
+
   std::vector<uint16_t> suites() const {
     auto result = tls13_;
     result.insert(result.end(), tls12_.begin(), tls12_.end());
