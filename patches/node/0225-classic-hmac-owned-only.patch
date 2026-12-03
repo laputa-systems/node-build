@@ -515,3 +515,19 @@
 -  size_t md_size_ = 0;
 -};
  #endif  // OPENSSL_WITH_EVP_MAC
+--- a/src/crypto/README.md
++++ b/src/crypto/README.md
+@@ -92,10 +92,7 @@
+ Examples of these being used are pervasive through the `src/crypto` code.
+ 
+-`HMACCtxPointer` is a dedicated HMAC state wrapper rather than a plain
+-`DeleteFnPtr` alias. On OpenSSL 3 and later it owns the provider-backed
+-`EVP_MAC`/`EVP_MAC_CTX` state. On OpenSSL 1.1.1 and BoringSSL it owns the
+-legacy `HMAC_CTX` state. HMAC call sites should use `HMACCtxPointer::New()`,
+-`init()`, `update()`, and `digest()`/`digestInto()` so the backend selection
+-stays contained in ncrypto.
++Classic HMAC streaming and WebCrypto jobs use the owned HMAC implementation.
++Streaming contexts release the shim handle when finalized. Generic MACs have
++their own dispatch in `crypto_mac.cc`.
+ 
+ ### `ByteSource`
