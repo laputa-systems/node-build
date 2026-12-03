@@ -88,6 +88,12 @@ class ReviewedTlsFinishedRetirementTest(unittest.TestCase):
                 self.assertEqual(ratchets.reviewed_retirements(
                     self.source, self.root, suite)[0], set())
 
+    def test_requires_consistent_proxy_location_after_handle_reinitialization_change(self):
+        updated = STACK.replace("wrap:1190", "wrap:1185")
+        self.assertTrue(ratchets._tls_finished_tap_failure(tap(updated)))
+        self.assertFalse(ratchets._tls_finished_tap_failure(tap(STACK.replace("wrap:1190", "wrap:1185", 1))))
+        self.assertFalse(ratchets._tls_finished_tap_failure(tap(STACK.replace("wrap:1190", "wrap:1186"))))
+
     def test_rejects_marker_only_or_wrong_product_proof(self):
         with patch.object(ratchets, "_run_suite_command", side_effect=self.command):
             self.proof.write_text("console.log('reviewed-retirement:tls-finished');")

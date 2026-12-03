@@ -295,12 +295,12 @@ _TLS_FINISHED_PROOF = "reviewed-retirement:tls-finished\n"
 
 def _tls_finished_failure(output: str) -> bool:
     pattern = (
-        r"(?s)^\s*node:internal/tls/wrap:1190\s*\n"
+        r"(?s)^\s*node:internal/tls/wrap:(?P<proxy_line>1185|1190)\s*\n"
         r"\s*return ReflectApply\(this\._handle\[name\], this\._handle, args\);\s*\n"
         r"\s*\^\s*\n\s*"
         r"Error: TLS finished messages are not supported\s*\n"
         r"\s*at TLSSocket\.socketMethodProxy \[as getPeerFinished\] "
-        r"\(node:internal/tls/wrap:1190:14\)\s*\n"
+        r"\(node:internal/tls/wrap:(?P=proxy_line):14\)\s*\n"
         r"\s*at Server\.<anonymous> \([^\n]*test-tls-finished\.js:49:16\)\s*\n"
         r"\s*at Server\.<anonymous> \([^\n]*test/common/index\.js:512:15\)\s*\n"
         r"\s*at Server\.wrapper \(node:events:639:12\)\s*\n"
