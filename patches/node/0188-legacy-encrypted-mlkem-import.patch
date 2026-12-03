@@ -1,0 +1,135 @@
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -1064,17 +1064,18 @@
+     return;
+   isolate->ThrowException(error);
+ }
+ 
+ std::optional<KeyObjectData> TryImportRsa(
+     Environment* env,
+     const EVPKeyPointer::PrivateKeyEncodingConfig& config,
+     const ncrypto::Buffer<const unsigned char>& input,
+-    bool private_key) {
++    bool private_key,
++    bool* legacy_mlkem_only = nullptr) {
+   ClearErrorOnReturn clear_errors;
+   PemKeyEnvelope envelope;
+   ncrypto::Buffer<const unsigned char> der = input;
+   std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)> cert(nullptr, gshim_x509_free);
+   std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> spki(nullptr, gshim_x509_value_free);
+   int format = -1;
+   std::unique_ptr<gshim_pbe_decrypted_key, decltype(&gshim_pbe_decrypted_free)> plaintext(
+       nullptr, gshim_pbe_decrypted_free);
+@@ -1100,16 +1101,20 @@
+           }
+           return KeyObjectData();
+         }
+         const auto& password = *config.passphrase;
+         gshim_pbe_decrypted_key* raw = nullptr;
+         const int result = gshim_pbe_decrypt_pkcs8(envelope.data.get<const uint8_t>(),
+             envelope.data.size(), password.get<const uint8_t>(), password.size(), &raw);
+         plaintext.reset(raw);
++        if (result == -2 && legacy_mlkem_only != nullptr) {
++          *legacy_mlkem_only = true;
++          return std::nullopt;
++        }
+         if (result != 1 || !plaintext) {
+           THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+           return KeyObjectData();
+         }
+         size_t size = 0;
+         const auto* bytes = gshim_pbe_decrypted_data(plaintext.get(), &size);
+         if (!bytes) return KeyObjectData();
+         der = {bytes, size};
+@@ -1148,25 +1153,30 @@
+     }
+   } else {
+     return std::nullopt;
+   }
+   if (format == GSHIM_RSA_PUBLIC_SPKI || format == GSHIM_RSA_PRIVATE_PKCS8) {
+     int algorithm = gshim_key_classify_der(format, der.data, der.len);
+     if (algorithm == GSHIM_KEY_ENCRYPTED_PKCS8 && !plaintext &&
+         config.format == EVPKeyPointer::PKFormatType::DER) {
++      if (!private_key) return std::nullopt;
+       if (!config.passphrase.has_value()) {
+         THROW_ERR_MISSING_PASSPHRASE(env, "Passphrase required for encrypted key");
+         return KeyObjectData();
+       }
+       const auto& password = *config.passphrase;
+       gshim_pbe_decrypted_key* raw = nullptr;
+       const int status = gshim_pbe_decrypt_pkcs8(der.data, der.len,
+           password.get<const uint8_t>(), password.size(), &raw);
+       plaintext.reset(raw);
++      if (status == -2 && legacy_mlkem_only != nullptr) {
++        *legacy_mlkem_only = true;
++        return std::nullopt;
++      }
+       if (status != 1 || !plaintext) {
+         THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
+         return KeyObjectData();
+       }
+       size_t size = 0;
+       const auto* bytes = gshim_pbe_decrypted_data(plaintext.get(), &size);
+       if (!bytes) return KeyObjectData();
+       der = {bytes, size};
+@@ -1381,25 +1391,59 @@
+   if (!data) THROW_ERR_INVALID_ARG_VALUE(env, "Invalid key data");
+   return data;
+ }
+ 
+ KeyObjectData TryParsePrivateKey(
+     Environment* env,
+     const EVPKeyPointer::PrivateKeyEncodingConfig& config,
+     const ncrypto::Buffer<const unsigned char>& buffer) {
+-  if (auto direct = TryImportRsa(env, config, buffer, true)) return std::move(*direct);
++  bool legacy_mlkem_only = false;
++  if (auto direct = TryImportRsa(env, config, buffer, true, &legacy_mlkem_only))
++    return std::move(*direct);
+   if (config.format == EVPKeyPointer::PKFormatType::PEM ||
+       config.type == EVPKeyPointer::PKEncodingType::PKCS8) {
+     if (auto direct = TryImportMlkem(env, config, buffer, true)) return std::move(*direct);
+     if (auto direct = TryImportEd25519(env, config, buffer, true)) return std::move(*direct);
+   }
+   auto res = EVPKeyPointer::TryParsePrivateKey(config, buffer);
+   if (res) {
++    if (legacy_mlkem_only) {
++      if (!res.value.isA(KeyAlgorithm::ML_KEM_768)) {
++        THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
++        return {};
++      }
++      // The legacy decoder supports encryption schemes outside the owned PBE
++      // subset. Immediately convert its ML-KEM result to owned storage.
++      auto encoded = ncrypto::BIOPointer::NewSecMem();
++      if (!encoded || i2d_PKCS8PrivateKey_bio(encoded.get(), res.value.get(),
++                                               nullptr, nullptr, 0, nullptr, nullptr) != 1) {
++        THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to encode ML-KEM key");
++        return {};
++      }
++      const BUF_MEM* der = encoded;
++      if (der == nullptr || der->length == 0) {
++        THROW_ERR_CRYPTO_OPERATION_FAILED(env, "Failed to encode ML-KEM key");
++        return {};
++      }
++      gshim_mlkem_key* raw = nullptr;
++      const int status = gshim_mlkem_import_der(true,
++          reinterpret_cast<const uint8_t*>(der->data), der->length, &raw);
++      OwnedMlkemKey key(raw);
++      if (status != 1 || !key) {
++        ThrowMlkemImportError(env, true, status);
++        return {};
++      }
++      return KeyObjectData::CreateMlkem(kKeyTypePrivate, std::move(key));
++    }
+     return ImportParsedKey(env, KeyType::kKeyTypePrivate, std::move(res.value));
++  }
++  if (legacy_mlkem_only) {
++    THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(env);
++    return {};
+   }
+ 
+   if (res.error.value() == EVPKeyPointer::PKParseError::NEED_PASSPHRASE) {
+     THROW_ERR_MISSING_PASSPHRASE(env, "Passphrase required for encrypted key");
+   } else {
+     ThrowCryptoError(
+         env, res.openssl_error.value_or(0), "Failed to read private key");
+   }
