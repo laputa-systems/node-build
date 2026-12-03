@@ -7,6 +7,8 @@
 #include "util-inl.h"
 
 #include <cstring>
+#include <ctime>
+#include <limits>
 #include <memory>
 
 namespace node::crypto {
@@ -78,12 +80,82 @@ int RustlsUnknownIssuerError(const std::vector<std::span<const uint8_t>>& chain)
 v8::MaybeLocal<v8::Value> RustlsPeerCertificate(
     Environment* env,
     const std::vector<std::span<const uint8_t>>& chain,
-    bool detailed) {
+    bool detailed,
+    const std::vector<std::string>& roots) {
   if (chain.empty()) return v8::Undefined(env->isolate());
+  using OwnedCertificate = std::unique_ptr<gshim_x509, decltype(&gshim_x509_free)>;
+  std::vector<OwnedCertificate> candidates;
+  std::vector<std::vector<uint8_t>> encoded;
+  if (detailed) {
+    for (const auto& der : chain) {
+      encoded.emplace_back(der.begin(), der.end());
+      candidates.emplace_back(gshim_x509_new(der.data(), der.size()), gshim_x509_free);
+    }
+    for (const auto& pem : roots) {
+      OwnedCertificate cert(gshim_x509_new_trust(
+          reinterpret_cast<const uint8_t*>(pem.data()), pem.size()), gshim_x509_free);
+      if (!cert) continue;
+      gshim_x509_value* raw = nullptr;
+      if (gshim_x509_get(cert.get(), GSHIM_X509_RAW_DER, &raw) != GSHIM_X509_PRESENT)
+        continue;
+      std::unique_ptr<gshim_x509_value, decltype(&gshim_x509_value_free)> der(raw, gshim_x509_value_free);
+      size_t length = 0;
+      const uint8_t* data = gshim_x509_value_data(der.get(), &length);
+      encoded.emplace_back(data, data + length);
+      candidates.push_back(std::move(cert));
+    }
+  } else {
+    encoded.emplace_back(chain[0].begin(), chain[0].end());
+  }
+  std::vector<size_t> order{0};
+  bool self_issued = false;
+  if (detailed && candidates[0]) {
+    std::vector<bool> used(candidates.size(), false);
+    used[0] = true;
+    size_t current = 0;
+    for (;;) {
+      size_t next = candidates.size();
+      for (size_t i = 1; i < chain.size(); i++) {
+        if (!used[i] && candidates[i] &&
+            gshim_x509_issued_by(candidates[current].get(), candidates[i].get()) == 1) {
+          next = i;
+          break;
+        }
+      }
+      if (next == candidates.size()) {
+        if (gshim_x509_issued_by(candidates[current].get(), candidates[current].get()) == 1) {
+          self_issued = true;
+          break;
+        }
+        int64_t best_expiration = std::numeric_limits<int64_t>::min();
+        const int64_t now = std::time(nullptr);
+        for (size_t i = chain.size(); i < candidates.size(); i++) {
+          if (used[i] || !candidates[i] ||
+              gshim_x509_likely_issued_by(candidates[current].get(), candidates[i].get()) != 1)
+            continue;
+          int64_t valid_from = 0;
+          int64_t valid_to = 0;
+          bool has_start = gshim_x509_time(candidates[i].get(), GSHIM_X509_VALID_FROM, &valid_from) == 1;
+          bool has_end = gshim_x509_time(candidates[i].get(), GSHIM_X509_VALID_TO, &valid_to) == 1;
+          if (has_start && has_end && valid_from <= now && now <= valid_to) {
+            next = i;
+            break;
+          }
+          if (next == candidates.size() || (has_end && valid_to > best_expiration)) {
+            next = i;
+            if (has_end) best_expiration = valid_to;
+          }
+        }
+      }
+      if (next == candidates.size()) break;
+      used[next] = true;
+      order.push_back(next);
+      current = next;
+    }
+  }
   v8::Local<v8::Value> issuer;
-  size_t count = detailed ? chain.size() : 1;
-  for (size_t i = count; i > 0; i--) {
-    const auto& der = chain[i - 1];
+  for (size_t i = order.size(); i > 0; i--) {
+    const auto& der = encoded[order[i - 1]];
     bool handled = false;
     v8::Local<v8::Value> value;
     auto owned = X509Certificate::OwnedToObject(env, der.data(), der.size(), &handled);
@@ -95,6 +167,7 @@ v8::MaybeLocal<v8::Value> RustlsPeerCertificate(
       if (!cert || cursor != der.data() + der.size()) return {};
       if (!X509Certificate::toObject(env, cert.view()).ToLocal(&value)) return {};
     }
+    if (i == order.size() && self_issued) issuer = value;
     if (!issuer.IsEmpty() && value->IsObject() &&
         value.As<v8::Object>()
             ->Set(env->context(), env->issuercert_string(), issuer)
