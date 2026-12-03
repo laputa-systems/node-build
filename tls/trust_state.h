@@ -27,6 +27,9 @@ class ContextTrust {
     }
   }
 
+  void AllowPartialChain() { allow_partial_chain_ = true; }
+  bool allow_partial_chain() const { return allow_partial_chain_; }
+
   void SetDefaultCrls(std::optional<std::vector<std::string>> crls) {
     default_crls_ = std::move(crls);
   }
@@ -75,6 +78,7 @@ class ContextTrust {
   std::optional<std::string> openssl_directories_;
   std::shared_ptr<const rustls_crl_directory> crl_directory_;
   bool encoding_failed_ = false;
+  bool allow_partial_chain_ = false;
 };
 
 }

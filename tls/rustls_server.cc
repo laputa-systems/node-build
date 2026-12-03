@@ -168,6 +168,11 @@ std::unique_ptr<ServerContext> ServerContext::Create(const ServerContextOptions&
       rustls_server_config_builder_record_client_verdict(builder, authentication.roots.empty());
     if (authentication.requirement == ClientCertificateRequirement::kRequired && authentication.roots.empty())
       rustls_server_config_builder_reject_empty_client_roots(builder);
+    for (const std::string& pem : authentication.roots.intermediate_pem()) {
+      if (result != RUSTLS_RESULT_OK) break;
+      result = rustls_server_config_builder_add_trust_intermediates(
+          builder, reinterpret_cast<const uint8_t*>(pem.data()), pem.size());
+    }
     for (const std::string& pem : authentication.roots.direct_trust_pem()) {
       if (result != RUSTLS_RESULT_OK) break;
       result = rustls_server_config_builder_add_direct_trust_anchors(

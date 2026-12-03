@@ -227,6 +227,15 @@ std::unique_ptr<ClientContext> ClientContext::Create(
       return nullptr;
     }
   }
+  for (const std::string& pem : options.trusted_roots.intermediate_pem()) {
+    result = rustls_client_config_builder_add_trust_intermediates(
+        builder, reinterpret_cast<const uint8_t*>(pem.data()), pem.size());
+    if (result != RUSTLS_RESULT_OK) {
+      rustls_client_config_builder_free(builder);
+      SetError(error, result);
+      return nullptr;
+    }
+  }
   for (const std::string& pem : options.trusted_roots.direct_trust_pem()) {
     result = rustls_client_config_builder_add_direct_trust_anchors(
         builder, reinterpret_cast<const uint8_t*>(pem.data()), pem.size());

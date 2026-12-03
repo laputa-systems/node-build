@@ -16,6 +16,7 @@ enum class DefaultCaSource { kBundled, kBundledAndSystem, kOpenSslPaths };
 
 struct TrustSources {
   std::optional<std::vector<std::string_view>> context_ca;
+  std::vector<std::string_view> intermediates;
   std::optional<std::vector<std::string_view>> user_default_ca;
   DefaultCaSource default_source = DefaultCaSource::kBundled;
   std::vector<std::string_view> bundled;
@@ -34,14 +35,17 @@ class TrustStore {
   const rustls_root_cert_store* get() const { return store_; }
   bool empty() const { return empty_; }
   const std::vector<std::string>& direct_trust_pem() const { return direct_trust_pem_; }
+  const std::vector<std::string>& intermediate_pem() const { return intermediate_pem_; }
 
  private:
   TrustStore(const rustls_root_cert_store* store, bool empty,
-             std::vector<std::string> direct_trust_pem)
-      : store_(store), empty_(empty), direct_trust_pem_(std::move(direct_trust_pem)) {}
+             std::vector<std::string> direct_trust_pem, std::vector<std::string> intermediate_pem)
+      : store_(store), empty_(empty), direct_trust_pem_(std::move(direct_trust_pem)),
+        intermediate_pem_(std::move(intermediate_pem)) {}
   const rustls_root_cert_store* store_;
   bool empty_;
   std::vector<std::string> direct_trust_pem_;
+  std::vector<std::string> intermediate_pem_;
 };
 
 }

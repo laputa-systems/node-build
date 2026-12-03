@@ -1,0 +1,306 @@
+--- a/src/client.rs
++++ b/src/client.rs
+@@ -69,12 +69,13 @@
+     ech_mode: Option<EchMode>,
+     send_ticket_request: Option<TicketRequest>,
+     record_server_cert_verdict: bool,
+     request_ocsp: bool,
+     max_send_fragment: Option<usize>,
+     direct_trust_anchors: Vec<CertificateDer<'static>>,
++    trust_intermediates: Vec<CertificateDer<'static>>,
+     direct_trust_crls: Vec<CertificateRevocationListDer<'static>>,
+     crl_lookup: Option<Arc<CrlDirectory>>,
+ }
+ 
+ impl Default for ClientConfigBuilder {
+     fn default() -> Self {
+@@ -95,12 +96,13 @@
+             ech_mode: None,
+             send_ticket_request: None,
+             record_server_cert_verdict: false,
+             request_ocsp: false,
+             max_send_fragment: None,
+             direct_trust_anchors: Vec::new(),
++                trust_intermediates: Vec::new(),
+             direct_trust_crls: Vec::new(),
+             crl_lookup: None,
+         }
+     }
+ }
+ 
+@@ -398,12 +400,31 @@
+         ffi_panic_boundary! {
+             let config = try_mut_from_ptr!(config);
+             config.enable_sni = enable;
+         }
+     }
+ 
++    /// Add PEM certificates whose are untrusted path-building candidates.
++    #[no_mangle]
++    pub extern "C" fn rustls_client_config_builder_add_trust_intermediates(
++        builder: *mut rustls_client_config_builder,
++        pem: *const u8,
++        pem_len: size_t,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let pem = try_slice!(pem, pem_len);
++            let builder = try_mut_from_ptr!(builder);
++            let certs = match CertificateDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>() {
++                Ok(certs) if !certs.is_empty() => certs,
++                _ => return rustls_result::CertificateParseError,
++            };
++            builder.trust_intermediates.extend(certs);
++            rustls_result::Ok
++        }
++    }
++
+     /// Add PEM certificates whose exact DER may be trusted directly as a server certificate.
+     #[no_mangle]
+     pub extern "C" fn rustls_client_config_builder_add_direct_trust_anchors(
+         builder: *mut rustls_client_config_builder,
+         pem: *const u8,
+         pem_len: size_t,
+@@ -725,14 +746,14 @@
+             };
+ 
+             let verifier = match builder.verifier {
+                 Some(v) => v,
+                 None => return rustls_result::NoServerCertVerifier,
+             };
+-            let verifier: Arc<dyn ServerCertVerifier> = if record_server_cert_verdict || builder.request_ocsp || !builder.direct_trust_anchors.is_empty() {
+-                Arc::new(RecordingServerCertVerifier::new(verifier, builder.direct_trust_anchors, builder.direct_trust_crls, builder.crl_lookup, record_server_cert_verdict, builder.request_ocsp, provider.signature_verification_algorithms))
++            let verifier: Arc<dyn ServerCertVerifier> = if record_server_cert_verdict || builder.request_ocsp || !builder.direct_trust_anchors.is_empty() || !builder.trust_intermediates.is_empty() {
++                Arc::new(RecordingServerCertVerifier::new(verifier, builder.direct_trust_anchors, builder.trust_intermediates, builder.direct_trust_crls, builder.crl_lookup, record_server_cert_verdict, builder.request_ocsp, provider.signature_verification_algorithms))
+             } else {
+                 verifier
+             };
+ 
+             let config = ClientConfig::builder_with_provider(provider);
+ 
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -77,12 +77,13 @@
+     max_tls13_tickets: Option<usize>,
+     key_log: Option<Arc<dyn KeyLog>>,
+     record_client_verdict: Option<bool>,
+     reject_empty_client_roots: bool,
+     resumption: ServerResumption,
+     direct_trust_anchors: Vec<CertificateDer<'static>>,
++    trust_intermediates: Vec<CertificateDer<'static>>,
+     direct_trust_crls: Vec<CertificateRevocationListDer<'static>>,
+     crl_lookup: Option<Arc<CrlDirectory>>,
+ }
+ 
+ /// A server config that is done being constructed and is now read-only.
+ ///
+@@ -156,12 +157,13 @@
+                 max_tls13_tickets: None,
+                 key_log: None,
+                 record_client_verdict: None,
+                 reject_empty_client_roots: false,
+                 resumption: ServerResumption::Default,
+                 direct_trust_anchors: Vec::new(),
++                trust_intermediates: Vec::new(),
+                 direct_trust_crls: Vec::new(),
+                 crl_lookup: None,
+             };
+             to_boxed_mut_ptr(builder)
+         }
+     }
+@@ -225,12 +227,13 @@
+                 max_tls13_tickets: None,
+                 key_log: None,
+                 record_client_verdict: None,
+                 reject_empty_client_roots: false,
+                 resumption: ServerResumption::Default,
+                 direct_trust_anchors: Vec::new(),
++                trust_intermediates: Vec::new(),
+                 direct_trust_crls: Vec::new(),
+                 crl_lookup: None,
+             };
+             set_boxed_mut_ptr(builder_out, builder);
+             rustls_result::Ok
+         }
+@@ -550,22 +553,22 @@
+                 Some(provider) => provider,
+                 None => return rustls_result::NoDefaultCryptoProvider,
+             };
+ 
+             let record_client_verdict = builder.record_client_verdict;
+             if builder.reject_empty_client_roots &&
+-                (record_client_verdict.is_some() || !builder.direct_trust_anchors.is_empty()) {
++                record_client_verdict.is_some() {
+                 return rustls_result::InvalidParameter;
+             }
+             let inner: Arc<dyn ClientCertVerifier> = if builder.reject_empty_client_roots {
+                 Arc::new(EmptyClientCertVerifier::new(provider.clone()))
+             } else {
+                 builder.verifier
+             };
+             let verifier: Arc<dyn ClientCertVerifier> = Arc::new(DirectTrustClientCertVerifier::new(
+-                inner, builder.direct_trust_anchors, builder.direct_trust_crls, builder.crl_lookup,
++                inner, builder.direct_trust_anchors, builder.trust_intermediates, builder.direct_trust_crls, builder.crl_lookup,
+                 provider.signature_verification_algorithms.all,
+             ));
+             let verifier = match record_client_verdict {
+                 Some(empty_roots) => {
+                     if !empty_roots && !verifier.offer_client_auth() {
+                         return rustls_result::InvalidParameter;
+@@ -1055,12 +1058,29 @@
+         }
+         rustls_result::NotFound
+     }
+ }
+ 
+ impl rustls_server_config_builder {
++    /// Add untrusted path-building candidates.
++    #[no_mangle]
++    pub extern "C" fn rustls_server_config_builder_add_trust_intermediates(
++        builder: *mut rustls_server_config_builder, pem: *const u8, pem_len: usize,
++    ) -> rustls_result {
++        ffi_panic_boundary! {
++            let pem = try_slice!(pem, pem_len);
++            let builder = try_mut_from_ptr!(builder);
++            let certs = match CertificateDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>() {
++                Ok(certs) if !certs.is_empty() => certs,
++                _ => return rustls_result::CertificateParseError,
++            };
++            builder.trust_intermediates.extend(certs);
++            rustls_result::Ok
++        }
++    }
++
+     /// Add exact trust anchors for client certificate verification.
+     #[no_mangle]
+     pub extern "C" fn rustls_server_config_builder_add_direct_trust_anchors(
+         builder: *mut rustls_server_config_builder, pem: *const u8, pem_len: usize,
+     ) -> rustls_result {
+         ffi_panic_boundary! {
+--- a/src/verdict.rs
++++ b/src/verdict.rs
+@@ -117,23 +117,24 @@
+ }
+ 
+ #[derive(Debug)]
+ pub(crate) struct RecordingServerCertVerifier {
+     inner: Arc<dyn ServerCertVerifier>,
+     direct_trust_anchors: Vec<CertificateDer<'static>>,
++    trust_intermediates: Vec<CertificateDer<'static>>,
+     direct_trust_crls: Vec<CertificateRevocationListDer<'static>>,
+     lookup: Option<Arc<CrlDirectory>>,
+     recording: bool,
+     request_ocsp: bool,
+     signature_algorithms: &'static [&'static dyn rustls::pki_types::SignatureVerificationAlgorithm],
+     handshake_algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+ }
+ 
+ impl RecordingServerCertVerifier {
+-    pub(crate) fn new(inner: Arc<dyn ServerCertVerifier>, direct_trust_anchors: Vec<CertificateDer<'static>>, direct_trust_crls: Vec<CertificateRevocationListDer<'static>>, lookup: Option<Arc<CrlDirectory>>, recording: bool, request_ocsp: bool, handshake_algorithms: rustls::crypto::WebPkiSupportedAlgorithms) -> Self {
+-        Self { inner, direct_trust_anchors, direct_trust_crls, lookup, recording, request_ocsp, signature_algorithms: handshake_algorithms.all, handshake_algorithms }
++    pub(crate) fn new(inner: Arc<dyn ServerCertVerifier>, direct_trust_anchors: Vec<CertificateDer<'static>>, trust_intermediates: Vec<CertificateDer<'static>>, direct_trust_crls: Vec<CertificateRevocationListDer<'static>>, lookup: Option<Arc<CrlDirectory>>, recording: bool, request_ocsp: bool, handshake_algorithms: rustls::crypto::WebPkiSupportedAlgorithms) -> Self {
++        Self { inner, direct_trust_anchors, trust_intermediates, direct_trust_crls, lookup, recording, request_ocsp, signature_algorithms: handshake_algorithms.all, handshake_algorithms }
+     }
+ }
+ 
+ fn version_one_spki<'a>(cert: &'a CertificateDer<'_>, error: &Error) -> Option<SubjectPublicKeyInfoDer<'a>> {
+     if !matches!(error, Error::InvalidCertificate(CertificateError::Other(other))
+         if matches!(other.0.downcast_ref::<webpki::Error>(), Some(webpki::Error::UnsupportedCertVersion))) {
+@@ -176,15 +177,19 @@
+         server_name: &ServerName<'_>,
+         ocsp_response: &[u8],
+         now: UnixTime,
+     ) -> Result<ServerCertVerified, Error> {
+         let name = ParsedCertificate::try_from(end_entity)
+             .and_then(|cert| rustls::client::verify_server_name(&cert, server_name));
++        let mut candidates = intermediates.to_vec();
++        for cert in &self.trust_intermediates {
++            if cert != end_entity && !candidates.contains(cert) { candidates.push(cert.clone()); }
++        }
+         let chain = match self.inner.verify_server_cert(
+             end_entity,
+-            intermediates,
++            &candidates,
+             server_name,
+             ocsp_response,
+             now,
+         ) {
+             Ok(_) => Ok(()),
+             Err(Error::InvalidCertificate(
+@@ -289,35 +294,41 @@
+ }
+ 
+ #[derive(Debug)]
+ pub(crate) struct DirectTrustClientCertVerifier {
+     inner: Arc<dyn rustls::server::danger::ClientCertVerifier>,
+     anchors: Vec<CertificateDer<'static>>,
++    trust_intermediates: Vec<CertificateDer<'static>>,
+     crls: Vec<CertificateRevocationListDer<'static>>,
+     lookup: Option<Arc<CrlDirectory>>,
+     algorithms: &'static [&'static dyn rustls::pki_types::SignatureVerificationAlgorithm],
+ }
+ 
+ impl DirectTrustClientCertVerifier {
+     pub(crate) fn new(
+         inner: Arc<dyn rustls::server::danger::ClientCertVerifier>,
+         anchors: Vec<CertificateDer<'static>>,
++        trust_intermediates: Vec<CertificateDer<'static>>,
+         crls: Vec<CertificateRevocationListDer<'static>>,
+     lookup: Option<Arc<CrlDirectory>>,
+         algorithms: &'static [&'static dyn rustls::pki_types::SignatureVerificationAlgorithm],
+-    ) -> Self { Self { inner, anchors, crls, lookup, algorithms } }
++    ) -> Self { Self { inner, anchors, trust_intermediates, crls, lookup, algorithms } }
+ }
+ 
+ impl rustls::server::danger::ClientCertVerifier for DirectTrustClientCertVerifier {
+     fn offer_client_auth(&self) -> bool { self.inner.offer_client_auth() }
+     fn client_auth_mandatory(&self) -> bool { self.inner.client_auth_mandatory() }
+     fn root_hint_subjects(&self) -> &[DistinguishedName] { self.inner.root_hint_subjects() }
+     fn verify_client_cert(
+         &self, cert: &CertificateDer<'_>, intermediates: &[CertificateDer<'_>], now: UnixTime,
+     ) -> Result<rustls::server::danger::ClientCertVerified, Error> {
+-        let result = match self.inner.verify_client_cert(cert, intermediates, now) {
++        let mut candidates = intermediates.to_vec();
++        for candidate in &self.trust_intermediates {
++            if candidate != cert && !candidates.contains(candidate) { candidates.push(candidate.clone()); }
++        }
++        let result = match self.inner.verify_client_cert(cert, &candidates, now) {
+             Err(Error::InvalidCertificate(CertificateError::Other(ref other)))
+                 if matches!(other.0.downcast_ref::<webpki::Error>(), Some(webpki::Error::CaUsedAsEndEntity))
+                     && self.anchors.iter().any(|anchor| anchor == cert) => {
+                 verify_direct_anchor(cert, self.algorithms, now, true, &self.crls, self.lookup.as_deref())
+                     .map(|()| rustls::server::danger::ClientCertVerified::assertion())
+             }
+--- a/src/rustls.h
++++ b/src/rustls.h
+@@ -1662,12 +1662,15 @@
+  * must supply only certificates that are intended to be trusted.
+  */
+ /** Add CRLs used when verifying an exact trusted server certificate. */
+ rustls_result rustls_client_config_builder_add_direct_trust_crls(
+     struct rustls_client_config_builder *builder, const uint8_t *pem, size_t pem_len);
+ 
++/* Add untrusted certificates for path building. */
++rustls_result rustls_client_config_builder_add_trust_intermediates(
++    struct rustls_client_config_builder *builder, const uint8_t *pem, size_t pem_len);
+ rustls_result rustls_client_config_builder_add_direct_trust_anchors(struct rustls_client_config_builder *builder,
+                                                                     const uint8_t *pem,
+                                                                     size_t pem_len);
+ 
+ /**
+  * Record the server certificate verdict on each connection instead of failing
+@@ -3051,12 +3054,15 @@
+  *
+  * If `userdata` has been set with `rustls_connection_set_userdata`, it
+  * will be passed to the callbacks. Otherwise the userdata param passed to
+  * the callbacks will be NULL.
+  */
+ /** Add exact client trust anchors and their CRLs. */
++/* Add untrusted certificates for path building. */
++rustls_result rustls_server_config_builder_add_trust_intermediates(
++    struct rustls_server_config_builder *builder, const uint8_t *pem, size_t pem_len);
+ rustls_result rustls_server_config_builder_add_direct_trust_anchors(
+     struct rustls_server_config_builder *builder, const uint8_t *pem, size_t pem_len);
+ rustls_result rustls_server_config_builder_add_direct_trust_crls(
+     struct rustls_server_config_builder *builder, const uint8_t *pem, size_t pem_len);
+ 
+ void rustls_server_config_builder_set_persistence(struct rustls_server_config_builder *builder,

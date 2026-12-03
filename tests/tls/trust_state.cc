@@ -15,6 +15,10 @@ int main() {
   explicit_ca.AddCertificate("explicit", CertificateTrust::kUnrestricted);
   assert(explicit_ca.certificates() == std::vector<std::string_view>{"explicit"});
   ContextTrust inherited = defaults;
+  assert(!defaults.allow_partial_chain());
+  inherited.AllowPartialChain();
+  assert(inherited.allow_partial_chain());
+  assert(!defaults.allow_partial_chain());
   inherited.AddCertificate("explicit", CertificateTrust::kUnrestricted);
   inherited.AddCertificate("explicit", CertificateTrust::kAuxiliaryRestrictions);
   assert(inherited.certificates() == (std::vector<std::string_view>{"bundled", "extra", "explicit"}));
