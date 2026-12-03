@@ -464,7 +464,9 @@ class NodeX509NativeTest(unittest.TestCase):
                 marks = marker.read_text().splitlines()
                 self.assertGreaterEqual(marks.count(service), 2)
                 if variant != "invalid-time":
-                    self.assertEqual(marks.count("x509:new"), marks.count("x509:spki") + marks.count("x509:subject-der"))
+                    # Unknown-issuer diagnostics also parse the peer to check configured intermediates.
+                    self.assertEqual(marks.count("x509:new"),
+                                     marks.count("x509:spki") + marks.count("x509:subject-der") + 1)
             finally:
                 if server.poll() is None:
                     server.terminate()
