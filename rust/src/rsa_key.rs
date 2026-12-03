@@ -103,6 +103,7 @@ pub unsafe extern "C" fn gshim_rsa_oaep_key(
     // SAFETY: the caller provides a valid, disjoint data buffer.
     let Some(data) = (unsafe { super::input(data, data_len) }) else { return 0 };
     let params = graviola::public_key_encryption::rsa::OaepParameters { digest: hash, mgf1_digest: mgf1_hash };
+    if encrypt == 1 && public_operation_guard(key) != Some(1) { return 0; }
     let Some(mut result) = rsa_output_buffer(key.modulus_len()) else { return 0 };
     let length = match (&key.material, encrypt) {
         (RsaMaterial::Public(key), 1) => key.encrypt(data, label, params, &mut result).map(|v| v.len()),
@@ -302,6 +303,7 @@ pub unsafe extern "C" fn gshim_rsa_verify_prehashed(
     // SAFETY: the key and input buffers are valid for the call.
     let (Some(key), Some(hash), Some(signature)) = (unsafe { super::shared(key) },
         unsafe { super::input(hash, hash_len) }, unsafe { super::input(signature, signature_len) }) else { return 0 };
+    if public_operation_guard(key) != Some(1) { return 0; }
     let Some(algorithm) = signature_digest(digest) else { return 0 };
     let public = match &key.material {
         RsaMaterial::Public(key) => Arc::clone(key),
@@ -339,6 +341,7 @@ pub(crate) fn verify_certificate_signature(
 ) -> Option<bool> {
     use crate::rsa_pss::RsaAlgorithm;
     use graviola::signing::rsa::{PssParameters, PssVerifySalt};
+    if public_operation_guard(key)? != 1 { return Some(false); }
     let algorithm = signature_digest(digest)?;
     let public = match &key.material {
         RsaMaterial::Public(key) => Arc::clone(key),
@@ -377,6 +380,21 @@ fn public_parameters(key: &RsaKey) -> Option<(u32, Vec<u8>)> {
     let bit_length = modulus.len() * 8 - modulus[0].leading_zeros() as usize;
     let start = public_exponent.iter().position(|&byte| byte != 0)?;
     Some((u32::try_from(bit_length).ok()?, public_exponent[start..].to_vec()))
+}
+
+fn public_operation_guard(key: &RsaKey) -> Option<i32> {
+    let (bits, exponent) = public_parameters(key)?;
+    Some(if bits > 16384 { 2 } else if bits > 3072 && exponent.len() > 8 { 3 } else { 1 })
+}
+
+/// Return 1 when permitted, 2 for an oversized modulus, 3 for an oversized
+/// exponent, or 0 if key details are unavailable.
+/// # Safety
+/// `key` must be a live RSA handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn gshim_rsa_public_operation_guard(key: *const RsaKey) -> i32 {
+    let Some(key) = (unsafe { super::shared(key) }) else { return 0 };
+    public_operation_guard(key).unwrap_or(0)
 }
 
 /// # Safety
@@ -610,6 +628,7 @@ pub unsafe extern "C" fn gshim_rsa_pkcs1_message(
     // SAFETY: the key is live and input buffer readable.
     let (Some(key), Some(data)) = (unsafe { super::shared(key) }, unsafe { super::input(data, data_len) }) else { return 0 };
     if !matches!(key.algorithm, crate::rsa_pss::RsaAlgorithm::Rsa) { return 0; }
+    if operation == 2 && public_operation_guard(key) != Some(1) { return 0; }
     let Some(mut result) = rsa_output_buffer(key.modulus_len()) else { return 0 };
     let signed = match (&key.material, operation) {
         (RsaMaterial::Private(key), 1) => key.signing_key().sign_pkcs1_message(data, &mut result),

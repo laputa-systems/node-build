@@ -1,0 +1,83 @@
+--- a/src/crypto/crypto_cipher.cc
++++ b/src/crypto/crypto_cipher.cc
+@@ -1250,4 +1250,39 @@
+ }
+ 
++static void ThrowOwnedRsaError(Environment* env,
++                               const char* message,
++                               const char* library,
++                               const char* reason,
++                               const char* code,
++                               bool recover) {
++  Local<Value> exception = v8::Exception::Error(OneByteString(env->isolate(), message));
++  Local<Object> object = exception.As<Object>();
++  if (recover) {
++    Local<Value> values[] = {
++        OneByteString(env->isolate(), "error:030000EA:digital envelope routines::provider signature failure"),
++        OneByteString(env->isolate(), "error:1C880004:Provider routines::RSA lib")};
++    Local<Array> stack = Array::New(env->isolate(), values, 2);
++    if (object->Set(env->context(), env->openssl_error_stack(), stack).IsNothing()) return;
++  }
++  if (object->Set(env->context(), OneByteString(env->isolate(), "library"),
++                  OneByteString(env->isolate(), library)).IsNothing() ||
++      object->Set(env->context(), OneByteString(env->isolate(), "reason"),
++                  OneByteString(env->isolate(), reason)).IsNothing() ||
++      object->Set(env->context(), env->code_string(),
++                  OneByteString(env->isolate(), code)).IsNothing()) return;
++  env->isolate()->ThrowException(exception);
++}
++
++static void ThrowOwnedRsaPublicBound(Environment* env, int guard, bool recover) {
++  return ThrowOwnedRsaError(
++      env,
++      guard == 2 ? "error:02000069:rsa routines::modulus too large"
++                 : "error:02000065:rsa routines::bad e value",
++      "rsa routines",
++      guard == 2 ? "modulus too large" : "bad e value",
++      guard == 2 ? "ERR_OSSL_RSA_MODULUS_TOO_LARGE" : "ERR_OSSL_RSA_BAD_E_VALUE",
++      recover);
++}
++
+ template <PublicKeyCipher::Operation operation,
+           PublicKeyCipher::Cipher_t cipher>
+@@ -1275,6 +1310,14 @@
+       ((cipher == ncrypto::Cipher::encrypt && operation == PublicKeyCipher::kPublic) ||
+        (cipher == ncrypto::Cipher::decrypt && operation == PublicKeyCipher::kPrivate))) {
+-    return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+-        env, "PKCS#1 v1.5 encryption is not supported by this Node.js build");
++    bool check_public_bound = false;
++    if (operation == PublicKeyCipher::kPublic) {
++      if (const auto* rsa = data.GetRsa(); rsa && GetOwnedRsaPssInfo(rsa).kind == 0) {
++        const int guard = gshim_rsa_public_operation_guard(rsa);
++        check_public_bound = guard == 2 || guard == 3;
++      }
++    }
++    if (!check_public_bound)
++      return THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
++          env, "PKCS#1 v1.5 encryption is not supported by this Node.js build");
+   }
+ 
+@@ -1311,4 +1354,23 @@
+     const size_t width = gshim_rsa_modulus_len(rsa);
+     if (width == 0) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
++    if (GetOwnedRsaPssInfo(rsa).kind == 0 &&
++        (recover || (cipher == ncrypto::Cipher::encrypt && operation == PublicKeyCipher::kPublic))) {
++      if (recover && padding != RSA_PKCS1_PADDING && padding != RSA_NO_PADDING) {
++        const bool x931 = padding == RSA_X931_PADDING;
++        return ThrowOwnedRsaError(
++            env,
++            x931 ? "error:1C8000AA:Provider routines::invalid x931 digest"
++                 : "error:1C8000A5:Provider routines::illegal or unsupported padding mode",
++            "Provider routines",
++            x931 ? "invalid x931 digest" : "illegal or unsupported padding mode",
++            x931 ? "ERR_OSSL_INVALID_X931_DIGEST" : "ERR_OSSL_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE",
++            false);
++      }
++      const int guard = gshim_rsa_public_operation_guard(rsa);
++      if (guard == 2 || guard == 3) {
++        return ThrowOwnedRsaPublicBound(env, guard, recover);
++      }
++      if (guard != 1) return THROW_ERR_CRYPTO_OPERATION_FAILED(env, "RSA operation failed");
++    }
+     if (padding == RSA_PKCS1_PADDING && (sign || recover)) {
+       auto result = ncrypto::DataPointer::SecureAlloc(width);
