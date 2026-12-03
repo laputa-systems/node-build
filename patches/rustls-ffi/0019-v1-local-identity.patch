@@ -1,0 +1,70 @@
+--- a/src/certificate.rs
++++ b/src/certificate.rs
+@@ -77,6 +77,30 @@
+ impl Castable for rustls_certified_key {
+     type Ownership = OwnershipArc;
+     type RustType = CertifiedKey;
++}
++
++fn local_identity_keys_match(key: &CertifiedKey) -> rustls_result {
++    let error = match key.keys_match() {
++        Ok(()) => return rustls_result::Ok,
++        Err(error) => error,
++    };
++    let Ok(leaf) = key.end_entity_cert() else {
++        return map_error(error);
++    };
++    let Ok((remaining, cert)) = x509_parser::parse_x509_certificate(leaf.as_ref()) else {
++        return map_error(error);
++    };
++    if !remaining.is_empty() || cert.version().0 != 0 {
++        return map_error(error);
++    }
++    let Some(key_spki) = key.key.public_key() else {
++        return rustls_result::InconsistentKeysUnknown;
++    };
++    if key_spki.as_ref() == cert.public_key().raw {
++        rustls_result::Ok
++    } else {
++        rustls_result::InconsistentKeysKeysMismatch
++    }
+ }
+ 
+ impl rustls_certified_key {
+@@ -228,8 +252,9 @@
+                 Err(_) => return rustls_result::CertificateParseError,
+             };
+             let replacement = CertifiedKey::new(chain, key.key.clone());
+-            if let Err(error) = replacement.keys_match() {
+-                return map_error(error);
++            let result = local_identity_keys_match(&replacement);
++            if result != rustls_result::Ok {
++                return result;
+             }
+             set_arc_mut_ptr(out, replacement);
+             rustls_result::Ok
+@@ -297,10 +322,7 @@
+         key: *const rustls_certified_key,
+     ) -> rustls_result {
+         ffi_panic_boundary! {
+-            match try_ref_from_ptr!(key).keys_match() {
+-                Ok(_) => rustls_result::Ok,
+-                Err(e) => map_error(e),
+-            }
++            local_identity_keys_match(try_ref_from_ptr!(key))
+         }
+     }
+ 
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -139,6 +139,10 @@
+ ]
+ default-features = false
+ 
++[dependencies.x509-parser]
++version = "=0.16.0"
++default-features = false
++
+ [dependencies.zeroize]
+ version = "=1.9.2"
+ features = ["alloc"]
