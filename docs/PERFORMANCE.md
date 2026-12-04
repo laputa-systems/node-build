@@ -39,12 +39,10 @@ host; candidate is the freshly packaged `bin/node`, 5 alternating runs.
 
 ## Size
 
-The ceilings in `release-budgets.json` (keyed by target under `targets`) were measured from
-`release-934b31ca`, the first shared-format `.tar.xz` release, on 2026-11-13, with 15% headroom
-rounded up to the next megabyte. macOS: 22,133,348 bytes compressed and 179,809,306 bytes of
-installed payload. Linux: 28,388,152 bytes compressed and 182,331,192 bytes of installed payload.
-The single `node` binary dominates both payloads. CI fails when a ceiling is exceeded, and a
-human reviews whether the growth is justified.
+The ceilings in `release-budgets.json` (keyed by target under `targets`) are the authority for
+each target's measured artifact, byte counts, digest, and provenance. The measured values include
+about 15% headroom. The single `node` binary dominates each payload. The release build fails when
+a ceiling is exceeded, and a human reviews whether the growth is justified.
 
 ## Benchmark entrypoint
 

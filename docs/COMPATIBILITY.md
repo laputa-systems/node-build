@@ -2,13 +2,13 @@
 
 ## Included and working (proven by the loopback smoke suite)
 
-V8 JIT and optimizing compilers; V8 snapshots; CJS and ESM; `node:test`;
-workers; child processes; streams; filesystem and async I/O; DNS/TCP
-loopback; HTTP/HTTPS/HTTP2 clients and servers; TLS with configured-trust
-acceptance and untrusted-certificate rejection; WebCrypto and `node:crypto`;
-zlib and brotli; `fetch`; `Intl` for the bundled small-ICU locales;
-inspector over loopback; N-API addons compiled against the shipped headers;
-built-in SQLite.
+CJS and ESM; `node:test`; workers; child processes; streams; filesystem and
+async I/O; DNS/TCP loopback; HTTP and HTTPS clients and servers on loopback;
+TLS with configured-trust acceptance and untrusted-certificate rejection;
+WebCrypto and `node:crypto`; zlib and brotli; `fetch`; `Intl` for the
+bundled small-ICU locales; inspector over loopback; and N-API addons
+compiled against the shipped headers. The suite does not prove HTTP/2,
+built-in SQLite, or JIT and snapshot behavior.
 
 ## Deliberate differences from upstream defaults
 
@@ -22,7 +22,7 @@ built-in SQLite.
 
 ## Runtime requirements
 
-macOS 26+ on arm64; Linux x86_64 or arm64 with musl 1.2.5 or later. The macOS binary links
+macOS 26+ on arm64; Linux x86_64 or arm64 with musl 1.2.6 or later. The macOS binary links
 only system libraries (`/usr/lib/`, `/System/Library/`); the Linux binary
 needs only the musl libc shared library. The Linux product gate rejects other
 dynamic dependencies for `bin/node`.

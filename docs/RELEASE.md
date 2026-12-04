@@ -53,13 +53,16 @@ notes, and publishes:
 ```sh
 gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
   --prerelease --verify-tag --title "$RELEASE_TAG" \
-  --notes-file "$RUNNER_TEMP/release-notes.md" dist/release/*
+  --notes-file "$RUNNER_TEMP/release-notes.md" \
+  dist/release/*.tar.xz dist/release/*.manifest.json dist/release/SHA256SUMS
 ```
 
 ## Installing
 
-`~/usr/dl node-build` installs the latest prerelease for the host triple
-(`aarch64-apple-darwin` on Apple Silicon, `x86_64-unknown-linux-musl` on Linux x86_64,
-`aarch64-unknown-linux-musl` on Linux arm64) into
-`$XDG_DATA_HOME/node-build/<tag>`, verifying `SHA256SUMS` before extraction and symlinking the
-result. The per-triple manifest carries the archive hash.
+For manual installation, verify the target archive against `SHA256SUMS`, extract it, and run
+`node/bin/node`. The per-triple manifest carries the archive hash.
+
+In the `usr` checkout, `sh sync tools node-build` installs the newest matching prerelease for
+macOS arm64 or Linux x86_64 into `${XDG_DATA_HOME:-$HOME/.local/share}/node-build/<tag>` and
+links `~/.local/bin/node-build` to `node/bin/node`. That installer currently has no Linux arm64
+entry.

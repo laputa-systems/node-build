@@ -8,6 +8,10 @@ the proof the plan's per-repository items require. Base revision:
 below ran from the lane tip (`git log -1` on `bld/pilot-buildlib`); later commits
 to this file are documentation only.
 
+This is a historical adoption record. Versions, digests, test counts, timings, and capsule
+results describe the pilot evidence named here. Current pins live in `pyproject.toml`, `uv.lock`,
+`sources.lock.json`, and `bootstrap/python.lock`.
+
 ## 1. Bound the change
 
 Entrypoints are unchanged: `make build|verify|package|repro|fetch|doctor|test|lint`, `build.py`
@@ -152,8 +156,9 @@ Both run `scripts/setup-dev` then `make lint test`, with per-step exit codes and
 
 ## Repin procedure
 
-1. Change `laputa-buildlib==X.Y.Z` in `pyproject.toml`, run `uv lock`.
+1. Change `laputa-buildlib==X.Y.Z` in `pyproject.toml`, then run `uv lock`.
 2. Update the `laputa-buildlib` entry in `sources.lock.json` (URL, SHA-256, size).
-3. Re-vendor `bootstrap/buildlib-run` and `bootstrap/python.lock` from the new buildlib tag and
-   update the digests in the table above. The wheel line must match step 2.
-4. `make setup && make lint test`, then the cold capsules.
+3. Update the wheel line in `bootstrap/python.lock` to the same URL and SHA-256.
+4. Compare `bootstrap/buildlib-run` with the new buildlib release before adopting script changes.
+   This copy has no uv interpreter fallback (removed in `efb8475707b`).
+5. Run `make setup && make lint test`, then the cold capsules.

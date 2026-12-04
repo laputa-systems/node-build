@@ -20,10 +20,10 @@ sh bootstrap/buildlib-run -- build.py build --target <triple>
 
 ## Reference revisions consulted
 
-- Design conventions: `../python-build` at `cde895aee64148cbee11adf5ad57c2fcb1d04941`
+- Design conventions: `laputa-systems/python-build` at `cde895aee64148cbee11adf5ad57c2fcb1d04941`
   (`main`, 2026-10-25).
 - Hardening machinery: the Mach-O parser and signature checks (now
-  `buildlib.macho`) and the dependency resolution in `buildsys/macho_paths.py` follow `../python-build` at
+  `buildlib.macho`) and the dependency resolution in `buildsys/macho_paths.py` follow `laputa-systems/python-build` at
   `5227de3f57d0f93b49b09c3559c4a2b01e9df5e`
   (`fix(hardening): enforce final binary protections`, 2026-10-25).
   Install-name edit helpers were deliberately not carried over: this product

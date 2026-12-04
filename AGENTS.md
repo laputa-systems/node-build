@@ -41,12 +41,10 @@ network; compilation runs from verified cached inputs only.
 
 ## Verification
 
-- `make test` calls `make controller-test`. The pinned x86_64 Alpine release environment, with Git for fixture repositories, passed all 74 tests on both runs. Under local x86_64 emulation the runs took 0.81 s and 0.85 s after provisioning.
-- `make coverage` runs the controller suite with branch instrumentation across the 21 first-party Python files and writes `.work/coverage/report.json`. Use the ordinary Ubuntu controller environment or a host that satisfies the local lock check.
-- The hosted Ubuntu ARM64 test job ran 76 cases and skipped the host lock check in the coverage trial, which requires musl on Linux. The pinned Alpine runs exercise that check.
-- `make lint` runs Ruff and ty. It passed in 0.67 s on the first macOS ARM64 run and 0.08 s warm.
+- `make test` calls `make controller-test`, which discovers `tests/test_*.py` with unittest.
+- `make lint` runs Ruff and ty.
 - `tests/test_controller.py` checks target selection, configure recipes, toolchain and source locks, input handling, and patch application. The macOS host probe requires the Xcode and SDK versions in `bootstrap.lock.json`.
-- `tests/test_release.py` checks assembly, checksums and clean-checkout requirements for the release workflow and `dl` consumer. The workflow checks built archives and published-asset layout.
+- `tests/test_release.py` checks assembly, checksums and clean-checkout requirements for the release workflow. The workflow checks built archives and published-asset layout.
 - `tests/test_product.py` and `tests/test_elf.py` cover Mach-O and ELF identity, relocation, and hardening checks. `make verify` checks the actual artifact. `tests/test_help_footer.py` covers the owned help footer.
 - The full controller CLI argument and exit contract has no process-level test in `make test`. `tests/test_compare.py` exercises the result comparison logic. The native runtime comparison workload is described in [Performance](docs/PERFORMANCE.md).
 - `make build verify` and `make repro` are separate native artifact checks. The sealed controller checks need neither a complete Node build nor publication.
@@ -65,13 +63,14 @@ as scope.
 `buildsys/targets.py` owns the supported set, layered on `buildlib.targets`. `buildsys/product.py` owns
 archive and metadata naming. `buildsys/recipes.py` owns the per-target
 configure recipe and rejects banned flags (`-march=native`, `-ffast-math`,
-`--fully-static`, `--enable-thin-lto`). Locks verify bytes before use. Every lock file carries `schema_version` 1; `sources.lock.json` records the upstream inputs, `bootstrap.lock.json` the toolchain `doctor` checks, and `release-budgets.json` the per-target size ceilings.
+`--fully-static`, `--enable-thin-lto`). Locks verify bytes before use. `sources.lock.json`, `bootstrap.lock.json`, and `release-budgets.json` carry `schema_version` 1; they record the upstream inputs, the toolchain `doctor` checks, and the per-target size ceilings.
 
 ## Map
 
-- `docs/RELEASE.md` — release workflow, `release-<sha>` tag, asset layout, `dl` hook.
-- `docs/DIAGNOSE.md` — assembly fixture reproductions.
+- `docs/DEVELOPMENT.md` — setup, bootstrap hosts, development tools.
+- `docs/RELEASE.md` — release workflow, `release-<sha>` tag, asset layout, installation.
 - `docs/SECURITY.md` — hardening gates and threat-model limits.
 - `docs/REPRODUCE.md` — locked builds, reference revisions, reproduction.
 - `docs/COMPATIBILITY.md` — inclusions, deliberate differences, runtime floors.
 - `docs/PERFORMANCE.md` — comparison methodology and measured results.
+- `docs/buildlib-adoption.md` — buildlib pilot record and repin procedure.
