@@ -98,6 +98,14 @@ jobs:
         with:
           python-version: "3.15.1"
 
+      # The owned git runs on the host, and on Linux is mounted read-only into the Alpine
+      # container, which cannot run the setup action.
+      - uses: laputa-systems/buildlib/setup@232ff3c587ba7561129c22dbec21348ec315a534 # v0.9.0
+        with:
+          tools: git
+          lock: .github/tools.lock.json
+          cache-dir: ${{ runner.temp }}/laputa-tools
+
       - name: Create scratch directory
         run: |
           mkdir -p .work/tmp
@@ -119,6 +127,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           TARGET: ${{ matrix.target }}
+          TOOLS_DIR: ${{ runner.temp }}/laputa-tools
         run: |
           case "$TARGET" in
             x86_64-unknown-linux-musl) image="$ALPINE_AMD64"; platform=linux/amd64 ;;
@@ -127,11 +136,14 @@ jobs:
           esac
           docker run --platform "$platform" --rm \
             --volume "$PWD:/work" \
+            --volume "$TOOLS_DIR:$TOOLS_DIR:ro" \
             --workdir /work \
             --env TMPDIR=/work/.work/tmp \
             --env TARGET \
+            --env "OWNED_TOOLS_PATH=$(printf '%s\n' "$PATH" | tr ':' '\n' | grep -F "$TOOLS_DIR/" | paste -sd: -)" \
             "$image" sh -ec '
-              apk add --no-cache curl=8.23.0-r0 python3=3.14.10-r2 build-base=0.5-r4 clang22=22.1.3-r2 linux-headers=7.0.0-r1 perl=5.42.3-r0 pkgconf=2.5.1-r0 git=2.54.1-r0
+              apk add --no-cache curl=8.23.0-r0 python3=3.14.10-r2 build-base=0.5-r4 clang22=22.1.3-r2 linux-headers=7.0.0-r1 perl=5.42.3-r0 pkgconf=2.5.1-r0
+              PATH="$OWNED_TOOLS_PATH:$PATH"
               git config --global --add safe.directory /work
               make doctor build verify TARGET="$TARGET" JOBS="$(nproc)"
             '
