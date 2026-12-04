@@ -142,7 +142,9 @@ jobs:
             --env TARGET \
             --env "OWNED_TOOLS_PATH=$(printf '%s\n' "$PATH" | tr ':' '\n' | grep -F "$TOOLS_DIR/" | paste -sd: -)" \
             "$image" sh -ec '
-              apk add --no-cache curl=8.23.0-r0 python3=3.14.10-r2 build-base=0.5-r4 clang22=22.1.3-r2 linux-headers=7.0.0-r1 perl=5.42.3-r0 pkgconf=2.5.1-r0
+              wget -q -O /etc/apk/keys/stuff-078fd572.rsa.pub https://mirror.17166969.xyz/current/alpine/keys/stuff-078fd572.rsa.pub
+              echo "720a05ea4b6dbac75d19bb8fd9540e5083a429f0023aeb2bb08f19f97a1eb8dd  /etc/apk/keys/stuff-078fd572.rsa.pub" | sha256sum -c -
+              apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community curl=8.23.0-r0 python3=3.14.10-r2 build-base=0.5-r4 clang22=22.1.3-r2 linux-headers=7.0.0-r1 perl=5.42.3-r0 pkgconf=2.5.1-r0
               PATH="$OWNED_TOOLS_PATH:$PATH"
               git config --global --add safe.directory /work
               make doctor build verify TARGET="$TARGET" JOBS="$(nproc)"
@@ -259,7 +261,9 @@ jobs:
             --workdir /work \
             --env TARGET \
             "$image" sh -ec '
-              apk add --no-cache curl=8.23.0-r0 python3=3.14.10-r2 g++=15.2.0-r5
+              wget -q -O /etc/apk/keys/stuff-078fd572.rsa.pub https://mirror.17166969.xyz/current/alpine/keys/stuff-078fd572.rsa.pub
+              echo "720a05ea4b6dbac75d19bb8fd9540e5083a429f0023aeb2bb08f19f97a1eb8dd  /etc/apk/keys/stuff-078fd572.rsa.pub" | sha256sum -c -
+              apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community curl=8.23.0-r0 python3=3.14.10-r2 g++=15.2.0-r5
               sh bootstrap/buildlib-run -- build.py published-smoke --target "$TARGET"
             '
 
