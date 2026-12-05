@@ -4,7 +4,12 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
-Paused 2026-12-03 at T5b/R1 in the OpenSSL-free campaign. Resume with “resume the roadmap”.
+**Owner direction 2026-12-04: finish Node.** This repository owns the Node completion campaign below, including all ICU work; Stuff keeps its other foundation work and does not touch node-build or ICU. Priorities: P0 ship and propagate the corrected release; P1 finish ICU4X and eliminate ICU4C, resume and finish the OpenSSL-free campaign, strengthen release qualification and performance gates, and publish the fully qualified Rust-backed distribution. Keep the ICU and crypto campaigns independently releasable; qualify their combined artifact at the end.
+
+- **P0 release (published; propagation in progress).** #110 keeps the small-ICU break-iterator data, so `Intl.Segmenter` no longer segfaults (Pi measures grapheme widths with it). Release run 47453247473 failed on macOS before compiling: the `xcode-27-arm64` image installs Xcode 27.0, 27.1 and 27.2 with 27.1 as default, and the lock pins 27.2. #111 (`e82f968`) selects the locked Xcode through `DEVELOPER_DIR` and fails if it is absent. [`release-0d7ecf8`](https://github.com/laputa-systems/node-build/releases/tag/release-0d7ecf8ade21af425f7a2c76b8edf74433f75d33) (Node 26.14.0) was assembled locally from `0d7ecf8`: macOS arm64 built on a native host with Xcode 27.2, arm64 musl in the pinned Alpine image, x86_64 musl from that run's qualified CI artifact. `published-smoke` passed 19/19 for every triple on the assembled bytes, the downloaded assets matched `SHA256SUMS`, and `Intl.Segmenter` returns three graphemes for the ZWJ fixture on each. Pins: Stuff policy [#233](https://github.com/laputa-systems/stuff/pull/233), usr `ad3f3848`. Next: land #233, run the `tools-lock` fixer for the remaining consumers and confirm usr's Pi offline CI. See [P0](#p0-corrected-release).
+- **Known ICU gap.** The #110 data keeps the break rules but CJK word segmentation still returns one segment for `今日は天気` (stock ICU splits it into three). The smoke check only proves the segments rejoin. ICU step I1 freezes the stock reference and turns this into a failing differential case.
+
+### OpenSSL-free status (paused 2026-12-03 at T5b/R1)
 
 - From a fresh clone on `main`, set `vault="$HOME/Library/Application Support/node-build-vacation/2026-12-03"`. First run `git bundle verify "$vault/node-build.bundle"`. Then run `git fetch "$vault/node-build.bundle" refs/heads/product/x25519-engine-integration:refs/heads/product/x25519-engine-integration` and `git worktree add .work/wt/crypto-port product/x25519-engine-integration`. The bundle SHA-256 is `c783e60f28254197eac20b47cfc7b0fbfc0a04338ab2d3a059d11f5d9351a52f`.
 - Staging is `3de10a2abd2287ad1f69ddf0ee518966e64488fb`. The borrowed BIO reader, removal of unused bignum constructors, and reviewed engine and TLS Finished assertions are integrated. Full staged qualification is open. On a native target run `cd .work/wt/crypto-port`, then `make doctor build verify TARGET=aarch64-apple-darwin` and set `export NODE_SOURCE="$PWD/build/src/node-v26.14.0" NODE_REFERENCE="$vault/private/global-tmp/node26-reference/node/bin/node"` and `export NODE_BUILD_TEST_BINARY="$NODE_SOURCE/out/Release/node"` before `make test`. Use the corresponding musl triple and pinned native environment for Linux with its native reference. Run `sh bootstrap/buildlib-run -- build.py node-suite --target aarch64-apple-darwin` with the pinned stock reference available. Compare raw outcomes and proved retirements separately.
@@ -23,6 +28,39 @@ Paused 2026-12-03 at T5b/R1 in the OpenSSL-free campaign. Resume with “resume 
 3. T2b, then T3a, T3b; C2b1–C2b4 in order; C2d.
 4. T4b, T5b, then R1.
 5. U1, then U2 and G1–G4.
+
+## Node completion campaign
+
+Goal: a Node product with zero linked ICU4C and OpenSSL implementation symbols, owned statically linked Rust implementations of the retained capabilities, reproducible releases for `aarch64-apple-darwin` and both musl triples, real consumer acceptance (Pi, pnpm, Vite, Stuff and ctrs where supported) and no unqualified performance regression or silent compatibility failure. Deliberate product decisions, such as Alpine-only Linux support, stay documented exceptions.
+
+### P0: corrected release
+
+1. Build `make doctor build verify` for all three triples at a clean default-branch commit; Linux in the pinned Alpine images.
+2. `build.py assemble`, `sha256sum -c SHA256SUMS`, `build.py published-smoke` per triple on the assembled bytes, then publish the `release-<sha>` prerelease.
+3. Download the published assets, verify `SHA256SUMS` and run `Intl.Segmenter` on each native architecture.
+4. Propagate the pin: Stuff `fleet/policy/tools-lock.toml` (approval), then usr `tools/sync/tools.lock.json`; Buildlib resolves Node from consumer locks and holds no pin. Usr's Pi offline CI must pass on the new pin.
+
+Bind-mounting the checkout into Docker on macOS breaks the ICU data step: Python's fd-based `rmtree` sees `out/Release/obj/gen/icutmp` as a symlink through the file share. Build in the container's own filesystem (clone from a read-only mount) and copy `dist/<triple>`, `build-receipt.json`, `package-record.json` and `qualify/qualify-record.json` out.
+
+### ICU: ICU4X integration and ICU4C elimination (expands FND4)
+
+FND4 grows from a single capability into complete ICU4C elimination from node-build, subject to compatibility qualification. Prefer direct static linking and narrow, purpose-built V8 adapters over recreating the ICU4C ABI in Rust; the `dlopen` loader and the retained ICU4C delegate in `feat/icu4x-adapter` are prototype scaffolding, not the design.
+
+- **I0.** ICU4C segmentation repair: #110 merged; done when P0 publishes and consumers repin.
+- **I1.** Freeze a corrected reference: capture stock Node and corrected small-ICU behavior; merge the differential corpus (malformed surrogates, emoji, CJK, Thai, Arabic, locale resolution). The CJK dictionary gap above is the first expected failure.
+- **I2.** Owned ICU4X producer: pin the Rust sources, Unicode data and features; reproducible data generation. Resolve the data skew (Node ICU 78.3 / CLDR 48.0 against the prototype's 78.1 RC-derived data / CLDR 48.2.1) and locale handling (ICU4C against locale-invariant constructors) explicitly.
+- **I3.** Ship Rust grapheme segmentation statically linked into Node/V8; qualify Pi and the native release artifacts. Measure allocations and throughput against stock Node on actual Pi workloads: the prototype materializes several boundary vectors, and terminal applications segment constantly.
+- **I4.** Complete `Intl.Segmenter`: word and sentence segmentation, dictionary behavior, locale and iterator parity.
+- **I5.** Migrate the remaining ICU capabilities from an inventory of call sites: collation, normalization, number and date formatting, plural rules, Unicode properties.
+- **I6.** Eliminate ICU4C: remove the library and redundant data; verify symbol closure, compatibility, performance and package size. Decide external ICU data loading explicitly.
+- **I7.** Publish all three triples and update consumer pins.
+
+Prototype state: `feat/icu4x-adapter` (`01d7481` on the remote, eight commits ahead and 112 behind main) has UTF-16 grapheme, word and sentence segmenters, binary-search `containing()`, the differential corpus and a C++ break-iterator adapter. Its FFI exposes only graphemes and neither integrated Node executable has linked.
+
+### Crypto and release gates
+
+- Resume the [OpenSSL-free campaign](#openssl-free-campaign) only after recovering and consolidating the bundle work (see its status): GitHub push protection blocks three public test certificates in that history, and publishing it needs the owner's false-positive approval. Do not commission new crypto lanes before that.
+- Strengthen release qualification: consumer workloads (Pi TUI, pnpm, Vite) in `published-smoke`, performance gates against stock Node, and the macOS runner admission check above.
 
 ## OpenSSL-free campaign
 
