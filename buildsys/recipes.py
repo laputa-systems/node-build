@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from buildsys import targets
+
 
 class BannedFlagError(Exception):
     pass
@@ -32,7 +34,7 @@ def macos_recipe() -> dict:
     }
 
 
-def _linux_recipe(dest_cpu: str, cflag: str) -> dict:
+def _linux_recipe(dest_cpu: str, target: targets.Target) -> dict:
     return {
         "configure": [
             "--dest-os=linux",
@@ -40,7 +42,7 @@ def _linux_recipe(dest_cpu: str, cflag: str) -> dict:
             "--without-npm",
             "--with-intl=small-icu",
         ],
-        "cflags": [cflag],
+        "cflags": target.cpu_baseline_cflag.split(),
         "ldflags": ["-static-libstdc++", "-static-libgcc"],
         "optimization": "-O3",
         "deployment_target": "1.2.6",
@@ -48,11 +50,11 @@ def _linux_recipe(dest_cpu: str, cflag: str) -> dict:
 
 
 def linux_recipe() -> dict:
-    return _linux_recipe("x64", "-march=x86-64-v2")
+    return _linux_recipe("x64", targets.LINUX_X64_MUSL)
 
 
 def linux_arm64_recipe() -> dict:
-    return _linux_recipe("arm64", "-march=armv8-a")
+    return _linux_recipe("arm64", targets.LINUX_ARM64_MUSL)
 
 
 def recipe_for_triple(triple: str) -> dict:
