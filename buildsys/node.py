@@ -99,7 +99,7 @@ def configure_env(recipe: dict) -> dict[str, str]:
     return env
 
 
-PATCH_LEVEL = 2
+PATCH_LEVEL = 3
 
 PRODUCT_PATCHES = (
     (
@@ -126,9 +126,55 @@ HELP_PATCHES = (
 )
 
 
+ICU_PATCHES = (
+    (
+        "tools/icu/icu_small.json",
+        """    "brkitr": "none",
+    "coll": "locales",
+    "curr": "locales",
+    "lang": "none",
+    "rbnf": "none",
+    "region": "none",
+    "zone": "locales",
+    "converters": "none",
+    "stringprep": "locales",
+    "translit": "locales",
+    "brkfiles": "none",
+    "brkdict": "none",
+    "confusables": "none",
+    "unit": "locales"
+  },
+  "remove": [
+    "cnvalias.icu",
+    "postalCodeData.res",
+    "genderList.res",
+    "brkitr/root.res",""",
+        """    "brkitr": "locales",
+    "coll": "locales",
+    "curr": "locales",
+    "lang": "none",
+    "rbnf": "none",
+    "region": "none",
+    "zone": "locales",
+    "converters": "none",
+    "stringprep": "locales",
+    "translit": "locales",
+    "brkfiles": "leavealone",
+    "brkdict": "leavealone",
+    "confusables": "none",
+    "unit": "locales"
+  },
+  "remove": [
+    "cnvalias.icu",
+    "postalCodeData.res",
+    "genderList.res",""",
+    ),
+)
+
+
 def apply_product_patches(source: Path, triple: str) -> list[str]:
     applied: list[str] = []
-    for relative, old, new in HELP_PATCHES + (PRODUCT_PATCHES if triple == "aarch64-apple-darwin" else ()):
+    for relative, old, new in HELP_PATCHES + ICU_PATCHES + (PRODUCT_PATCHES if triple == "aarch64-apple-darwin" else ()):
         target = source / relative
         text = target.read_text(encoding="utf-8")
         if text.count(new) == 1 and text.count(old) == new.count(old):

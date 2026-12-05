@@ -104,6 +104,13 @@ class InlineSmokeProbeTest(unittest.TestCase):
             (smoke.check_compression, "compression ok", "zlib + brotli roundtrips", "compression", work),
             (smoke.check_fetch_streams, "fetch ok", "fetch ok", "fetch", work),
             (smoke.check_intl, "intl ok", "en-US currency + weekday", "intl", work),
+            (
+                smoke.check_intl_segmenter,
+                "segmenter ok",
+                "grapheme 3, word segments 5 (words 2), CJK roundtrip",
+                "intl segmenter",
+                work,
+            ),
         )
         for check, marker, detail, error_label, cwd in cases:
             with self.subTest(probe=check.__name__), patch.object(smoke, "run_node") as invoke:

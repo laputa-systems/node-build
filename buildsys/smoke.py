@@ -329,6 +329,30 @@ def check_intl(node: Path, work: Path, fixtures: Path) -> str:
     return "en-US currency + weekday"
 
 
+def check_intl_segmenter(node: Path, work: Path, fixtures: Path) -> str:
+    # Crashes (SIGSEGV) when the ICU data lacks break-iterator (brkitr) data.
+    script = (
+        "const count = (granularity, text, wordLikeOnly) => {"
+        "  const segmenter = new Intl.Segmenter('en', { granularity });"
+        "  return [...segmenter.segment(text)].filter((s) => !wordLikeOnly || s.isWordLike).length;"
+        "};"
+        "const graphemes = count('grapheme', 'e\\u0301\\u{1F468}\\u200D\\u{1F469}\\u200D\\u{1F467}a', false);"
+        "if (graphemes !== 3) { process.exit(1); }"
+        "const segments = count('word', 'Hello, world!', false);"
+        "if (segments !== 5) { process.exit(2); }"
+        "const words = count('word', 'Hello, world!', true);"
+        "if (words !== 2) { process.exit(3); }"
+        "const han = '\\u4eca\\u65e5\\u306f\\u5929\\u6c17';"
+        "const joined = [...new Intl.Segmenter('ja', { granularity: 'word' }).segment(han)].map((s) => s.segment).join('');"
+        "if (joined !== han) { process.exit(4); }"
+        "console.log('segmenter ok');"
+    )
+    completed = run_node(node, ["-e", script], work)
+    if completed.returncode != 0 or "segmenter ok" not in completed.stdout.splitlines():
+        raise SmokeError(f"intl segmenter check failed (exit {completed.returncode}): {completed.stderr}")
+    return "grapheme 3, word segments 5 (words 2), CJK roundtrip"
+
+
 def check_startup(node: Path, work: Path, fixtures: Path) -> str:
     start = time.monotonic()
     completed = run_node(node, ["-e", "1"], work)
@@ -433,6 +457,7 @@ CHECKS = (
     ("fetch-streams", check_fetch_streams),
     ("workers-child", check_workers_child),
     ("intl", check_intl),
+    ("intl-segmenter", check_intl_segmenter),
     ("startup", check_startup),
     ("inspector", check_inspector),
 )

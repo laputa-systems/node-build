@@ -34,12 +34,15 @@ sh bootstrap/buildlib-run -- build.py build --target <triple>
 
 ## Vendored-source patches
 
-The help footer patch applies on both targets. The macOS deployment floor is
-hardcoded in `common.gypi`. At extraction an exact-match patch sets that floor
-(see `PRODUCT_PATCHES` in `buildsys/node.py`, patch level recorded in the
-build receipt):
+The help footer patch and the ICU patch apply on every target. The macOS
+deployment floor is hardcoded in `common.gypi`. At extraction an exact-match
+patch sets that floor (see `PRODUCT_PATCHES` in `buildsys/node.py`, patch level
+recorded in the build receipt):
 
 - `common.gypi`: `MACOSX_DEPLOYMENT_TARGET` `13.5` → `26.0`.
+- `tools/icu/icu_small.json` (`ICU_PATCHES`): keep the break-iterator data that
+  the small-ICU filter removes; without it `Intl.Segmenter` crashes. See
+  [COMPATIBILITY.md](COMPATIBILITY.md#deliberate-differences-from-upstream-defaults).
 
 Application is idempotent, fails loudly on unexpected content, and forces
 reconfiguration through the recipe fingerprint.
