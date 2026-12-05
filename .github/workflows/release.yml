@@ -117,6 +117,10 @@ jobs:
           key: ${{ matrix.target }}-inputs-${{ hashFiles('sources.lock.json', 'bootstrap.lock.json') }}
           restore-keys: ${{ matrix.target }}-inputs-
 
+      - name: Select the locked Xcode
+        if: runner.os == 'macOS'
+        run: python3 -I .github/workflows/scripts/select_locked_xcode.py
+
       - name: Build and verify on macOS
         if: runner.os == 'macOS'
         env:
