@@ -41,11 +41,11 @@ class TargetAdmissionTest(unittest.TestCase):
                 redirect_stdout(io.StringIO()) as stdout,
                 redirect_stderr(io.StringIO()) as stderr,
             ):
-                status = build.main([command, "--target", "riscv64gc-unknown-linux-musl"])
+                status = build.main([command, "--target", "unknown"])
                 self.assertEqual(status, 2)
                 self.assertEqual(stdout.getvalue(), "")
                 self.assertTrue(stderr.getvalue().startswith(f"error: {command} --target: "))
-                self.assertIn("target not implemented: riscv64gc-unknown-linux-musl", stderr.getvalue())
+                self.assertIn("target not implemented: unknown", stderr.getvalue())
                 self.assertTrue(stderr.getvalue().endswith(f". See build.py {command} --help\n"))
 
     def test_assemble_rejects_unsupported_target_in_list_before_looking_up_revision(self):
