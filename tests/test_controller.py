@@ -43,7 +43,7 @@ class TargetTest(unittest.TestCase):
 
     def test_unknown_triple_rejected(self):
         with self.assertRaisesRegex(targets.UnsupportedTargetError, "target not implemented"):
-            targets.target_for_triple("x86_64-apple-darwin")
+            targets.target_for_triple("unknown")
 
     def test_target_extension_preserves_buildlib_platform_fields(self):
         triple = "x86_64-unknown-linux-musl"
@@ -328,8 +328,8 @@ class RecipesTest(unittest.TestCase):
                 )
 
     def test_unknown_target_reports_the_triple(self):
-        with self.assertRaisesRegex(recipes.BannedFlagError, "no recipe for target: riscv64gc-unknown-linux-musl"):
-            recipes.recipe_for_triple("riscv64gc-unknown-linux-musl")
+        with self.assertRaisesRegex(recipes.BannedFlagError, "no recipe for target: unknown"):
+            recipes.recipe_for_triple("unknown")
 
     def test_banned_flags_rejected(self):
         for banned in ("-march=native", "-ffast-math", "--fully-static", "--enable-thin-lto"):
