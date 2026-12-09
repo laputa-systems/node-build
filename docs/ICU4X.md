@@ -1,0 +1,62 @@
+# ICU4X grapheme producer
+
+The archive is not linked into Node yet. The producer uses the ICU4X 2.3.0
+grapheme rules and the Unicode 17.0.0 Character Database directly. ICU4X 2.3
+reads UCD properties for this marker, not ICU's export ZIP. The Unicode version
+matches Node's ICU 78.3; grapheme data is locale-invariant and does not use CLDR.
+V8 still owns locale resolution, and the producer does not implement word or
+sentence segmentation.
+
+Install the Rust channel in `bootstrap.lock.json` and its standard library
+for the requested target. Put `rustup`, `kache` (with its companion
+`kache-engine`), and the target's native toolchain on `PATH`. Then run:
+
+```sh
+target=x86_64-unknown-linux-musl
+sh bootstrap/buildlib-run -- build.py fetch --icu4x --target "$target"
+sh bootstrap/buildlib-run -- build.py icu4x-archive --target "$target" --jobs 4
+```
+
+On a glibc development host without the sealed runner's musl loader, use
+`uv run --frozen python` in place of `sh bootstrap/buildlib-run --` in the
+commands on this page. The C++ witness still runs in Alpine.
+
+The fetch step verifies the UCD ZIP against `sources.lock.json` and every
+registry crate against `rust/icu4x/Cargo.lock`. The archive step verifies those
+files again, builds a temporary vendor tree, and runs Cargo frozen and offline
+with an empty Cargo home. The generator uses the trie builder's bundled Wasm
+backend and emits only the grapheme marker. The archive and baked sources are
+published under `build/<target>/icu4x/`. To check reproducibility independent of
+compiler cache hits, run the archive command twice with `KACHE_DISABLED=1` and
+compare SHA-256 sums of all three output files.
+
+## Static-link witness
+
+On the host, prepare the two corpora from the verified UCD ZIP and the frozen
+small-ICU reference:
+
+```sh
+mkdir -p .work/icu4x-witness
+unzip -p build/cache/icu4x/ucd-2066d1909b2ea93916ce092da1c0ee4808ea3ef8407c94b4f14f5b7eb263d28e.zip \
+  auxiliary/GraphemeBreakTest.txt > .work/icu4x-witness/unicode.txt
+sh bootstrap/buildlib-run -- tests/icu4x_reference.py > .work/icu4x-witness/i1.txt
+```
+
+In pinned amd64 Alpine
+(`alpine@sha256:d56c381f961d307a21b3ca004cf1e3910f106644aefb1f43e654c8a56c4fd395`),
+install `build-base=0.5-r4` using the release workflow's package mirror and
+put the musl build of mold on `PATH`. With the checkout mounted and as the
+working directory, compile, link and run:
+
+```sh
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -fuse-ld=mold -I rust/icu4x \
+  tests/icu4x-witness.cc build/x86_64-unknown-linux-musl/icu4x/libnode_icu4x.a \
+  -o .work/icu4x-witness/witness
+readelf -dW .work/icu4x-witness/witness
+.work/icu4x-witness/witness .work/icu4x-witness/unicode.txt
+.work/icu4x-witness/witness .work/icu4x-witness/i1.txt
+```
+
+The witness should report 766 Unicode cases and 10 reference cases. The
+dynamic dependency list should contain only the Alpine C/C++ runtime
+libraries, not ICU or a Rust shared library.

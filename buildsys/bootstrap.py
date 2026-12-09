@@ -101,6 +101,14 @@ def validate_bootstrap_lock(lock: Mapping[str, Any]) -> None:
                     )
 
 
+def rust_channel(lock: Mapping[str, Any]) -> str:
+    section: object = lock.get("rust_toolchain")
+    channel: object = section.get("channel") if isinstance(section, Mapping) else None
+    if not isinstance(channel, str) or not re.fullmatch(r"nightly-\d{4}-\d{2}-\d{2}", channel):
+        raise ValueError("bootstrap lock rust_toolchain.channel must be a dated nightly")
+    return channel
+
+
 def _run(argv: list[str]) -> str:
     completed = subprocess.run(argv, capture_output=True, text=True, timeout=60, check=False)
     if completed.returncode != 0:

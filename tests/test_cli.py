@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import call, patch
 
 import build
-from buildsys import budgets, comparison, reproduce
+from buildsys import budgets, comparison, icu4x, reproduce
 
 
 class ControllerTestCommandContract(unittest.TestCase):
@@ -82,6 +82,17 @@ class TargetAdmissionTest(unittest.TestCase):
 
 
 class CommandContractTest(unittest.TestCase):
+    def test_fetch_icu4x_is_separate_from_node_sources(self):
+        with (
+            patch.object(icu4x, "fetch", return_value=[Path("/fixture/ucd.zip")]) as fetch,
+            patch.object(build.node, "fetch_sources") as node_fetch,
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            self.assertEqual(build.main(["fetch", "--icu4x", "--target", "x86_64-unknown-linux-musl"]), 0)
+        fetch.assert_called_once_with(build.REPO_ROOT)
+        node_fetch.assert_not_called()
+        self.assertEqual(stdout.getvalue(), "cached: /fixture/ucd.zip (verified)\n")
+
     def test_artifact_commands_report_each_backend_result_and_error(self):
         target = "aarch64-apple-darwin"
         fixture = Path("/fixture/node")
@@ -89,6 +100,8 @@ class CommandContractTest(unittest.TestCase):
         cases = (
             ("fetch", build.node, "fetch_sources", [fixture], (root,),
              "cached: /fixture/node (verified)\n", build.node.BuildError),
+            ("icu4x-archive", icu4x, "build", fixture, (root, target, 10),
+             "archive: /fixture/node\n", icu4x.ICU4XError),
             ("package", build.package, "package", {"archive": "/fixture/dist/node", "sha256": "hash"},
              (root, target, build.node.source_dir(root)), "archive: /fixture/dist/node\nsha256: hash\n",
              build.package.PackageError),

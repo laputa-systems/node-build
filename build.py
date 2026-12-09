@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from buildsys import bootstrap, node, package, qualify_runner, recipes
+from buildsys import bootstrap, icu4x, node, package, qualify_runner, recipes
 from buildsys import published_smoke as published_smoke_runner
 from buildsys import release as release_assembler
 from buildsys.targets import (
@@ -91,8 +91,8 @@ def cmd_fetch(args: argparse.Namespace) -> int:
         return _fail(str(error))
     _ = wanted
     try:
-        cached = node.fetch_sources(REPO_ROOT)
-    except node.BuildError as error:
+        cached = icu4x.fetch(REPO_ROOT) if args.icu4x else node.fetch_sources(REPO_ROOT)
+    except (node.BuildError, icu4x.ICU4XError) as error:
         return _fail(str(error))
     for path in cached:
         print(f"cached: {path} (verified)")
@@ -104,14 +104,16 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("doctor", "fetch", "build", "qualify", "package", "reproduce",
                  "compare-reference", "controller-test", "assemble", "published-smoke",
-                 "check-budgets"):
+                 "check-budgets", "icu4x-archive"):
         child = sub.add_parser(name)
         if name not in ("controller-test", "doctor"):
             child.add_argument("--target", default=None)
         if name == "doctor":
             child.add_argument("--target", default=None)
-        if name in ("build", "reproduce"):
+        if name in ("build", "reproduce", "icu4x-archive"):
             child.add_argument("--jobs", type=int, default=10)
+        if name == "fetch":
+            child.add_argument("--icu4x", action="store_true", help="fetch only the ICU4X producer inputs")
         if name == "build":
             child.add_argument(
                 "--cc-cache", choices=[cache.value for cache in node.CompilerCache], default=node.CompilerCache.NONE.value,
@@ -147,6 +149,13 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_doctor(args)
     if args.command == "fetch":
         return cmd_fetch(args)
+    if args.command == "icu4x-archive":
+        try:
+            archive = icu4x.build(REPO_ROOT, args.target, args.jobs)
+        except icu4x.ICU4XError as error:
+            return _fail(str(error))
+        print(f"archive: {archive}")
+        return 0
     if args.command == "controller-test":
         import unittest
 
