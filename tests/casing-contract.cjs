@@ -6,6 +6,7 @@ const inputs = [
   'I İ i ı I\u0307 I\u0323\u0307', 'I\u0301 J\u0301 Ì Í Ĩ i\u0307 j\u0307',
   'Σ\ud800Α ΑΣ\udc00Α \ud800\udc00\udc00', '\u{10400}\u{10428}',
   '\u{16ea0}\u{16ebb}', '\u{1e9e}ß'.repeat(20),
+  'Σ\u0308 ῥ\u0344 άι α\u0301ι α\u0344ι ᾀ\u0345\u0345 ή \u0308η\u0301\ud800',
 ];
 const locales = ['en', 'tr-Latn-TR', 'az', 'el-GR', 'lt', 'hy', ['fr', 'tr']];
 const cases = inputs.map(s => [
