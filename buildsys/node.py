@@ -12,7 +12,7 @@ from pathlib import Path
 
 from buildlib import hashing, locks
 
-from buildsys import icu4x, inputs, recipes
+from buildsys import icu4x, inputs, recipes, regexp_data
 from buildsys.product import NODE_VERSION
 from buildsys.release import clean_build_revision
 
@@ -106,6 +106,8 @@ SEGMENTER_PATCH = GRAPHEME_PATCH.with_name("icu4x-segmenter.patch")
 NORMALIZATION_PATCH = GRAPHEME_PATCH.with_name("icu4x-normalization.patch")
 CASING_PATCH = GRAPHEME_PATCH.with_name("icu4x-casing.patch")
 PROPERTIES_PATCH = GRAPHEME_PATCH.with_name("icu4x-properties.patch")
+REGEXP_PATCH = GRAPHEME_PATCH.with_name("icu4x-regexp.patch")
+REGEXP_CASE_DATA = "node-regexp-case-data.h"
 
 PRODUCT_PATCHES = (
     (
@@ -231,6 +233,7 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, NORMALIZATION_PATCH)
     _apply_patch(target, CASING_PATCH)
     _apply_patch(target, PROPERTIES_PATCH)
+    _apply_patch(target, REGEXP_PATCH)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
@@ -277,6 +280,8 @@ def prepare_segmenter_archive(repo_root: Path, source: Path, triple: str, jobs: 
         raise BuildError(str(error)) from error
     for dest, supplied in (
         (source / "node-build-icu4x/node-icu4x.h", repo_root / "rust/icu4x/node-icu4x.h"),
+        (source / "node-build-icu4x" / REGEXP_CASE_DATA, archive.with_name(REGEXP_CASE_DATA)),
+        (source / "node-build-icu4x" / regexp_data.PROPERTY_HEADER, archive.with_name(regexp_data.PROPERTY_HEADER)),
         (source / "out/Release" / archive.name, archive),
     ):
         if not dest.is_file() or hashing.sha256_file(dest) != hashing.sha256_file(supplied):
@@ -306,6 +311,7 @@ def recipe_fingerprint(recipe: dict) -> str:
             "normalization_patch_sha256": hashing.sha256_file(NORMALIZATION_PATCH),
             "casing_patch_sha256": hashing.sha256_file(CASING_PATCH),
             "properties_patch_sha256": hashing.sha256_file(PROPERTIES_PATCH),
+            "regexp_patch_sha256": hashing.sha256_file(REGEXP_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -441,6 +447,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
     applied = [
         *apply_product_patches(source, triple), GRAPHEME_PATCH.name, SEGMENTER_PATCH.name,
         NORMALIZATION_PATCH.name, CASING_PATCH.name, PROPERTIES_PATCH.name,
+        REGEXP_PATCH.name,
     ]
     details = {
         "built_node": str(binary),

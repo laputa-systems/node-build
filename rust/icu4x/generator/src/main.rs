@@ -23,6 +23,8 @@ use icu_segmenter::provider::{
     SegmenterDictionaryAutoV1, SegmenterDictionaryExtendedV1,
 };
 
+mod regexp_case;
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
     let [rscd, icu_export, output] = args.as_slice() else {
@@ -64,5 +66,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         SegmenterDictionaryExtendedV1::INFO,
     ])
     .export(&provider, BakedExporter::new(output.clone(), options)?)?;
+    regexp_case::generate(&rscd.join("ucd"), output)?;
     Ok(())
 }
