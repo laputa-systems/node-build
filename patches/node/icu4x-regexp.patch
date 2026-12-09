@@ -1,0 +1,919 @@
+--- a/deps/v8/src/regexp/special-case.h
++++ b/deps/v8/src/regexp/special-case.h
+@@ -9,107 +9,70 @@
+ #include "src/base/logging.h"
+ #include "src/base/strings.h"
+ #include "src/common/globals.h"
+-#include "unicode/uchar.h"
+-#include "unicode/uniset.h"
++#include <algorithm>
++#include <cstdint>
++
++#include "src/base/vector.h"
+
+ namespace v8 {
+ namespace internal {
+-
+-// Case equivalence for ignoreCase matching.
+-
+-// For non-unicode ignoreCase matches (aka "i", not "iu"), ECMA 262
+-// defines slightly different case-folding rules than Unicode. An
+-// input character should match a pattern character if the result of
+-// the Canonicalize algorithm is the same for both characters.
+-//
+-// Roughly speaking, for "i" regexps, Canonicalize(c) is the same as
+-// c.toUpperCase(), unless a) c.toUpperCase() is a multi-character
+-// string, or b) c is non-ASCII, and c.toUpperCase() is ASCII. See
+-// https://tc39.es/ecma262/#sec-runtime-semantics-canonicalize-ch for
+-// the precise definition.
+-//
+-// While compiling such regular expressions, we need to compute the
+-// set of characters that should match a given input character. (See
+-// GetCaseIndependentLetters and CharacterRange::AddCaseEquivalents.)
+-// For almost all characters, this can be efficiently computed using
+-// UnicodeSet::closeOver(USET_SIMPLE_CASE_INSENSITIVE). IgnoreSet represents
+-// the remaining exceptions: characters that must match only themselves.
+-//
+-// If c is in IgnoreSet, it should match only itself. For example,
+-// U+00DF LATIN SMALL LETTER SHARP S uppercases to "SS", so it
+-// canonicalizes to itself and must not match U+1E9E LATIN CAPITAL
+-// LETTER SHARP S, even though Unicode case closure connects them.
+-//
+-// Otherwise, closeOver produces the correct characters after removing
+-// IgnoreSet. For example, closing over 'k' adds U+212A KELVIN SIGN,
+-// which is in IgnoreSet and must not match 'k' in non-unicode mode.
+-//
+-// The contents of IgnoreSet are calculated at build time by
+-// src/regexp/gen-regexp-special-case.cc, which generates
+-// gen/src/regexp/special-case.cc. This is done by iterating over the
+-// result of closeOver for each BMP character, and finding sets for
+-// which at least one character has a different canonical value than
+-// another character. Characters that match no other characters in
+-// their equivalence class are added to IgnoreSet. The generator verifies
+-// that each Unicode class has at most one non-trivial JS class.
+-// Supplementary code points are ignored throughout: non-unicode matching
+-// compares UTF-16 code units, so they can never match a BMP character.
+-//
+-// The generator additionally emits SupplementaryEquivalentsSet, the BMP
+-// characters whose Unicode case closure contains supplementary code points.
+-// This set is used for unicode-mode matching, see HasSupplementaryEquivalents.
+
+ class V8_EXPORT_PRIVATE RegExpCaseFolding final : public AllStatic {
+  public:
+   enum class Mode { kNonUnicode, kUnicode };
+
+-  // Equal keys denote matching characters, but can diverge from the
+-  // specification's Canonicalize operation. Non-unicode inputs are UTF-16 code
+-  // units; Unicode inputs are code points.
+-  static UChar32 EquivalenceKey(UChar32 c, Mode mode) {
+-    DCHECK_GE(c, 0);
+-    DCHECK_LE(c, mode == Mode::kNonUnicode ? 0xffff : 0x10ffff);
+-    if (mode == Mode::kNonUnicode && IgnoreSet().contains(c)) return c;
+-    return u_foldCase(c, U_FOLD_CASE_DEFAULT);
++  static uint32_t EquivalenceKey(uint32_t c, Mode mode) {
++    const CaseEntry* entry = Find(c, mode);
++    return entry ? entry->key : c;
+   }
+
+-  // Close a set of characters under case equivalence, preserving its
+-  // original members. Non-unicode inputs must be UTF-16 code units.
+-  static void CloseOver(icu::UnicodeSet& set, Mode mode) {
+-    if (mode == Mode::kUnicode) {
+-      set.closeOver(USET_SIMPLE_CASE_INSENSITIVE);
+-      return;
+-    }
+-    DCHECK(!set.containsSome(0x10000, 0x10ffff));
+-    if (IgnoreSet().containsNone(set)) {
+-      CloseOverNonUnicode(set);
+-      return;
+-    }
+-    if (IgnoreSet().containsAll(set)) return;
+-    // Ignored characters neither contribute nor acquire equivalents, but
+-    // must remain in the result if they were explicitly present.
+-    icu::UnicodeSet ignored(set);
+-    ignored.retainAll(IgnoreSet());
+-    set.removeAll(IgnoreSet());
+-    CloseOverNonUnicode(set);
+-    set.addAll(ignored);
++  // Empty for a singleton equivalence class.
++  static base::Vector<const uint32_t> Equivalents(uint32_t c, Mode mode) {
++    const CaseEntry* entry = Find(c, mode);
++    return entry ? Members(*entry, mode) : base::Vector<const uint32_t>();
+   }
+
+-  // Whether c has supplementary Unicode case equivalents.
+-  static bool HasSupplementaryEquivalents(base::uc16 c) {
+-    return SupplementaryEquivalentsSet().contains(c);
++  template <typename Add>
++  static void AddRangeEquivalents(uint32_t first, uint32_t last, Mode mode,
++                                  Add add) {
++    const auto index = Index(mode);
++    for (auto it = LowerBound(index, first);
++         it != index.end() && it->point <= last; ++it) {
++      for (uint32_t member : Members(*it, mode)) {
++        if (member < first || member > last) add(member);
++      }
++    }
+   }
+
++  // Whether c needs an atom represented by a Unicode character class.
++  static bool NeedsDesugaring(uint32_t c) {
++    const auto members = Equivalents(c, Mode::kUnicode);
++    return !members.empty() && members.last() > 0xffff;
++  }
++
++  struct CaseEntry {
++    uint32_t point;
++    uint32_t key;
++    uint32_t offset;
++  };
++
+  private:
+-  static const icu::UnicodeSet& IgnoreSet();
+-  static const icu::UnicodeSet& SupplementaryEquivalentsSet();
++  static const CaseEntry* LowerBound(base::Vector<const CaseEntry> index,
++                                     uint32_t point) {
++    return std::lower_bound(index.begin(), index.end(), point,
++                            [](const CaseEntry& e, uint32_t p) {
++                              return e.point < p;
++                            });
++  }
+
+-  // Requires a set containing no IgnoreSet characters.
+-  static void CloseOverNonUnicode(icu::UnicodeSet& set) {
+-    set.closeOver(USET_SIMPLE_CASE_INSENSITIVE);
+-    set.removeAll(IgnoreSet());
+-    set.remove(0x10000, 0x10ffff);
++  static const CaseEntry* Find(uint32_t point, Mode mode) {
++    const auto index = Index(mode);
++    const auto* entry = LowerBound(index, point);
++    return entry != index.end() && entry->point == point ? entry : nullptr;
+   }
++
++  static base::Vector<const CaseEntry> Index(Mode mode);
++  static base::Vector<const uint32_t> Members(const CaseEntry&, Mode mode);
+ };
+
+ }  // namespace internal
+--- a/deps/v8/src/regexp/regexp-compiler.cc
++++ b/deps/v8/src/regexp/regexp-compiler.cc
+@@ -18,9 +18,6 @@
+
+ #ifdef V8_INTL_SUPPORT
+ #include "src/regexp/special-case.h"
+-#include "unicode/locid.h"
+-#include "unicode/uniset.h"
+-#include "unicode/utypes.h"
+ #endif  // V8_INTL_SUPPORT
+
+ namespace v8::internal {
+@@ -903,22 +900,19 @@
+   }
+ #ifdef V8_INTL_SUPPORT
+
+-  icu::UnicodeSet set;
+-  set.add(character);
+-  RegExpCaseFolding::CloseOver(set,
+-                               unicode ? RegExpCaseFolding::Mode::kUnicode
+-                                       : RegExpCaseFolding::Mode::kNonUnicode);
+-
+-  int32_t range_count = set.getRangeCount();
++  const auto equivalents = RegExpCaseFolding::Equivalents(
++      character, unicode ? RegExpCaseFolding::Mode::kUnicode
++                         : RegExpCaseFolding::Mode::kNonUnicode);
+   int items = 0;
+-  for (int32_t i = 0; i < range_count; i++) {
+-    UChar32 start = set.getRangeStart(i);
+-    UChar32 end = set.getRangeEnd(i);
+-    CHECK(end - start + items <= letter_length);
+-    for (UChar32 cu = start; cu <= end; cu++) {
+-      if (one_byte_subject && cu > String::kMaxOneByteCharCode) continue;
+-      letters[items++] = static_cast<unibrow::uchar>(cu);
+-    }
++  auto add = [&](uint32_t cu) {
++    if (one_byte_subject && cu > String::kMaxOneByteCharCode) return;
++    CHECK_LT(items, letter_length);
++    letters[items++] = static_cast<unibrow::uchar>(cu);
++  };
++  if (equivalents.empty()) {
++    add(character);
++  } else {
++    for (uint32_t cu : equivalents) add(cu);
+   }
+   DCHECK(ContainsOnlyUtf16CodeUnits(letters, items));
+   return items;
+--- a/deps/v8/src/regexp/regexp-compiler-tonode.cc
++++ b/deps/v8/src/regexp/regexp-compiler-tonode.cc
+@@ -16,9 +16,6 @@
+ #ifdef V8_INTL_SUPPORT
+ #include "src/base/strings.h"
+ #include "src/regexp/special-case.h"
+-#include "unicode/locid.h"
+-#include "unicode/uniset.h"
+-#include "unicode/utypes.h"
+ #endif  // V8_INTL_SUPPORT
+
+ namespace v8 {
+@@ -524,26 +521,15 @@
+ #ifdef V8_INTL_SUPPORT
+   DCHECK(IsCanonical(ranges));
+
+-  // Micro-optimization to avoid passing large ranges to UnicodeSet::closeOver.
+-  // See also https://crbug.com/v8/6727.
+-  // TODO(jgruber): This only covers the special case of the {0,0x10FFFF} range,
+-  // which we use frequently internally. But large ranges can also easily be
+-  // created by the user. We might want to have a more general caching mechanism
+-  // for such ranges.
+   if (ranges->length() == 1 && ranges->at(0).IsEverything(kNonBmpEnd)) return;
+
+-  // Use ICU to compute the case fold closure over the ranges.
+-  icu::UnicodeSet set;
+-  for (int i = 0; i < ranges->length(); i++) {
+-    set.add(ranges->at(i).from(), ranges->at(i).to());
+-  }
+-  // Clear the ranges list without freeing the backing store.
+-  ranges->Rewind(0);
+-  RegExpCaseFolding::CloseOver(set, RegExpCaseFolding::Mode::kUnicode);
+-  for (int i = 0; i < set.getRangeCount(); i++) {
+-    ranges->Add(Range(set.getRangeStart(i), set.getRangeEnd(i)), zone);
+-  }
+-  // No errors and everything we collected have been ranges.
++  const int count = ranges->length();
++  for (int i = 0; i < count; ++i) {
++    const auto range = ranges->at(i);
++    RegExpCaseFolding::AddRangeEquivalents(
++        range.from(), range.to(), RegExpCaseFolding::Mode::kUnicode,
++        [&](uint32_t member) { ranges->Add(Singleton(member), zone); });
++  }
+   Canonicalize(ranges);
+ #endif  // V8_INTL_SUPPORT
+ }
+@@ -1689,7 +1675,6 @@
+   CharacterRange::Canonicalize(ranges);
+   int range_count = ranges->length();
+ #ifdef V8_INTL_SUPPORT
+-  icu::UnicodeSet others;
+   for (int i = 0; i < range_count; i++) {
+     CharacterRange range = ranges->at(i);
+     base::uc32 from = range.from();
+@@ -1701,22 +1686,9 @@
+       if (from > String::kMaxOneByteCharCode) continue;
+       if (to > String::kMaxOneByteCharCode) to = String::kMaxOneByteCharCode;
+     }
+-    others.add(from, to);
+-  }
+-
+-  icu::UnicodeSet already_added(others);
+-  RegExpCaseFolding::CloseOver(others, RegExpCaseFolding::Mode::kNonUnicode);
+-  others.removeAll(already_added);
+-
+-  // Add others to the ranges
+-  for (int32_t i = 0; i < others.getRangeCount(); i++) {
+-    UChar32 from = others.getRangeStart(i);
+-    UChar32 to = others.getRangeEnd(i);
+-    if (from == to) {
+-      ranges->Add(CharacterRange::Singleton(from), zone);
+-    } else {
+-      ranges->Add(CharacterRange::Range(from, to), zone);
+-    }
++    RegExpCaseFolding::AddRangeEquivalents(
++        from, to, RegExpCaseFolding::Mode::kNonUnicode,
++        [&](uint32_t member) { ranges->Add(Singleton(member), zone); });
+   }
+ #else
+   for (int i = 0; i < range_count; i++) {
+--- a/deps/v8/src/regexp/regexp-parser.cc
++++ b/deps/v8/src/regexp/regexp-parser.cc
+@@ -18,11 +18,8 @@
+ #include "src/zone/zone-list-inl.h"
+
+ #ifdef V8_INTL_SUPPORT
+-#include "unicode/uniset.h"
+-#include "unicode/unistr.h"
+-#include "unicode/usetiter.h"
+-#include "unicode/utf16.h"  // For U16_NEXT
+-#endif                      // V8_INTL_SUPPORT
++#include <string_view>
++#endif  // V8_INTL_SUPPORT
+
+ namespace v8 {
+ namespace internal {
+@@ -199,13 +196,7 @@
+ bool RegExpTextBuilder::NeedsDesugaringForIgnoreCase(base::uc32 c) {
+ #ifdef V8_INTL_SUPPORT
+   if (IsUnicodeMode() && ignore_case()) {
+-    if (c <= unibrow::Utf16::kMaxNonSurrogateCharCode) {
+-      return RegExpCaseFolding::HasSupplementaryEquivalents(
+-          static_cast<base::uc16>(c));
+-    }
+-    icu::UnicodeSet set(c, c);
+-    RegExpCaseFolding::CloseOver(set, RegExpCaseFolding::Mode::kUnicode);
+-    return set.size() > 1;
++    return RegExpCaseFolding::NeedsDesugaring(c);
+   }
+   // In the case where ICU is not included, we act as if the unicode flag is
+   // not set, and do not desugar.
+@@ -1919,60 +1910,49 @@
+
+ namespace {
+
+-bool IsExactPropertyAlias(const char* property_name, UProperty property) {
+-  const char* short_name = u_getPropertyName(property, U_SHORT_PROPERTY_NAME);
+-  if (short_name != nullptr && strcmp(property_name, short_name) == 0)
+-    return true;
+-  for (int i = 0;; i++) {
+-    const char* long_name = u_getPropertyName(
+-        property, static_cast<UPropertyNameChoice>(U_LONG_PROPERTY_NAME + i));
+-    if (long_name == nullptr) break;
+-    if (strcmp(property_name, long_name) == 0) return true;
+-  }
+-  return false;
+-}
+-
+-bool IsExactPropertyValueAlias(const char* property_value_name,
+-                               UProperty property, int32_t property_value) {
+-  const char* short_name =
+-      u_getPropertyValueName(property, property_value, U_SHORT_PROPERTY_NAME);
+-  if (short_name != nullptr && strcmp(property_value_name, short_name) == 0) {
+-    return true;
+-  }
+-  for (int i = 0;; i++) {
+-    const char* long_name = u_getPropertyValueName(
+-        property, property_value,
+-        static_cast<UPropertyNameChoice>(U_LONG_PROPERTY_NAME + i));
+-    if (long_name == nullptr) break;
+-    if (strcmp(property_value_name, long_name) == 0) return true;
+-  }
+-  return false;
+-}
+-
+-void ExtractStringsFromUnicodeSet(const icu::UnicodeSet& set,
+-                                  CharacterClassStrings* strings,
+-                                  RegExpFlags flags, Zone* zone) {
+-  DCHECK(set.hasStrings());
++struct PropertyRange {
++  uint32_t first;
++  uint32_t last;
++};
++
++struct PropertyEntry {
++  std::string_view name;
++  uint32_t range_start;
++  uint32_t range_count;
++  uint32_t string_start;
++  uint32_t string_count;
++  bool strings_only_in_v;
++};
++
++#include "node-regexp-property-data.h"
++
++template <size_t N>
++const PropertyEntry* FindProperty(const PropertyEntry (&entries)[N],
++                                  std::string_view name) {
++  auto* entry = std::lower_bound(
++      entries, entries + N, name,
++      [](const PropertyEntry& e, std::string_view key) { return e.name < key; });
++  return entry != entries + N && entry->name == name ? entry : nullptr;
++}
++
++void AddPropertyStrings(const PropertyEntry& entry,
++                        CharacterClassStrings* strings, RegExpFlags flags,
++                        Zone* zone) {
+   DCHECK(IsUnicodeSets(flags));
+   DCHECK_NOT_NULL(strings);
+-
+   RegExpTextBuilder::SmallRegExpTreeVector string_storage(zone);
+   RegExpTextBuilder string_builder(zone, &string_storage, flags);
+-  const bool needs_case_folding = IsIgnoreCase(flags);
+-  icu::UnicodeSetIterator iter(set);
+-  iter.skipToStrings();
+-  while (iter.next()) {
+-    const icu::UnicodeString& s = iter.getString();
+-    const char16_t* p = s.getBuffer();
+-    int32_t length = s.length();
+-    ZoneList<base::uc32>* string =
+-        zone->template New<ZoneList<base::uc32>>(length, zone);
+-    for (int32_t i = 0; i < length;) {
+-      UChar32 c;
+-      U16_NEXT(p, i, length, c);
++  for (uint32_t i = 0; i < entry.string_count; ++i) {
++    const uint32_t* data =
++        kPropertyStrings + kPropertyStringIndices[entry.string_start + i];
++    const int length = *data++;
++    auto* string = zone->New<ZoneList<base::uc32>>(length, zone);
++    for (int j = 0; j < length; ++j) {
++      uint32_t c = data[j];
+       string_builder.AddUnicodeCharacter(c);
+-      if (needs_case_folding) {
+-        c = u_foldCase(c, U_FOLD_CASE_DEFAULT);
++      if (IsIgnoreCase(flags)) {
++        c = RegExpCaseFolding::EquivalenceKey(
++            c, RegExpCaseFolding::Mode::kUnicode);
+       }
+       string->Add(c, zone);
+     }
+@@ -1981,174 +1961,44 @@
+   }
+ }
+
+-bool LookupPropertyValueName(UProperty property,
+-                             const char* property_value_name, bool negate,
+-                             ZoneList<CharacterRange>* result_ranges,
+-                             CharacterClassStrings* result_strings,
+-                             RegExpFlags flags, Zone* zone) {
+-  UProperty property_for_lookup = property;
+-  if (property_for_lookup == UCHAR_SCRIPT_EXTENSIONS) {
+-    // For the property Script_Extensions, we have to do the property value
+-    // name lookup as if the property is Script.
+-    property_for_lookup = UCHAR_SCRIPT;
+-  }
+-  int32_t property_value =
+-      u_getPropertyValueEnum(property_for_lookup, property_value_name);
+-  if (property_value == UCHAR_INVALID_CODE) return false;
+-
+-  // We require the property name to match exactly to one of the property value
+-  // aliases. However, u_getPropertyValueEnum uses loose matching.
+-  if (!IsExactPropertyValueAlias(property_value_name, property_for_lookup,
+-                                 property_value)) {
++bool AddProperty(const PropertyEntry* entry, bool negate,
++                 ZoneList<CharacterRange>* result_ranges,
++                 CharacterClassStrings* result_strings, RegExpFlags flags,
++                 Zone* zone) {
++  if (!entry || (entry->strings_only_in_v && (!IsUnicodeSets(flags) || negate))) {
+     return false;
+   }
+-
+-  UErrorCode ec = U_ZERO_ERROR;
+-  icu::UnicodeSet set;
+-  set.applyIntPropertyValue(property, property_value, ec);
+-  bool success = ec == U_ZERO_ERROR && !set.isEmpty();
+-
+-  if (success) {
+-    if (set.hasStrings()) {
+-      ExtractStringsFromUnicodeSet(set, result_strings, flags, zone);
+-    }
+-    const bool needs_case_folding = IsUnicodeSets(flags) && IsIgnoreCase(flags);
+-    if (needs_case_folding) set.closeOver(USET_SIMPLE_CASE_INSENSITIVE);
+-    set.removeAllStrings();
+-    if (negate) set.complement();
+-    for (int i = 0; i < set.getRangeCount(); i++) {
+-      result_ranges->Add(
+-          CharacterRange::Range(set.getRangeStart(i), set.getRangeEnd(i)),
+-          zone);
+-    }
+-  }
+-  return success;
+-}
+-
+-template <size_t N>
+-inline bool NameEquals(const char* name, const char (&literal)[N]) {
+-  return strncmp(name, literal, N + 1) == 0;
+-}
+-
+-bool LookupSpecialPropertyValueName(const char* name,
+-                                    ZoneList<CharacterRange>* result,
+-                                    bool negate, RegExpFlags flags,
+-                                    Zone* zone) {
+-  if (NameEquals(name, "Any")) {
+-    if (negate) {
+-      // Leave the list of character ranges empty, since the negation of 'Any'
+-      // is the empty set.
+-    } else {
+-      result->Add(CharacterRange::Everything(), zone);
+-    }
+-  } else if (NameEquals(name, "ASCII")) {
+-    result->Add(negate ? CharacterRange::Range(0x80, String::kMaxCodePoint)
+-                       : CharacterRange::Range(0x0, 0x7F),
+-                zone);
+-  } else if (NameEquals(name, "Assigned")) {
+-    return LookupPropertyValueName(UCHAR_GENERAL_CATEGORY, "Unassigned",
+-                                   !negate, result, nullptr, flags, zone);
++  if (entry->string_count > 0) {
++    AddPropertyStrings(*entry, result_strings, flags, zone);
++  }
++  ZoneList<CharacterRange> ranges(entry->range_count, zone);
++  for (uint32_t i = 0; i < entry->range_count; ++i) {
++    const auto range = kPropertyRanges[entry->range_start + i];
++    ranges.Add(CharacterRange::Range(range.first, range.last), zone);
++  }
++  if (IsUnicodeSets(flags) && IsIgnoreCase(flags)) {
++    CharacterRange::AddUnicodeCaseEquivalents(&ranges, zone);
++  }
++  if (negate) {
++    uint32_t next = 0;
++    for (const auto range : ranges.ToVector()) {
++      if (next < range.from()) {
++        result_ranges->Add(CharacterRange::Range(next, range.from() - 1), zone);
++      }
++      next = range.to() + 1;
++    }
++    if (next <= String::kMaxCodePoint) {
++      result_ranges->Add(CharacterRange::Range(next, String::kMaxCodePoint), zone);
++    }
+   } else {
+-    return false;
++    result_ranges->AddAll(ranges.ToVector(), zone);
+   }
+   return true;
+-}
+-
+-// Explicitly allowlist supported binary properties. The spec forbids supporting
+-// properties outside of this set to ensure interoperability.
+-bool IsSupportedBinaryProperty(UProperty property, bool unicode_sets) {
+-  switch (property) {
+-    case UCHAR_ALPHABETIC:
+-    // 'Any' is not supported by ICU. See LookupSpecialPropertyValueName.
+-    // 'ASCII' is not supported by ICU. See LookupSpecialPropertyValueName.
+-    case UCHAR_ASCII_HEX_DIGIT:
+-    // 'Assigned' is not supported by ICU. See LookupSpecialPropertyValueName.
+-    case UCHAR_BIDI_CONTROL:
+-    case UCHAR_BIDI_MIRRORED:
+-    case UCHAR_CASE_IGNORABLE:
+-    case UCHAR_CASED:
+-    case UCHAR_CHANGES_WHEN_CASEFOLDED:
+-    case UCHAR_CHANGES_WHEN_CASEMAPPED:
+-    case UCHAR_CHANGES_WHEN_LOWERCASED:
+-    case UCHAR_CHANGES_WHEN_NFKC_CASEFOLDED:
+-    case UCHAR_CHANGES_WHEN_TITLECASED:
+-    case UCHAR_CHANGES_WHEN_UPPERCASED:
+-    case UCHAR_DASH:
+-    case UCHAR_DEFAULT_IGNORABLE_CODE_POINT:
+-    case UCHAR_DEPRECATED:
+-    case UCHAR_DIACRITIC:
+-    case UCHAR_EMOJI:
+-    case UCHAR_EMOJI_COMPONENT:
+-    case UCHAR_EMOJI_MODIFIER_BASE:
+-    case UCHAR_EMOJI_MODIFIER:
+-    case UCHAR_EMOJI_PRESENTATION:
+-    case UCHAR_EXTENDED_PICTOGRAPHIC:
+-    case UCHAR_EXTENDER:
+-    case UCHAR_GRAPHEME_BASE:
+-    case UCHAR_GRAPHEME_EXTEND:
+-    case UCHAR_HEX_DIGIT:
+-    case UCHAR_ID_CONTINUE:
+-    case UCHAR_ID_START:
+-    case UCHAR_IDEOGRAPHIC:
+-    case UCHAR_IDS_BINARY_OPERATOR:
+-    case UCHAR_IDS_TRINARY_OPERATOR:
+-    case UCHAR_JOIN_CONTROL:
+-    case UCHAR_LOGICAL_ORDER_EXCEPTION:
+-    case UCHAR_LOWERCASE:
+-    case UCHAR_MATH:
+-    case UCHAR_NONCHARACTER_CODE_POINT:
+-    case UCHAR_PATTERN_SYNTAX:
+-    case UCHAR_PATTERN_WHITE_SPACE:
+-    case UCHAR_QUOTATION_MARK:
+-    case UCHAR_RADICAL:
+-    case UCHAR_REGIONAL_INDICATOR:
+-    case UCHAR_S_TERM:
+-    case UCHAR_SOFT_DOTTED:
+-    case UCHAR_TERMINAL_PUNCTUATION:
+-    case UCHAR_UNIFIED_IDEOGRAPH:
+-    case UCHAR_UPPERCASE:
+-    case UCHAR_VARIATION_SELECTOR:
+-    case UCHAR_WHITE_SPACE:
+-    case UCHAR_XID_CONTINUE:
+-    case UCHAR_XID_START:
+-      return true;
+-    case UCHAR_BASIC_EMOJI:
+-    case UCHAR_EMOJI_KEYCAP_SEQUENCE:
+-    case UCHAR_RGI_EMOJI_MODIFIER_SEQUENCE:
+-    case UCHAR_RGI_EMOJI_FLAG_SEQUENCE:
+-    case UCHAR_RGI_EMOJI_TAG_SEQUENCE:
+-    case UCHAR_RGI_EMOJI_ZWJ_SEQUENCE:
+-    case UCHAR_RGI_EMOJI:
+-      return unicode_sets;
+-    default:
+-      break;
+-  }
+-  return false;
+-}
+-
+-bool IsBinaryPropertyOfStrings(UProperty property) {
+-  switch (property) {
+-    case UCHAR_BASIC_EMOJI:
+-    case UCHAR_EMOJI_KEYCAP_SEQUENCE:
+-    case UCHAR_RGI_EMOJI_MODIFIER_SEQUENCE:
+-    case UCHAR_RGI_EMOJI_FLAG_SEQUENCE:
+-    case UCHAR_RGI_EMOJI_TAG_SEQUENCE:
+-    case UCHAR_RGI_EMOJI_ZWJ_SEQUENCE:
+-    case UCHAR_RGI_EMOJI:
+-      return true;
+-    default:
+-      break;
+-  }
+-  return false;
+ }
+
+ bool IsUnicodePropertyValueCharacter(char c) {
+   // https://tc39.github.io/proposal-regexp-unicode-property-escapes/
+   //
+-  // Note that using this to validate each parsed char is quite conservative.
+-  // A possible alternative solution would be to only ensure the parsed
+-  // property name/value candidate string does not contain '\0' characters and
+-  // let ICU lookups trigger the final failure.
+   if ('a' <= c && c <= 'z') return true;
+   if ('A' <= c && c <= 'Z') return true;
+   if ('0' <= c && c <= '9') return true;
+@@ -2201,57 +2051,40 @@
+     ZoneList<CharacterRange>* add_to_ranges,
+     CharacterClassStrings* add_to_strings, bool negate,
+     const ZoneVector<char>& name_1, const ZoneVector<char>& name_2) {
++  const std::string_view name(name_1.data());
++  const PropertyEntry* entry = nullptr;
+   if (name_2.empty()) {
+-    // First attempt to interpret as general category property value name.
+-    const char* name = name_1.data();
+-    if (LookupPropertyValueName(UCHAR_GENERAL_CATEGORY_MASK, name, negate,
+-                                add_to_ranges, add_to_strings, flags(),
+-                                zone())) {
+-      return true;
+-    }
+-    // Interpret "Any", "ASCII", and "Assigned".
+-    if (LookupSpecialPropertyValueName(name, add_to_ranges, negate, flags(),
+-                                       zone())) {
+-      return true;
+-    }
+-    // Then attempt to interpret as binary property name with value name 'Y'.
+-    UProperty property = u_getPropertyEnum(name);
+-    if (!IsSupportedBinaryProperty(property, unicode_sets())) return false;
+-    if (!IsExactPropertyAlias(name, property)) return false;
+-    // Negation of properties with strings is not allowed.
+-    // See
+-    // https://tc39.es/ecma262/#sec-static-semantics-maycontainstrings
+-    if (negate && IsBinaryPropertyOfStrings(property)) return false;
+-    if (unicode_sets()) {
+-      // In /v mode we can't simple lookup the "false" binary property values,
+-      // as the spec requires us to perform case folding before calculating the
+-      // complement.
+-      // See https://tc39.es/ecma262/#sec-compiletocharset
+-      // UnicodePropertyValueExpression :: LoneUnicodePropertyNameOrValue
+-      return LookupPropertyValueName(property, "Y", negate, add_to_ranges,
+-                                     add_to_strings, flags(), zone());
+-    } else {
+-      return LookupPropertyValueName(property, negate ? "N" : "Y", false,
+-                                     add_to_ranges, add_to_strings, flags(),
+-                                     zone());
++    entry = FindProperty(kCategoryProperties, name);
++    if (!entry) {
++      if (name == "Any") {
++        if (!negate) add_to_ranges->Add(CharacterRange::Everything(), zone());
++        return true;
++      }
++      if (name == "ASCII") {
++        add_to_ranges->Add(negate ? CharacterRange::Range(0x80, String::kMaxCodePoint)
++                                  : CharacterRange::Range(0, 0x7f),
++                           zone());
++        return true;
++      }
++      if (name == "Assigned") {
++        entry = FindProperty(kCategoryProperties, "Unassigned");
++        negate = !negate;
++      } else {
++        entry = FindProperty(kBinaryProperties, name);
++      }
+     }
+   } else {
+-    // Both property name and value name are specified. Attempt to interpret
+-    // the property name as enumerated property.
+-    const char* property_name = name_1.data();
+-    const char* value_name = name_2.data();
+-    UProperty property = u_getPropertyEnum(property_name);
+-    if (!IsExactPropertyAlias(property_name, property)) return false;
+-    if (property == UCHAR_GENERAL_CATEGORY) {
+-      // We want to allow aggregate value names such as "Letter".
+-      property = UCHAR_GENERAL_CATEGORY_MASK;
+-    } else if (property != UCHAR_SCRIPT &&
+-               property != UCHAR_SCRIPT_EXTENSIONS) {
+-      return false;
+-    }
+-    return LookupPropertyValueName(property, value_name, negate, add_to_ranges,
+-                                   add_to_strings, flags(), zone());
+-  }
++    const std::string_view value(name_2.data());
++    if (name == "gc" || name == "General_Category") {
++      entry = FindProperty(kCategoryProperties, value);
++    } else if (name == "sc" || name == "Script") {
++      entry = FindProperty(kScriptProperties, value);
++    } else if (name == "scx" || name == "Script_Extensions") {
++      entry = FindProperty(kScriptExtensionsProperties, value);
++    }
++  }
++  return AddProperty(entry, negate, add_to_ranges, add_to_strings, flags(),
++                     zone());
+ }
+
+ #else  // V8_INTL_SUPPORT
+@@ -2631,7 +2464,7 @@
+       base::uc32 c = ParseClassSetCharacter(CHECK_FAILED);
+       if (ignore_case()) {
+ #ifdef V8_INTL_SUPPORT
+-        c = u_foldCase(c, U_FOLD_CASE_DEFAULT);
++        c = RegExpCaseFolding::EquivalenceKey(c, RegExpCaseFolding::Mode::kUnicode);
+ #else
+         c = AsciiAlphaToLower(c);
+ #endif
+--- a/deps/v8/src/regexp/regexp-macro-assembler.cc
++++ b/deps/v8/src/regexp/regexp-macro-assembler.cc
+@@ -11,11 +11,6 @@
+ #include "src/regexp/regexp-stack.h"
+ #include "src/regexp/special-case.h"
+ #include "src/strings/unicode-inl.h"
+-
+-#ifdef V8_INTL_SUPPORT
+-#include "unicode/uchar.h"
+-#include "unicode/utf16.h"
+-#endif  // V8_INTL_SUPPORT
+
+ namespace v8 {
+ namespace internal {
+@@ -58,8 +53,8 @@
+   base::uc16* substring2 = reinterpret_cast<base::uc16*>(byte_offset2);
+
+   for (size_t i = 0; i < length; i++) {
+-    UChar32 c1 = substring1[i];
+-    UChar32 c2 = substring2[i];
++    uint32_t c1 = substring1[i];
++    uint32_t c2 = substring2[i];
+     if (c1 == c2) continue;
+     if (
+       RegExpCaseFolding::EquivalenceKey(
+@@ -95,10 +90,16 @@
+   const char16_t* str2 = reinterpret_cast<const char16_t*>(byte_offset2);
+   int32_t i1 = 0;
+   int32_t i2 = 0;
++  auto next = [length](const char16_t* str, int32_t& i) -> uint32_t {
++    const auto lead = str[i++];
++    if (i < length && unibrow::Utf16::IsSurrogatePair(lead, str[i])) {
++      return unibrow::Utf16::CombineSurrogatePair(lead, str[i++]);
++    }
++    return lead;
++  };
+   while (i1 < length) {
+-    UChar32 c1, c2;
+-    U16_NEXT(str1, i1, length, c1);
+-    U16_NEXT(str2, i2, length, c2);
++    const uint32_t c1 = next(str1, i1);
++    const uint32_t c2 = next(str2, i2);
+     if (i1 != i2) return 0;
+     if (c1 == c2) continue;
+     if (
+--- a/deps/v8/src/regexp/regexp-interpreter.cc
++++ b/deps/v8/src/regexp/regexp-interpreter.cc
+@@ -23,10 +23,6 @@
+ #include "src/strings/unicode.h"
+ #include "src/utils/memcopy.h"
+ #include "src/utils/utils.h"
+-
+-#ifdef V8_INTL_SUPPORT
+-#include "unicode/uchar.h"
+-#endif  // V8_INTL_SUPPORT
+
+ // Use token threaded dispatch iff the compiler supports computed gotos and the
+ // build argument v8_enable_regexp_interpreter_threaded_dispatch was set.
+--- a/tools/v8_gypfiles/v8.gyp
++++ b/tools/v8_gypfiles/v8.gyp
+@@ -1382,11 +1382,8 @@
+             'libraries': ['<(PRODUCT_DIR)/libnode_icu4x.a'],
+           },
+           'include_dirs': ['../../node-build-icu4x'],
+-          'dependencies': [
+-            'run_gen-regexp-special-case#target',
+-          ],
+-          'sources': [
+-            '<(SHARED_INTERMEDIATE_DIR)/src/regexp/special-case.cc',
++          'sources': [
++            '<(V8_ROOT)/src/regexp/node-regexp-special-case.cc',
+           ],
+           'conditions': [
+             ['icu_use_data_file_flag', {
+@@ -2026,85 +2023,6 @@
+         "<(V8_ROOT)/src/torque/ls/torque-language-server.cc",
+       ],
+     },  # torque-language-server
+-    {
+-      'target_name': 'gen-regexp-special-case',
+-      'type': 'executable',
+-      'dependencies': [
+-        'v8_libbase',
+-        # "build/win:default_exe_manifest",
+-        'v8_maybe_icu',
+-      ],
+-      'conditions': [
+-        ['want_separate_host_toolset', {
+-          'toolsets': ['host'],
+-        }],
+-        # Avoid excessive LTO
+-        ['enable_lto=="true"', {
+-          'ldflags': [ '-fno-lto' ],
+-        }],
+-        ['node_with_ltcg=="true" or enable_lto=="true" or enable_thin_lto=="true"', {
+-          'msvs_settings': {
+-            'VCCLCompilerTool': {
+-              'AdditionalOptions': ['-fno-lto'],
+-            },
+-            'VCLinkerTool': {
+-              'AdditionalOptions': ['-fno-lto'],
+-            },
+-          },
+-        }],
+-        ['node_shared_abseil=="false"', {
+-          'dependencies': ['abseil.gyp:abseil'],
+-        }],
+-      ],
+-      'sources': [
+-        "<(V8_ROOT)/src/regexp/gen-regexp-special-case.cc",
+-        "<(V8_ROOT)/src/regexp/special-case.h",
+-      ],
+-    },  # gen-regexp-special-case
+-    {
+-      'target_name': 'run_gen-regexp-special-case',
+-      'type': 'none',
+-      'toolsets': ['target'],
+-      'conditions': [
+-        ['want_separate_host_toolset', {
+-          'dependencies': ['gen-regexp-special-case#host'],
+-        }, {
+-          'dependencies': ['gen-regexp-special-case#target'],
+-        }],
+-        # Avoid excessive LTO
+-        ['enable_lto=="true"', {
+-          'ldflags': [ '-fno-lto' ],
+-        }],
+-        ['node_with_ltcg=="true" or enable_lto=="true" or enable_thin_lto=="true"', {
+-          'msvs_settings': {
+-            'VCCLCompilerTool': {
+-              'AdditionalOptions': ['-fno-lto'],
+-            },
+-            'VCLinkerTool': {
+-              'AdditionalOptions': ['-fno-lto'],
+-            },
+-          },
+-        }],
+-      ],
+-      'actions': [
+-        {
+-          'action_name': 'run_gen-regexp-special-case_action',
+-          'inputs': [
+-            '<(PRODUCT_DIR)/<(EXECUTABLE_PREFIX)gen-regexp-special-case<(EXECUTABLE_SUFFIX)',
+-          ],
+-          'outputs': [
+-            '<(SHARED_INTERMEDIATE_DIR)/src/regexp/special-case.cc',
+-          ],
+-          'action': [
+-            '<(python)',
+-            '<(V8_ROOT)/tools/run.py',
+-            '<@(emulator)',
+-            '<@(_inputs)',
+-            '<@(_outputs)',
+-          ],
+-        },
+-      ],
+-    },  # run_gen-regexp-special-case
+     {
+       'target_name': 'v8_heap_base_headers',
+       'type': 'none',
+--- /dev/null
++++ b/deps/v8/src/regexp/node-regexp-special-case.cc
+@@ -0,0 +1,29 @@
++// Copyright Node.js contributors. All rights reserved.
++// Use of this source code is governed by an MIT-style license that can be
++// found in the LICENSE file.
++
++#include "src/regexp/special-case.h"
++
++namespace v8::internal {
++namespace {
++
++using CaseEntry = RegExpCaseFolding::CaseEntry;
++#include "node-regexp-case-data.h"
++
++}  // namespace
++
++base::Vector<const RegExpCaseFolding::CaseEntry> RegExpCaseFolding::Index(
++    Mode mode) {
++  return mode == Mode::kUnicode ? base::ArrayVector(kUnicodeIndex)
++                                : base::ArrayVector(kLegacyIndex);
++}
++
++base::Vector<const uint32_t> RegExpCaseFolding::Members(const CaseEntry& entry,
++                                                       Mode mode) {
++  const auto* members =
++      (mode == Mode::kUnicode ? kUnicodeMembers : kLegacyMembers) +
++      entry.offset;
++  return base::VectorOf(members + 1, *members);
++}
++
++}  // namespace v8::internal
+--- a/deps/v8/src/regexp/regexp-ast.h
++++ b/deps/v8/src/regexp/regexp-ast.h
+@@ -12,9 +12,5 @@
+ #include "src/zone/zone-containers.h"
+ #include "src/zone/zone-list.h"
+ #include "src/zone/zone.h"
+-
+-#ifdef V8_INTL_SUPPORT
+-#include "unicode/uniset.h"
+-#endif  // V8_INTL_SUPPORT
+
+ namespace v8::internal {

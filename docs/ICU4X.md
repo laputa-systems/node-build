@@ -18,8 +18,11 @@ Unicode and locale-specific casing. Greek locale uppercasing uses a Rust
 tailoring with ICU 78.3's Greek letter table and ICU4X case properties to
 preserve stock behavior for combining marks. Locale-list handling remains in
 V8. V8's identifier, whitespace, uppercase and letter predicates and Node's
-terminal width use ICU4X property data. Legacy `Intl.v8BreakIterator` and
-other Intl features still use ICU4C.
+terminal width use ICU4X property data. For RegExp, the producer generates
+legacy and Unicode case-equivalence tables from the UCD and property escape
+tables from the UCD and ICU4X export. V8 compiles the tables into its RegExp
+engine; no ICU4C calls are needed for either path. Legacy
+`Intl.v8BreakIterator` and other Intl features still use ICU4C.
 
 Install the Rust channel in `bootstrap.lock.json` and its standard library
 for the requested target. Put `rustup`, `kache` (with its companion
@@ -29,7 +32,7 @@ symbol table but omits debug sections and the regular symbol table to meet
 the compressed size budget. The release workflow provisions these tools
 before building. `make build` fetches the locked inputs and builds the Node
 product; `make verify` checks the packaged binary against the frozen Segmenter
-and the normalization, casing and scalar Unicode property corpora. To build
+and the normalization, casing, scalar Unicode property and RegExp corpora. To build
 just the archive, run:
 
 ```sh

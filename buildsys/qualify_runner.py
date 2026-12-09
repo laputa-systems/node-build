@@ -58,6 +58,10 @@ def check_properties_contract(node: Path, work: Path, tests: Path) -> smoke.Smok
     )
 
 
+def check_regexp_case_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    return _check_contract(node, work, tests, "regexp-case", "regexp-case-contract", "RegExp Unicode semantics")
+
+
 def _check_string_contract(node: Path, work: Path, tests: Path, feature: str) -> smoke.SmokeFinding:
     return _check_contract(node, work, tests, feature, f"string-{feature}-contract", f"UTF-16 {feature}")
 
@@ -116,6 +120,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
     smoke_findings.append(check_normalization_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_casing_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_properties_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_regexp_case_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     reloc_findings = relocate.verify_relocation(
         extracted,
         work / "reloc-a",

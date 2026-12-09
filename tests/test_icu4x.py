@@ -112,11 +112,20 @@ class ICU4XProducerTest(unittest.TestCase):
                 data.mkdir()
                 data.joinpath("mod.rs").write_text("generated data")
 
-        with patch.object(icu4x.subprocess, "run", side_effect=run):
+        def generate(ucd, export, dest):
+            self.assertEqual(ucd.read_bytes(), self.ucd)
+            self.assertEqual(export.read_bytes(), self.ucd)
+            dest.write_text("generated properties")
+
+        with (
+            patch.object(icu4x.subprocess, "run", side_effect=run),
+            patch.object(icu4x.regexp_data, "generate", side_effect=generate),
+        ):
             result = icu4x.build(self.root, TRIPLE, 2)
         self.assertEqual(len(calls), 3)
         self.assertEqual(result.read_bytes(), b"static archive")
         self.assertEqual(result.with_name("mod.rs").read_text(), "generated data")
+        self.assertEqual(result.with_name(icu4x.regexp_data.PROPERTY_HEADER).read_text(), "generated properties")
         self.assertEqual(list(result.parent.glob("build-*")), [])
 
         def fail_build(argv, *, env, check):
@@ -126,6 +135,7 @@ class ICU4XProducerTest(unittest.TestCase):
 
         with (
             patch.object(icu4x.subprocess, "run", side_effect=fail_build),
+            patch.object(icu4x.regexp_data, "generate", side_effect=generate),
             self.assertRaises(icu4x.ICU4XError),
         ):
             icu4x.build(self.root, TRIPLE, 2)

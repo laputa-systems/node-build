@@ -385,12 +385,20 @@ class PatchTest(unittest.TestCase):
             source = Path(scratch)
             archive = source / "libnode_icu4x.a"
             archive.write_bytes(b"first archive")
+            archive.with_name(node.REGEXP_CASE_DATA).write_bytes(b"case data")
+            property_header = node.regexp_data.PROPERTY_HEADER
+            archive.with_name(property_header).write_bytes(b"property data")
             triple = "x86_64-unknown-linux-musl"
             with patch.object(node.icu4x, "build", return_value=archive) as producer:
                 node.prepare_segmenter_archive(REPO_ROOT, source, triple, 2)
                 producer.assert_called_once_with(REPO_ROOT, triple, 2)
                 staged = source / "out/Release" / archive.name
                 self.assertEqual(staged.read_bytes(), b"first archive")
+                self.assertEqual((source / "node-build-icu4x" / property_header).read_bytes(), b"property data")
+                self.assertEqual(
+                    (source / "node-build-icu4x" / node.REGEXP_CASE_DATA).read_bytes(),
+                    b"case data",
+                )
                 self.assertEqual(
                     (source / "node-build-icu4x/node-icu4x.h").read_bytes(),
                     (REPO_ROOT / "rust/icu4x/node-icu4x.h").read_bytes(),
@@ -487,8 +495,10 @@ class ExtractedSourceTest(unittest.TestCase):
                 self.assertEqual([call.args for call in apply.call_args_list], [
                     (source, node.NORMALIZATION_PATCH), (source, node.CASING_PATCH),
                     (source, node.PROPERTIES_PATCH),
+                    (source, node.REGEXP_PATCH),
                     (source, node.NORMALIZATION_PATCH), (source, node.CASING_PATCH),
                     (source, node.PROPERTIES_PATCH),
+                    (source, node.REGEXP_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -615,6 +625,7 @@ class ConfigureMarkerTest(unittest.TestCase):
             "normalization_patch_sha256": hashlib.sha256(node.NORMALIZATION_PATCH.read_bytes()).hexdigest(),
             "casing_patch_sha256": hashlib.sha256(node.CASING_PATCH.read_bytes()).hexdigest(),
             "properties_patch_sha256": hashlib.sha256(node.PROPERTIES_PATCH.read_bytes()).hexdigest(),
+            "regexp_patch_sha256": hashlib.sha256(node.REGEXP_PATCH.read_bytes()).hexdigest(),
             "patch_level": 4,
             "recipe": recipe,
         }, sort_keys=True).encode()

@@ -218,6 +218,7 @@ class QualificationReceiptTest(unittest.TestCase):
             patch.object(qualify_runner, "check_normalization_contract", return_value=compiler) as normalization,
             patch.object(qualify_runner, "check_casing_contract", return_value=compiler) as casing,
             patch.object(qualify_runner, "check_properties_contract", return_value=compiler) as properties,
+            patch.object(qualify_runner, "check_regexp_case_contract", return_value=compiler) as regexp_case,
             patch.object(relocate, "verify_relocation", return_value=[moved]) as move,
         ):
             with self.assertRaisesRegex(qualify_runner.QualifyError, "qualification failed: loopback"):
@@ -236,6 +237,7 @@ class QualificationReceiptTest(unittest.TestCase):
             normalization.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             casing.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             properties.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
+            regexp_case.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             move.assert_called_once_with(
                 extracted, self.work / "reloc-a", self.work / "reloc b with spaces", [stage], [source],
             )
@@ -251,10 +253,11 @@ class QualificationReceiptTest(unittest.TestCase):
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
+                    {"name": "compile addon", "ok": True, "detail": "compiled"},
                 ],
                 "relocation": [{"name": "run after move", "ok": True, "detail": "executed"}],
-                "smoke_passed": 5,
-                "smoke_total": 6,
+                "smoke_passed": 6,
+                "smoke_total": 7,
             })
             validate.return_value = [validate_product.ProductFinding("native image", False, "wrong platform")]
             move.return_value = [relocate.RelocationFinding("run after move", False, "missing binary")]
@@ -265,8 +268,8 @@ class QualificationReceiptTest(unittest.TestCase):
             move.return_value = [moved]
             result = qualify_runner.qualify(self.root, self.triple)
             self.assertEqual(result, json.loads(self.receipt.read_text(encoding="utf-8")))
-            self.assertEqual(result["smoke_total"], 5)
-            self.assertEqual(result["smoke_passed"], 5)
+            self.assertEqual(result["smoke_total"], 6)
+            self.assertEqual(result["smoke_passed"], 6)
 
 
 class NormalizationContractTest(unittest.TestCase):
