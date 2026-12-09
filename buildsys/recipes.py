@@ -43,7 +43,7 @@ def _linux_recipe(dest_cpu: str, target: targets.Target) -> dict:
             "--with-intl=small-icu",
         ],
         "cflags": target.cpu_baseline_cflag.split(),
-        "ldflags": ["-static-libstdc++", "-static-libgcc", "-fuse-ld=mold"],
+        "ldflags": ["-static-libstdc++", "-static-libgcc", "-fuse-ld=mold", "-Wl,--strip-all"],
         "optimization": "-O3",
         "deployment_target": "1.2.6",
     }

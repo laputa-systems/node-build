@@ -1,0 +1,500 @@
+--- a/deps/v8/src/diagnostics/objects-printer.cc
++++ b/deps/v8/src/diagnostics/objects-printer.cc
+@@ -3649,7 +3649,7 @@
+
+ void JSSegmentIterator::JSSegmentIteratorPrint(std::ostream& os) {
+   JSObjectPrintHeader(os, *this, "JSSegmentIterator");
+-  os << "\n - icu break iterator: " << Brief(icu_break_iterator());
++  os << "\n - cursor: " << cursor();
+   os << "\n - granularity: " << GranularityAsString(Isolate::Current());
+   os << "\n";
+ }
+@@ -3658,14 +3658,12 @@
+   JSObjectPrintHeader(os, *this, "JSSegmenter");
+   os << "\n - locale: " << Brief(locale());
+   os << "\n - granularity: " << GranularityAsString(Isolate::Current());
+-  os << "\n - icu break iterator: " << Brief(icu_break_iterator());
+   JSObjectPrintBody(os, *this);
+ }
+
+ void JSSegments::JSSegmentsPrint(std::ostream& os) {
+   JSObjectPrintHeader(os, *this, "JSSegments");
+-  os << "\n - icu break iterator: " << Brief(icu_break_iterator());
+-  os << "\n - unicode string: " << Brief(unicode_string());
++  os << "\n - boundaries: " << Brief(boundaries());
+   os << "\n - granularity: " << GranularityAsString(Isolate::Current());
+   JSObjectPrintBody(os, *this);
+ }
+--- a/deps/v8/src/objects/js-segment-iterator.cc
++++ b/deps/v8/src/objects/js-segment-iterator.cc
+@@ -8,19 +8,14 @@
+
+ #include "src/objects/js-segment-iterator.h"
+
+-#include <map>
+-#include <memory>
+-#include <string>
+-
++#include "node-icu4x.h"
+ #include "src/execution/isolate.h"
+ #include "src/heap/factory.h"
+ #include "src/objects/grapheme-boundaries.h"
+-#include "src/objects/intl-objects.h"
+ #include "src/objects/js-segment-iterator-inl.h"
+ #include "src/objects/js-segments-inl.h"
+ #include "src/objects/managed-inl.h"
+ #include "src/objects/objects-inl.h"
+-#include "unicode/brkiter.h"
+
+ namespace v8 {
+ namespace internal {
+@@ -34,21 +29,6 @@
+     Isolate* isolate, DirectHandle<JSSegments> segments) {
+   const auto granularity = segments->granularity();
+   DirectHandle<String> input_string(segments->raw_string(), isolate);
+-  DirectHandle<Union<Foreign, Undefined>> unicode_string =
+-      isolate->factory()->undefined_value();
+-  DirectHandle<Union<Foreign, Undefined>> managed_break_iterator = unicode_string;
+-  if (granularity != JSSegmenter::Granularity::GRAPHEME) {
+-    std::shared_ptr<icu::BreakIterator> break_iterator{
+-        Cast<Managed<icu::BreakIterator>>(segments->icu_break_iterator())
+-            ->raw()
+-            ->clone()};
+-    DCHECK_NOT_NULL(break_iterator);
+-    unicode_string =
+-        Intl::SetTextToBreakIterator(isolate, input_string, break_iterator.get());
+-    break_iterator->first();
+-    managed_break_iterator =
+-        Managed<icu::BreakIterator>::From(isolate, 0, std::move(break_iterator));
+-  }
+   DirectHandle<Map> map(isolate->native_context()->intl_segment_iterator_map(),
+                         isolate);
+
+@@ -60,11 +40,9 @@
+
+   segment_iterator->set_flags(0);
+   segment_iterator->set_granularity(granularity);
+-  segment_iterator->set_icu_break_iterator(*managed_break_iterator);
+   segment_iterator->set_raw_string(*input_string);
+-  segment_iterator->set_unicode_string(*unicode_string);
+-  segment_iterator->set_grapheme_boundaries(segments->grapheme_boundaries());
+-  segment_iterator->set_grapheme_cursor(0);
++  segment_iterator->set_boundaries(segments->boundaries());
++  segment_iterator->set_cursor(0);
+
+   return segment_iterator;
+ }
+@@ -87,40 +65,22 @@
+
+   Factory* factory = isolate->factory();
+   const auto granularity = segment_iterator->granularity();
+-  icu::BreakIterator* icu_break_iterator = nullptr;
+-  const icu::UnicodeString* unicode_string = nullptr;
+-  int32_t start_index = 0;
+-  int32_t end_index = icu::BreakIterator::DONE;
+-  if (granularity == JSSegmenter::Granularity::GRAPHEME) {
+-    const auto& offsets =
+-        Cast<Managed<GraphemeBoundaries>>(segment_iterator->grapheme_boundaries())
+-            ->raw()
+-            ->offsets;
+-    const int cursor = segment_iterator->grapheme_cursor();
+-    if (static_cast<size_t>(cursor) + 1 < offsets.size()) {
+-      start_index = offsets[cursor];
+-      end_index = offsets[cursor + 1];
+-      segment_iterator->set_grapheme_cursor(cursor + 1);
+-    }
+-  } else {
+-    icu_break_iterator = Cast<Managed<icu::BreakIterator>>(
+-                             segment_iterator->icu_break_iterator())
+-                             ->raw();
+-    unicode_string = Cast<Managed<icu::UnicodeString>>(
+-                         segment_iterator->unicode_string())
+-                         ->raw();
+-    start_index = icu_break_iterator->current();
+-    end_index = icu_break_iterator->next();
+-  }
+-
++  const auto& offsets =
++      Cast<Managed<GraphemeBoundaries>>(segment_iterator->boundaries())
++          ->raw()->offsets;
++  const int cursor = segment_iterator->cursor();
+   // 7. If endIndex is not finite, then
+-  if (end_index == icu::BreakIterator::DONE) {
++  if (static_cast<size_t>(cursor) + 1 >= offsets.size()) {
+     // a. Return ! CreateIterResultObject(undefined, true).
+     return factory->NewJSIteratorResult(isolate->factory()->undefined_value(),
+                                         true);
+   }
+
+   // 8. Set iterator.[[IteratedStringNextSegmentCodeUnitIndex]] to endIndex.
++  const int32_t start_index = offsets[cursor] & ~NODE_ICU4X_WORD_LIKE;
++  const uint32_t boundary = offsets[cursor + 1];
++  const int32_t end_index = boundary & ~NODE_ICU4X_WORD_LIKE;
++  segment_iterator->set_cursor(cursor + 1);
+
+   // 9. Let segmentData be ! CreateSegmentDataObject(segmenter, string,
+   // startIndex, endIndex).
+@@ -155,9 +115,9 @@
+     ASSIGN_RETURN_ON_EXCEPTION(
+         isolate, segment_data,
+         JSSegments::CreateSegmentDataObject(
+-            isolate, granularity, icu_break_iterator,
++            isolate, granularity,
+             direct_handle(segment_iterator->raw_string(), isolate),
+-            unicode_string, start_index, end_index));
++            start_index, end_index, (boundary & NODE_ICU4X_WORD_LIKE) != 0));
+   }
+
+   // 10. Return ! CreateIterResultObject(segmentData, false).
+--- a/deps/v8/src/objects/js-segment-iterator.tq
++++ b/deps/v8/src/objects/js-segment-iterator.tq
+@@ -9,11 +9,9 @@
+ }
+
+ extern class JSSegmentIterator extends JSObject {
+-  icu_break_iterator: Foreign|Undefined;
+   raw_string: String;
+-  unicode_string: Foreign|Undefined;
+-  grapheme_boundaries: Foreign|Undefined;
+-  grapheme_cursor: Smi;
++  boundaries: Foreign;
++  cursor: Smi;
+   flags: SmiTagged<JSSegmentIteratorFlags>;
+ }
+
+--- a/deps/v8/src/objects/js-segmenter.cc
++++ b/deps/v8/src/objects/js-segmenter.cc
+@@ -9,17 +9,14 @@
+ #include "src/objects/js-segmenter.h"
+
+ #include <map>
+-#include <memory>
+ #include <string>
+
+ #include "src/execution/isolate.h"
+ #include "src/heap/factory.h"
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/js-segmenter-inl.h"
+-#include "src/objects/managed-inl.h"
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/option-utils.h"
+-#include "unicode/brkiter.h"
+
+ namespace v8 {
+ namespace internal {
+@@ -74,34 +71,6 @@
+   MAYBE_RETURN(maybe_granularity, MaybeDirectHandle<JSSegmenter>());
+   Granularity granularity_enum = maybe_granularity.FromJust();
+
+-  icu::Locale icu_locale = r.icu_locale;
+-  DCHECK(!icu_locale.isBogus());
+-
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::unique_ptr<icu::BreakIterator> icu_break_iterator;
+-
+-  switch (granularity_enum) {
+-    case Granularity::GRAPHEME:
+-      break;
+-    case Granularity::WORD:
+-      icu_break_iterator.reset(
+-          icu::BreakIterator::createWordInstance(icu_locale, status));
+-      break;
+-    case Granularity::SENTENCE:
+-      icu_break_iterator.reset(
+-          icu::BreakIterator::createSentenceInstance(icu_locale, status));
+-      break;
+-  }
+-
+-  DCHECK(U_SUCCESS(status));
+-  DirectHandle<Union<Foreign, Undefined>> managed_break_iterator =
+-      isolate->factory()->undefined_value();
+-  if (granularity_enum != Granularity::GRAPHEME) {
+-    DCHECK_NOT_NULL(icu_break_iterator.get());
+-    managed_break_iterator = Managed<icu::BreakIterator>::From(
+-        isolate, 0, std::move(icu_break_iterator));
+-  }
+-
+   // Now all properties are ready, so we can allocate the result object.
+   DirectHandle<JSSegmenter> segmenter =
+       Cast<JSSegmenter>(isolate->factory()->NewFastOrSlowJSObjectFromMap(map));
+@@ -114,7 +83,8 @@
+   // 14. Set segmenter.[[SegmenterGranularity]] to granularity.
+   segmenter->set_granularity(granularity_enum);
+
+-  segmenter->set_icu_break_iterator(*managed_break_iterator);
++  segmenter->set_greek_sentence(granularity_enum == Granularity::SENTENCE &&
++                                std::string_view(r.icu_locale.getLanguage()) == "el");
+
+   // 15. Return segmenter.
+   return segmenter;
+--- a/deps/v8/src/objects/js-segmenter.h
++++ b/deps/v8/src/objects/js-segmenter.h
+@@ -15,17 +15,11 @@
+ #include "src/base/bit-field.h"
+ #include "src/execution/isolate.h"
+ #include "src/heap/factory.h"
+-#include "src/objects/managed.h"
+ #include "src/objects/objects.h"
+-#include "unicode/uversion.h"
+
+ // Has to be the last include (doesn't have include guards):
+ #include "src/objects/object-macros.h"
+
+-namespace U_ICU_NAMESPACE {
+-class BreakIterator;
+-}  // namespace U_ICU_NAMESPACE
+-
+ namespace v8 {
+ namespace internal {
+
+--- a/deps/v8/src/objects/js-segmenter.tq
++++ b/deps/v8/src/objects/js-segmenter.tq
+@@ -12,6 +12,6 @@
+
+ extern class JSSegmenter extends JSObject {
+   locale: String;
+-  icu_break_iterator: Foreign|Undefined;
++  greek_sentence: Smi;
+   flags: SmiTagged<JSSegmenterFlags>;
+ }
+--- a/deps/v8/src/objects/js-segments.cc
++++ b/deps/v8/src/objects/js-segments.cc
+@@ -15,14 +15,12 @@
+ #include "src/execution/isolate.h"
+ #include "src/heap/factory-inl.h"
+ #include "src/objects/grapheme-boundaries.h"
+-#include "src/objects/intl-objects.h"
+ #include "src/objects/js-segment-iterator-inl.h"
+ #include "src/objects/js-segmenter-inl.h"
+ #include "src/objects/js-segments-inl.h"
+ #include "src/objects/managed-inl.h"
+ #include "src/objects/objects-inl.h"
+ #include "node-icu4x.h"
+-#include "unicode/brkiter.h"
+
+ namespace v8 {
+ namespace internal {
+@@ -32,36 +30,35 @@
+     Isolate* isolate, DirectHandle<JSSegmenter> segmenter,
+     DirectHandle<String> string) {
+   const auto granularity = segmenter->granularity();
+-  DirectHandle<Union<Foreign, Undefined>> unicode_string =
+-      isolate->factory()->undefined_value();
+-  DirectHandle<Union<Foreign, Undefined>> managed_break_iterator = unicode_string;
+-  DirectHandle<Union<Foreign, Undefined>> grapheme_boundaries = unicode_string;
+-  if (granularity == JSSegmenter::Granularity::GRAPHEME) {
+-    const uint32_t length = string->length();
+-    std::vector<uint16_t> units(length);
+-    if (length != 0) String::WriteToFlat(*string, units.data(), 0, length);
+-    auto boundaries = std::make_shared<GraphemeBoundaries>();
+-    auto& offsets = boundaries->offsets;
+-    offsets.resize(static_cast<size_t>(length) + 1);
+-    const ptrdiff_t count = node_icu4x_grapheme_boundaries(
+-        units.data(), length, offsets.data(), offsets.size());
+-    CHECK_GT(count, 0);
+-    CHECK_LE(static_cast<size_t>(count), offsets.size());
+-    offsets.resize(count);
+-    const size_t bytes = offsets.capacity() * sizeof(offsets[0]);
+-    grapheme_boundaries =
+-        Managed<GraphemeBoundaries>::From(isolate, bytes, std::move(boundaries));
+-  } else {
+-    std::shared_ptr<icu::BreakIterator> break_iterator{
+-        Cast<Managed<icu::BreakIterator>>(segmenter->icu_break_iterator())
+-            ->raw()
+-            ->clone()};
+-    DCHECK_NOT_NULL(break_iterator);
+-    unicode_string =
+-        Intl::SetTextToBreakIterator(isolate, string, break_iterator.get());
+-    managed_break_iterator =
+-        Managed<icu::BreakIterator>::From(isolate, 0, std::move(break_iterator));
++  uint32_t mode;
++  switch (granularity) {
++    case JSSegmenter::Granularity::GRAPHEME:
++      mode = NODE_ICU4X_GRAPHEME;
++      break;
++    case JSSegmenter::Granularity::WORD:
++      mode = NODE_ICU4X_WORD;
++      break;
++    case JSSegmenter::Granularity::SENTENCE:
++      mode = segmenter->greek_sentence() ? NODE_ICU4X_SENTENCE_GREEK
++                                         : NODE_ICU4X_SENTENCE;
++      break;
++    default:
++      UNREACHABLE();
+   }
++  const uint32_t length = string->length();
++  std::vector<uint16_t> units(length);
++  if (length != 0) String::WriteToFlat(*string, units.data(), 0, length);
++  auto boundaries = std::make_shared<GraphemeBoundaries>();
++  auto& offsets = boundaries->offsets;
++  offsets.resize(static_cast<size_t>(length) + 1);
++  const ptrdiff_t count = node_icu4x_segment_boundaries(
++      mode, units.data(), length, offsets.data(), offsets.size());
++  CHECK_GT(count, 0);
++  CHECK_LE(static_cast<size_t>(count), offsets.size());
++  offsets.resize(count);
++  const size_t bytes = offsets.capacity() * sizeof(offsets[0]);
++  auto managed_boundaries =
++      Managed<GraphemeBoundaries>::From(isolate, bytes, std::move(boundaries));
+
+   // 1. Let internalSlotsList be « [[SegmentsSegmenter]], [[SegmentsString]] ».
+   // 2. Let segments be ! ObjectCreate(%Segments.prototype%, internalSlotsList).
+@@ -73,13 +70,11 @@
+   segments->set_flags(0);
+
+   // 3. Set segments.[[SegmentsSegmenter]] to segmenter.
+-  segments->set_icu_break_iterator(*managed_break_iterator);
+   segments->set_granularity(granularity);
+
+   // 4. Set segments.[[SegmentsString]] to string.
+   segments->set_raw_string(*string);
+-  segments->set_unicode_string(*unicode_string);
+-  segments->set_grapheme_boundaries(*grapheme_boundaries);
++  segments->set_boundaries(*managed_boundaries);
+
+   // 5. Return segments.
+   return segments;
+@@ -96,63 +91,25 @@
+     return isolate->factory()->undefined_value();
+   }
+
+-  int32_t n = static_cast<int32_t>(n_double);
+-  if (segments->granularity() == JSSegmenter::Granularity::GRAPHEME) {
+-    const auto& offsets =
+-        Cast<Managed<GraphemeBoundaries>>(segments->grapheme_boundaries())
+-            ->raw()
+-            ->offsets;
+-    const auto end =
+-        std::upper_bound(offsets.begin(), offsets.end(), static_cast<uint32_t>(n));
+-    DCHECK(end != offsets.begin() && end != offsets.end());
+-    return CreateSegmentDataObject(
+-        isolate, segments->granularity(), nullptr,
+-        direct_handle(segments->raw_string(), isolate), nullptr, *(end - 1),
+-        *end);
+-  }
+-  const auto* unicode_string =
+-      Cast<Managed<icu::UnicodeString>>(segments->unicode_string())->raw();
+-  // n may point to the surrogate tail- adjust it back to the lead.
+-  n = unicode_string->getChar32Start(n);
+-
+-  icu::BreakIterator* break_iterator =
+-      Cast<Managed<icu::BreakIterator>>(segments->icu_break_iterator())->raw();
+-  // 8. Let startIndex be ! FindBoundary(segmenter, string, n, before).
+-  int32_t start_index =
+-      break_iterator->isBoundary(n) ? n : break_iterator->preceding(n);
+-
+-  // 9. Let endIndex be ! FindBoundary(segmenter, string, n, after).
+-  int32_t end_index = break_iterator->following(n);
+-
+-  // 10. Return ! CreateSegmentDataObject(segmenter, string, startIndex,
+-  // endIndex).
++  const auto& offsets =
++      Cast<Managed<GraphemeBoundaries>>(segments->boundaries())->raw()->offsets;
++  const auto end = std::upper_bound(
++      offsets.begin(), offsets.end(), static_cast<uint32_t>(n_double),
++      [](uint32_t index, uint32_t boundary) {
++        return index < (boundary & ~NODE_ICU4X_WORD_LIKE);
++      });
++  DCHECK(end != offsets.begin() && end != offsets.end());
+   return CreateSegmentDataObject(
+-      isolate, segments->granularity(), break_iterator,
+-      direct_handle(segments->raw_string(), isolate),
+-      unicode_string, start_index, end_index);
+-}
+-
+-namespace {
+-
+-bool CurrentSegmentIsWordLike(icu::BreakIterator* break_iterator) {
+-  int32_t rule_status = break_iterator->getRuleStatus();
+-  return (rule_status >= UBRK_WORD_NUMBER &&
+-          rule_status < UBRK_WORD_NUMBER_LIMIT) ||
+-         (rule_status >= UBRK_WORD_LETTER &&
+-          rule_status < UBRK_WORD_LETTER_LIMIT) ||
+-         (rule_status >= UBRK_WORD_KANA &&
+-          rule_status < UBRK_WORD_KANA_LIMIT) ||
+-         (rule_status >= UBRK_WORD_IDEO && rule_status < UBRK_WORD_IDEO_LIMIT);
++      isolate, segments->granularity(), direct_handle(segments->raw_string(), isolate),
++      *(end - 1) & ~NODE_ICU4X_WORD_LIKE, *end & ~NODE_ICU4X_WORD_LIKE,
++      (*end & NODE_ICU4X_WORD_LIKE) != 0);
+ }
+
+-}  // namespace
+-
+ // ecma402 #sec-createsegmentdataobject
+ MaybeDirectHandle<JSSegmentDataObject> JSSegments::CreateSegmentDataObject(
+     Isolate* isolate, JSSegmenter::Granularity granularity,
+-    icu::BreakIterator* break_iterator, DirectHandle<String> input_string,
+-    const icu::UnicodeString* unicode_string, int32_t start_index,
+-    int32_t end_index) {
++    DirectHandle<String> input_string, int32_t start_index, int32_t end_index,
++    bool word_like) {
+   Factory* factory = isolate->factory();
+
+   // 1. Let len be the length of string.
+@@ -175,14 +132,8 @@
+   // 6. Let segment be the String value equal to the substring of string
+   // consisting of the code units at indices startIndex (inclusive) through
+   // endIndex (exclusive).
+-  DirectHandle<String> segment;
+-  if (granularity == JSSegmenter::Granularity::GRAPHEME) {
+-    segment = factory->NewSubString(input_string, start_index, end_index);
+-  } else {
+-    ASSIGN_RETURN_ON_EXCEPTION(
+-        isolate, segment,
+-        Intl::ToString(isolate, *unicode_string, start_index, end_index));
+-  }
++  DirectHandle<String> segment =
++      factory->NewSubString(input_string, start_index, end_index);
+   DirectHandle<Number> index = factory->NewNumberFromInt(start_index);
+
+   // 7. Perform ! CreateDataPropertyOrThrow(result, "segment", segment).
+@@ -199,8 +150,7 @@
+   if (granularity == JSSegmenter::Granularity::WORD) {
+     // a. Let isWordLike be a Boolean value indicating whether the segment in
+     //    string is "word-like" according to locale segmenter.[[Locale]].
+-    DirectHandle<Boolean> is_word_like =
+-        factory->ToBoolean(CurrentSegmentIsWordLike(break_iterator));
++    DirectHandle<Boolean> is_word_like = factory->ToBoolean(word_like);
+     // b. Perform ! CreateDataPropertyOrThrow(result, "isWordLike", isWordLike).
+     Cast<JSSegmentDataObjectWithIsWordLike>(raw)->set_is_word_like(
+         *is_word_like);
+--- a/deps/v8/src/objects/js-segments.h
++++ b/deps/v8/src/objects/js-segments.h
+@@ -20,11 +20,6 @@
+ // Has to be the last include (doesn't have include guards):
+ #include "src/objects/object-macros.h"
+
+-namespace U_ICU_NAMESPACE {
+-class BreakIterator;
+-class UnicodeString;
+-}  // namespace U_ICU_NAMESPACE
+-
+ namespace v8 {
+ namespace internal {
+
+@@ -45,10 +40,9 @@
+   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<JSSegmentDataObject>
+   CreateSegmentDataObject(Isolate* isolate,
+                           JSSegmenter::Granularity granularity,
+-                          icu::BreakIterator* break_iterator,
+                           DirectHandle<String> input_string,
+-                          const icu::UnicodeString* unicode_string,
+-                          int32_t start_index, int32_t end_index);
++                          int32_t start_index, int32_t end_index,
++                          bool word_like);
+
+   Handle<String> GranularityAsString(Isolate* isolate) const;
+
+--- a/deps/v8/src/objects/js-segments.tq
++++ b/deps/v8/src/objects/js-segments.tq
+@@ -9,9 +9,7 @@
+ }
+
+ extern class JSSegments extends JSObject {
+-  icu_break_iterator: Foreign|Undefined;
+   raw_string: String;
+-  unicode_string: Foreign|Undefined;
+-  grapheme_boundaries: Foreign|Undefined;
++  boundaries: Foreign;
+   flags: SmiTagged<JSSegmentsFlags>;
+ }

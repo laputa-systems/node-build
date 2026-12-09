@@ -302,7 +302,10 @@ class InputsTest(unittest.TestCase):
 class RecipesTest(unittest.TestCase):
     def test_linux_link_flags_reach_build_environment(self):
         recipe = recipes.recipe_for_triple("x86_64-unknown-linux-musl")
-        self.assertEqual(node.configure_env(recipe)["LDFLAGS"], "-static-libstdc++ -static-libgcc -fuse-ld=mold")
+        self.assertEqual(
+            node.configure_env(recipe)["LDFLAGS"],
+            "-static-libstdc++ -static-libgcc -fuse-ld=mold -Wl,--strip-all",
+        )
 
     def test_native_recipes_preserve_release_baselines(self):
         cases = (
@@ -359,20 +362,23 @@ class RecipesTest(unittest.TestCase):
 
 
 class PatchTest(unittest.TestCase):
-    def test_grapheme_patch_applies_inside_checkout_and_rejects_drift(self):
+    def test_segmenter_patches_apply_inside_checkout_and_reject_drift(self):
         with tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work" / "tmp") as scratch:
             source = Path(scratch)
             target = source / "v8.txt"
             target.write_text("icu\n")
             fixture = source / "grapheme.patch"
             fixture.write_text("--- a/v8.txt\n+++ b/v8.txt\n@@ -1 +1 @@\n-icu\n+rust\n")
-            with patch.object(node, "GRAPHEME_PATCH", fixture):
-                node.apply_grapheme_patch(source)
-                node.apply_grapheme_patch(source)
-                self.assertEqual(target.read_text(), "rust\n")
+            segmenter = source / "segmenter.patch"
+            segmenter.write_text("--- a/v8.txt\n+++ b/v8.txt\n@@ -1 +1 @@\n-rust\n+rust-dict\n")
+            with patch.object(node, "GRAPHEME_PATCH", fixture), patch.object(node, "SEGMENTER_PATCH", segmenter):
+                node._apply_patch(source, fixture)
+                node.apply_segmenter_patches(source)
+                node.apply_segmenter_patches(source)
+                self.assertEqual(target.read_text(), "rust-dict\n")
                 target.write_text("unexpected\n")
-                with self.assertRaisesRegex(node.BuildError, "grapheme patch failed"):
-                    node.apply_grapheme_patch(source)
+                with self.assertRaisesRegex(node.BuildError, r"grapheme\.patch failed"):
+                    node.apply_segmenter_patches(source)
 
     def test_grapheme_archive_staging_preserves_unchanged_link_input(self):
         with tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work" / "tmp") as scratch:
@@ -381,7 +387,7 @@ class PatchTest(unittest.TestCase):
             archive.write_bytes(b"first archive")
             triple = "x86_64-unknown-linux-musl"
             with patch.object(node.icu4x, "build", return_value=archive) as producer:
-                node.prepare_grapheme_archive(REPO_ROOT, source, triple, 2)
+                node.prepare_segmenter_archive(REPO_ROOT, source, triple, 2)
                 producer.assert_called_once_with(REPO_ROOT, triple, 2)
                 staged = source / "out/Release" / archive.name
                 self.assertEqual(staged.read_bytes(), b"first archive")
@@ -390,10 +396,10 @@ class PatchTest(unittest.TestCase):
                     (REPO_ROOT / "rust/icu4x/node-icu4x.h").read_bytes(),
                 )
                 os.utime(staged, ns=(1_000_000_000, 1_000_000_000))
-                node.prepare_grapheme_archive(REPO_ROOT, source, triple, 2)
+                node.prepare_segmenter_archive(REPO_ROOT, source, triple, 2)
                 self.assertEqual(staged.stat().st_mtime_ns, 1_000_000_000)
                 archive.write_bytes(b"second archive")
-                node.prepare_grapheme_archive(REPO_ROOT, source, triple, 2)
+                node.prepare_segmenter_archive(REPO_ROOT, source, triple, 2)
                 self.assertEqual(staged.read_bytes(), b"second archive")
 
     def test_patches_apply_once_and_reject_duplicates(self):
@@ -472,7 +478,7 @@ class ExtractedSourceTest(unittest.TestCase):
                 lock_path.write_text(json.dumps(lock))
 
             pin_archive(b"old configure")
-            with patch.object(node, "apply_grapheme_patch"):
+            with patch.object(node, "apply_segmenter_patches"):
                 self.assertEqual(node.ensure_extracted(root, triple), source)
                 self.assertEqual(node.ensure_extracted(root, triple), source)
             pin_archive(b"new configure")
@@ -504,7 +510,7 @@ class BuildReceiptTest(unittest.TestCase):
             stray = root / "stray.txt"
             with (
                 patch.object(node, "ensure_extracted", return_value=source),
-                patch.object(node, "prepare_grapheme_archive"),
+                patch.object(node, "prepare_segmenter_archive"),
                 patch.object(node, "needs_configure", return_value=False),
                 patch.object(node, "run_make") as make,
                 patch.object(node, "built_node", return_value=source / "node"),
@@ -537,7 +543,7 @@ class BuildReceiptTest(unittest.TestCase):
             binary.write_bytes(b"node binary")
             with (
                 patch.object(node, "ensure_extracted", return_value=source),
-                patch.object(node, "prepare_grapheme_archive"),
+                patch.object(node, "prepare_segmenter_archive"),
                 patch.object(node, "needs_configure", return_value=False),
                 patch.object(node, "run_make") as make,
                 patch.object(node, "built_node", return_value=binary),
@@ -596,6 +602,7 @@ class ConfigureMarkerTest(unittest.TestCase):
         recipe = {"configure": ["--prefix=/usr"], "cflags": ["-g", "-O2"]}
         serialized = json.dumps({
             "grapheme_patch_sha256": hashlib.sha256(node.GRAPHEME_PATCH.read_bytes()).hexdigest(),
+            "segmenter_patch_sha256": hashlib.sha256(node.SEGMENTER_PATCH.read_bytes()).hexdigest(),
             "patch_level": 4,
             "recipe": recipe,
         }, sort_keys=True).encode()

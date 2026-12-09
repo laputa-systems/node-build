@@ -18,6 +18,7 @@ CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 WORKSPACE = Path("rust/icu4x")
 VENDOR = "icu4x-vendor"
 UCD = "unicode-ucd"
+ICU_EXPORT = "icu4x-icuexport"
 
 
 class ICU4XError(Exception):
@@ -55,19 +56,21 @@ def _crate_inputs(lockfile: Path) -> list[locks.Input]:
 type CachedInput = tuple[locks.Input, Path]
 
 
-def _locked_files(repo_root: Path) -> tuple[CachedInput, list[CachedInput]]:
+def _locked_files(repo_root: Path) -> tuple[CachedInput, CachedInput, list[CachedInput]]:
     cache = repo_root / "build/cache/icu4x"
-    ucd = locks.load_sources(repo_root / "sources.lock.json").get(UCD)
+    sources = locks.load_sources(repo_root / "sources.lock.json")
+    ucd = sources.get(UCD)
+    export = sources.get(ICU_EXPORT)
     crates = _crate_inputs(repo_root / WORKSPACE / "Cargo.lock")
-    return (ucd, cache / f"ucd-{ucd.sha256}.zip"), [
+    return (ucd, cache / f"ucd-{ucd.sha256}.zip"), (export, cache / f"icuexport-{export.sha256}.zip"), [
         (crate, cache / f"{crate.sha256}.crate") for crate in crates
     ]
 
 
 def fetch(repo_root: Path) -> list[Path]:
     try:
-        ucd, crates = _locked_files(repo_root)
-        return [locks.fetch_input(entry, path) for entry, path in [ucd, *crates]]
+        ucd, export, crates = _locked_files(repo_root)
+        return [locks.fetch_input(entry, path) for entry, path in [ucd, export, *crates]]
     except (locks.LockError, locks.FetchError, ValueError, OSError) as error:
         raise ICU4XError(str(error)) from error
 
@@ -105,8 +108,8 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
     target = target_for_triple(triple)
     repo_root = repo_root.resolve()
     try:
-        ucd, crates = _locked_files(repo_root)
-        for entry, path in [ucd, *crates]:
+        ucd, export, crates = _locked_files(repo_root)
+        for entry, path in [ucd, export, *crates]:
             locks.verify_file(path, entry)
         channel = bootstrap.rust_channel(bootstrap.load_bootstrap_lock(repo_root / "bootstrap.lock.json"))
         dest = repo_root / "build" / triple / "icu4x"
@@ -131,7 +134,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             }
             subprocess.run(_cargo(repo_root, work, "", jobs, channel), env=env, check=True)
             subprocess.run(
-                [work / "target/release/node-icu4x-generator", rscd, data], env=env, check=True,
+                [work / "target/release/node-icu4x-generator", rscd, export[1], data], env=env, check=True,
             )
             if target.is_linux:
                 env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f-Clink-arg=-fuse-ld=mold"

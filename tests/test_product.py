@@ -261,16 +261,25 @@ class QualificationReceiptTest(unittest.TestCase):
 
 
 class SegmenterContractTest(unittest.TestCase):
-    def test_contract_accepts_the_known_locale_and_dictionary_gaps_but_not_new_behavior(self):
+    def test_contract_requires_stock_segmentation_and_shipped_locale_resolution(self):
         tests = REPO_ROOT / "tests"
         small = (tests / "segmenter-small-icu.json").read_text()
         stock = (tests / "segmenter-stock.json").read_text()
+        expected = json.loads(stock)
+        shipped = json.loads(small)
+        expected["resolutions"] = shipped["resolutions"]
+        for row, old_row in zip(expected["cases"], shipped["cases"], strict=True):
+            row["result"]["resolved"] = old_row["result"]["resolved"]
         with patch.object(smoke, "run_node") as run:
             run.return_value = subprocess.CompletedProcess([], 0, small, "")
+            self.assertFalse(qualify_runner.check_segmenter_contract(Path("node"), tests, tests).ok)
+            run.return_value.stdout = json.dumps(expected, separators=(",", ":"))
             self.assertTrue(qualify_runner.check_segmenter_contract(Path("node"), tests, tests).ok)
             run.return_value.stdout = stock
             self.assertFalse(qualify_runner.check_segmenter_contract(Path("node"), tests, tests).ok)
-            run.return_value.stdout = small.replace('"segment":"Hello"', '"segment":"hellO"', 1)
+            run.return_value.stdout = json.dumps(expected, separators=(",", ":")).replace(
+                '"segment":"Hello"', '"segment":"hellO"', 1,
+            )
             self.assertFalse(qualify_runner.check_segmenter_contract(Path("node"), tests, tests).ok)
 
 

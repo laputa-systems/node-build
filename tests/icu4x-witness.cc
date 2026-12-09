@@ -7,10 +7,11 @@
 #include <vector>
 
 static bool Matches(const std::vector<uint16_t>& units,
-                    const std::vector<uint32_t>& expected) {
+                    const std::vector<uint32_t>& expected,
+                    uint32_t mode = NODE_ICU4X_GRAPHEME) {
   std::vector<uint32_t> actual(units.size() + 1);
-  const ptrdiff_t count = node_icu4x_grapheme_boundaries(
-      units.data(), units.size(), actual.data(), actual.size());
+  const ptrdiff_t count = node_icu4x_segment_boundaries(
+      mode, units.data(), units.size(), actual.data(), actual.size());
   if (count < 0 || static_cast<size_t>(count) > actual.size()) return false;
   actual.resize(count);
   return actual == expected;
@@ -20,13 +21,29 @@ int main(int argc, char** argv) {
   if (argc != 2) return 2;
   uint32_t output = 99;
   const uint16_t input = 'a';
-  if (node_icu4x_grapheme_boundaries(&input, 1, &output, 1) != -1 ||
-      node_icu4x_grapheme_boundaries(nullptr, 1, &output, 2) != -1 ||
-      node_icu4x_grapheme_boundaries(nullptr, 0, nullptr, 1) != -1 ||
+  if (node_icu4x_segment_boundaries(NODE_ICU4X_GRAPHEME, &input, 1, &output, 1) != -1 ||
+      node_icu4x_segment_boundaries(NODE_ICU4X_GRAPHEME, nullptr, 1, &output, 2) != -1 ||
+      node_icu4x_segment_boundaries(NODE_ICU4X_GRAPHEME, nullptr, 0, nullptr, 1) != -1 ||
       output != 99 || !Matches({}, {0}) ||
       !Matches({'x', 0xd800, 'y', 0xdc00, 'z', 0xd83d, 0xde00},
                {0, 1, 2, 3, 4, 5, 7})) {
     std::cerr << "UTF-16 ABI witness failed\n";
+    return 1;
+  }
+
+  constexpr uint32_t word = NODE_ICU4X_WORD_LIKE;
+  if (!Matches({0x4eca, 0x65e5, 0x306f, 0x5929, 0x6c17},
+               {0, word | 2, word | 3, word | 5}, NODE_ICU4X_WORD) ||
+      !Matches({'a', '!', ' ', '2'}, {0, word | 1, 2, 3, word | 4},
+               NODE_ICU4X_WORD) ||
+      !Matches({'a', 0x0301, '!'}, {0, word | 2, 3}, NODE_ICU4X_WORD) ||
+      !Matches({'_', 0x0301, ' ', '_', '_', ' ', '_', 'a'},
+               {0, 2, 3, word | 5, 6, word | 8}, NODE_ICU4X_WORD) ||
+      !Matches({'a', ';', ' ', 'b'}, {0, 4}, NODE_ICU4X_SENTENCE) ||
+      !Matches({'a', ';', ' ', 'b'}, {0, 3, 4}, NODE_ICU4X_SENTENCE_GREEK) ||
+      !Matches({}, {0}, NODE_ICU4X_WORD) ||
+      !Matches({}, {0}, NODE_ICU4X_SENTENCE)) {
+    std::cerr << "Word/sentence ABI witness failed\n";
     return 1;
   }
 
@@ -62,5 +79,6 @@ int main(int argc, char** argv) {
     ++cases;
   }
   if (!corpus.eof() || cases == 0) return 1;
-  std::cout << "UTF-16 ABI and " << cases << " Unicode grapheme cases passed\n";
+  std::cout << "UTF-16 ABI (grapheme, word, sentence) and " << cases
+            << " grapheme cases passed\n";
 }

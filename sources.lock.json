@@ -29,7 +29,17 @@
       "size": 9101877,
       "role": "icu4x",
       "license": "Unicode-3.0",
-      "purpose": "Unicode character properties for the ICU4X grapheme rules"
+      "purpose": "Unicode character properties for the ICU4X segmentation rules"
+    },
+    {
+      "name": "icu4x-icuexport",
+      "version": "78.3",
+      "url": "https://github.com/unicode-org/icu/releases/download/release-78.3/icu4x-icuexportdata-78.3.zip",
+      "sha256": "eb63a12439f3fd9199886808275900229a5638fb0ee88d3c3c528eca7b811e60",
+      "size": 5858937,
+      "role": "icu4x",
+      "license": "Unicode-3.0",
+      "purpose": "ICU 78.3 dictionaries for ICU4X word segmentation"
     },
     {
       "name": "laputa-buildlib",
