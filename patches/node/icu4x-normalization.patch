@@ -1,0 +1,152 @@
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -15,3 +15,4 @@
++#include "node-icu4x.h"
+ #include "src/api/api-inl.h"
+ #include "src/base/logging.h"
+ #include "src/base/strings.h"
+@@ -48,7 +49,6 @@
+ #include "unicode/localebuilder.h"
+ #include "unicode/localematcher.h"
+ #include "unicode/locid.h"
+-#include "unicode/normalizer2.h"
+ #include "unicode/numberformatter.h"
+ #include "unicode/numfmt.h"
+ #include "unicode/numsys.h"
+@@ -2633,68 +2633,73 @@
+ // ecma262 #sec-string.prototype.normalize
+ MaybeDirectHandle<String> Intl::Normalize(Isolate* isolate,
+                                           DirectHandle<String> string,
+                                           DirectHandle<Object> form_input) {
+-  const char* form_name;
+-  UNormalization2Mode form_mode;
+-  if (IsUndefined(*form_input, isolate)) {
+-    // default is FNC
+-    form_name = "nfc";
+-    form_mode = UNORM2_COMPOSE;
+-  } else {
+-    DirectHandle<String> form;
+-    ASSIGN_RETURN_ON_EXCEPTION(isolate, form,
+-                               Object::ToString(isolate, form_input));
+-
+-    if (String::Equals(isolate, form, isolate->factory()->NFC_string())) {
+-      form_name = "nfc";
+-      form_mode = UNORM2_COMPOSE;
+-    } else if (String::Equals(isolate, form,
+-                              isolate->factory()->NFD_string())) {
+-      form_name = "nfc";
+-      form_mode = UNORM2_DECOMPOSE;
+-    } else if (String::Equals(isolate, form,
+-                              isolate->factory()->NFKC_string())) {
+-      form_name = "nfkc";
+-      form_mode = UNORM2_COMPOSE;
+-    } else if (String::Equals(isolate, form,
+-                              isolate->factory()->NFKD_string())) {
+-      form_name = "nfkc";
+-      form_mode = UNORM2_DECOMPOSE;
+-    } else {
+-      DirectHandle<String> valid_forms =
+-          isolate->factory()->NewStringFromStaticChars("NFC, NFD, NFKC, NFKD");
+-      THROW_NEW_ERROR(
+-          isolate,
+-          NewRangeError(MessageTemplate::kNormalizationForm, valid_forms));
+-    }
+-  }
+-
+-  int32_t length = to_icu_length(string->length());
+-  string = String::Flatten(isolate, string);
+-  icu::UnicodeString result;
+-  std::unique_ptr<base::uc16[]> sap;
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeString input = ToICUUnicodeString(isolate, string);
+-  // Getting a singleton. Should not free it.
+-  const icu::Normalizer2* normalizer =
+-      icu::Normalizer2::getInstance(nullptr, form_name, form_mode, status);
+-  // This should only fail on OOM
+-  CHECK(U_SUCCESS(status));
+-  DCHECK_NOT_NULL(normalizer);
+-  int32_t normalized_prefix_length =
+-      normalizer->spanQuickCheckYes(input, status);
+-  // Quick return if the input is already normalized.
+-  if (length == normalized_prefix_length) return string;
+-  icu::UnicodeString unnormalized =
+-      input.tempSubString(normalized_prefix_length);
+-  // Read-only alias of the normalized prefix.
+-  result.setTo(false, input.getBuffer(), normalized_prefix_length);
+-  // copy-on-write; normalize the suffix and append to |result|.
+-  normalizer->normalizeSecondAndAppend(result, unnormalized, status);
+-
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-
+-  return Intl::ToString(isolate, result);
++  uint32_t mode;
++  if (IsUndefined(*form_input, isolate)) {
++    mode = NODE_ICU4X_NFC;
++  } else {
++    DirectHandle<String> form;
++    ASSIGN_RETURN_ON_EXCEPTION(isolate, form,
++                               Object::ToString(isolate, form_input));
++
++    if (String::Equals(isolate, form, isolate->factory()->NFC_string())) {
++      mode = NODE_ICU4X_NFC;
++    } else if (String::Equals(isolate, form,
++                              isolate->factory()->NFD_string())) {
++      mode = NODE_ICU4X_NFD;
++    } else if (String::Equals(isolate, form,
++                              isolate->factory()->NFKC_string())) {
++      mode = NODE_ICU4X_NFKC;
++    } else if (String::Equals(isolate, form,
++                              isolate->factory()->NFKD_string())) {
++      mode = NODE_ICU4X_NFKD;
++    } else {
++      DirectHandle<String> valid_forms =
++          isolate->factory()->NewStringFromStaticChars("NFC, NFD, NFKC, NFKD");
++      THROW_NEW_ERROR(
++          isolate,
++          NewRangeError(MessageTemplate::kNormalizationForm, valid_forms));
++    }
++  }
++
++  string = String::Flatten(isolate, string);
++  const uint32_t length = string->length();
++  if (length == 0) return string;
++  std::vector<uint16_t> input;
++  std::vector<uint16_t> output;
++  ptrdiff_t count;
++  {
++    DisallowGarbageCollection no_gc;
++    String::FlatContent flat = string->GetFlatContent(no_gc);
++    const uint16_t* units;
++    if (flat.IsOneByte()) {
++      auto bytes = flat.ToOneByteVector();
++      if (String::IsAscii(bytes.begin(), length)) return string;
++      input.assign(bytes.begin(), bytes.end());
++      units = input.data();
++    } else {
++      units = flat.ToUC16Vector().begin();
++    }
++    uint16_t stack_output[256];
++    count = node_icu4x_normalize(mode, units, length, stack_output,
++                                 arraysize(stack_output));
++    if (count == NODE_ICU4X_NORMALIZED) return string;
++    if (count > 0 && count <= String::kMaxLength) {
++      if (static_cast<size_t>(count) <= arraysize(stack_output)) {
++        output.assign(stack_output, stack_output + count);
++      } else {
++        output.resize(count);
++        CHECK_EQ(count, node_icu4x_normalize(mode, units, length,
++                                            output.data(), output.size()));
++      }
++    }
++  }
++  if (count > String::kMaxLength) {
++    THROW_NEW_ERROR(isolate, NewInvalidStringLengthError());
++  }
++  if (count < 0) {
++    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
++  }
++  return isolate->factory()->NewStringFromTwoByte(
++      base::Vector<const uint16_t>(output.data(), output.size()));
+ }

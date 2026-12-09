@@ -3,6 +3,10 @@ use std::error::Error;
 use std::path::PathBuf;
 
 use icu_locale_fallback::LocaleFallbacker;
+use icu_normalizer::provider::{
+    NormalizerNfcV1, NormalizerNfdDataV1, NormalizerNfdTablesV1, NormalizerNfkdDataV1,
+    NormalizerNfkdTablesV1,
+};
 use icu_properties::provider::PropertyEnumWordBreakV1;
 use icu_provider::DataMarker;
 use icu_provider_export::baked_exporter::{BakedExporter, Options};
@@ -31,6 +35,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         LocaleFallbacker::new_without_data(),
     )
     .with_markers([
+        NormalizerNfcV1::INFO,
+        NormalizerNfdDataV1::INFO,
+        NormalizerNfdTablesV1::INFO,
+        NormalizerNfkdDataV1::INFO,
+        NormalizerNfkdTablesV1::INFO,
         PropertyEnumWordBreakV1::INFO,
         SegmenterBreakGraphemeClusterV1::INFO,
         SegmenterBreakSentenceOverrideV1::INFO,

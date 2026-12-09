@@ -103,6 +103,7 @@ def configure_env(recipe: dict) -> dict[str, str]:
 PATCH_LEVEL = 4
 GRAPHEME_PATCH = Path(__file__).resolve().parents[1] / "patches/node/icu4x-graphemes.patch"
 SEGMENTER_PATCH = GRAPHEME_PATCH.with_name("icu4x-segmenter.patch")
+NORMALIZATION_PATCH = GRAPHEME_PATCH.with_name("icu4x-normalization.patch")
 
 PRODUCT_PATCHES = (
     (
@@ -225,6 +226,7 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
         raise BuildError(f"extracted source has no configure script: {target}")
     apply_product_patches(target, triple)
     apply_segmenter_patches(target)
+    _apply_patch(target, NORMALIZATION_PATCH)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
@@ -297,6 +299,7 @@ def recipe_fingerprint(recipe: dict) -> str:
             "patch_level": PATCH_LEVEL,
             "grapheme_patch_sha256": hashing.sha256_file(GRAPHEME_PATCH),
             "segmenter_patch_sha256": hashing.sha256_file(SEGMENTER_PATCH),
+            "normalization_patch_sha256": hashing.sha256_file(NORMALIZATION_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -429,7 +432,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         run_configure(source, repo_root, triple, recipe, cache)
     run_make(source, recipe, jobs, work_dir(repo_root, triple) / "make.log", cache)
     binary = built_node(source)
-    applied = [*apply_product_patches(source, triple), GRAPHEME_PATCH.name, SEGMENTER_PATCH.name]
+    applied = [*apply_product_patches(source, triple), GRAPHEME_PATCH.name, SEGMENTER_PATCH.name, NORMALIZATION_PATCH.name]
     details = {
         "built_node": str(binary),
         "built_node_sha256": hashing.sha256_file(binary),
