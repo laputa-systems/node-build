@@ -9,7 +9,9 @@ use icu_normalizer::provider::{
     NormalizerNfkdTablesV1,
 };
 use icu_properties::provider::{
-    PropertyBinaryCaseIgnorableV1, PropertyBinaryCasedV1, PropertyEnumWordBreakV1,
+    PropertyBinaryCaseIgnorableV1, PropertyBinaryCasedV1, PropertyBinaryEmojiModifierV1,
+    PropertyBinaryEmojiPresentationV1, PropertyBinaryIdContinueV1, PropertyBinaryIdStartV1,
+    PropertyEnumEastAsianWidthV1, PropertyEnumGeneralCategoryV1, PropertyEnumWordBreakV1,
 };
 use icu_provider::DataMarker;
 use icu_provider_export::baked_exporter::{BakedExporter, Options};
@@ -46,6 +48,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         NormalizerNfkdTablesV1::INFO,
         PropertyBinaryCaseIgnorableV1::INFO,
         PropertyBinaryCasedV1::INFO,
+        PropertyBinaryEmojiModifierV1::INFO,
+        PropertyBinaryEmojiPresentationV1::INFO,
+        PropertyBinaryIdContinueV1::INFO,
+        PropertyBinaryIdStartV1::INFO,
+        PropertyEnumEastAsianWidthV1::INFO,
+        PropertyEnumGeneralCategoryV1::INFO,
         PropertyEnumWordBreakV1::INFO,
         SegmenterBreakGraphemeClusterV1::INFO,
         SegmenterBreakSentenceOverrideV1::INFO,

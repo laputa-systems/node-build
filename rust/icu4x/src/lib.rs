@@ -9,6 +9,7 @@ use icu_segmenter::{GraphemeClusterSegmenter, SentenceSegmenter, WordSegmenter};
 
 mod casing;
 mod normalize;
+mod properties;
 
 struct SegmenterData;
 
