@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+icu_casemap = { version = "=2.3.0", default-features = false, features = ["datagen"] }
 icu_locale_fallback = { version = "=2.3.0", default-features = false }
 icu_normalizer = { version = "=2.3.0", default-features = false, features = ["datagen"] }
 icu_properties = { version = "=2.3.0", default-features = false, features = ["datagen"] }

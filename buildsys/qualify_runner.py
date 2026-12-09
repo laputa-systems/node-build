@@ -44,18 +44,26 @@ def check_segmenter_contract(node: Path, work: Path, tests: Path) -> smoke.Smoke
 
 
 def check_normalization_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
-    name = "string-normalization-contract"
+    return _check_string_contract(node, work, tests, "normalization")
+
+
+def check_casing_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    return _check_string_contract(node, work, tests, "casing")
+
+
+def _check_string_contract(node: Path, work: Path, tests: Path, feature: str) -> smoke.SmokeFinding:
+    name = f"string-{feature}-contract"
     try:
-        completed = smoke.run_node(node, [str(tests / "normalization-contract.cjs")], work)
+        completed = smoke.run_node(node, [str(tests / f"{feature}-contract.cjs")], work)
         if completed.returncode != 0:
             return smoke.SmokeFinding(name, False, f"exit {completed.returncode}: {completed.stderr[:300]}")
         actual = json.loads(completed.stdout)
-        stock = json.loads((tests / "normalization-stock.json").read_text(encoding="utf-8"))
+        stock = json.loads((tests / f"{feature}-stock.json").read_text(encoding="utf-8"))
     except (OSError, subprocess.TimeoutExpired, ValueError) as error:
         return smoke.SmokeFinding(name, False, str(error)[:300])
     if actual != stock:
-        return smoke.SmokeFinding(name, False, "differs from stock UTF-16 normalization")
-    return smoke.SmokeFinding(name, True, "stock UTF-16 normalization matches")
+        return smoke.SmokeFinding(name, False, f"differs from stock UTF-16 {feature}")
+    return smoke.SmokeFinding(name, True, f"stock UTF-16 {feature} matches")
 
 
 def qualify(repo_root: Path, triple: str) -> dict:
@@ -93,6 +101,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
     )
     smoke_findings.append(check_segmenter_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_normalization_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_casing_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     reloc_findings = relocate.verify_relocation(
         extracted,
         work / "reloc-a",

@@ -12,7 +12,9 @@ dictionary parity: stock splits `ひらがな` into four segments, while ICU4X
 returns `["ひらが","な"]`. The Rust path also does not implement stock's POSIX
 word tailoring. `String.prototype.normalize` uses the same static archive for
 all four normalization forms. Normalization preserves unpaired UTF-16
-surrogates as boundaries between well-formed runs. Legacy
+surrogates as boundaries between well-formed runs. The four JavaScript string
+casing methods keep V8's ASCII and Latin-1 fast paths and use ICU4X for
+Unicode and locale-specific casing. Locale-list handling remains in V8. Legacy
 `Intl.v8BreakIterator` and other Intl features still use ICU4C.
 
 Install the Rust channel in `bootstrap.lock.json` and its standard library
@@ -23,7 +25,7 @@ symbol table but omits debug sections and the regular symbol table to meet
 the compressed size budget. The release workflow provisions these tools
 before building. `make build` fetches the locked inputs and builds the Node
 product; `make verify` checks the packaged binary against the frozen Segmenter
-and string normalization corpora. To build just the archive, run:
+and string normalization and casing corpora. To build just the archive, run:
 
 ```sh
 target=x86_64-unknown-linux-musl
@@ -40,7 +42,8 @@ registry crate against `rust/icu4x/Cargo.lock`. The archive step verifies those
 files again, builds a temporary vendor tree, and runs Cargo frozen and offline
 with an empty Cargo home. The generator uses the trie builder's bundled Wasm
 backend and emits segmentation rules, locale tailoring, dictionaries and
-normalization tables (NFC, NFD, NFKC and NFKD). The archive and baked sources are
+normalization tables (NFC, NFD, NFKC and NFKD), plus Unicode case-mapping data.
+The archive and baked sources are
 published under `build/<target>/icu4x/`. To check reproducibility independent of
 compiler cache hits, run the archive command twice with `KACHE_DISABLED=1` and
 compare SHA-256 sums of the archive and baked source files.
