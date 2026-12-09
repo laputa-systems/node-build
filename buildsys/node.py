@@ -102,6 +102,7 @@ def configure_env(recipe: dict) -> dict[str, str]:
 
 PATCH_LEVEL = 4
 GRAPHEME_PATCH = Path(__file__).resolve().parents[1] / "patches/node/icu4x-graphemes.patch"
+SEGMENTER_PATCH = GRAPHEME_PATCH.with_name("icu4x-segmenter.patch")
 
 PRODUCT_PATCHES = (
     (
@@ -223,32 +224,47 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     if not configure.is_file():
         raise BuildError(f"extracted source has no configure script: {target}")
     apply_product_patches(target, triple)
-    apply_grapheme_patch(target)
+    apply_segmenter_patches(target)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
 
 
-def apply_grapheme_patch(source: Path) -> None:
+def apply_segmenter_patches(source: Path) -> None:
+    if _patch_applied(source, SEGMENTER_PATCH):
+        return
+    _apply_patch(source, GRAPHEME_PATCH)
+    _apply_patch(source, SEGMENTER_PATCH)
+
+
+def _patch_applied(source: Path, patch: Path) -> bool:
     command = ["git", "apply", "--whitespace=nowarn"]
     env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(source.resolve().parent)}
     try:
-        reversed_patch = subprocess.run(
-            [*command, "--reverse", "--check", GRAPHEME_PATCH],
+        return subprocess.run(
+            [*command, "--reverse", "--check", patch],
             cwd=source, env=env, capture_output=True, check=False, timeout=60,
-        )
-        if reversed_patch.returncode == 0:
-            return
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BuildError(f"could not check {patch.name}: {error}") from error
+
+
+def _apply_patch(source: Path, patch: Path) -> None:
+    if _patch_applied(source, patch):
+        return
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(source.resolve().parent)}
+    try:
         completed = subprocess.run(
-            [*command, GRAPHEME_PATCH], cwd=source, env=env, capture_output=True, text=True, check=False, timeout=60,
+            ["git", "apply", "--whitespace=nowarn", patch],
+            cwd=source, env=env, capture_output=True, text=True, check=False, timeout=60,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise BuildError(f"could not apply the ICU4X grapheme patch: {error}") from error
+        raise BuildError(f"could not apply {patch.name}: {error}") from error
     if completed.returncode != 0:
-        raise BuildError(f"ICU4X grapheme patch failed; use a clean source tree:\n{completed.stderr}")
+        raise BuildError(f"{patch.name} failed; use a clean source tree:\n{completed.stderr}")
 
 
-def prepare_grapheme_archive(repo_root: Path, source: Path, triple: str, jobs: int) -> None:
+def prepare_segmenter_archive(repo_root: Path, source: Path, triple: str, jobs: int) -> None:
     try:
         archive = icu4x.build(repo_root, triple, jobs)
     except icu4x.ICU4XError as error:
@@ -280,6 +296,7 @@ def recipe_fingerprint(recipe: dict) -> str:
             "recipe": recipe,
             "patch_level": PATCH_LEVEL,
             "grapheme_patch_sha256": hashing.sha256_file(GRAPHEME_PATCH),
+            "segmenter_patch_sha256": hashing.sha256_file(SEGMENTER_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -404,7 +421,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
     sources_lock_sha256 = hashing.sha256_file(repo_root / "sources.lock.json")
     source_revision = clean_build_revision(repo_root)
     source = ensure_extracted(repo_root, triple)
-    prepare_grapheme_archive(repo_root, source, triple, jobs)
+    prepare_segmenter_archive(repo_root, source, triple, jobs)
     compiler_cache = {"kind": cache.value}
     if cache is CompilerCache.KACHE:
         compiler_cache["version"] = kache_version()
@@ -412,7 +429,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         run_configure(source, repo_root, triple, recipe, cache)
     run_make(source, recipe, jobs, work_dir(repo_root, triple) / "make.log", cache)
     binary = built_node(source)
-    applied = [*apply_product_patches(source, triple), GRAPHEME_PATCH.name]
+    applied = [*apply_product_patches(source, triple), GRAPHEME_PATCH.name, SEGMENTER_PATCH.name]
     details = {
         "built_node": str(binary),
         "built_node_sha256": hashing.sha256_file(binary),

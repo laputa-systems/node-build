@@ -43,12 +43,16 @@ class ICU4XProducerTest(unittest.TestCase):
             "name": "unicode-ucd", "version": "17.0.0",
             "url": "https://www.unicode.org/Public/17.0.0/ucd/UCD.zip",
             "sha256": hashlib.sha256(self.ucd).hexdigest(), "size": len(self.ucd),
+        }, {
+            "name": "icu4x-icuexport", "version": "78.3",
+            "url": "https://example.test/export.zip",
+            "sha256": hashlib.sha256(self.ucd).hexdigest(), "size": len(self.ucd),
         }]}, self.root / "sources.lock.json")
 
     def acquire(self):
         def download(entry, path):
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(self.ucd if entry.name == "unicode-ucd" else self.crate)
+            path.write_bytes(self.crate if path.suffix == ".crate" else self.ucd)
             return path
 
         with patch.object(icu4x.locks, "fetch_input", side_effect=download) as fetch:
@@ -56,6 +60,7 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertEqual(
             [call.args[0].url for call in fetch.call_args_list],
             ["https://www.unicode.org/Public/17.0.0/ucd/UCD.zip",
+             "https://example.test/export.zip",
              "https://static.crates.io/crates/sample/sample-1.2.3.crate"],
         )
         return paths
@@ -69,12 +74,15 @@ class ICU4XProducerTest(unittest.TestCase):
                 icu4x.build(self.root, TRIPLE, 2)
             fetch.assert_not_called()
             run.assert_not_called()
-        _, crate = self.acquire()
-        crate.write_bytes(b"corrupt")
-        with patch.object(icu4x.subprocess, "run") as run:
-            with self.assertRaisesRegex(icu4x.ICU4XError, "sha256 .* != pinned"):
-                icu4x.build(self.root, TRIPLE, 2)
-            run.assert_not_called()
+        ucd, export, crate = self.acquire()
+        for path in (ucd, export, crate):
+            with self.subTest(path=path.name), patch.object(icu4x.subprocess, "run") as run:
+                original = path.read_bytes()
+                path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+                with self.assertRaisesRegex(icu4x.ICU4XError, "sha256 .* != pinned"):
+                    icu4x.build(self.root, TRIPLE, 2)
+                run.assert_not_called()
+                path.write_bytes(original)
 
     def test_build_uses_verified_offline_workspace_and_publishes_archive(self):
         self.acquire()
@@ -100,6 +108,7 @@ class ICU4XProducerTest(unittest.TestCase):
                 self.assertEqual(
                     (argv[1] / "ucd/auxiliary/GraphemeBreakTest.txt").read_text(), "test cases",
                 )
+                self.assertEqual(argv[2].read_bytes(), self.ucd)
                 data.mkdir()
                 data.joinpath("mod.rs").write_text("generated data")
 

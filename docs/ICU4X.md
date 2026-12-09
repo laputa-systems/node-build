@@ -1,22 +1,27 @@
-# ICU4X grapheme producer
+# ICU4X Segmenter producer
 
-The producer uses the ICU4X 2.3.0
-grapheme rules and the Unicode 17.0.0 Character Database directly. ICU4X 2.3
-reads UCD properties for this marker, not ICU's export ZIP. The Unicode version
-matches Node's ICU 78.3; grapheme data is locale-invariant and does not use CLDR.
-V8 still owns locale resolution, and the producer does not implement word or
-sentence segmentation. The Node build statically links the archive from the
-V8 build graph for Node and its snapshot tools. Grapheme iteration and
-`containing()` share the Rust-produced UTF-16 boundaries; word and sentence
-segmentation still use ICU4C.
+The producer uses ICU4X 2.3.0 rules, Unicode 17.0.0 character properties,
+and the dictionary data from the ICU 78.3 export ZIP. V8 still owns locale
+resolution. The Node build statically links the archive from the V8 build
+graph for Node and its snapshot tools. All three granularities use
+Rust-produced UTF-16 boundaries shared by independent iterators and
+`containing()`. Word boundaries carry the preceding segment's word-like status.
+Qualification requires the frozen stock segmentation and iterator results with
+the shipped small-ICU locale resolutions. That corpus does not establish full
+dictionary parity: stock splits `ひらがな` into four segments, while ICU4X
+returns `["ひらが","な"]`. The Rust path also does not implement stock's POSIX
+word tailoring. Legacy `Intl.v8BreakIterator` and other Intl features still use
+ICU4C.
 
 Install the Rust channel in `bootstrap.lock.json` and its standard library
 for the requested target. Put `rustup`, `kache` (with its companion
 `kache-engine`), and the target's native toolchain on `PATH`. On Linux the
-build uses `mold` to link Node and its snapshot tools. The release workflow provisions these tools
+build uses `mold` to link Node and its snapshot tools. It keeps the dynamic
+symbol table but omits debug sections and the regular symbol table to meet
+the compressed size budget. The release workflow provisions these tools
 before building. `make build` fetches the locked inputs and builds the Node
-product; `make verify` checks the packaged binary against the frozen
-Segmenter corpus. To build just the archive, run:
+product; `make verify` checks the packaged binary against the frozen Segmenter
+corpus. To build just the archive, run:
 
 ```sh
 target=x86_64-unknown-linux-musl
@@ -28,14 +33,14 @@ On a glibc development host without the sealed runner's musl loader, use
 `uv run --frozen python` in place of `sh bootstrap/buildlib-run --` in the
 commands on this page. The C++ witness still runs in Alpine.
 
-The fetch step verifies the UCD ZIP against `sources.lock.json` and every
+The fetch step verifies the UCD and ICU export ZIPs against `sources.lock.json` and every
 registry crate against `rust/icu4x/Cargo.lock`. The archive step verifies those
 files again, builds a temporary vendor tree, and runs Cargo frozen and offline
 with an empty Cargo home. The generator uses the trie builder's bundled Wasm
-backend and emits only the grapheme marker. The archive and baked sources are
+backend and emits segmentation rules, locale tailoring, and dictionaries. The archive and baked sources are
 published under `build/<target>/icu4x/`. To check reproducibility independent of
 compiler cache hits, run the archive command twice with `KACHE_DISABLED=1` and
-compare SHA-256 sums of all three output files.
+compare SHA-256 sums of the archive and baked source files.
 
 ## Static-link witness
 

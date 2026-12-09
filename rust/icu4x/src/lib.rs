@@ -3,17 +3,51 @@ use std::panic;
 use std::slice;
 use std::sync::OnceLock;
 
+use icu_properties::{CodePointMapData, CodePointMapDataBorrowed, props::WordBreak};
 use icu_provider::DataError;
-use icu_segmenter::GraphemeClusterSegmenter;
+use icu_segmenter::{GraphemeClusterSegmenter, SentenceSegmenter, WordSegmenter};
 
-struct GraphemeData;
+struct SegmenterData;
 
 include!(concat!(env!("NODE_ICU4X_DATA"), "/mod.rs"));
-impl_data_provider!(GraphemeData);
+impl_data_provider!(SegmenterData);
 
 static GRAPHEME: OnceLock<Result<GraphemeClusterSegmenter, DataError>> = OnceLock::new();
+static WORD: OnceLock<Result<(WordSegmenter, CodePointMapData<WordBreak>), DataError>> =
+    OnceLock::new();
+static SENTENCE: OnceLock<Result<SentenceSegmenter, DataError>> = OnceLock::new();
+static GREEK_SENTENCE: OnceLock<Result<SentenceSegmenter, DataError>> = OnceLock::new();
+const WORD_LIKE: u32 = 1 << 31;
 
-/// Writes UTF-16 grapheme boundaries and returns their count, or -1 on failure.
+fn greek_sentence() -> Result<SentenceSegmenter, DataError> {
+    let greek = icu_locale_core::langid!("el");
+    let mut options = icu_segmenter::options::SentenceBreakOptions::default();
+    options.content_locale = Some(&greek);
+    SentenceSegmenter::try_new_unstable(&SegmenterData, options)
+}
+
+fn is_word_like(units: &[u16], properties: CodePointMapDataBorrowed<'_, WordBreak>, word_like: bool) -> bool {
+    let mut connectors = 0;
+    let mut ends_in_connector = false;
+    for ch in char::decode_utf16(units.iter().copied()).filter_map(Result::ok) {
+        let property = properties.get(ch);
+        if matches!(property, WordBreak::ALetter | WordBreak::HebrewLetter | WordBreak::Numeric
+            | WordBreak::Katakana)
+        {
+            return true;
+        }
+        ends_in_connector = property == WordBreak::ExtendNumLet;
+        connectors += usize::from(ends_in_connector);
+    }
+    if connectors != 0 {
+        connectors > 1 && ends_in_connector
+    } else {
+        word_like
+    }
+}
+
+/// Writes UTF-16 boundaries and returns their count, or -1 on failure.
+/// A word-like segment sets the high bit on its ending boundary.
 ///
 /// # Safety
 /// For inputs that pass validation, nonempty input must reference `len`
@@ -21,7 +55,8 @@ static GRAPHEME: OnceLock<Result<GraphemeClusterSegmenter, DataError>> = OnceLoc
 /// writable slots in one allocation. The buffers must not overlap. Input
 /// must not be mutated and output must not be accessed during the call.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn node_icu4x_grapheme_boundaries(
+pub unsafe extern "C" fn node_icu4x_segment_boundaries(
+    granularity: u32,
     input: *const u16,
     len: usize,
     output: *mut u32,
@@ -37,12 +72,6 @@ pub unsafe extern "C" fn node_icu4x_grapheme_boundaries(
         return -1;
     }
     panic::catch_unwind(|| {
-        let segmenter = match GRAPHEME
-            .get_or_init(|| GraphemeClusterSegmenter::try_new_unstable(&GraphemeData))
-        {
-            Ok(segmenter) => segmenter.as_borrowed(),
-            Err(_) => return -1,
-        };
         let units = if len == 0 {
             &[]
         } else {
@@ -52,12 +81,54 @@ pub unsafe extern "C" fn node_icu4x_grapheme_boundaries(
         // SAFETY: the caller provides len + 1 disjoint, writable slots, possibly uninitialized.
         let slots =
             unsafe { slice::from_raw_parts_mut(output.cast::<MaybeUninit<u32>>(), len + 1) };
-        let mut count = 0;
-        for (slot, offset) in slots.iter_mut().zip(segmenter.segment_utf16(units)) {
-            slot.write(offset as u32);
-            count += 1;
+        match granularity {
+            0 => match GRAPHEME.get_or_init(|| GraphemeClusterSegmenter::try_new_unstable(&SegmenterData)) {
+                Ok(s) => write_boundaries(slots, s.as_borrowed().segment_utf16(units).map(|i| i as u32)),
+                Err(_) => -1,
+            },
+            1 => {
+                let word = WORD.get_or_init(|| {
+                    Ok((
+                        WordSegmenter::try_new_dictionary_unstable(&SegmenterData, Default::default())?,
+                        CodePointMapData::try_new_unstable(&SegmenterData)?,
+                    ))
+                });
+                let Ok((segmenter, properties)) = word else {
+                    return -1;
+                };
+                let properties = properties.as_borrowed();
+                let mut start = 0;
+                let boundaries = segmenter.as_borrowed().segment_utf16(units).iter_with_word_type()
+                    .map(|(end, kind)| {
+                        let segment = &units[start..end];
+                        start = end;
+                        let word_like = is_word_like(segment, properties, kind.is_word_like());
+                        end as u32 | if word_like { WORD_LIKE } else { 0 }
+                    });
+                write_boundaries(slots, boundaries)
+            }
+            2 | 3 => {
+                let segmenter = if granularity == 3 {
+                    GREEK_SENTENCE.get_or_init(greek_sentence)
+                } else {
+                    SENTENCE.get_or_init(|| SentenceSegmenter::try_new_unstable(&SegmenterData, Default::default()))
+                };
+                match segmenter {
+                    Ok(s) => write_boundaries(slots, s.as_borrowed().segment_utf16(units).map(|i| i as u32)),
+                    Err(_) => -1,
+                }
+            }
+            _ => -1,
         }
-        count
     })
     .unwrap_or(-1)
+}
+
+fn write_boundaries(slots: &mut [MaybeUninit<u32>], boundaries: impl Iterator<Item = u32>) -> isize {
+    let mut count = 0;
+    for (slot, boundary) in slots.iter_mut().zip(boundaries) {
+        slot.write(boundary);
+        count += 1;
+    }
+    count
 }

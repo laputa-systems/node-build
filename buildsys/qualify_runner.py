@@ -26,23 +26,21 @@ def check_segmenter_contract(node: Path, work: Path, tests: Path) -> smoke.Smoke
         if completed.returncode != 0:
             return smoke.SmokeFinding(name, False, f"exit {completed.returncode}: {completed.stderr[:300]}")
         actual = json.loads(completed.stdout)
-        small = json.loads((tests / "segmenter-small-icu.json").read_text(encoding="utf-8"))
+        shipped = json.loads((tests / "segmenter-small-icu.json").read_text(encoding="utf-8"))
         stock = json.loads((tests / "segmenter-stock.json").read_text(encoding="utf-8"))
     except (OSError, subprocess.TimeoutExpired, ValueError) as error:
         return smoke.SmokeFinding(name, False, str(error)[:300])
-    if actual != small:
-        return smoke.SmokeFinding(name, False, "output differs from the repaired small-ICU reference")
-    if _grapheme_results(actual) != _grapheme_results(stock):
-        return smoke.SmokeFinding(name, False, "grapheme behavior differs from the stock ICU reference")
-    return smoke.SmokeFinding(name, True, "matches repaired small ICU; stock grapheme behavior matches apart from locale resolution")
-
-
-def _grapheme_results(snapshot: dict) -> list[dict]:
-    return [
-        {key: value for key, value in row["result"].items() if key != "resolved"}
-        for row in snapshot["cases"]
-        if row["granularity"] == "grapheme"
-    ]
+    expected = {
+        **stock,
+        "resolutions": shipped["resolutions"],
+        "cases": [
+            {**row, "result": {**row["result"], "resolved": shipped_row["result"]["resolved"]}}
+            for row, shipped_row in zip(stock["cases"], shipped["cases"], strict=True)
+        ],
+    }
+    if actual != expected:
+        return smoke.SmokeFinding(name, False, "differs from stock segmentation or the shipped locale contract")
+    return smoke.SmokeFinding(name, True, "stock segmentation and shipped locale resolution match")
 
 
 def qualify(repo_root: Path, triple: str) -> dict:

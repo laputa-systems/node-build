@@ -3,27 +3,43 @@ use std::error::Error;
 use std::path::PathBuf;
 
 use icu_locale_fallback::LocaleFallbacker;
+use icu_properties::provider::PropertyEnumWordBreakV1;
 use icu_provider::DataMarker;
 use icu_provider_export::baked_exporter::{BakedExporter, Options};
-use icu_provider_export::prelude::{DeduplicationStrategy, ExportDriver};
+use icu_provider_export::prelude::{DataLocaleFamily, DeduplicationStrategy, ExportDriver};
 use icu_provider_source::SourceDataProvider;
-use icu_segmenter::provider::SegmenterBreakGraphemeClusterV1;
+use icu_segmenter::provider::{
+    SegmenterBreakGraphemeClusterV1, SegmenterBreakSentenceOverrideV1,
+    SegmenterBreakSentenceV1, SegmenterBreakWordOverrideV1, SegmenterBreakWordV1,
+    SegmenterDictionaryAutoV1, SegmenterDictionaryExtendedV1,
+};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
-    let [rscd, output] = args.as_slice() else {
-        return Err("usage: node-icu4x-generator UNICODE_RSCD OUTPUT_DIR".into());
+    let [rscd, icu_export, output] = args.as_slice() else {
+        return Err("usage: node-icu4x-generator UNICODE_RSCD ICU_EXPORT OUTPUT_DIR".into());
     };
-    let provider = SourceDataProvider::new_custom().with_unicode_rscd(rscd)?;
+    let provider = SourceDataProvider::new_custom()
+        .with_unicode_rscd(rscd)?
+        .with_icuexport(icu_export)?;
     let mut options = Options::default();
     options.use_internal_fallback = false;
     options.use_separate_crates = true;
     ExportDriver::new(
-        [],
+        [DataLocaleFamily::FULL],
         DeduplicationStrategy::None.into(),
         LocaleFallbacker::new_without_data(),
     )
-    .with_markers([SegmenterBreakGraphemeClusterV1::INFO])
+    .with_markers([
+        PropertyEnumWordBreakV1::INFO,
+        SegmenterBreakGraphemeClusterV1::INFO,
+        SegmenterBreakSentenceOverrideV1::INFO,
+        SegmenterBreakSentenceV1::INFO,
+        SegmenterBreakWordOverrideV1::INFO,
+        SegmenterBreakWordV1::INFO,
+        SegmenterDictionaryAutoV1::INFO,
+        SegmenterDictionaryExtendedV1::INFO,
+    ])
     .export(&provider, BakedExporter::new(output.clone(), options)?)?;
     Ok(())
 }
