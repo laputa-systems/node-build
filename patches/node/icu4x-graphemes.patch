@@ -1,0 +1,613 @@
+diff --git a/deps/v8/include/v8-internal.h b/deps/v8/include/v8-internal.h
+index fab0f3c..6aa7ae1 100644
+--- a/deps/v8/include/v8-internal.h
++++ b/deps/v8/include/v8-internal.h
+@@ -683,7 +683,8 @@ enum ExternalPointerTag : uint16_t {
+   kDisplayNamesInternalTag,
+   kD8WorkerTag,
+   kD8ModuleEmbedderDataTag,
+-  kLastForeignExternalPointerTag = kD8ModuleEmbedderDataTag,
++  kGraphemeBoundariesTag,
++  kLastForeignExternalPointerTag = kGraphemeBoundariesTag,
+   kLastManagedExternalPointerTag = kLastForeignExternalPointerTag,
+   // External resources whose lifetime is tied to their entry in the external
+   // pointer table but which are not referenced via a Managed
+diff --git a/deps/v8/src/builtins/builtins-intl.cc b/deps/v8/src/builtins/builtins-intl.cc
+index bdec8fc..43bcadd 100644
+--- a/deps/v8/src/builtins/builtins-intl.cc
++++ b/deps/v8/src/builtins/builtins-intl.cc
+@@ -1239,13 +1239,8 @@ BUILTIN(SegmentsPrototypeIterator) {
+   const char* const method_name = "%SegmentIsPrototype%[@@iterator]";
+   HandleScope scope(isolate);
+   CHECK_RECEIVER(JSSegments, segments, method_name);
+-  DirectHandle<Managed<icu::BreakIterator>> managed_break_iterator(
+-      segments->icu_break_iterator(), isolate);
+-
+   RETURN_RESULT_OR_FAILURE(
+-      isolate, JSSegmentIterator::Create(
+-                   isolate, direct_handle(segments->raw_string(), isolate),
+-                   managed_break_iterator, segments->granularity()));
++      isolate, JSSegmentIterator::Create(isolate, segments));
+ }
+
+ BUILTIN(V8BreakIteratorConstructor) {
+diff --git a/deps/v8/src/objects/grapheme-boundaries.h b/deps/v8/src/objects/grapheme-boundaries.h
+new file mode 100644
+index 0000000..d62d957
+--- /dev/null
++++ b/deps/v8/src/objects/grapheme-boundaries.h
+@@ -0,0 +1,18 @@
++#ifndef V8_OBJECTS_GRAPHEME_BOUNDARIES_H_
++#define V8_OBJECTS_GRAPHEME_BOUNDARIES_H_
++
++#include <cstdint>
++#include <vector>
++
++#include "include/v8-internal.h"
++
++namespace v8::internal {
++
++struct GraphemeBoundaries {
++  static constexpr ExternalPointerTag kManagedTag = kGraphemeBoundariesTag;
++  std::vector<uint32_t> offsets;
++};
++
++}  // namespace v8::internal
++
++#endif  // V8_OBJECTS_GRAPHEME_BOUNDARIES_H_
+diff --git a/deps/v8/src/objects/js-segment-iterator-inl.h b/deps/v8/src/objects/js-segment-iterator-inl.h
+index 9ed7332..4920844 100644
+--- a/deps/v8/src/objects/js-segment-iterator-inl.h
++++ b/deps/v8/src/objects/js-segment-iterator-inl.h
+@@ -26,12 +26,7 @@ TQ_OBJECT_CONSTRUCTORS_IMPL(JSSegmentIterator)
+ TQ_OBJECT_CONSTRUCTORS_IMPL(JSSegmentDataObject)
+ TQ_OBJECT_CONSTRUCTORS_IMPL(JSSegmentDataObjectWithIsWordLike)
+
+-// Base segment iterator accessors.
+-ACCESSORS(JSSegmentIterator, icu_break_iterator,
+-          Tagged<Managed<icu::BreakIterator>>, kIcuBreakIteratorOffset)
+ ACCESSORS(JSSegmentIterator, raw_string, Tagged<String>, kRawStringOffset)
+-ACCESSORS(JSSegmentIterator, unicode_string,
+-          Tagged<Managed<icu::UnicodeString>>, kUnicodeStringOffset)
+
+ inline void JSSegmentIterator::set_granularity(
+     JSSegmenter::Granularity granularity) {
+diff --git a/deps/v8/src/objects/js-segment-iterator.cc b/deps/v8/src/objects/js-segment-iterator.cc
+index d4113d1..0fec755 100644
+--- a/deps/v8/src/objects/js-segment-iterator.cc
++++ b/deps/v8/src/objects/js-segment-iterator.cc
+@@ -14,9 +14,10 @@
+
+ #include "src/execution/isolate.h"
+ #include "src/heap/factory.h"
++#include "src/objects/grapheme-boundaries.h"
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/js-segment-iterator-inl.h"
+-#include "src/objects/js-segments.h"
++#include "src/objects/js-segments-inl.h"
+ #include "src/objects/managed-inl.h"
+ #include "src/objects/objects-inl.h"
+ #include "unicode/brkiter.h"
+@@ -30,27 +31,27 @@ Handle<String> JSSegmentIterator::GranularityAsString(Isolate* isolate) const {
+
+ // ecma402 #sec-createsegmentiterator
+ MaybeDirectHandle<JSSegmentIterator> JSSegmentIterator::Create(
+-    Isolate* isolate, DirectHandle<String> input_string,
+-    DirectHandle<Managed<icu::BreakIterator>> incoming_break_iterator,
+-    JSSegmenter::Granularity granularity) {
+-  // Clone a copy for both the ownership and not sharing with containing and
+-  // other calls to the iterator because icu::BreakIterator keep the iteration
+-  // position internally and cannot be shared across multiple calls to
+-  // JSSegmentIterator::Create and JSSegments::Containing.
+-  std::shared_ptr<icu::BreakIterator> break_iterator{
+-      incoming_break_iterator->raw()->clone()};
+-  DCHECK_NOT_NULL(break_iterator);
++    Isolate* isolate, DirectHandle<JSSegments> segments) {
++  const auto granularity = segments->granularity();
++  DirectHandle<String> input_string(segments->raw_string(), isolate);
++  DirectHandle<Union<Foreign, Undefined>> unicode_string =
++      isolate->factory()->undefined_value();
++  DirectHandle<Union<Foreign, Undefined>> managed_break_iterator = unicode_string;
++  if (granularity != JSSegmenter::Granularity::GRAPHEME) {
++    std::shared_ptr<icu::BreakIterator> break_iterator{
++        Cast<Managed<icu::BreakIterator>>(segments->icu_break_iterator())
++            ->raw()
++            ->clone()};
++    DCHECK_NOT_NULL(break_iterator);
++    unicode_string =
++        Intl::SetTextToBreakIterator(isolate, input_string, break_iterator.get());
++    break_iterator->first();
++    managed_break_iterator =
++        Managed<icu::BreakIterator>::From(isolate, 0, std::move(break_iterator));
++  }
+   DirectHandle<Map> map(isolate->native_context()->intl_segment_iterator_map(),
+                         isolate);
+
+-  // 5. Set iterator.[[IteratedStringNextSegmentCodeUnitIndex]] to 0.
+-  DirectHandle<Managed<icu::UnicodeString>> unicode_string =
+-      Intl::SetTextToBreakIterator(isolate, input_string, break_iterator.get());
+-
+-  break_iterator->first();
+-  DirectHandle<Managed<icu::BreakIterator>> managed_break_iterator =
+-      Managed<icu::BreakIterator>::From(isolate, 0, break_iterator);
+-
+   // Now all properties are ready, so we can allocate the result object.
+   DirectHandle<JSObject> result = isolate->factory()->NewJSObjectFromMap(map);
+   DisallowGarbageCollection no_gc;
+@@ -62,6 +63,8 @@ MaybeDirectHandle<JSSegmentIterator> JSSegmentIterator::Create(
+   segment_iterator->set_icu_break_iterator(*managed_break_iterator);
+   segment_iterator->set_raw_string(*input_string);
+   segment_iterator->set_unicode_string(*unicode_string);
++  segment_iterator->set_grapheme_boundaries(segments->grapheme_boundaries());
++  segment_iterator->set_grapheme_cursor(0);
+
+   return segment_iterator;
+ }
+@@ -69,16 +72,6 @@ MaybeDirectHandle<JSSegmentIterator> JSSegmentIterator::Create(
+ // ecma402 #sec-%segmentiteratorprototype%.next
+ MaybeDirectHandle<JSReceiver> JSSegmentIterator::Next(
+     Isolate* isolate, DirectHandle<JSSegmentIterator> segment_iterator) {
+-  // Sketches of ideas for future performance improvements, roughly in order
+-  // of difficulty:
+-  // - Add a fast path for grapheme segmentation of one-byte strings that
+-  //   entirely skips calling into ICU.
+-  // - When we enter this function, perform a batch of calls into ICU and
+-  //   stash away the results, so the next couple of invocations can access
+-  //   them from a (Torque?) builtin without calling into C++.
+-  // - Implement compiler support for escape-analyzing the JSSegmentDataObject
+-  //   and avoid allocating it when possible.
+-
+   // TODO(v8:14681): We StackCheck here to break execution in the event of an
+   // interrupt. Ordinarily in JS loops, this stack check should already be
+   // occurring, however some loops implemented within CodeStubAssembler and
+@@ -93,12 +86,32 @@ MaybeDirectHandle<JSReceiver> JSSegmentIterator::Next(
+   STACK_CHECK(isolate, MaybeDirectHandle<JSReceiver>());
+
+   Factory* factory = isolate->factory();
+-  icu::BreakIterator* icu_break_iterator =
+-      segment_iterator->icu_break_iterator()->raw();
+-  // 5. Let startIndex be iterator.[[IteratedStringNextSegmentCodeUnitIndex]].
+-  int32_t start_index = icu_break_iterator->current();
+-  // 6. Let endIndex be ! FindBoundary(segmenter, string, startIndex, after).
+-  int32_t end_index = icu_break_iterator->next();
++  const auto granularity = segment_iterator->granularity();
++  icu::BreakIterator* icu_break_iterator = nullptr;
++  const icu::UnicodeString* unicode_string = nullptr;
++  int32_t start_index = 0;
++  int32_t end_index = icu::BreakIterator::DONE;
++  if (granularity == JSSegmenter::Granularity::GRAPHEME) {
++    const auto& offsets =
++        Cast<Managed<GraphemeBoundaries>>(segment_iterator->grapheme_boundaries())
++            ->raw()
++            ->offsets;
++    const int cursor = segment_iterator->grapheme_cursor();
++    if (static_cast<size_t>(cursor) + 1 < offsets.size()) {
++      start_index = offsets[cursor];
++      end_index = offsets[cursor + 1];
++      segment_iterator->set_grapheme_cursor(cursor + 1);
++    }
++  } else {
++    icu_break_iterator = Cast<Managed<icu::BreakIterator>>(
++                             segment_iterator->icu_break_iterator())
++                             ->raw();
++    unicode_string = Cast<Managed<icu::UnicodeString>>(
++                         segment_iterator->unicode_string())
++                         ->raw();
++    start_index = icu_break_iterator->current();
++    end_index = icu_break_iterator->next();
++  }
+
+   // 7. If endIndex is not finite, then
+   if (end_index == icu::BreakIterator::DONE) {
+@@ -113,7 +126,7 @@ MaybeDirectHandle<JSReceiver> JSSegmentIterator::Next(
+   // startIndex, endIndex).
+
+   DirectHandle<JSSegmentDataObject> segment_data;
+-  if (segment_iterator->granularity() == JSSegmenter::Granularity::GRAPHEME &&
++  if (granularity == JSSegmenter::Granularity::GRAPHEME &&
+       start_index == end_index - 1) {
+     // Fast path: use cached segment string and skip avoidable handle creations.
+     DirectHandle<String> segment;
+@@ -142,10 +155,9 @@ MaybeDirectHandle<JSReceiver> JSSegmentIterator::Next(
+     ASSIGN_RETURN_ON_EXCEPTION(
+         isolate, segment_data,
+         JSSegments::CreateSegmentDataObject(
+-            isolate, segment_iterator->granularity(), icu_break_iterator,
++            isolate, granularity, icu_break_iterator,
+             direct_handle(segment_iterator->raw_string(), isolate),
+-            *segment_iterator->unicode_string()->raw(), start_index,
+-            end_index));
++            unicode_string, start_index, end_index));
+   }
+
+   // 10. Return ! CreateIterResultObject(segmentData, false).
+diff --git a/deps/v8/src/objects/js-segment-iterator.h b/deps/v8/src/objects/js-segment-iterator.h
+index ca516a0..b14e158 100644
+--- a/deps/v8/src/objects/js-segment-iterator.h
++++ b/deps/v8/src/objects/js-segment-iterator.h
+@@ -28,6 +28,8 @@ class UnicodeString;
+ namespace v8 {
+ namespace internal {
+
++class JSSegments;
++
+ #include "torque-generated/src/objects/js-segment-iterator-tq.inc"
+
+ class JSSegmentIterator
+@@ -35,9 +37,7 @@ class JSSegmentIterator
+  public:
+   // ecma402 #sec-CreateSegmentIterator
+   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<JSSegmentIterator> Create(
+-      Isolate* isolate, DirectHandle<String> input_string,
+-      DirectHandle<Managed<icu::BreakIterator>> incoming_break_iterator,
+-      JSSegmenter::Granularity granularity);
++      Isolate* isolate, DirectHandle<JSSegments> segments);
+
+   // ecma402 #sec-segment-iterator-prototype-next
+   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<JSReceiver> Next(
+@@ -47,9 +47,7 @@ class JSSegmentIterator
+   Handle<String> GranularityAsString(Isolate* isolate) const;
+
+   // SegmentIterator accessors.
+-  DECL_ACCESSORS(icu_break_iterator, Tagged<Managed<icu::BreakIterator>>)
+   DECL_ACCESSORS(raw_string, Tagged<String>)
+-  DECL_ACCESSORS(unicode_string, Tagged<Managed<icu::UnicodeString>>)
+
+   DECL_PRINTER(JSSegmentIterator)
+
+diff --git a/deps/v8/src/objects/js-segment-iterator.tq b/deps/v8/src/objects/js-segment-iterator.tq
+index 4ba787f..2ef9c6b 100644
+--- a/deps/v8/src/objects/js-segment-iterator.tq
++++ b/deps/v8/src/objects/js-segment-iterator.tq
+@@ -9,9 +9,11 @@ bitfield struct JSSegmentIteratorFlags extends uint31 {
+ }
+
+ extern class JSSegmentIterator extends JSObject {
+-  icu_break_iterator: Foreign;  // Managed<icu::BreakIterator>
++  icu_break_iterator: Foreign|Undefined;
+   raw_string: String;
+-  unicode_string: Foreign;  // Managed<icu::UnicodeString>
++  unicode_string: Foreign|Undefined;
++  grapheme_boundaries: Foreign|Undefined;
++  grapheme_cursor: Smi;
+   flags: SmiTagged<JSSegmentIteratorFlags>;
+ }
+
+diff --git a/deps/v8/src/objects/js-segmenter-inl.h b/deps/v8/src/objects/js-segmenter-inl.h
+index 5898521..fc678a2 100644
+--- a/deps/v8/src/objects/js-segmenter-inl.h
++++ b/deps/v8/src/objects/js-segmenter-inl.h
+@@ -24,9 +24,6 @@ namespace internal {
+
+ TQ_OBJECT_CONSTRUCTORS_IMPL(JSSegmenter)
+
+-// Base segmenter accessors.
+-ACCESSORS(JSSegmenter, icu_break_iterator, Tagged<Managed<icu::BreakIterator>>,
+-          kIcuBreakIteratorOffset)
+
+ inline void JSSegmenter::set_granularity(Granularity granularity) {
+   DCHECK(GranularityBits::is_valid(granularity));
+diff --git a/deps/v8/src/objects/js-segmenter.cc b/deps/v8/src/objects/js-segmenter.cc
+index 63517f5..3b80b49 100644
+--- a/deps/v8/src/objects/js-segmenter.cc
++++ b/deps/v8/src/objects/js-segmenter.cc
+@@ -82,8 +82,6 @@ MaybeDirectHandle<JSSegmenter> JSSegmenter::New(
+
+   switch (granularity_enum) {
+     case Granularity::GRAPHEME:
+-      icu_break_iterator.reset(
+-          icu::BreakIterator::createCharacterInstance(icu_locale, status));
+       break;
+     case Granularity::WORD:
+       icu_break_iterator.reset(
+@@ -96,11 +94,13 @@ MaybeDirectHandle<JSSegmenter> JSSegmenter::New(
+   }
+
+   DCHECK(U_SUCCESS(status));
+-  DCHECK_NOT_NULL(icu_break_iterator.get());
+-
+-  DirectHandle<Managed<icu::BreakIterator>> managed_break_iterator =
+-      Managed<icu::BreakIterator>::From(isolate, 0,
+-                                        std::move(icu_break_iterator));
++  DirectHandle<Union<Foreign, Undefined>> managed_break_iterator =
++      isolate->factory()->undefined_value();
++  if (granularity_enum != Granularity::GRAPHEME) {
++    DCHECK_NOT_NULL(icu_break_iterator.get());
++    managed_break_iterator = Managed<icu::BreakIterator>::From(
++        isolate, 0, std::move(icu_break_iterator));
++  }
+
+   // Now all properties are ready, so we can allocate the result object.
+   DirectHandle<JSSegmenter> segmenter =
+diff --git a/deps/v8/src/objects/js-segmenter.h b/deps/v8/src/objects/js-segmenter.h
+index ae50fb4..e372db8 100644
+--- a/deps/v8/src/objects/js-segmenter.h
++++ b/deps/v8/src/objects/js-segmenter.h
+@@ -47,7 +47,6 @@ class JSSegmenter : public TorqueGeneratedJSSegmenter<JSSegmenter, JSObject> {
+   Handle<String> GranularityAsString(Isolate* isolate) const;
+
+   // Segmenter accessors.
+-  DECL_ACCESSORS(icu_break_iterator, Tagged<Managed<icu::BreakIterator>>)
+
+   // Granularity: identifying the segmenter used.
+   //
+diff --git a/deps/v8/src/objects/js-segmenter.tq b/deps/v8/src/objects/js-segmenter.tq
+index d642236..4ab9e47 100644
+--- a/deps/v8/src/objects/js-segmenter.tq
++++ b/deps/v8/src/objects/js-segmenter.tq
+@@ -12,6 +12,6 @@ bitfield struct JSSegmenterFlags extends uint31 {
+
+ extern class JSSegmenter extends JSObject {
+   locale: String;
+-  icu_break_iterator: Foreign;  // Managed<icu::BreakIterator>
++  icu_break_iterator: Foreign|Undefined;
+   flags: SmiTagged<JSSegmenterFlags>;
+ }
+diff --git a/deps/v8/src/objects/js-segments-inl.h b/deps/v8/src/objects/js-segments-inl.h
+index ac6880b..8d195ce 100644
+--- a/deps/v8/src/objects/js-segments-inl.h
++++ b/deps/v8/src/objects/js-segments-inl.h
+@@ -24,12 +24,7 @@ namespace internal {
+
+ TQ_OBJECT_CONSTRUCTORS_IMPL(JSSegments)
+
+-// Base segments accessors.
+-ACCESSORS(JSSegments, icu_break_iterator, Tagged<Managed<icu::BreakIterator>>,
+-          kIcuBreakIteratorOffset)
+ ACCESSORS(JSSegments, raw_string, Tagged<String>, kRawStringOffset)
+-ACCESSORS(JSSegments, unicode_string, Tagged<Managed<icu::UnicodeString>>,
+-          kUnicodeStringOffset)
+
+ inline void JSSegments::set_granularity(JSSegmenter::Granularity granularity) {
+   DCHECK(GranularityBits::is_valid(granularity));
+diff --git a/deps/v8/src/objects/js-segments.cc b/deps/v8/src/objects/js-segments.cc
+index b1a1077..42a1a05 100644
+--- a/deps/v8/src/objects/js-segments.cc
++++ b/deps/v8/src/objects/js-segments.cc
+@@ -8,18 +8,20 @@
+
+ #include "src/objects/js-segments.h"
+
+-#include <map>
++#include <algorithm>
+ #include <memory>
+ #include <string>
+
+ #include "src/execution/isolate.h"
+-#include "src/heap/factory.h"
++#include "src/heap/factory-inl.h"
++#include "src/objects/grapheme-boundaries.h"
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/js-segment-iterator-inl.h"
+ #include "src/objects/js-segmenter-inl.h"
+ #include "src/objects/js-segments-inl.h"
+ #include "src/objects/managed-inl.h"
+ #include "src/objects/objects-inl.h"
++#include "node-icu4x.h"
+ #include "unicode/brkiter.h"
+
+ namespace v8 {
+@@ -29,14 +31,37 @@ namespace internal {
+ MaybeDirectHandle<JSSegments> JSSegments::Create(
+     Isolate* isolate, DirectHandle<JSSegmenter> segmenter,
+     DirectHandle<String> string) {
+-  std::shared_ptr<icu::BreakIterator> break_iterator{
+-      segmenter->icu_break_iterator()->raw()->clone()};
+-  DCHECK_NOT_NULL(break_iterator);
+-
+-  DirectHandle<Managed<icu::UnicodeString>> unicode_string =
+-      Intl::SetTextToBreakIterator(isolate, string, break_iterator.get());
+-  DirectHandle<Managed<icu::BreakIterator>> managed_break_iterator =
+-      Managed<icu::BreakIterator>::From(isolate, 0, std::move(break_iterator));
++  const auto granularity = segmenter->granularity();
++  DirectHandle<Union<Foreign, Undefined>> unicode_string =
++      isolate->factory()->undefined_value();
++  DirectHandle<Union<Foreign, Undefined>> managed_break_iterator = unicode_string;
++  DirectHandle<Union<Foreign, Undefined>> grapheme_boundaries = unicode_string;
++  if (granularity == JSSegmenter::Granularity::GRAPHEME) {
++    const uint32_t length = string->length();
++    std::vector<uint16_t> units(length);
++    if (length != 0) String::WriteToFlat(*string, units.data(), 0, length);
++    auto boundaries = std::make_shared<GraphemeBoundaries>();
++    auto& offsets = boundaries->offsets;
++    offsets.resize(static_cast<size_t>(length) + 1);
++    const ptrdiff_t count = node_icu4x_grapheme_boundaries(
++        units.data(), length, offsets.data(), offsets.size());
++    CHECK_GT(count, 0);
++    CHECK_LE(static_cast<size_t>(count), offsets.size());
++    offsets.resize(count);
++    const size_t bytes = offsets.capacity() * sizeof(offsets[0]);
++    grapheme_boundaries =
++        Managed<GraphemeBoundaries>::From(isolate, bytes, std::move(boundaries));
++  } else {
++    std::shared_ptr<icu::BreakIterator> break_iterator{
++        Cast<Managed<icu::BreakIterator>>(segmenter->icu_break_iterator())
++            ->raw()
++            ->clone()};
++    DCHECK_NOT_NULL(break_iterator);
++    unicode_string =
++        Intl::SetTextToBreakIterator(isolate, string, break_iterator.get());
++    managed_break_iterator =
++        Managed<icu::BreakIterator>::From(isolate, 0, std::move(break_iterator));
++  }
+
+   // 1. Let internalSlotsList be « [[SegmentsSegmenter]], [[SegmentsString]] ».
+   // 2. Let segments be ! ObjectCreate(%Segments.prototype%, internalSlotsList).
+@@ -49,11 +74,12 @@ MaybeDirectHandle<JSSegments> JSSegments::Create(
+
+   // 3. Set segments.[[SegmentsSegmenter]] to segmenter.
+   segments->set_icu_break_iterator(*managed_break_iterator);
+-  segments->set_granularity(segmenter->granularity());
++  segments->set_granularity(granularity);
+
+   // 4. Set segments.[[SegmentsString]] to string.
+   segments->set_raw_string(*string);
+   segments->set_unicode_string(*unicode_string);
++  segments->set_grapheme_boundaries(*grapheme_boundaries);
+
+   // 5. Return segments.
+   return segments;
+@@ -63,7 +89,7 @@ MaybeDirectHandle<JSSegments> JSSegments::Create(
+ MaybeDirectHandle<Object> JSSegments::Containing(
+     Isolate* isolate, DirectHandle<JSSegments> segments, double n_double) {
+   // 5. Let len be the length of string.
+-  int32_t len = segments->unicode_string()->raw()->length();
++  uint32_t len = segments->raw_string()->length();
+
+   // 7. If n < 0 or n ≥ len, return undefined.
+   if (n_double < 0 || n_double >= len) {
+@@ -71,10 +97,26 @@ MaybeDirectHandle<Object> JSSegments::Containing(
+   }
+
+   int32_t n = static_cast<int32_t>(n_double);
++  if (segments->granularity() == JSSegmenter::Granularity::GRAPHEME) {
++    const auto& offsets =
++        Cast<Managed<GraphemeBoundaries>>(segments->grapheme_boundaries())
++            ->raw()
++            ->offsets;
++    const auto end =
++        std::upper_bound(offsets.begin(), offsets.end(), static_cast<uint32_t>(n));
++    DCHECK(end != offsets.begin() && end != offsets.end());
++    return CreateSegmentDataObject(
++        isolate, segments->granularity(), nullptr,
++        direct_handle(segments->raw_string(), isolate), nullptr, *(end - 1),
++        *end);
++  }
++  const auto* unicode_string =
++      Cast<Managed<icu::UnicodeString>>(segments->unicode_string())->raw();
+   // n may point to the surrogate tail- adjust it back to the lead.
+-  n = segments->unicode_string()->raw()->getChar32Start(n);
++  n = unicode_string->getChar32Start(n);
+
+-  icu::BreakIterator* break_iterator = segments->icu_break_iterator()->raw();
++  icu::BreakIterator* break_iterator =
++      Cast<Managed<icu::BreakIterator>>(segments->icu_break_iterator())->raw();
+   // 8. Let startIndex be ! FindBoundary(segmenter, string, n, before).
+   int32_t start_index =
+       break_iterator->isBoundary(n) ? n : break_iterator->preceding(n);
+@@ -87,7 +129,7 @@ MaybeDirectHandle<Object> JSSegments::Containing(
+   return CreateSegmentDataObject(
+       isolate, segments->granularity(), break_iterator,
+       direct_handle(segments->raw_string(), isolate),
+-      *(segments->unicode_string()->raw()), start_index, end_index);
++      unicode_string, start_index, end_index);
+ }
+
+ namespace {
+@@ -109,7 +151,7 @@ bool CurrentSegmentIsWordLike(icu::BreakIterator* break_iterator) {
+ MaybeDirectHandle<JSSegmentDataObject> JSSegments::CreateSegmentDataObject(
+     Isolate* isolate, JSSegmenter::Granularity granularity,
+     icu::BreakIterator* break_iterator, DirectHandle<String> input_string,
+-    const icu::UnicodeString& unicode_string, int32_t start_index,
++    const icu::UnicodeString* unicode_string, int32_t start_index,
+     int32_t end_index) {
+   Factory* factory = isolate->factory();
+
+@@ -117,7 +159,7 @@ MaybeDirectHandle<JSSegmentDataObject> JSSegments::CreateSegmentDataObject(
+   // 2. Assert: startIndex ≥ 0.
+   DCHECK_GE(start_index, 0);
+   // 3. Assert: endIndex ≤ len.
+-  DCHECK_LE(end_index, unicode_string.length());
++  DCHECK_LE(end_index, input_string->length());
+   // 4. Assert: startIndex < endIndex.
+   DCHECK_LT(start_index, end_index);
+
+@@ -134,9 +176,13 @@ MaybeDirectHandle<JSSegmentDataObject> JSSegments::CreateSegmentDataObject(
+   // consisting of the code units at indices startIndex (inclusive) through
+   // endIndex (exclusive).
+   DirectHandle<String> segment;
+-  ASSIGN_RETURN_ON_EXCEPTION(
+-      isolate, segment,
+-      Intl::ToString(isolate, unicode_string, start_index, end_index));
++  if (granularity == JSSegmenter::Granularity::GRAPHEME) {
++    segment = factory->NewSubString(input_string, start_index, end_index);
++  } else {
++    ASSIGN_RETURN_ON_EXCEPTION(
++        isolate, segment,
++        Intl::ToString(isolate, *unicode_string, start_index, end_index));
++  }
+   DirectHandle<Number> index = factory->NewNumberFromInt(start_index);
+
+   // 7. Perform ! CreateDataPropertyOrThrow(result, "segment", segment).
+diff --git a/deps/v8/src/objects/js-segments.h b/deps/v8/src/objects/js-segments.h
+index 9a0afb3..8494631 100644
+--- a/deps/v8/src/objects/js-segments.h
++++ b/deps/v8/src/objects/js-segments.h
+@@ -47,15 +47,13 @@ class JSSegments : public TorqueGeneratedJSSegments<JSSegments, JSObject> {
+                           JSSegmenter::Granularity granularity,
+                           icu::BreakIterator* break_iterator,
+                           DirectHandle<String> input_string,
+-                          const icu::UnicodeString& unicode_string,
++                          const icu::UnicodeString* unicode_string,
+                           int32_t start_index, int32_t end_index);
+
+   Handle<String> GranularityAsString(Isolate* isolate) const;
+
+   // SegmentIterator accessors.
+-  DECL_ACCESSORS(icu_break_iterator, Tagged<Managed<icu::BreakIterator>>)
+   DECL_ACCESSORS(raw_string, Tagged<String>)
+-  DECL_ACCESSORS(unicode_string, Tagged<Managed<icu::UnicodeString>>)
+
+   DECL_PRINTER(JSSegments)
+
+diff --git a/deps/v8/src/objects/js-segments.tq b/deps/v8/src/objects/js-segments.tq
+index 3261041..fe21cd1 100644
+--- a/deps/v8/src/objects/js-segments.tq
++++ b/deps/v8/src/objects/js-segments.tq
+@@ -9,8 +9,9 @@ bitfield struct JSSegmentsFlags extends uint31 {
+ }
+
+ extern class JSSegments extends JSObject {
+-  icu_break_iterator: Foreign;  // Managed<icu::BreakIterator>
++  icu_break_iterator: Foreign|Undefined;
+   raw_string: String;
+-  unicode_string: Foreign;  // Managed<icu::UnicodeString>
++  unicode_string: Foreign|Undefined;
++  grapheme_boundaries: Foreign|Undefined;
+   flags: SmiTagged<JSSegmentsFlags>;
+ }
+diff --git a/deps/v8/src/profiler/heap-snapshot-generator.cc b/deps/v8/src/profiler/heap-snapshot-generator.cc
+index 0e87a0d..a15b558 100644
+--- a/deps/v8/src/profiler/heap-snapshot-generator.cc
++++ b/deps/v8/src/profiler/heap-snapshot-generator.cc
+@@ -1047,6 +1047,9 @@ HeapEntry* V8HeapExplorer::AddEntry(Tagged<HeapObject> object) {
+       case kIcuBreakIteratorTag:
+         name = "system / Managed<icu::BreakIterator>";
+         break;
++      case kGraphemeBoundariesTag:
++        name = "system / Managed<GraphemeBoundaries>";
++        break;
+       case kIcuUnicodeStringTag:
+         name = "system / Managed<icu::UnicodeString>";
+         break;
+diff --git a/tools/gyp/pylib/gyp/generator/make.py b/tools/gyp/pylib/gyp/generator/make.py
+index c47050a..bb86f65 100644
+--- a/tools/gyp/pylib/gyp/generator/make.py
++++ b/tools/gyp/pylib/gyp/generator/make.py
+@@ -866,6 +866,11 @@ $(obj).$(TOOLSET)/$(TARGET)/%%.o: $(obj)/%%%s FORCE_DO_CMD
+             self.xcode_settings = None
+
+         deps, link_deps = self.ComputeDeps(spec)
++        archive = "$(builddir)/libnode_icu4x.a"
++        libraries = spec.get("libraries", [])
++        if self.type == "executable" and archive in libraries:
++            link_deps.append(archive)
++            spec["libraries"] = [lib for lib in libraries if lib != archive]
+
+         # Some of the generation below can add extra output, sources, or
+         # link dependencies.  All of the out params of the functions that
+diff --git a/tools/v8_gypfiles/v8.gyp b/tools/v8_gypfiles/v8.gyp
+index f654365..04e6d21 100644
+--- a/tools/v8_gypfiles/v8.gyp
++++ b/tools/v8_gypfiles/v8.gyp
+@@ -1378,6 +1378,10 @@
+           ],
+         }],
+         ['v8_enable_i18n_support==1', {
++          'link_settings': {
++            'libraries': ['<(PRODUCT_DIR)/libnode_icu4x.a'],
++          },
++          'include_dirs': ['../../node-build-icu4x'],
+           'dependencies': [
+             'run_gen-regexp-special-case#target',
+           ],

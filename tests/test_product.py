@@ -214,6 +214,7 @@ class QualificationReceiptTest(unittest.TestCase):
         with (
             patch.object(validate_product, "validate_install_tree", return_value=[content]) as validate,
             patch.object(smoke, "run_suite", return_value=[compiler, network]) as run_smoke,
+            patch.object(qualify_runner, "check_segmenter_contract", return_value=compiler) as segmenter,
             patch.object(relocate, "verify_relocation", return_value=[moved]) as move,
         ):
             with self.assertRaisesRegex(qualify_runner.QualifyError, "qualification failed: loopback"):
@@ -228,6 +229,7 @@ class QualificationReceiptTest(unittest.TestCase):
                 extracted / "bin" / "node", extracted, extracted / "include" / "node",
                 self.work / "smoke-work", self.root / "tests" / "fixtures", self.triple,
             )
+            segmenter.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             move.assert_called_once_with(
                 extracted, self.work / "reloc-a", self.work / "reloc b with spaces", [stage], [source],
             )
@@ -239,10 +241,11 @@ class QualificationReceiptTest(unittest.TestCase):
                 "smoke": [
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
                     {"name": "loopback", "ok": False, "detail": "failed"},
+                    {"name": "compile addon", "ok": True, "detail": "compiled"},
                 ],
                 "relocation": [{"name": "run after move", "ok": True, "detail": "executed"}],
-                "smoke_passed": 1,
-                "smoke_total": 2,
+                "smoke_passed": 2,
+                "smoke_total": 3,
             })
             validate.return_value = [validate_product.ProductFinding("native image", False, "wrong platform")]
             move.return_value = [relocate.RelocationFinding("run after move", False, "missing binary")]
@@ -253,8 +256,22 @@ class QualificationReceiptTest(unittest.TestCase):
             move.return_value = [moved]
             result = qualify_runner.qualify(self.root, self.triple)
             self.assertEqual(result, json.loads(self.receipt.read_text(encoding="utf-8")))
-            self.assertEqual(result["smoke_total"], 1)
-            self.assertEqual(result["smoke_passed"], 1)
+            self.assertEqual(result["smoke_total"], 2)
+            self.assertEqual(result["smoke_passed"], 2)
+
+
+class SegmenterContractTest(unittest.TestCase):
+    def test_contract_accepts_the_known_locale_and_dictionary_gaps_but_not_new_behavior(self):
+        tests = REPO_ROOT / "tests"
+        small = (tests / "segmenter-small-icu.json").read_text()
+        stock = (tests / "segmenter-stock.json").read_text()
+        with patch.object(smoke, "run_node") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, small, "")
+            self.assertTrue(qualify_runner.check_segmenter_contract(Path("node"), tests, tests).ok)
+            run.return_value.stdout = stock
+            self.assertFalse(qualify_runner.check_segmenter_contract(Path("node"), tests, tests).ok)
+            run.return_value.stdout = small.replace('"segment":"Hello"', '"segment":"hellO"', 1)
+            self.assertFalse(qualify_runner.check_segmenter_contract(Path("node"), tests, tests).ok)
 
 
 class ReproduceReceiptTest(unittest.TestCase):

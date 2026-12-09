@@ -7,11 +7,12 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from buildlib import hashing, locks
 
-from buildsys import inputs, recipes
+from buildsys import icu4x, inputs, recipes
 from buildsys.product import NODE_VERSION
 from buildsys.release import clean_build_revision
 
@@ -99,7 +100,8 @@ def configure_env(recipe: dict) -> dict[str, str]:
     return env
 
 
-PATCH_LEVEL = 3
+PATCH_LEVEL = 4
+GRAPHEME_PATCH = Path(__file__).resolve().parents[1] / "patches/node/icu4x-graphemes.patch"
 
 PRODUCT_PATCHES = (
     (
@@ -194,11 +196,12 @@ def cached_source(repo_root: Path, entry: locks.Input) -> Path:
 def fetch_sources(repo_root: Path) -> list[Path]:
     try:
         lock = locks.load_sources(repo_root / "sources.lock.json")
-        return [
+        sources = [
             locks.fetch_input(item, cached_source(repo_root, item))
             for item in lock.inputs
             if item.role == "source"
         ]
+        return sources + icu4x.fetch(repo_root)
     except (locks.LockError, locks.FetchError) as error:
         raise BuildError(str(error)) from error
 
@@ -220,9 +223,49 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     if not configure.is_file():
         raise BuildError(f"extracted source has no configure script: {target}")
     apply_product_patches(target, triple)
+    apply_grapheme_patch(target)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
+
+
+def apply_grapheme_patch(source: Path) -> None:
+    command = ["git", "apply", "--whitespace=nowarn"]
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(source.resolve().parent)}
+    try:
+        reversed_patch = subprocess.run(
+            [*command, "--reverse", "--check", GRAPHEME_PATCH],
+            cwd=source, env=env, capture_output=True, check=False, timeout=60,
+        )
+        if reversed_patch.returncode == 0:
+            return
+        completed = subprocess.run(
+            [*command, GRAPHEME_PATCH], cwd=source, env=env, capture_output=True, text=True, check=False, timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise BuildError(f"could not apply the ICU4X grapheme patch: {error}") from error
+    if completed.returncode != 0:
+        raise BuildError(f"ICU4X grapheme patch failed; use a clean source tree:\n{completed.stderr}")
+
+
+def prepare_grapheme_archive(repo_root: Path, source: Path, triple: str, jobs: int) -> None:
+    try:
+        archive = icu4x.build(repo_root, triple, jobs)
+    except icu4x.ICU4XError as error:
+        raise BuildError(str(error)) from error
+    for dest, supplied in (
+        (source / "node-build-icu4x/node-icu4x.h", repo_root / "rust/icu4x/node-icu4x.h"),
+        (source / "out/Release" / archive.name, archive),
+    ):
+        if not dest.is_file() or hashing.sha256_file(dest) != hashing.sha256_file(supplied):
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(prefix=".icu4x-", dir=dest.parent) as scratch:
+                    staged = Path(scratch) / dest.name
+                    shutil.copyfile(supplied, staged)
+                    staged.replace(dest)
+            except OSError as error:
+                raise BuildError(f"could not stage {dest}: {error}") from error
 
 
 def configured_marker(repo_root: Path, triple: str) -> Path:
@@ -233,7 +276,11 @@ def recipe_fingerprint(recipe: dict) -> str:
     import hashlib
 
     return hashlib.sha256(
-        json.dumps({"recipe": recipe, "patch_level": PATCH_LEVEL}, sort_keys=True).encode("utf-8")
+        json.dumps({
+            "recipe": recipe,
+            "patch_level": PATCH_LEVEL,
+            "grapheme_patch_sha256": hashing.sha256_file(GRAPHEME_PATCH),
+        }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
 
@@ -357,6 +404,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
     sources_lock_sha256 = hashing.sha256_file(repo_root / "sources.lock.json")
     source_revision = clean_build_revision(repo_root)
     source = ensure_extracted(repo_root, triple)
+    prepare_grapheme_archive(repo_root, source, triple, jobs)
     compiler_cache = {"kind": cache.value}
     if cache is CompilerCache.KACHE:
         compiler_cache["version"] = kache_version()
@@ -364,7 +412,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         run_configure(source, repo_root, triple, recipe, cache)
     run_make(source, recipe, jobs, work_dir(repo_root, triple) / "make.log", cache)
     binary = built_node(source)
-    applied = apply_product_patches(source, triple)
+    applied = [*apply_product_patches(source, triple), GRAPHEME_PATCH.name]
     details = {
         "built_node": str(binary),
         "built_node_sha256": hashing.sha256_file(binary),
