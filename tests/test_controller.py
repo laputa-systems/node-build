@@ -302,7 +302,7 @@ class InputsTest(unittest.TestCase):
 class RecipesTest(unittest.TestCase):
     def test_linux_link_flags_reach_build_environment(self):
         recipe = recipes.recipe_for_triple("x86_64-unknown-linux-musl")
-        self.assertEqual(node.configure_env(recipe)["LDFLAGS"], "-static-libstdc++ -static-libgcc")
+        self.assertEqual(node.configure_env(recipe)["LDFLAGS"], "-static-libstdc++ -static-libgcc -fuse-ld=mold")
 
     def test_native_recipes_preserve_release_baselines(self):
         cases = (
@@ -359,6 +359,43 @@ class RecipesTest(unittest.TestCase):
 
 
 class PatchTest(unittest.TestCase):
+    def test_grapheme_patch_applies_inside_checkout_and_rejects_drift(self):
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work" / "tmp") as scratch:
+            source = Path(scratch)
+            target = source / "v8.txt"
+            target.write_text("icu\n")
+            fixture = source / "grapheme.patch"
+            fixture.write_text("--- a/v8.txt\n+++ b/v8.txt\n@@ -1 +1 @@\n-icu\n+rust\n")
+            with patch.object(node, "GRAPHEME_PATCH", fixture):
+                node.apply_grapheme_patch(source)
+                node.apply_grapheme_patch(source)
+                self.assertEqual(target.read_text(), "rust\n")
+                target.write_text("unexpected\n")
+                with self.assertRaisesRegex(node.BuildError, "grapheme patch failed"):
+                    node.apply_grapheme_patch(source)
+
+    def test_grapheme_archive_staging_preserves_unchanged_link_input(self):
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work" / "tmp") as scratch:
+            source = Path(scratch)
+            archive = source / "libnode_icu4x.a"
+            archive.write_bytes(b"first archive")
+            triple = "x86_64-unknown-linux-musl"
+            with patch.object(node.icu4x, "build", return_value=archive) as producer:
+                node.prepare_grapheme_archive(REPO_ROOT, source, triple, 2)
+                producer.assert_called_once_with(REPO_ROOT, triple, 2)
+                staged = source / "out/Release" / archive.name
+                self.assertEqual(staged.read_bytes(), b"first archive")
+                self.assertEqual(
+                    (source / "node-build-icu4x/node-icu4x.h").read_bytes(),
+                    (REPO_ROOT / "rust/icu4x/node-icu4x.h").read_bytes(),
+                )
+                os.utime(staged, ns=(1_000_000_000, 1_000_000_000))
+                node.prepare_grapheme_archive(REPO_ROOT, source, triple, 2)
+                self.assertEqual(staged.stat().st_mtime_ns, 1_000_000_000)
+                archive.write_bytes(b"second archive")
+                node.prepare_grapheme_archive(REPO_ROOT, source, triple, 2)
+                self.assertEqual(staged.read_bytes(), b"second archive")
+
     def test_patches_apply_once_and_reject_duplicates(self):
         from buildsys import node as node_driver
 
@@ -435,8 +472,9 @@ class ExtractedSourceTest(unittest.TestCase):
                 lock_path.write_text(json.dumps(lock))
 
             pin_archive(b"old configure")
-            self.assertEqual(node.ensure_extracted(root, triple), source)
-            self.assertEqual(node.ensure_extracted(root, triple), source)
+            with patch.object(node, "apply_grapheme_patch"):
+                self.assertEqual(node.ensure_extracted(root, triple), source)
+                self.assertEqual(node.ensure_extracted(root, triple), source)
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
                 node.ensure_extracted(root, triple)
@@ -466,6 +504,7 @@ class BuildReceiptTest(unittest.TestCase):
             stray = root / "stray.txt"
             with (
                 patch.object(node, "ensure_extracted", return_value=source),
+                patch.object(node, "prepare_grapheme_archive"),
                 patch.object(node, "needs_configure", return_value=False),
                 patch.object(node, "run_make") as make,
                 patch.object(node, "built_node", return_value=source / "node"),
@@ -498,6 +537,7 @@ class BuildReceiptTest(unittest.TestCase):
             binary.write_bytes(b"node binary")
             with (
                 patch.object(node, "ensure_extracted", return_value=source),
+                patch.object(node, "prepare_grapheme_archive"),
                 patch.object(node, "needs_configure", return_value=False),
                 patch.object(node, "run_make") as make,
                 patch.object(node, "built_node", return_value=binary),
@@ -554,12 +594,16 @@ class ConfigureMarkerTest(unittest.TestCase):
 
     def test_recipe_fingerprint_binds_order_independent_recipe_and_patch_level(self):
         recipe = {"configure": ["--prefix=/usr"], "cflags": ["-g", "-O2"]}
-        serialized = b'{"patch_level": 3, "recipe": {"cflags": ["-g", "-O2"], "configure": ["--prefix=/usr"]}}'
+        serialized = json.dumps({
+            "grapheme_patch_sha256": hashlib.sha256(node.GRAPHEME_PATCH.read_bytes()).hexdigest(),
+            "patch_level": 4,
+            "recipe": recipe,
+        }, sort_keys=True).encode()
         fingerprint = hashlib.sha256(serialized).hexdigest()
         self.assertEqual(node.recipe_fingerprint(recipe), fingerprint)
         self.assertEqual(node.recipe_fingerprint(dict(reversed(list(recipe.items())))), fingerprint)
         self.assertNotEqual(node.recipe_fingerprint({**recipe, "cflags": ["-g"]}), fingerprint)
-        with patch.object(node, "PATCH_LEVEL", 4):
+        with patch.object(node, "PATCH_LEVEL", 5):
             self.assertNotEqual(node.recipe_fingerprint(recipe), fingerprint)
 
     def test_configure_receipt_follows_only_a_successful_command(self):

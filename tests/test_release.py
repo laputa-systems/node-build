@@ -3,6 +3,7 @@ import io
 import json
 import os
 import re
+import runpy
 import subprocess
 import sys
 import tarfile
@@ -831,6 +832,31 @@ class WorkflowTest(unittest.TestCase):
             "qualify/qualify-record.json",
         ):
             self.assertIn(record, self.text)
+
+    def test_native_linux_build_dispatches_to_the_pinned_architecture(self):
+        native = runpy.run_path(str(WORKFLOW.parent / "scripts" / "build_native.py"))
+        env = {
+            "TOOLS_DIR": "/runner/tools",
+            "PATH": "/runner/tools/git/bin:/usr/bin",
+            "ALPINE_AMD64": "alpine@sha256:x64",
+            "ALPINE_AARCH64": "alpine@sha256:arm64",
+        }
+        for target, platform, image in (
+            ("x86_64-unknown-linux-musl", "linux/amd64", env["ALPINE_AMD64"]),
+            ("aarch64-unknown-linux-musl", "linux/arm64", env["ALPINE_AARCH64"]),
+        ):
+            with (
+                self.subTest(target=target),
+                patch.dict(os.environ, env, clear=True),
+                patch.object(subprocess, "run") as run,
+            ):
+                native["build"](target)
+                args = run.call_args.args[0]
+                self.assertEqual(args[:5], ["docker", "run", "--rm", "--platform", platform])
+                self.assertIn(image, args)
+                self.assertIn(f"TARGET={target}", args)
+                self.assertIn("OWNED_TOOLS_PATH=/runner/tools/git/bin", args)
+                self.assertTrue(run.call_args.kwargs["check"])
 
 
 class ReproduceDiffTest(unittest.TestCase):

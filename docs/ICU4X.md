@@ -1,15 +1,22 @@
 # ICU4X grapheme producer
 
-The archive is not linked into Node yet. The producer uses the ICU4X 2.3.0
+The producer uses the ICU4X 2.3.0
 grapheme rules and the Unicode 17.0.0 Character Database directly. ICU4X 2.3
 reads UCD properties for this marker, not ICU's export ZIP. The Unicode version
 matches Node's ICU 78.3; grapheme data is locale-invariant and does not use CLDR.
 V8 still owns locale resolution, and the producer does not implement word or
-sentence segmentation.
+sentence segmentation. The Node build statically links the archive from the
+V8 build graph for Node and its snapshot tools. Grapheme iteration and
+`containing()` share the Rust-produced UTF-16 boundaries; word and sentence
+segmentation still use ICU4C.
 
 Install the Rust channel in `bootstrap.lock.json` and its standard library
 for the requested target. Put `rustup`, `kache` (with its companion
-`kache-engine`), and the target's native toolchain on `PATH`. Then run:
+`kache-engine`), and the target's native toolchain on `PATH`. On Linux the
+build uses `mold` to link Node and its snapshot tools. The release workflow provisions these tools
+before building. `make build` fetches the locked inputs and builds the Node
+product; `make verify` checks the packaged binary against the frozen
+Segmenter corpus. To build just the archive, run:
 
 ```sh
 target=x86_64-unknown-linux-musl

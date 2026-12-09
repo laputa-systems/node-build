@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import shutil
+import subprocess
 from pathlib import Path
 
 from buildlib import hashing
@@ -15,6 +17,32 @@ class QualifyError(Exception):
 
 def qualify_dir(repo_root: Path, triple: str) -> Path:
     return repo_root / "build" / triple / "qualify"
+
+
+def check_segmenter_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    name = "intl-segmenter-contract"
+    try:
+        completed = smoke.run_node(node, [str(tests / "segmenter-contract.cjs")], work)
+        if completed.returncode != 0:
+            return smoke.SmokeFinding(name, False, f"exit {completed.returncode}: {completed.stderr[:300]}")
+        actual = json.loads(completed.stdout)
+        small = json.loads((tests / "segmenter-small-icu.json").read_text(encoding="utf-8"))
+        stock = json.loads((tests / "segmenter-stock.json").read_text(encoding="utf-8"))
+    except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+        return smoke.SmokeFinding(name, False, str(error)[:300])
+    if actual != small:
+        return smoke.SmokeFinding(name, False, "output differs from the repaired small-ICU reference")
+    if _grapheme_results(actual) != _grapheme_results(stock):
+        return smoke.SmokeFinding(name, False, "grapheme behavior differs from the stock ICU reference")
+    return smoke.SmokeFinding(name, True, "matches repaired small ICU; stock grapheme behavior matches apart from locale resolution")
+
+
+def _grapheme_results(snapshot: dict) -> list[dict]:
+    return [
+        {key: value for key, value in row["result"].items() if key != "resolved"}
+        for row in snapshot["cases"]
+        if row["granularity"] == "grapheme"
+    ]
 
 
 def qualify(repo_root: Path, triple: str) -> dict:
@@ -50,6 +78,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
         repo_root / "tests" / "fixtures",
         triple,
     )
+    smoke_findings.append(check_segmenter_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     reloc_findings = relocate.verify_relocation(
         extracted,
         work / "reloc-a",
