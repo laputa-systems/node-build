@@ -1,0 +1,124 @@
+import hashlib
+import io
+import subprocess
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from buildsys import icu4x, inputs
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+TRIPLE = "x86_64-unknown-linux-musl"
+
+
+class ICU4XProducerTest(unittest.TestCase):
+    def setUp(self):
+        scratch = REPO_ROOT / ".work"
+        scratch.mkdir(exist_ok=True)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=scratch)))
+        self.manifest = self.root / icu4x.WORKSPACE
+        self.manifest.mkdir(parents=True)
+        self.lock = self.manifest / "Cargo.lock"
+        (self.root / "bootstrap.lock.json").write_bytes((REPO_ROOT / "bootstrap.lock.json").read_bytes())
+        payload = b'[package]\nname = "sample"\nversion = "1.2.3"\n'
+        tar = io.BytesIO()
+        with tarfile.open(fileobj=tar, mode="w:gz") as archive:
+            member = tarfile.TarInfo("sample-1.2.3/Cargo.toml")
+            member.size = len(payload)
+            archive.addfile(member, io.BytesIO(payload))
+        self.crate = tar.getvalue()
+        self.checksum = hashlib.sha256(self.crate).hexdigest()
+        self.lock.write_text(
+            '[[package]]\nname = "sample"\nversion = "1.2.3"\n'
+            f'source = "{icu4x.CRATES_IO}"\nchecksum = "{self.checksum}"\n'
+        )
+        ucd = io.BytesIO()
+        with zipfile.ZipFile(ucd, "w") as archive:
+            archive.writestr("auxiliary/GraphemeBreakTest.txt", "test cases")
+        self.ucd = ucd.getvalue()
+        inputs.render_json({"schema_version": 1, "inputs": [{
+            "name": "unicode-ucd", "version": "17.0.0",
+            "url": "https://www.unicode.org/Public/17.0.0/ucd/UCD.zip",
+            "sha256": hashlib.sha256(self.ucd).hexdigest(), "size": len(self.ucd),
+        }]}, self.root / "sources.lock.json")
+
+    def acquire(self):
+        def download(entry, path):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(self.ucd if entry.name == "unicode-ucd" else self.crate)
+            return path
+
+        with patch.object(icu4x.locks, "fetch_input", side_effect=download) as fetch:
+            paths = icu4x.fetch(self.root)
+        self.assertEqual(
+            [call.args[0].url for call in fetch.call_args_list],
+            ["https://www.unicode.org/Public/17.0.0/ucd/UCD.zip",
+             "https://static.crates.io/crates/sample/sample-1.2.3.crate"],
+        )
+        return paths
+
+    def test_missing_and_corrupt_inputs_fail_before_compilation(self):
+        with (
+            patch.object(icu4x.subprocess, "run") as run,
+            patch.object(icu4x.locks, "fetch_input") as fetch,
+        ):
+            with self.assertRaisesRegex(icu4x.ICU4XError, "run fetch --icu4x first"):
+                icu4x.build(self.root, TRIPLE, 2)
+            fetch.assert_not_called()
+            run.assert_not_called()
+        _, crate = self.acquire()
+        crate.write_bytes(b"corrupt")
+        with patch.object(icu4x.subprocess, "run") as run:
+            with self.assertRaisesRegex(icu4x.ICU4XError, "sha256 .* != pinned"):
+                icu4x.build(self.root, TRIPLE, 2)
+            run.assert_not_called()
+
+    def test_build_uses_verified_offline_workspace_and_publishes_archive(self):
+        self.acquire()
+        calls = []
+
+        def run(argv, *, env, check):
+            self.assertTrue(check)
+            calls.append(argv[-1])
+            data = Path(env["NODE_ICU4X_DATA"])
+            work = data.parent
+            self.assertEqual(env["RUSTC_WRAPPER"], "kache")
+            self.assertEqual(env["CARGO_NET_OFFLINE"], "true")
+            if argv[0] == "rustup":
+                self.assertIn("--frozen", argv)
+                self.assertTrue((work / icu4x.VENDOR / "sample-1.2.3/.cargo-checksum.json").is_file())
+            if argv[-1] == "node-icu4x":
+                self.assertTrue(data.joinpath("mod.rs").is_file())
+                self.assertIn(TRIPLE, argv)
+                artifact = work / "target" / TRIPLE / "release/libnode_icu4x.a"
+                artifact.parent.mkdir(parents=True)
+                artifact.write_bytes(b"static archive")
+            elif argv[0] != "rustup":
+                self.assertEqual(
+                    (argv[1] / "ucd/auxiliary/GraphemeBreakTest.txt").read_text(), "test cases",
+                )
+                data.mkdir()
+                data.joinpath("mod.rs").write_text("generated data")
+
+        with patch.object(icu4x.subprocess, "run", side_effect=run):
+            result = icu4x.build(self.root, TRIPLE, 2)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(result.read_bytes(), b"static archive")
+        self.assertEqual(result.with_name("mod.rs").read_text(), "generated data")
+        self.assertEqual(list(result.parent.glob("build-*")), [])
+
+        def fail_build(argv, *, env, check):
+            if argv[-1] == "node-icu4x":
+                raise subprocess.CalledProcessError(1, argv)
+            run(argv, env=env, check=check)
+
+        with (
+            patch.object(icu4x.subprocess, "run", side_effect=fail_build),
+            self.assertRaises(icu4x.ICU4XError),
+        ):
+            icu4x.build(self.root, TRIPLE, 2)
+        self.assertEqual(result.read_bytes(), b"static archive")
+        self.assertEqual(list(result.parent.glob("build-*")), [])

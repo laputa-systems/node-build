@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tempfile
+import tomllib
+import zipfile
+from pathlib import Path
+
+from buildlib import hashing, locks
+
+from buildsys import bootstrap, inputs
+from buildsys.targets import target_for_triple
+
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+WORKSPACE = Path("rust/icu4x")
+VENDOR = "icu4x-vendor"
+UCD = "unicode-ucd"
+
+
+class ICU4XError(Exception):
+    pass
+
+
+def _crate_inputs(lockfile: Path) -> list[locks.Input]:
+    with lockfile.open("rb") as stream:
+        cargo_lock = tomllib.load(stream)
+    packages = cargo_lock.get("package")
+    if not isinstance(packages, list) or not packages:
+        raise ICU4XError(f"missing packages in {lockfile}")
+    crates = []
+    for package in packages:
+        if not isinstance(package, dict):
+            raise ICU4XError(f"invalid package in {lockfile}")
+        if "source" not in package:
+            continue
+        name, version, sha256 = (package.get(key) for key in ("name", "version", "checksum"))
+        if (
+            package["source"] != CRATES_IO
+            or not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]+", name)
+            or not isinstance(version, str)
+            or not re.fullmatch(r"[0-9][A-Za-z0-9.+-]*", version)
+            or not hashing.is_sha256(sha256)
+        ):
+            raise ICU4XError(f"unsupported registry package in {lockfile}: {package}")
+        crates.append(locks.Input(
+            name, version, sha256, (f"https://static.crates.io/crates/{name}/{name}-{version}.crate",)
+        ))
+    return crates
+
+
+type CachedInput = tuple[locks.Input, Path]
+
+
+def _locked_files(repo_root: Path) -> tuple[CachedInput, list[CachedInput]]:
+    cache = repo_root / "build/cache/icu4x"
+    ucd = locks.load_sources(repo_root / "sources.lock.json").get(UCD)
+    crates = _crate_inputs(repo_root / WORKSPACE / "Cargo.lock")
+    return (ucd, cache / f"ucd-{ucd.sha256}.zip"), [
+        (crate, cache / f"{crate.sha256}.crate") for crate in crates
+    ]
+
+
+def fetch(repo_root: Path) -> list[Path]:
+    try:
+        ucd, crates = _locked_files(repo_root)
+        return [locks.fetch_input(entry, path) for entry, path in [ucd, *crates]]
+    except (locks.LockError, locks.FetchError, ValueError, OSError) as error:
+        raise ICU4XError(str(error)) from error
+
+
+def _vendor(crates: list[CachedInput], vendor: Path) -> None:
+    for crate, path in crates:
+        inputs.safe_extract(path, vendor)
+        root = vendor / f"{crate.name}-{crate.version}"
+        inputs.render_json({
+            "package": crate.sha256,
+            "files": {
+                file.relative_to(root).as_posix(): hashing.sha256_file(file)
+                for file in sorted(root.rglob("*")) if file.is_file()
+            },
+        }, root / ".cargo-checksum.json")
+
+
+def _cargo(
+    repo_root: Path, work: Path, triple: str, jobs: int, channel: str,
+) -> list[str]:
+    target_args = ["--target", triple] if triple else []
+    return [
+        "rustup", "run", channel, "cargo", "build", "--frozen", "--release", "--jobs", str(jobs),
+        "--manifest-path", str(repo_root / WORKSPACE / "Cargo.toml"),
+        "--target-dir", str(work / "target"),
+        "--config", 'source.crates-io.replace-with="icu4x-vendor"',
+        "--config", f"source.icu4x-vendor.directory={json.dumps(str(work / VENDOR), ensure_ascii=False)}",
+        *target_args, "-p", "node-icu4x" if triple else "node-icu4x-generator",
+    ]
+
+
+def build(repo_root: Path, triple: str, jobs: int) -> Path:
+    if jobs < 1:
+        raise ICU4XError("jobs must be positive")
+    target = target_for_triple(triple)
+    repo_root = repo_root.resolve()
+    try:
+        ucd, crates = _locked_files(repo_root)
+        for entry, path in [ucd, *crates]:
+            locks.verify_file(path, entry)
+        channel = bootstrap.rust_channel(bootstrap.load_bootstrap_lock(repo_root / "bootstrap.lock.json"))
+        dest = repo_root / "build" / triple / "icu4x"
+        dest.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="build-", dir=dest) as scratch:
+            work = Path(scratch)
+            _vendor(crates, work / VENDOR)
+            rscd, data = work / "rscd", work / "data"
+            with zipfile.ZipFile(ucd[1]) as archive:
+                archive.extractall(rscd / "ucd")
+            env = {
+                **os.environ,
+                "CARGO_HOME": str(work / "cargo-home"),
+                "CARGO_NET_OFFLINE": "true",
+                "RUSTC_WRAPPER": "kache",
+                "RUSTC_WORKSPACE_WRAPPER": "",
+                "CARGO_ENCODED_RUSTFLAGS": "\x1f".join((
+                    f"--remap-path-prefix={repo_root}=/node-build",
+                    f"--remap-path-prefix={work}=/icu4x-build",
+                )),
+                "NODE_ICU4X_DATA": str(data),
+            }
+            subprocess.run(_cargo(repo_root, work, "", jobs, channel), env=env, check=True)
+            subprocess.run(
+                [work / "target/release/node-icu4x-generator", rscd, data], env=env, check=True,
+            )
+            if target.is_linux:
+                env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f-Clink-arg=-fuse-ld=mold"
+            else:
+                env["MACOSX_DEPLOYMENT_TARGET"] = target.deployment_target
+            subprocess.run(_cargo(repo_root, work, triple, jobs, channel), env=env, check=True)
+            library = dest / "libnode_icu4x.a"
+            for file in sorted(data.iterdir()):
+                file.replace(dest / file.name)
+            (work / "target" / triple / "release" / library.name).replace(library)
+        return library
+    except locks.FetchError as error:
+        raise ICU4XError(f"{error}; run fetch --icu4x first") from error
+    except (locks.LockError, ValueError, OSError, subprocess.CalledProcessError,
+            inputs.UnsafeArchiveError, zipfile.BadZipFile) as error:
+        raise ICU4XError(str(error)) from error

@@ -1,0 +1,18 @@
+[workspace]
+members = ["generator"]
+resolver = "3"
+
+[package]
+name = "node-icu4x"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+icu_collections = { version = "=2.3.0", default-features = false }
+icu_provider = { version = "=2.3.0", default-features = false, features = ["sync"] }
+icu_segmenter = { version = "=2.3.0", default-features = false }
+zerovec = { version = "0.11", default-features = false }

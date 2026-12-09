@@ -1,5 +1,8 @@
 {
   "schema_version": 1,
+  "rust_toolchain": {
+    "channel": "nightly-2026-11-09"
+  },
   "cpu_baseline": {
     "cflag": "-mcpu=apple-m1",
     "deployment_provenance": "product policy macOS 26+ only, owner direction 2026-10-26 (upstream minimum 13.5)",
