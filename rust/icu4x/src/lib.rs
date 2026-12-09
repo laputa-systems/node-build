@@ -7,6 +7,7 @@ use icu_properties::{CodePointMapData, CodePointMapDataBorrowed, props::WordBrea
 use icu_provider::DataError;
 use icu_segmenter::{GraphemeClusterSegmenter, SentenceSegmenter, WordSegmenter};
 
+mod casing;
 mod normalize;
 
 struct SegmenterData;

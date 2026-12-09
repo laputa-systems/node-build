@@ -31,6 +31,20 @@ enum {
 ptrdiff_t node_icu4x_normalize(uint32_t form, const uint16_t* input, size_t len,
                               uint16_t* output, size_t capacity);
 
+enum {
+  NODE_ICU4X_CASE_ROOT = 0,
+  NODE_ICU4X_CASE_TR = 1,
+  NODE_ICU4X_CASE_EL = 2,
+  NODE_ICU4X_CASE_LT = 3,
+  NODE_ICU4X_CASE_AZ = 4,
+};
+
+/* Returns the required UTF-16 length, or -1 on failure. Writes only if
+ * capacity is sufficient. Input and output must not overlap. */
+ptrdiff_t node_icu4x_case(uint32_t upper, uint32_t locale,
+                         const uint16_t* input, size_t len,
+                         uint16_t* output, size_t capacity);
+
 /* Writes UTF-16 boundaries, including 0 and len. The high bit marks the end
  * of a word-like segment. Requires len + 1 output slots.
  * Input and output must not overlap. Returns the count, or -1 on failure. */

@@ -1,0 +1,117 @@
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -294,42 +294,33 @@
+-MaybeHandle<String> LocaleConvertCase(Isolate* isolate, DirectHandle<String> s,
+-                                      bool is_to_upper, const char* lang) {
+-  auto case_converter = is_to_upper ? u_strToUpper : u_strToLower;
+-  uint32_t src_length = s->length();
+-  uint32_t dest_length = src_length;
+-  UErrorCode status;
+-  Handle<SeqTwoByteString> result;
+-  std::unique_ptr<base::uc16[]> sap;
+-
+-  if (dest_length == 0) return isolate->factory()->empty_string();
+-
+-  // This is not a real loop. It'll be executed only once (no overflow) or
+-  // twice (overflow).
+-  for (int i = 0; i < 2; ++i) {
+-    // Case conversion can increase the string length (e.g. sharp-S => SS) so
+-    // that we have to handle RangeError exceptions here.
+-    ASSIGN_RETURN_ON_EXCEPTION(
+-        isolate, result, isolate->factory()->NewRawTwoByteString(dest_length));
+-    DisallowGarbageCollection no_gc;
+-    DCHECK(s->IsFlat());
+-    String::FlatContent flat = s->GetFlatContent(no_gc);
+-    const UChar* src = GetUCharBufferFromFlat(flat, &sap, src_length);
+-    status = U_ZERO_ERROR;
+-    dest_length = from_icu_length(
+-        case_converter(reinterpret_cast<UChar*>(result->GetChars(no_gc)),
+-                       to_icu_length(dest_length), src,
+-                       to_icu_length(src_length), lang, &status));
+-    if (status != U_BUFFER_OVERFLOW_ERROR) break;
+-  }
+-
+-  // In most cases, the output will fill the destination buffer completely
+-  // leading to an unterminated string (U_STRING_NOT_TERMINATED_WARNING).
+-  // Only in rare cases, it'll be shorter than the destination buffer and
+-  // |result| has to be truncated.
+-  DCHECK(U_SUCCESS(status));
+-  if (V8_LIKELY(status == U_STRING_NOT_TERMINATED_WARNING)) {
+-    DCHECK(dest_length == result->length());
+-    return result;
+-  }
+-  DCHECK(dest_length < result->length());
+-  return SeqString::Truncate(isolate, result, dest_length);
++MaybeHandle<String> LocaleConvertCase(Isolate* isolate, DirectHandle<String> s,
++                                      bool is_to_upper, uint32_t locale) {
++  const uint32_t src_length = s->length();
++  if (src_length == 0) return isolate->factory()->empty_string();
++  uint32_t capacity = src_length;
++  std::unique_ptr<base::uc16[]> sap;
++  for (;;) {
++    Handle<SeqTwoByteString> result;
++    ASSIGN_RETURN_ON_EXCEPTION(
++        isolate, result, isolate->factory()->NewRawTwoByteString(capacity));
++    ptrdiff_t count;
++    {
++      DisallowGarbageCollection no_gc;
++      DCHECK(s->IsFlat());
++      String::FlatContent flat = s->GetFlatContent(no_gc);
++      const UChar* src = GetUCharBufferFromFlat(flat, &sap, src_length);
++      count = node_icu4x_case(is_to_upper, locale, src, src_length,
++                             result->GetChars(no_gc), capacity);
++    }
++    if (count < 0) {
++      THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
++    }
++    if (count > String::kMaxLength) {
++      THROW_NEW_ERROR(isolate, NewInvalidStringLengthError());
++    }
++    const uint32_t length = static_cast<uint32_t>(count);
++    if (length <= capacity) {
++      return length == capacity ? result
++                                : SeqString::Truncate(isolate, result, length);
++    }
++    capacity = length;
++  }
+ }
+@@ -392,3 +383,3 @@
+     // Use a slower implementation for strings with characters beyond U+00FF.
+-    return LocaleConvertCase(isolate, s, false, "");
++    return LocaleConvertCase(isolate, s, false, NODE_ICU4X_CASE_ROOT);
+   }
+@@ -471,3 +462,3 @@
+     if (V8_UNLIKELY(!is_result_single_byte)) {
+-      return LocaleConvertCase(isolate, s, true, "");
++      return LocaleConvertCase(isolate, s, true, NODE_ICU4X_CASE_ROOT);
+     }
+@@ -493,2 +484,2 @@
+-  return LocaleConvertCase(isolate, s, true, "");
++  return LocaleConvertCase(isolate, s, true, NODE_ICU4X_CASE_ROOT);
+ }
+@@ -950,11 +941,15 @@
+-  if (V8_UNLIKELY((requested_locale == "tr") || (requested_locale == "el") ||
+-                  (requested_locale == "lt") || (requested_locale == "az"))) {
+-    return LocaleConvertCase(isolate, s, to_upper,
+-                             std::string(requested_locale).c_str());
+-  } else {
+-    if (to_upper) {
+-      return ConvertToUpper(isolate, s);
+-    }
+-    return ConvertToLower(isolate, s);
+-  }
++  if (requested_locale == "tr") {
++    return LocaleConvertCase(isolate, s, to_upper, NODE_ICU4X_CASE_TR);
++  }
++  if (requested_locale == "el") {
++    return LocaleConvertCase(isolate, s, to_upper, NODE_ICU4X_CASE_EL);
++  }
++  if (requested_locale == "lt") {
++    return LocaleConvertCase(isolate, s, to_upper, NODE_ICU4X_CASE_LT);
++  }
++  if (requested_locale == "az") {
++    return LocaleConvertCase(isolate, s, to_upper, NODE_ICU4X_CASE_AZ);
++  }
++  if (to_upper) return ConvertToUpper(isolate, s);
++  return ConvertToLower(isolate, s);
+ }

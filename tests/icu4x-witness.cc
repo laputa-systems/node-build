@@ -63,6 +63,21 @@ int main(int argc, char** argv) {
   }
   std::cout << "Normalization UTF-16 ABI passed\n";
 
+  const uint16_t sharp_s[] = {0x00df, 0xd800, 'i'};
+  uint16_t mapped[] = {99, 99, 99, 99};
+  if (node_icu4x_case(1, NODE_ICU4X_CASE_TR, nullptr, 0, nullptr, 0) != 0 ||
+      node_icu4x_case(2, NODE_ICU4X_CASE_TR, sharp_s, 3, mapped, 4) != -1 ||
+      node_icu4x_case(1, 99, sharp_s, 3, mapped, 4) != -1 ||
+      node_icu4x_case(1, NODE_ICU4X_CASE_TR, sharp_s, 3, mapped, 3) != 4 ||
+      mapped[0] != 99 ||
+      node_icu4x_case(1, NODE_ICU4X_CASE_TR, sharp_s, 3, mapped, 4) != 4 ||
+      mapped[0] != 'S' || mapped[1] != 'S' || mapped[2] != 0xd800 ||
+      mapped[3] != 0x0130) {
+    std::cerr << "Casing ABI witness failed\n";
+    return 1;
+  }
+  std::cout << "Casing UTF-16 ABI passed\n";
+
   std::ifstream corpus(argv[1]);
   if (!corpus) return 2;
   std::string line;

@@ -2,6 +2,7 @@ use std::env;
 use std::error::Error;
 use std::path::PathBuf;
 
+use icu_casemap::provider::CaseMapV1;
 use icu_locale_fallback::LocaleFallbacker;
 use icu_normalizer::provider::{
     NormalizerNfcV1, NormalizerNfdDataV1, NormalizerNfdTablesV1, NormalizerNfkdDataV1,
@@ -35,6 +36,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         LocaleFallbacker::new_without_data(),
     )
     .with_markers([
+        CaseMapV1::INFO,
         NormalizerNfcV1::INFO,
         NormalizerNfdDataV1::INFO,
         NormalizerNfdTablesV1::INFO,
