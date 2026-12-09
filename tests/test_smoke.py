@@ -106,8 +106,8 @@ class InlineSmokeProbeTest(unittest.TestCase):
             (smoke.check_intl, "intl ok", "en-US currency + weekday", "intl", work),
             (
                 smoke.check_intl_segmenter,
-                "segmenter ok",
-                "grapheme 3, word segments 5 (words 2), CJK roundtrip",
+                'segmenter ok\nCJK: ["今日は天気"]',
+                "grapheme 3, word segments 5 (words 2), CJK known small-ICU difference: 1 segment (stock: 3)",
                 "intl segmenter",
                 work,
             ),
@@ -124,6 +124,21 @@ class InlineSmokeProbeTest(unittest.TestCase):
                     invoke.return_value = subprocess.CompletedProcess([], status, stdout, "probe error")
                     with self.assertRaisesRegex(smoke.SmokeError, rf"^{error_label} check failed.*: probe error$"):
                         check(node, work, fixtures)
+
+    def test_segmenter_rejects_unexpected_japanese_word_boundaries(self):
+        work = Path("/probe/work")
+        node = work / "installed node"
+        with patch.object(smoke, "run_node") as invoke:
+            invoke.return_value = subprocess.CompletedProcess([], 0, 'segmenter ok\nCJK: ["今日","は","天気"]\n', "")
+            self.assertEqual(
+                smoke.check_intl_segmenter(node, work, work),
+                "grapheme 3, word segments 5 (words 2), CJK stock boundaries",
+            )
+            for stdout in ('segmenter ok\nCJK: ["今日は","天気"]\n', "segmenter ok\n"):
+                with self.subTest(stdout=stdout):
+                    invoke.return_value = subprocess.CompletedProcess([], 0, stdout, "")
+                    with self.assertRaisesRegex(smoke.SmokeError, "unexpected CJK boundaries"):
+                        smoke.check_intl_segmenter(node, work, work)
 
     def test_startup_requires_zero_exit_and_reports_the_measured_interval(self):
         work = Path("/probe/work")
