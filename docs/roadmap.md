@@ -7,7 +7,7 @@ This is the single plan for this repository: all current and future work, and th
 **Owner direction 2026-12-04: finish Node.** This repository owns the Node completion campaign below, including all ICU work; Stuff keeps its other foundation work and does not touch node-build or ICU. Priorities: P0 ship and propagate the corrected release; P1 finish ICU4X and eliminate ICU4C, resume and finish the OpenSSL-free campaign, strengthen release qualification and performance gates, and publish the fully qualified Rust-backed distribution. Keep the ICU and crypto campaigns independently releasable; qualify their combined artifact at the end.
 
 - **P0 release (published; propagation in progress).** #110 keeps the small-ICU break-iterator data, so `Intl.Segmenter` no longer segfaults (Pi measures grapheme widths with it). Release run 47453247473 failed on macOS before compiling: the `xcode-27-arm64` image installs Xcode 27.0, 27.1 and 27.2 with 27.1 as default, and the lock pins 27.2. #111 (`e82f968`) selects the locked Xcode through `DEVELOPER_DIR` and fails if it is absent. [`release-0d7ecf8`](https://github.com/laputa-systems/node-build/releases/tag/release-0d7ecf8ade21af425f7a2c76b8edf74433f75d33) (Node 26.14.0) was assembled locally from `0d7ecf8`: macOS arm64 built on a native host with Xcode 27.2, arm64 musl in the pinned Alpine image, x86_64 musl from that run's qualified CI artifact. `published-smoke` passed 19/19 for every triple on the assembled bytes, the downloaded assets matched `SHA256SUMS`, and `Intl.Segmenter` returns three graphemes for the ZWJ fixture on each. Pins: Stuff policy [#233](https://github.com/laputa-systems/stuff/pull/233), usr `ad3f3848`. Next: land #233, run the `tools-lock` fixer for the remaining consumers and confirm usr's Pi offline CI. See [P0](#p0-corrected-release).
-- **Known ICU gap.** The #110 data keeps the break rules but CJK word segmentation still returns one segment for `今日は天気` (stock ICU splits it into three). The smoke check only proves the segments rejoin. ICU step I1 freezes the stock reference and turns this into a failing differential case.
+- **ICU reference (I1).** The [Segmenter corpus](../tests/segmenter-contract.md) freezes stock Node and the corrected small-ICU release. For `今日は天気`, stock returns `["今日","は","天気"]` while small ICU returns `["今日は天気"]`. Product smoke accepts the two exact outcomes and reports the small-ICU result as a known gap; dictionary parity remains in I4.
 
 ### OpenSSL-free status (paused 2026-12-03 at T5b/R1)
 
@@ -47,7 +47,7 @@ Bind-mounting the checkout into Docker on macOS breaks the ICU data step: Python
 FND4 grows from a single capability into complete ICU4C elimination from node-build, subject to compatibility qualification. Prefer direct static linking and narrow, purpose-built V8 adapters over recreating the ICU4C ABI in Rust; the `dlopen` loader and the retained ICU4C delegate in `feat/icu4x-adapter` are prototype scaffolding, not the design.
 
 - **I0.** ICU4C segmentation repair: #110 merged; done when P0 publishes and consumers repin.
-- **I1.** Freeze a corrected reference: capture stock Node and corrected small-ICU behavior; merge the differential corpus (malformed surrogates, emoji, CJK, Thai, Arabic, locale resolution). The CJK dictionary gap above is the first expected failure.
+- **I1. Done.** The [differential corpus](../tests/segmenter-contract.md) captures stock Node 26.14.0 and the corrected small-ICU release (malformed surrogates, emoji, CJK, Thai, Arabic, locale resolution). It records the CJK dictionary gap against stock without failing the shipped artifact.
 - **I2.** Owned ICU4X producer: pin the Rust sources, Unicode data and features; reproducible data generation. Resolve the data skew (Node ICU 78.3 / CLDR 48.0 against the prototype's 78.1 RC-derived data / CLDR 48.2.1) and locale handling (ICU4C against locale-invariant constructors) explicitly.
 - **I3.** Ship Rust grapheme segmentation statically linked into Node/V8; qualify Pi and the native release artifacts. Measure allocations and throughput against stock Node on actual Pi workloads: the prototype materializes several boundary vectors, and terminal applications segment constantly.
 - **I4.** Complete `Intl.Segmenter`: word and sentence segmentation, dictionary behavior, locale and iterator parity.
@@ -55,7 +55,7 @@ FND4 grows from a single capability into complete ICU4C elimination from node-bu
 - **I6.** Eliminate ICU4C: remove the library and redundant data; verify symbol closure, compatibility, performance and package size. Decide external ICU data loading explicitly.
 - **I7.** Publish all three triples and update consumer pins.
 
-Prototype state: `feat/icu4x-adapter` (`01d7481` on the remote, eight commits ahead and 112 behind main) has UTF-16 grapheme, word and sentence segmenters, binary-search `containing()`, the differential corpus and a C++ break-iterator adapter. Its FFI exposes only graphemes and neither integrated Node executable has linked.
+Prototype state: `feat/icu4x-adapter` (`01d7481`) has UTF-16 grapheme, word and sentence segmenters, binary-search `containing()` and a C++ break-iterator adapter. Its FFI exposes only graphemes and neither integrated Node executable has linked.
 
 ### Crypto and release gates
 

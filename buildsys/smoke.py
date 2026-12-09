@@ -343,14 +343,22 @@ def check_intl_segmenter(node: Path, work: Path, fixtures: Path) -> str:
         "const words = count('word', 'Hello, world!', true);"
         "if (words !== 2) { process.exit(3); }"
         "const han = '\\u4eca\\u65e5\\u306f\\u5929\\u6c17';"
-        "const joined = [...new Intl.Segmenter('ja', { granularity: 'word' }).segment(han)].map((s) => s.segment).join('');"
-        "if (joined !== han) { process.exit(4); }"
+        "const cjk = [...new Intl.Segmenter('ja', { granularity: 'word' }).segment(han)].map((s) => s.segment);"
         "console.log('segmenter ok');"
+        "console.log('CJK: ' + JSON.stringify(cjk));"
     )
     completed = run_node(node, ["-e", script], work)
-    if completed.returncode != 0 or "segmenter ok" not in completed.stdout.splitlines():
+    lines = completed.stdout.splitlines()
+    if completed.returncode != 0 or "segmenter ok" not in lines:
         raise SmokeError(f"intl segmenter check failed (exit {completed.returncode}): {completed.stderr}")
-    return "grapheme 3, word segments 5 (words 2), CJK roundtrip"
+    boundaries = next((line.removeprefix("CJK: ") for line in lines if line.startswith("CJK: ")), "")
+    if boundaries == '["今日","は","天気"]':
+        cjk_detail = "CJK stock boundaries"
+    elif boundaries == '["今日は天気"]':
+        cjk_detail = "CJK known small-ICU difference: 1 segment (stock: 3)"
+    else:
+        raise SmokeError(f"intl segmenter check failed: unexpected CJK boundaries {boundaries or '(missing)'}")
+    return f"grapheme 3, word segments 5 (words 2), {cjk_detail}"
 
 
 def check_startup(node: Path, work: Path, fixtures: Path) -> str:
