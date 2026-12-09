@@ -8,7 +8,9 @@ use icu_normalizer::provider::{
     NormalizerNfcV1, NormalizerNfdDataV1, NormalizerNfdTablesV1, NormalizerNfkdDataV1,
     NormalizerNfkdTablesV1,
 };
-use icu_properties::provider::PropertyEnumWordBreakV1;
+use icu_properties::provider::{
+    PropertyBinaryCaseIgnorableV1, PropertyBinaryCasedV1, PropertyEnumWordBreakV1,
+};
 use icu_provider::DataMarker;
 use icu_provider_export::baked_exporter::{BakedExporter, Options};
 use icu_provider_export::prelude::{DataLocaleFamily, DeduplicationStrategy, ExportDriver};
@@ -42,6 +44,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         NormalizerNfdTablesV1::INFO,
         NormalizerNfkdDataV1::INFO,
         NormalizerNfkdTablesV1::INFO,
+        PropertyBinaryCaseIgnorableV1::INFO,
+        PropertyBinaryCasedV1::INFO,
         PropertyEnumWordBreakV1::INFO,
         SegmenterBreakGraphemeClusterV1::INFO,
         SegmenterBreakSentenceOverrideV1::INFO,

@@ -9,9 +9,12 @@ use icu_provider::DataError;
 
 use crate::SegmenterData;
 
+mod greek;
+
 static CASE_MAPPER: OnceLock<Result<CaseMapper, DataError>> = OnceLock::new();
 
 fn map_case(input: &[u16], upper: bool, locale: u32) -> Option<Vec<u16>> {
+    let greek_upper = upper && locale == 2;
     let locale = match locale {
         0 => langid!("und"),
         1 => langid!("tr"),
@@ -25,25 +28,29 @@ fn map_case(input: &[u16], upper: bool, locale: u32) -> Option<Vec<u16>> {
         .as_ref().ok()?.as_borrowed();
     let mut output = Vec::with_capacity(input.len());
     let mut run = String::with_capacity(input.len());
-    let append = |run: &str, output: &mut Vec<u16>| {
+    let append = |run: &str, output: &mut Vec<u16>| -> Option<()> {
+        if greek_upper {
+            return greek::uppercase(run, mapper, output);
+        }
         let mapped = if upper {
             mapper.uppercase_to_string(run, &locale)
         } else {
             mapper.lowercase_to_string(run, &locale)
         };
         output.extend(mapped.encode_utf16());
+        Some(())
     };
     for decoded in char::decode_utf16(input.iter().copied()) {
         match decoded {
             Ok(ch) => run.push(ch),
             Err(error) => {
-                append(&run, &mut output);
+                append(&run, &mut output)?;
                 run.clear();
                 output.push(error.unpaired_surrogate());
             }
         }
     }
-    append(&run, &mut output);
+    append(&run, &mut output)?;
     Some(output)
 }
 

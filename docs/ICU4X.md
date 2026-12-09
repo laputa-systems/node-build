@@ -14,8 +14,10 @@ word tailoring. `String.prototype.normalize` uses the same static archive for
 all four normalization forms. Normalization preserves unpaired UTF-16
 surrogates as boundaries between well-formed runs. The four JavaScript string
 casing methods keep V8's ASCII and Latin-1 fast paths and use ICU4X for
-Unicode and locale-specific casing. Locale-list handling remains in V8. Legacy
-`Intl.v8BreakIterator` and other Intl features still use ICU4C.
+Unicode and locale-specific casing. Greek locale uppercasing uses a Rust
+tailoring with ICU 78.3's Greek letter table and ICU4X case properties to
+preserve stock behavior for combining marks. Locale-list handling remains in
+V8. Legacy `Intl.v8BreakIterator` and other Intl features still use ICU4C.
 
 Install the Rust channel in `bootstrap.lock.json` and its standard library
 for the requested target. Put `rustup`, `kache` (with its companion
