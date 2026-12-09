@@ -17,6 +17,20 @@ enum {
 
 #define NODE_ICU4X_WORD_LIKE UINT32_C(0x80000000)
 
+enum {
+  NODE_ICU4X_NFC = 0,
+  NODE_ICU4X_NFD = 1,
+  NODE_ICU4X_NFKC = 2,
+  NODE_ICU4X_NFKD = 3,
+  NODE_ICU4X_NORMALIZED = -2,
+};
+
+/* Returns -1 on failure, NODE_ICU4X_NORMALIZED if unchanged, or the
+ * required UTF-16 length. Writes only if capacity is sufficient.
+ * Input and output must not overlap. */
+ptrdiff_t node_icu4x_normalize(uint32_t form, const uint16_t* input, size_t len,
+                              uint16_t* output, size_t capacity);
+
 /* Writes UTF-16 boundaries, including 0 and len. The high bit marks the end
  * of a word-like segment. Requires len + 1 output slots.
  * Input and output must not overlap. Returns the count, or -1 on failure. */

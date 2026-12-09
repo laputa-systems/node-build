@@ -478,9 +478,14 @@ class ExtractedSourceTest(unittest.TestCase):
                 lock_path.write_text(json.dumps(lock))
 
             pin_archive(b"old configure")
-            with patch.object(node, "apply_segmenter_patches"):
+            with (
+                patch.object(node, "apply_segmenter_patches"),
+                patch.object(node, "_apply_patch") as apply,
+            ):
                 self.assertEqual(node.ensure_extracted(root, triple), source)
                 self.assertEqual(node.ensure_extracted(root, triple), source)
+                self.assertEqual(apply.call_count, 2)
+                apply.assert_called_with(source, node.NORMALIZATION_PATCH)
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
                 node.ensure_extracted(root, triple)
@@ -603,6 +608,7 @@ class ConfigureMarkerTest(unittest.TestCase):
         serialized = json.dumps({
             "grapheme_patch_sha256": hashlib.sha256(node.GRAPHEME_PATCH.read_bytes()).hexdigest(),
             "segmenter_patch_sha256": hashlib.sha256(node.SEGMENTER_PATCH.read_bytes()).hexdigest(),
+            "normalization_patch_sha256": hashlib.sha256(node.NORMALIZATION_PATCH.read_bytes()).hexdigest(),
             "patch_level": 4,
             "recipe": recipe,
         }, sort_keys=True).encode()

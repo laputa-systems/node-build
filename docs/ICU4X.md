@@ -1,4 +1,4 @@
-# ICU4X Segmenter producer
+# ICU4X producer
 
 The producer uses ICU4X 2.3.0 rules, Unicode 17.0.0 character properties,
 and the dictionary data from the ICU 78.3 export ZIP. V8 still owns locale
@@ -10,8 +10,10 @@ Qualification requires the frozen stock segmentation and iterator results with
 the shipped small-ICU locale resolutions. That corpus does not establish full
 dictionary parity: stock splits `ひらがな` into four segments, while ICU4X
 returns `["ひらが","な"]`. The Rust path also does not implement stock's POSIX
-word tailoring. Legacy `Intl.v8BreakIterator` and other Intl features still use
-ICU4C.
+word tailoring. `String.prototype.normalize` uses the same static archive for
+all four normalization forms. Normalization preserves unpaired UTF-16
+surrogates as boundaries between well-formed runs. Legacy
+`Intl.v8BreakIterator` and other Intl features still use ICU4C.
 
 Install the Rust channel in `bootstrap.lock.json` and its standard library
 for the requested target. Put `rustup`, `kache` (with its companion
@@ -21,7 +23,7 @@ symbol table but omits debug sections and the regular symbol table to meet
 the compressed size budget. The release workflow provisions these tools
 before building. `make build` fetches the locked inputs and builds the Node
 product; `make verify` checks the packaged binary against the frozen Segmenter
-corpus. To build just the archive, run:
+and string normalization corpora. To build just the archive, run:
 
 ```sh
 target=x86_64-unknown-linux-musl
@@ -37,7 +39,8 @@ The fetch step verifies the UCD and ICU export ZIPs against `sources.lock.json` 
 registry crate against `rust/icu4x/Cargo.lock`. The archive step verifies those
 files again, builds a temporary vendor tree, and runs Cargo frozen and offline
 with an empty Cargo home. The generator uses the trie builder's bundled Wasm
-backend and emits segmentation rules, locale tailoring, and dictionaries. The archive and baked sources are
+backend and emits segmentation rules, locale tailoring, dictionaries and
+normalization tables (NFC, NFD, NFKC and NFKD). The archive and baked sources are
 published under `build/<target>/icu4x/`. To check reproducibility independent of
 compiler cache hits, run the archive command twice with `KACHE_DISABLED=1` and
 compare SHA-256 sums of the archive and baked source files.

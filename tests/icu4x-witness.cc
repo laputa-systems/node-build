@@ -2,6 +2,7 @@
 
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -46,6 +47,21 @@ int main(int argc, char** argv) {
     std::cerr << "Word/sentence ABI witness failed\n";
     return 1;
   }
+
+  const uint16_t decomposed[] = {'e', 0x0301, 0xd800};
+  uint16_t normalized[] = {99, 99};
+  if (node_icu4x_normalize(NODE_ICU4X_NFC, nullptr, 0, nullptr, 0) != NODE_ICU4X_NORMALIZED ||
+      node_icu4x_normalize(NODE_ICU4X_NFC, nullptr, 1, normalized, 2) != -1 ||
+      node_icu4x_normalize(NODE_ICU4X_NFC, decomposed, std::numeric_limits<size_t>::max(), normalized, 2) != -1 ||
+      node_icu4x_normalize(99, decomposed, 3, normalized, 2) != -1 ||
+      node_icu4x_normalize(NODE_ICU4X_NFC, decomposed, 3, normalized, 1) != 2 ||
+      normalized[0] != 99 ||
+      node_icu4x_normalize(NODE_ICU4X_NFC, decomposed, 3, normalized, 2) != 2 ||
+      normalized[0] != 0x00e9 || normalized[1] != 0xd800) {
+    std::cerr << "Normalization ABI witness failed\n";
+    return 1;
+  }
+  std::cout << "Normalization UTF-16 ABI passed\n";
 
   std::ifstream corpus(argv[1]);
   if (!corpus) return 2;

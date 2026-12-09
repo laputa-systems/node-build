@@ -43,6 +43,21 @@ def check_segmenter_contract(node: Path, work: Path, tests: Path) -> smoke.Smoke
     return smoke.SmokeFinding(name, True, "stock segmentation and shipped locale resolution match")
 
 
+def check_normalization_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    name = "string-normalization-contract"
+    try:
+        completed = smoke.run_node(node, [str(tests / "normalization-contract.cjs")], work)
+        if completed.returncode != 0:
+            return smoke.SmokeFinding(name, False, f"exit {completed.returncode}: {completed.stderr[:300]}")
+        actual = json.loads(completed.stdout)
+        stock = json.loads((tests / "normalization-stock.json").read_text(encoding="utf-8"))
+    except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+        return smoke.SmokeFinding(name, False, str(error)[:300])
+    if actual != stock:
+        return smoke.SmokeFinding(name, False, "differs from stock UTF-16 normalization")
+    return smoke.SmokeFinding(name, True, "stock UTF-16 normalization matches")
+
+
 def qualify(repo_root: Path, triple: str) -> dict:
     from buildsys import node as node_driver
     from buildsys.targets import target_for_triple
@@ -77,6 +92,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
         triple,
     )
     smoke_findings.append(check_segmenter_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_normalization_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     reloc_findings = relocate.verify_relocation(
         extracted,
         work / "reloc-a",
