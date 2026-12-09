@@ -78,6 +78,26 @@ int main(int argc, char** argv) {
   }
   std::cout << "Casing UTF-16 ABI passed\n";
 
+  if (node_icu4x_has_property(99, 'a') != -1 ||
+      node_icu4x_has_property(NODE_ICU4X_ID_START, 0x2118) != 1 ||
+      node_icu4x_has_property(NODE_ICU4X_ID_START, 0x00b7) != 0 ||
+      node_icu4x_has_property(NODE_ICU4X_ID_CONTINUE, 0x00b7) != 1 ||
+      node_icu4x_has_property(NODE_ICU4X_SPACE_SEPARATOR, 0x202f) != 1 ||
+      node_icu4x_has_property(NODE_ICU4X_UPPERCASE_LETTER, 0x10400) != 1 ||
+      node_icu4x_has_property(NODE_ICU4X_UPPERCASE_LETTER, 0x2160) != 0 ||
+      node_icu4x_has_property(NODE_ICU4X_LETTER, 0x2160) != 0 ||
+      node_icu4x_has_property(NODE_ICU4X_LETTER, 0x10428) != 1 ||
+      node_icu4x_width_properties(0x0301) !=
+          (NODE_ICU4X_WIDTH_AMBIGUOUS | NODE_ICU4X_WIDTH_ZERO_CATEGORY) ||
+      node_icu4x_width_properties(0x1f3fb) !=
+          (NODE_ICU4X_WIDTH_WIDE | NODE_ICU4X_EMOJI_PRESENTATION |
+           NODE_ICU4X_EMOJI_MODIFIER) ||
+      node_icu4x_width_properties(0xd800) != NODE_ICU4X_WIDTH_NEUTRAL) {
+    std::cerr << "Unicode properties ABI witness failed\n";
+    return 1;
+  }
+  std::cout << "Unicode properties ABI passed\n";
+
   std::ifstream corpus(argv[1]);
   if (!corpus) return 2;
   std::string line;

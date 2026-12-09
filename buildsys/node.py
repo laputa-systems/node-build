@@ -105,6 +105,7 @@ GRAPHEME_PATCH = Path(__file__).resolve().parents[1] / "patches/node/icu4x-graph
 SEGMENTER_PATCH = GRAPHEME_PATCH.with_name("icu4x-segmenter.patch")
 NORMALIZATION_PATCH = GRAPHEME_PATCH.with_name("icu4x-normalization.patch")
 CASING_PATCH = GRAPHEME_PATCH.with_name("icu4x-casing.patch")
+PROPERTIES_PATCH = GRAPHEME_PATCH.with_name("icu4x-properties.patch")
 
 PRODUCT_PATCHES = (
     (
@@ -229,6 +230,7 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     apply_segmenter_patches(target)
     _apply_patch(target, NORMALIZATION_PATCH)
     _apply_patch(target, CASING_PATCH)
+    _apply_patch(target, PROPERTIES_PATCH)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
@@ -303,6 +305,7 @@ def recipe_fingerprint(recipe: dict) -> str:
             "segmenter_patch_sha256": hashing.sha256_file(SEGMENTER_PATCH),
             "normalization_patch_sha256": hashing.sha256_file(NORMALIZATION_PATCH),
             "casing_patch_sha256": hashing.sha256_file(CASING_PATCH),
+            "properties_patch_sha256": hashing.sha256_file(PROPERTIES_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -437,7 +440,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
     binary = built_node(source)
     applied = [
         *apply_product_patches(source, triple), GRAPHEME_PATCH.name, SEGMENTER_PATCH.name,
-        NORMALIZATION_PATCH.name, CASING_PATCH.name,
+        NORMALIZATION_PATCH.name, CASING_PATCH.name, PROPERTIES_PATCH.name,
     ]
     details = {
         "built_node": str(binary),

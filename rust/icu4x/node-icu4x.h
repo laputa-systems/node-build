@@ -18,6 +18,29 @@ enum {
 #define NODE_ICU4X_WORD_LIKE UINT32_C(0x80000000)
 
 enum {
+  NODE_ICU4X_ID_START = 0,
+  NODE_ICU4X_ID_CONTINUE = 1,
+  NODE_ICU4X_SPACE_SEPARATOR = 2,
+  NODE_ICU4X_UPPERCASE_LETTER = 3,
+  NODE_ICU4X_LETTER = 4,
+};
+
+/* Returns 0/1 for a known predicate, or -1 if unavailable. */
+int32_t node_icu4x_has_property(uint32_t property, uint32_t codepoint);
+
+enum {
+  NODE_ICU4X_WIDTH_WIDE = 1,
+  NODE_ICU4X_WIDTH_AMBIGUOUS = 2,
+  NODE_ICU4X_WIDTH_NEUTRAL = 4,
+  NODE_ICU4X_WIDTH_ZERO_CATEGORY = 8,
+  NODE_ICU4X_EMOJI_PRESENTATION = 16,
+  NODE_ICU4X_EMOJI_MODIFIER = 32,
+};
+
+/* Returns the terminal width property flags, or -1 if unavailable. */
+int32_t node_icu4x_width_properties(uint32_t codepoint);
+
+enum {
   NODE_ICU4X_NFC = 0,
   NODE_ICU4X_NFD = 1,
   NODE_ICU4X_NFKC = 2,
