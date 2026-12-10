@@ -156,9 +156,10 @@ pattern. Overlapping display fields may repeat; identical displayed endpoints
 collapse to shared parts. For example, a Buddhist range in English can repeat
 the month, year, and era instead of collapsing them. The `islamic-rgsa`
 calendar uses the same ICU4X simulated Mecca algorithm as `islamic`,
-which can differ from ICU4C by a day. Unsupported patterns
-(including h24), calendars without a matching ICU4X implementation, and
-patterns that cannot supply a requested zone label still fall back to ICU4C.
+which can differ from ICU4C by a day. The h24 cycle renders midnight as
+localized hour 24 on the ICU4X path. Unsupported patterns, calendars without
+a matching ICU4X implementation, and patterns that cannot supply a requested
+zone label still fall back to ICU4C.
 In the shipped corpus, the ICU4X snapshot also
 changes zone labels, including generic UTC (`GMT+0` becomes `UTC`),
 generic names outside the metazone's historical coverage (numeric offsets

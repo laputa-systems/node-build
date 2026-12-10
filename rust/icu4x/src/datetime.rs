@@ -1,9 +1,11 @@
 use std::{
+    borrow::Cow,
     ffi::{c_char, c_void},
     fmt, panic, slice, str,
     sync::OnceLock,
 };
 
+use fixed_decimal::Decimal;
 use icu_calendar::cal::{
     Buddhist, ChineseTraditional, Coptic, Ethiopian, EthiopianEraStyle, Gregorian, Hebrew, Hijri,
     Indian, Japanese, KoreanTraditional, Persian, Roc,
@@ -11,11 +13,13 @@ use icu_calendar::cal::{
 };
 use icu_calendar::Calendar;
 use icu_datetime::{
+    DateTimeFormatterPreferences,
     fieldsets::enums::CompositeFieldSet,
     input::{DateTime, ZonedDateTime},
     pattern::{DateTimePattern, FixedCalendarDateTimeNames},
     scaffold::CldrCalendar,
 };
+use icu_decimal::{DecimalFormatter, options::GroupingStrategy};
 use icu_locale_core::Locale;
 use icu_locale_core::extensions::unicode::key;
 use icu_provider::DataProvider;
@@ -130,19 +134,31 @@ where
     SegmenterData: DataProvider<C::YearNamesV1> + DataProvider<C::MonthNamesV1>,
 {
     static IANA: OnceLock<Option<IanaParser>> = OnceLock::new();
-    let mut quoted = false;
-    let mut has_zone = false;
-    if offset.unsigned_abs() >= 24 * 3600
-        || pattern.bytes().any(|ch| {
-            if ch == b'\'' {
-                quoted = !quoted;
-            }
-            has_zone |= !quoted && matches!(ch, b'z' | b'Z' | b'O' | b'v' | b'V' | b'x' | b'X');
-            !quoted && ch == b'k'
-        })
-    {
+    if offset.unsigned_abs() >= 24 * 3600 {
         return None;
     }
+    let mut quoted = false;
+    let mut has_zone = false;
+    let mut h24 = false;
+    for ch in pattern.bytes() {
+        if ch == b'\'' {
+            quoted = !quoted;
+        } else if !quoted {
+            has_zone |= matches!(ch, b'z' | b'Z' | b'O' | b'v' | b'V' | b'x' | b'X');
+            h24 |= ch == b'k';
+        }
+    }
+    let pattern = if h24 {
+        let mut quoted = false;
+        Cow::Owned(pattern.chars().map(|ch| {
+            if ch == '\'' {
+                quoted = !quoted;
+            }
+            if !quoted && ch == 'k' { 'H' } else { ch }
+        }).collect::<String>())
+    } else {
+        Cow::Borrowed(pattern)
+    };
     let offset = UtcOffset::from_seconds_unchecked(offset);
     let local = ZonedDateTime::from_epoch_milliseconds_and_utc_offset(millis, offset);
     let zone = if zone.is_empty() {
@@ -162,9 +178,10 @@ where
         }),
     };
     let pattern: DateTimePattern = pattern.parse().ok()?;
+    let prefs: DateTimeFormatterPreferences = locale.into();
     let mut names =
         FixedCalendarDateTimeNames::<C, CompositeFieldSet>::new_without_number_formatting(
-            locale.into(),
+            prefs,
         );
     let formatter = names.load_for_pattern(&RelativeData, &pattern).ok()?;
     let mut parts = Parts::default();
@@ -180,6 +197,21 @@ where
             .any(|&(_, _, field)| field == icu_datetime::parts::TIME_ZONE_NAME.value)
     {
         return None;
+    }
+    if h24 && local.time.hour.number() == 0 {
+        let formatter = DecimalFormatter::try_new_unstable(
+            &RelativeData, (&prefs).into(), GroupingStrategy::Never.into(),
+        ).ok()?;
+        let hour = formatter.format_to_string(&Decimal::from(24));
+        if let Some(index) = parts.fields.iter().position(|&(_, _, kind)| kind == "hour") {
+            let (start, end, _) = parts.fields[index];
+            parts.text.replace_range(start..end, &hour);
+            parts.fields[index].1 = start + hour.len();
+            for (next_start, next_end, _) in &mut parts.fields[index + 1..] {
+                *next_start = *next_start - (end - start) + hour.len();
+                *next_end = *next_end - (end - start) + hour.len();
+            }
+        }
     }
     Some(parts)
 }
@@ -347,13 +379,22 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_h24_is_not_rendered_as_a_literal() {
+    fn h24_uses_localized_midnight_and_preserves_literals() {
         let locale = "en".parse().unwrap();
-        assert!(render(&locale, "kk:mm", "UTC", 0, 0).is_none());
         assert_eq!(
-            render(&locale, "'k' HH:mm", "UTC", 0, 0).unwrap().text,
-            "k 00:00"
+            render(&locale, "'k' k:mm", "UTC", 0, 0).unwrap().text,
+            "k 24:00"
         );
+        assert_eq!(render(&locale, "kk:mm", "UTC", 0, 3_600_000).unwrap().text, "01:00");
+        let locale = "en-u-nu-arab".parse().unwrap();
+        let mut fields = Vec::new();
+        render(&locale, "k:mm", "UTC", 0, 0).unwrap()
+            .emit(|kind, value| fields.push((kind.to_owned(), value.to_owned())));
+        assert_eq!(fields, [
+            ("hour".into(), "٢٤".into()),
+            ("literal".into(), ":".into()),
+            ("minute".into(), "٠٠".into()),
+        ]);
     }
 
     #[test]
