@@ -1,0 +1,1996 @@
+diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-number-format.cc
+--- a/deps/v8/src/objects/js-number-format.cc
++++ b/deps/v8/src/objects/js-number-format.cc
+@@ -23,24 +23,14 @@
+ #include "src/strings/char-predicates-inl.h"
+ #pragma GCC diagnostic push
+ #pragma GCC diagnostic ignored "-Wshadow"
+-#include "unicode/currunit.h"
+-#include "unicode/locid.h"
+-#include "unicode/numberformatter.h"
+-#include "unicode/numberrangeformatter.h"
+-#include "unicode/numsys.h"
+-#include "unicode/uloc.h"
+-#include "unicode/unumberformatter.h"
+-#include "unicode/uvernum.h"  // for U_ICU_VERSION_MAJOR_NUM
++#include "unicode/formattedvalue.h"
++#include "unicode/unum.h"
+ #pragma GCC diagnostic pop
+ 
+ namespace v8 {
+ namespace internal {
+ 
+ namespace {
+-
+-// This is to work around ICU's comparison operators not being compliant with
+-// clang's -Wambiguous-reversed-operator in >=C++20.
+-#define AVOID_AMBIGUOUS_OP_WARNING(x) *static_cast<icu::UObject*>(&x)
+ 
+ // [[Style]] is one of the values "decimal", "percent", "currency",
+ // or "unit" identifying the style of the number format.
+@@ -94,216 +84,56 @@
+   ALWAYS,
+ };
+ 
+-UNumberUnitWidth ToUNumberUnitWidth(CurrencyDisplay currency_display) {
+-  switch (currency_display) {
+-    case CurrencyDisplay::SYMBOL:
+-      return UNumberUnitWidth::UNUM_UNIT_WIDTH_SHORT;
+-    case CurrencyDisplay::CODE:
+-      return UNumberUnitWidth::UNUM_UNIT_WIDTH_ISO_CODE;
+-    case CurrencyDisplay::NAME:
+-      return UNumberUnitWidth::UNUM_UNIT_WIDTH_FULL_NAME;
+-    case CurrencyDisplay::NARROW_SYMBOL:
+-      return UNumberUnitWidth::UNUM_UNIT_WIDTH_NARROW;
+-  }
+-}
+-
+-UNumberUnitWidth ToUNumberUnitWidth(UnitDisplay unit_display) {
+-  switch (unit_display) {
+-    case UnitDisplay::SHORT:
+-      return UNumberUnitWidth::UNUM_UNIT_WIDTH_SHORT;
+-    case UnitDisplay::LONG:
+-      return UNumberUnitWidth::UNUM_UNIT_WIDTH_FULL_NAME;
+-    case UnitDisplay::NARROW:
+-      return UNumberUnitWidth::UNUM_UNIT_WIDTH_NARROW;
+-  }
+-}
+-
+-UNumberSignDisplay ToUNumberSignDisplay(SignDisplay sign_display,
+-                                        CurrencySign currency_sign) {
+-  switch (sign_display) {
+-    case SignDisplay::AUTO:
+-      if (currency_sign == CurrencySign::ACCOUNTING) {
+-        return UNumberSignDisplay::UNUM_SIGN_ACCOUNTING;
+-      }
+-      DCHECK(currency_sign == CurrencySign::STANDARD);
+-      return UNumberSignDisplay::UNUM_SIGN_AUTO;
+-    case SignDisplay::NEVER:
+-      return UNumberSignDisplay::UNUM_SIGN_NEVER;
+-    case SignDisplay::ALWAYS:
+-      if (currency_sign == CurrencySign::ACCOUNTING) {
+-        return UNumberSignDisplay::UNUM_SIGN_ACCOUNTING_ALWAYS;
+-      }
+-      DCHECK(currency_sign == CurrencySign::STANDARD);
+-      return UNumberSignDisplay::UNUM_SIGN_ALWAYS;
+-    case SignDisplay::EXCEPT_ZERO:
+-      if (currency_sign == CurrencySign::ACCOUNTING) {
+-        return UNumberSignDisplay::UNUM_SIGN_ACCOUNTING_EXCEPT_ZERO;
+-      }
+-      DCHECK(currency_sign == CurrencySign::STANDARD);
+-      return UNumberSignDisplay::UNUM_SIGN_EXCEPT_ZERO;
+-    case SignDisplay::NEGATIVE:
+-      if (currency_sign == CurrencySign::ACCOUNTING) {
+-        return UNumberSignDisplay::UNUM_SIGN_ACCOUNTING_NEGATIVE;
+-      }
+-      DCHECK(currency_sign == CurrencySign::STANDARD);
+-      return UNumberSignDisplay::UNUM_SIGN_NEGATIVE;
+-  }
++bool IsWellFormedUnitIdentifier(std::string_view unit) {
++  static const auto sanctioned = Intl::SanctionedSimpleUnits();
++  const auto is_simple = [](std::string_view id) {
++    return std::any_of(sanctioned.begin(), sanctioned.end(),
++                       [id](const auto& item) { return item == id; });
++  };
++  if (is_simple(unit)) return true;
++  auto per = unit.find("-per-");
++  return per != std::string_view::npos && is_simple(unit.substr(0, per)) &&
++         is_simple(unit.substr(per + 5));
+ }
+ 
+ }  // namespace
+ 
+-icu::number::Notation Intl::ToICUNotation(
+-    Intl::Notation notation, Intl::CompactDisplay compact_display) {
+-  switch (notation) {
+-    case Intl::Notation::STANDARD:
+-      return icu::number::Notation::simple();
+-    case Intl::Notation::SCIENTIFIC:
+-      return icu::number::Notation::scientific();
+-    case Intl::Notation::ENGINEERING:
+-      return icu::number::Notation::engineering();
+-    // 29. If notation is "compact", then
+-    case Intl::Notation::COMPACT:
+-      // 29. a. Set numberFormat.[[CompactDisplay]] to compactDisplay.
+-      if (compact_display == Intl::CompactDisplay::SHORT) {
+-        return icu::number::Notation::compactShort();
+-      }
+-      DCHECK(compact_display == Intl::CompactDisplay::LONG);
+-      return icu::number::Notation::compactLong();
+-  }
+-}
++struct RustNumberFormat {
++  static constexpr ExternalPointerTag kManagedTag = kRustNumberFormatTag;
++  Intl::NumberFormatDigitOptions options;
++  Intl::Notation notation;
++  Intl::CompactDisplay compact_display;
++  Style style;
++  CurrencyDisplay currency_display;
++  CurrencySign currency_sign;
++  UnitDisplay unit_display;
++  UseGrouping grouping;
++  SignDisplay sign;
++  std::string measure;
++  std::string numbering;
++  std::string data_locale;
++
++  node_icu4x_digit_options Digits() const {
++    return {
++        static_cast<uint8_t>(options.minimum_integer_digits),
++        static_cast<uint8_t>(options.minimum_fraction_digits),
++        static_cast<uint8_t>(options.maximum_fraction_digits),
++        static_cast<uint8_t>(options.minimum_significant_digits),
++        static_cast<uint8_t>(options.maximum_significant_digits),
++        static_cast<uint8_t>(options.rounding_type),
++        static_cast<uint8_t>(options.rounding_mode),
++        options.trailing_zero_display == Intl::TrailingZeroDisplay::kStripIfInteger,
++        static_cast<uint16_t>(options.rounding_increment),
++        style == Style::PERCENT,
++        static_cast<uint8_t>(notation == Intl::Notation::SCIENTIFIC ? 1 :
++                             notation == Intl::Notation::ENGINEERING ? 3 : 0),
++        static_cast<uint8_t>(notation != Intl::Notation::COMPACT ? 0 :
++                             compact_display == Intl::CompactDisplay::LONG ? 2 : 1),
++    };
++  }
++};
+ 
+ namespace {
+-
+-UNumberFormatRoundingMode ToUNumberFormatRoundingMode(
+-    Intl::RoundingMode rounding_mode) {
+-  switch (rounding_mode) {
+-    case Intl::RoundingMode::kCeil:
+-      return UNumberFormatRoundingMode::UNUM_ROUND_CEILING;
+-    case Intl::RoundingMode::kFloor:
+-      return UNumberFormatRoundingMode::UNUM_ROUND_FLOOR;
+-    case Intl::RoundingMode::kExpand:
+-      return UNumberFormatRoundingMode::UNUM_ROUND_UP;
+-    case Intl::RoundingMode::kTrunc:
+-      return UNumberFormatRoundingMode::UNUM_ROUND_DOWN;
+-    case Intl::RoundingMode::kHalfCeil:
+-      return UNumberFormatRoundingMode::UNUM_ROUND_HALF_CEILING;
+-    case Intl::RoundingMode::kHalfFloor:
+-      return UNumberFormatRoundingMode::UNUM_ROUND_HALF_FLOOR;
+-    case Intl::RoundingMode::kHalfExpand:
+-      return UNumberFormatRoundingMode::UNUM_ROUND_HALFUP;
+-    case Intl::RoundingMode::kHalfTrunc:
+-      return UNumberFormatRoundingMode::UNUM_ROUND_HALFDOWN;
+-    case Intl::RoundingMode::kHalfEven:
+-      return UNumberFormatRoundingMode::UNUM_ROUND_HALFEVEN;
+-  }
+-}
+-
+-UNumberGroupingStrategy ToUNumberGroupingStrategy(UseGrouping use_grouping) {
+-  switch (use_grouping) {
+-    case UseGrouping::OFF:
+-      return UNumberGroupingStrategy::UNUM_GROUPING_OFF;
+-    case UseGrouping::MIN2:
+-      return UNumberGroupingStrategy::UNUM_GROUPING_MIN2;
+-    case UseGrouping::AUTO:
+-      return UNumberGroupingStrategy::UNUM_GROUPING_AUTO;
+-    case UseGrouping::ALWAYS:
+-      return UNumberGroupingStrategy::UNUM_GROUPING_ON_ALIGNED;
+-  }
+-}
+-
+-std::map<const std::string, icu::MeasureUnit, std::less<>> CreateUnitMap() {
+-  UErrorCode status = U_ZERO_ERROR;
+-  int32_t total = icu::MeasureUnit::getAvailable(nullptr, 0, status);
+-  DCHECK(U_FAILURE(status));
+-  status = U_ZERO_ERROR;
+-  std::vector<icu::MeasureUnit> units(total);
+-  total = icu::MeasureUnit::getAvailable(units.data(), total, status);
+-  DCHECK(U_SUCCESS(status));
+-  std::map<const std::string, icu::MeasureUnit, std::less<>> map;
+-  std::set<std::string> sanctioned(Intl::SanctionedSimpleUnits());
+-  for (auto it = units.begin(); it != units.end(); ++it) {
+-    // Need to skip none/percent
+-    if (sanctioned.count(it->getSubtype()) > 0 &&
+-        strcmp("none", it->getType()) != 0) {
+-      map[it->getSubtype()] = *it;
+-    }
+-  }
+-  return map;
+-}
+-
+-class UnitFactory {
+- public:
+-  UnitFactory() : map_(CreateUnitMap()) {}
+-  virtual ~UnitFactory() = default;
+-
+-  // ecma402 #sec-issanctionedsimpleunitidentifier
+-  icu::MeasureUnit create(const std::string_view unitIdentifier) {
+-    // 1. If unitIdentifier is in the following list, return true.
+-    auto found = map_.find(unitIdentifier);
+-    if (found != map_.end()) {
+-      return found->second;
+-    }
+-    // 2. Return false.
+-    return icu::MeasureUnit();
+-  }
+-
+- private:
+-  // std::less<> is a transparent comparator and allows for
+-  // comparing against std::string_views
+-  std::map<const std::string, icu::MeasureUnit, std::less<>> map_;
+-};
+-
+-// ecma402 #sec-issanctionedsimpleunitidentifier
+-icu::MeasureUnit IsSanctionedUnitIdentifier(const std::string_view unit) {
+-  static base::LazyInstance<UnitFactory>::type factory =
+-      LAZY_INSTANCE_INITIALIZER;
+-  return factory.Pointer()->create(unit);
+-}
+-
+-// ecma402 #sec-iswellformedunitidentifier
+-Maybe<std::pair<icu::MeasureUnit, icu::MeasureUnit>> IsWellFormedUnitIdentifier(
+-    Isolate* isolate, const std::string_view unit) {
+-  icu::MeasureUnit result = IsSanctionedUnitIdentifier(unit);
+-  icu::MeasureUnit none = icu::MeasureUnit();
+-  // 1. If the result of IsSanctionedUnitIdentifier(unitIdentifier) is true,
+-  // then
+-  if (result != AVOID_AMBIGUOUS_OP_WARNING(none)) {
+-    // a. Return true.
+-    std::pair<icu::MeasureUnit, icu::MeasureUnit> pair(result, none);
+-    return Just(pair);
+-  }
+-  // 2. If the substring "-per-" does not occur exactly once in unitIdentifier,
+-  // then
+-  size_t first_per = unit.find("-per-");
+-  if (first_per == std::string::npos ||
+-      unit.find("-per-", first_per + 5) != std::string::npos) {
+-    // a. Return false.
+-    return Nothing<std::pair<icu::MeasureUnit, icu::MeasureUnit>>();
+-  }
+-  // 3. Let numerator be the substring of unitIdentifier from the beginning to
+-  // just before "-per-".
+-  std::string_view numerator = unit.substr(0, first_per);
+-
+-  // 4. If the result of IsSanctionedUnitIdentifier(numerator) is false, then
+-  result = IsSanctionedUnitIdentifier(numerator);
+-  if (result == AVOID_AMBIGUOUS_OP_WARNING(none)) {
+-    // a. Return false.
+-    return Nothing<std::pair<icu::MeasureUnit, icu::MeasureUnit>>();
+-  }
+-  // 5. Let denominator be the substring of unitIdentifier from just after
+-  // "-per-" to the end.
+-  std::string_view denominator = unit.substr(first_per + 5);
+-
+-  // 6. If the result of IsSanctionedUnitIdentifier(denominator) is false, then
+-  icu::MeasureUnit den_result = IsSanctionedUnitIdentifier(denominator);
+-  if (den_result == AVOID_AMBIGUOUS_OP_WARNING(none)) {
+-    // a. Return false.
+-    return Nothing<std::pair<icu::MeasureUnit, icu::MeasureUnit>>();
+-  }
+-  // 7. Return true.
+-  std::pair<icu::MeasureUnit, icu::MeasureUnit> pair(result, den_result);
+-  return Just(pair);
+-}
+ 
+ bool IsAToZ(char ch) {
+   return base::IsInRange(AsciiAlphaToLower(ch), 'a', 'z');
+@@ -342,68 +172,6 @@
+   UNREACHABLE();
+ }
+ 
+-// Parse the 'currencyDisplay' from the skeleton.
+-DirectHandle<String> CurrencyDisplayString(Isolate* isolate,
+-                                           const icu::UnicodeString& skeleton) {
+-  // Ex: skeleton as
+-  // "currency/TWD .00 rounding-mode-half-up unit-width-iso-code"
+-  if (skeleton.indexOf("unit-width-iso-code") >= 0) {
+-    return isolate->factory()->code_string();
+-  }
+-  // Ex: skeleton as
+-  // "currency/TWD .00 rounding-mode-half-up unit-width-full-name;"
+-  if (skeleton.indexOf("unit-width-full-name") >= 0) {
+-    return isolate->factory()->name_string();
+-  }
+-  // Ex: skeleton as
+-  // "currency/TWD .00 rounding-mode-half-up unit-width-narrow;
+-  if (skeleton.indexOf("unit-width-narrow") >= 0) {
+-    return isolate->factory()->narrowSymbol_string();
+-  }
+-  // Ex: skeleton as "currency/TWD .00 rounding-mode-half-up"
+-  return isolate->factory()->symbol_string();
+-}
+-
+-DirectHandle<Object> UseGroupingFromSkeleton(
+-    Isolate* isolate, const icu::UnicodeString& skeleton) {
+-  Factory* factory = isolate->factory();
+-  static const char* group = "group-";
+-  int32_t start = skeleton.indexOf(group);
+-  if (start >= 0) {
+-    DCHECK_EQ(6, strlen(group));
+-    icu::UnicodeString check = skeleton.tempSubString(start + 6);
+-    // Ex: skeleton as
+-    // .### rounding-mode-half-up group-off
+-    if (check.startsWith("off")) {
+-      return factory->false_value();
+-    }
+-    // Ex: skeleton as
+-    // .### rounding-mode-half-up group-min2
+-    if (check.startsWith("min2")) {
+-      return isolate->factory()->min2_string();
+-    }
+-    // Ex: skeleton as
+-    // .### rounding-mode-half-up group-on-aligned
+-    if (check.startsWith("on-aligned")) {
+-      return isolate->factory()->always_string();
+-    }
+-  }
+-  // Ex: skeleton as
+-  // .###
+-  return isolate->factory()->auto_string();
+-}
+-
+-// Parse currency code from skeleton. For example, skeleton as
+-// "currency/TWD .00 rounding-mode-half-up unit-width-full-name;"
+-const icu::UnicodeString CurrencyFromSkeleton(
+-    const icu::UnicodeString& skeleton) {
+-  const char currency[] = "currency/";
+-  int32_t index = skeleton.indexOf(currency);
+-  if (index < 0) return "";
+-  index += static_cast<int32_t>(std::strlen(currency));
+-  return skeleton.tempSubString(index, 3);
+-}
+-
+ }  // namespace
+ const icu::UnicodeString JSNumberFormat::NumberingSystemFromSkeleton(
+     const icu::UnicodeString& skeleton) {
+@@ -417,63 +185,6 @@
+   return res.tempSubString(0, index);
+ }
+ 
+-namespace {
+-
+-// Return CurrencySign as string based on skeleton.
+-DirectHandle<String> CurrencySignString(Isolate* isolate,
+-                                        const icu::UnicodeString& skeleton) {
+-  // Ex: skeleton as
+-  // "currency/TWD .00 rounding-mode-half-up sign-accounting-always" OR
+-  // "currency/TWD .00 rounding-mode-half-up sign-accounting-except-zero"
+-  if (skeleton.indexOf("sign-accounting") >= 0) {
+-    return isolate->factory()->accounting_string();
+-  }
+-  return isolate->factory()->standard_string();
+-}
+-
+-// Return UnitDisplay as string based on skeleton.
+-DirectHandle<String> UnitDisplayString(Isolate* isolate,
+-                                       const icu::UnicodeString& skeleton) {
+-  // Ex: skeleton as
+-  // "unit/length-meter .### rounding-mode-half-up unit-width-full-name"
+-  if (skeleton.indexOf("unit-width-full-name") >= 0) {
+-    return isolate->factory()->long_string();
+-  }
+-  // Ex: skeleton as
+-  // "unit/length-meter .### rounding-mode-half-up unit-width-narrow".
+-  if (skeleton.indexOf("unit-width-narrow") >= 0) {
+-    return isolate->factory()->narrow_string();
+-  }
+-  // Ex: skeleton as
+-  // "unit/length-foot .### rounding-mode-half-up"
+-  return isolate->factory()->short_string();
+-}
+-
+-}  // anonymous namespace
+-
+-// Parse Notation from skeleton.
+-Intl::Notation Intl::NotationFromSkeleton(const icu::UnicodeString& skeleton) {
+-  // Ex: skeleton as
+-  // "scientific .### rounding-mode-half-up"
+-  if (skeleton.indexOf("scientific") >= 0) {
+-    return Intl::Notation::SCIENTIFIC;
+-  }
+-  // Ex: skeleton as
+-  // "engineering .### rounding-mode-half-up"
+-  if (skeleton.indexOf("engineering") >= 0) {
+-    return Intl::Notation::ENGINEERING;
+-  }
+-  // Ex: skeleton as
+-  // "compact-short .### rounding-mode-half-up" or
+-  // "compact-long .### rounding-mode-half-up
+-  if (skeleton.indexOf("compact-") >= 0) {
+-    return Intl::Notation::COMPACT;
+-  }
+-  // Ex: skeleton as
+-  // "unit/length-foot .### rounding-mode-half-up"
+-  return Intl::Notation::STANDARD;
+-}
+-
+ DirectHandle<String> Intl::NotationAsString(Isolate* isolate,
+                                             Intl::Notation notation) {
+   switch (notation) {
+@@ -490,530 +201,71 @@
+ }
+ 
+ // Return CompactString as string based on skeleton.
+-DirectHandle<String> Intl::CompactDisplayString(
+-    Isolate* isolate, const icu::UnicodeString& skeleton) {
+-  // Ex: skeleton as
+-  // "compact-long .### rounding-mode-half-up"
+-  if (skeleton.indexOf("compact-long") >= 0) {
+-    return isolate->factory()->long_string();
+-  }
+-  // Ex: skeleton as
+-  // "compact-short .### rounding-mode-half-up"
+-  DCHECK_GE(skeleton.indexOf("compact-short"), 0);
+-  return isolate->factory()->short_string();
+-}
+-
+-namespace {
+-
+-// Return SignDisplay as string based on skeleton.
+-DirectHandle<String> SignDisplayString(Isolate* isolate,
+-                                       const icu::UnicodeString& skeleton) {
+-  // Ex: skeleton as
+-  // "currency/TWD .00 rounding-mode-half-up sign-never"
+-  if (skeleton.indexOf("sign-never") >= 0) {
+-    return isolate->factory()->never_string();
+-  }
+-  // Ex: skeleton as
+-  // ".### rounding-mode-half-up sign-always" or
+-  // "currency/TWD .00 rounding-mode-half-up sign-accounting-always"
+-  if (skeleton.indexOf("sign-always") >= 0 ||
+-      skeleton.indexOf("sign-accounting-always") >= 0) {
+-    return isolate->factory()->always_string();
+-  }
+-  // Ex: skeleton as
+-  // "currency/TWD .00 rounding-mode-half-up sign-accounting-except-zero" or
+-  // "currency/TWD .00 rounding-mode-half-up sign-except-zero"
+-  if (skeleton.indexOf("sign-accounting-except-zero") >= 0 ||
+-      skeleton.indexOf("sign-except-zero") >= 0) {
+-    return isolate->factory()->exceptZero_string();
+-  }
+-  // Ex: skeleton as
+-  // ".### rounding-mode-half-up sign-negative" or
+-  // "currency/TWD .00 rounding-mode-half-up sign-accounting-negative"
+-  if (skeleton.indexOf("sign-accounting-negative") >= 0 ||
+-      skeleton.indexOf("sign-negative") >= 0) {
+-    return isolate->factory()->negative_string();
+-  }
+-  return isolate->factory()->auto_string();
+-}
+-
+-}  // anonymous namespace
+-
+-// Return RoundingMode as string based on skeleton.
+-DirectHandle<String> JSNumberFormat::RoundingModeString(
+-    Isolate* isolate, const icu::UnicodeString& skeleton) {
+-  static const char* rounding_mode = "rounding-mode-";
+-  int32_t start = skeleton.indexOf(rounding_mode);
+-  if (start >= 0) {
+-    DCHECK_EQ(14, strlen(rounding_mode));
+-    icu::UnicodeString check = skeleton.tempSubString(start + 14);
+-
+-    // Ex: skeleton as
+-    // .### rounding-mode-ceiling
+-    if (check.startsWith("ceiling")) {
+-      return isolate->factory()->ceil_string();
+-    }
+-    // Ex: skeleton as
+-    // .### rounding-mode-down
+-    if (check.startsWith("down")) {
+-      return isolate->factory()->trunc_string();
+-    }
+-    // Ex: skeleton as
+-    // .### rounding-mode-floor
+-    if (check.startsWith("floor")) {
+-      return isolate->factory()->floor_string();
+-    }
+-    // Ex: skeleton as
+-    // .### rounding-mode-half-ceiling
+-    if (check.startsWith("half-ceiling")) {
+-      return isolate->factory()->halfCeil_string();
+-    }
+-    // Ex: skeleton as
+-    // .### rounding-mode-half-down
+-    if (check.startsWith("half-down")) {
+-      return isolate->factory()->halfTrunc_string();
+-    }
+-    // Ex: skeleton as
+-    // .### rounding-mode-half-floor
+-    if (check.startsWith("half-floor")) {
+-      return isolate->factory()->halfFloor_string();
+-    }
+-    // Ex: skeleton as
+-    // .### rounding-mode-half-up
+-    if (check.startsWith("half-up")) {
+-      return isolate->factory()->halfExpand_string();
+-    }
+-    // Ex: skeleton as
+-    // .### rounding-mode-up
+-    if (check.startsWith("up")) {
+-      return isolate->factory()->expand_string();
+-    }
+-  }
+-  // Ex: skeleton as
+-  // .###
+-  return isolate->factory()->halfEven_string();
+-}
+-
+-DirectHandle<Object> JSNumberFormat::RoundingIncrement(
+-    Isolate* isolate, const icu::UnicodeString& skeleton) {
+-  int32_t cur = skeleton.indexOf(u"precision-increment/");
+-  if (cur < 0) return isolate->factory()->NewNumberFromInt(1);
+-  cur += 20;  // length of "precision-increment/"
+-  int32_t increment = 0;
+-  while (cur < skeleton.length()) {
+-    char16_t c = skeleton[cur++];
+-    if (c == u'.') continue;
+-    if (!IsDecimalDigit(c)) break;
+-    increment = increment * 10 + (c - '0');
+-  }
+-  return isolate->factory()->NewNumberFromInt(increment);
+-}
+-
+-// Return RoundingPriority as string based on skeleton.
+-DirectHandle<String> JSNumberFormat::RoundingPriorityString(
+-    Isolate* isolate, const icu::UnicodeString& skeleton) {
+-  int32_t found;
+-  // If #r or @r is followed by a SPACE or in the end of line.
+-  if ((found = skeleton.indexOf("#r")) >= 0 ||
+-      (found = skeleton.indexOf("@r")) >= 0) {
+-    if (found + 2 == skeleton.length() || skeleton[found + 2] == ' ') {
+-      return isolate->factory()->morePrecision_string();
+-    }
+-  }
+-  // If #s or @s is followed by a SPACE or in the end of line.
+-  if ((found = skeleton.indexOf("#s")) >= 0 ||
+-      (found = skeleton.indexOf("@s")) >= 0) {
+-    if (found + 2 == skeleton.length() || skeleton[found + 2] == ' ') {
+-      return isolate->factory()->lessPrecision_string();
+-    }
+-  }
+-  return isolate->factory()->auto_string();
+-}
+-
+-// Return trailingZeroDisplay as string based on skeleton.
+-DirectHandle<String> JSNumberFormat::TrailingZeroDisplayString(
+-    Isolate* isolate, const icu::UnicodeString& skeleton) {
+-  int32_t found;
+-  if ((found = skeleton.indexOf("/w")) >= 0) {
+-    if (found + 2 == skeleton.length() || skeleton[found + 2] == ' ') {
+-      return isolate->factory()->stripIfInteger_string();
+-    }
+-  }
+-  return isolate->factory()->auto_string();
+-}
+-
+-// Return the minimum integer digits by counting the number of '0' after
+-// "integer-width/*" in the skeleton.
+-// Ex: Return 15 for skeleton as
+-// “currency/TWD .00 rounding-mode-half-up integer-width/*000000000000000”
+-//                                                                 1
+-//                                                        123456789012345
+-// Return default value as 1 if there are no "integer-width/*".
+-int32_t JSNumberFormat::MinimumIntegerDigitsFromSkeleton(
+-    const icu::UnicodeString& skeleton) {
+-  // count the number of 0 after "integer-width/*"
+-  icu::UnicodeString search("integer-width/*");
+-  int32_t index = skeleton.indexOf(search);
+-  if (index < 0) return 1;  // return 1 if cannot find it.
+-  index += search.length();
+-  int32_t matched = 0;
+-  while (index < skeleton.length() && skeleton[index] == '0') {
+-    matched++;
+-    index++;
+-  }
+-  DCHECK_GT(matched, 0);
+-  return matched;
+-}
+-
+-// Return true if there are fraction digits, false if not.
+-// The minimum fraction digits is the number of '0' after '.' in the skeleton
+-// The maximum fraction digits is the number of '#' after the above '0's plus
+-// the minimum fraction digits.
+-// For example, as skeleton “.000#### rounding-mode-half-up”
+-//                            123
+-//                               4567
+-// Set The minimum as 3 and maximum as 7.
+-// We also treat the following  special cases as both minimum and maximum are 0
+-// while there are no . in the skeleton:
+-// 1. While there are "precision-integer" in the skeleton.
+-// 2. While there are "precision-increment/" in the skeleton but no . after it.
+-// Examples:
+-// "currency/JPY precision-integer rounding-mode-half-up"
+-// "precision-increment/2 rounding-mode-half-up"
+-bool JSNumberFormat::FractionDigitsFromSkeleton(
+-    const icu::UnicodeString& skeleton, int32_t* minimum, int32_t* maximum) {
+-  int32_t index = skeleton.indexOf(".");
+-  if (index < 0) {
+-    // https://unicode-org.github.io/icu/userguide/format_parse/numbers/skeletons.html#precision
+-    // Note that the stem . is considered valid and is equivalent to
+-    // precision-integer.
+-    // Also, if there are "precision-increment/" but no "." we consider both
+-    // minimum and maximum fraction digits as 0.
+-    if (skeleton.indexOf("precision-integer") >= 0 ||
+-        skeleton.indexOf("precision-increment/") >= 0) {
+-      *minimum = *maximum = 0;
+-      return true;
+-    }
+-    return false;
+-  }
+-  *minimum = 0;
+-  index++;  // skip the '.'
+-  while (index < skeleton.length() && IsDecimalDigit(skeleton[index])) {
+-    (*minimum)++;
+-    index++;
+-  }
+-  *maximum = *minimum;
+-  while (index < skeleton.length() && skeleton[index] == '#') {
+-    (*maximum)++;
+-    index++;
+-  }
+-  return true;
+-}
+-
+-// Return true if there are significant digits, false if not.
+-// The minimum significant digits is the number of '@' in the skeleton
+-// The maximum significant digits is the number of '#' after these '@'s plus
+-// the minimum significant digits.
+-// Ex: Skeleton as "@@@@@####### rounding-mode-half-up"
+-//                  12345
+-//                       6789012
+-// Set The minimum as 5 and maximum as 12.
+-bool JSNumberFormat::SignificantDigitsFromSkeleton(
+-    const icu::UnicodeString& skeleton, int32_t* minimum, int32_t* maximum) {
+-  int32_t index = skeleton.indexOf("@");
+-  if (index < 0) return false;
+-  *minimum = 1;
+-  index++;  // skip the first '@'
+-  while (index < skeleton.length() && skeleton[index] == '@') {
+-    (*minimum)++;
+-    index++;
+-  }
+-  *maximum = *minimum;
+-  while (index < skeleton.length() && skeleton[index] == '#') {
+-    (*maximum)++;
+-    index++;
+-  }
+-  return true;
+-}
+-
+-namespace {
+-
+-// Ex: percent .### rounding-mode-half-up
+-// Special case for "percent"
+-// Ex: "unit/milliliter-per-acre .### rounding-mode-half-up"
+-// should return "milliliter-per-acre".
+-// Ex: "unit/year .### rounding-mode-half-up" should return
+-// "year".
+-std::string UnitFromSkeleton(const icu::UnicodeString& skeleton) {
+-  std::string str;
+-  str = skeleton.toUTF8String<std::string>(str);
+-  static constexpr std::string_view kSearch = "unit/";
+-  size_t begin = str.find(kSearch);
+-  if (begin == str.npos) {
+-    // Special case for "percent".
+-    if (str.find("percent") != str.npos) {
+-      return "percent";
+-    }
+-    return "";
+-  }
+-  // Ex:
+-  // "unit/acre .### rounding-mode-half-up"
+-  //       b
+-  // Ex:
+-  // "unit/milliliter-per-acre .### rounding-mode-half-up"
+-  //       b
+-  begin += kSearch.size();
+-  if (begin == str.npos) {
+-    return "";
+-  }
+-  // Find the end of the subtype.
+-  size_t end = str.find(' ', begin);
+-  // Ex:
+-  // "unit/acre .### rounding-mode-half-up"
+-  //       b   e
+-  // Ex:
+-  // "unit/milliliter-per-acre .### rounding-mode-half-up"
+-  //       b                  e
+-  if (end == str.npos) {
+-    end = str.size();
+-  }
+-  return str.substr(begin, end - begin);
+-}
+-
+-Style StyleFromSkeleton(const icu::UnicodeString& skeleton) {
+-  if (skeleton.indexOf("currency/") >= 0) {
+-    return Style::CURRENCY;
+-  }
+-  if (skeleton.indexOf("percent") >= 0) {
+-    // percent precision-integer rounding-mode-half-up scale/100
+-    if (skeleton.indexOf("scale/100") >= 0) {
+-      return Style::PERCENT;
+-    } else {
+-      return Style::UNIT;
+-    }
+-  }
+-  // Before ICU68: "measure-unit/", since ICU68 "unit/"
+-  if (skeleton.indexOf("unit/") >= 0) {
+-    return Style::UNIT;
+-  }
+-  return Style::DECIMAL;
+-}
+-
+-}  // anonymous namespace
+-
+-icu::number::UnlocalizedNumberFormatter
+-JSNumberFormat::SetDigitOptionsToFormatter(
+-    const icu::number::UnlocalizedNumberFormatter& settings,
+-    const Intl::NumberFormatDigitOptions& digit_options) {
+-  icu::number::UnlocalizedNumberFormatter result = settings.roundingMode(
+-      ToUNumberFormatRoundingMode(digit_options.rounding_mode));
+-
+-  if (digit_options.minimum_integer_digits > 1) {
+-    result = result.integerWidth(icu::number::IntegerWidth::zeroFillTo(
+-        digit_options.minimum_integer_digits));
+-  }
+-
+-  icu::number::Precision precision = icu::number::Precision::unlimited();
+-  bool relaxed = false;
+-  switch (digit_options.rounding_type) {
+-    case Intl::RoundingType::kSignificantDigits:
+-      precision = icu::number::Precision::minMaxSignificantDigits(
+-          digit_options.minimum_significant_digits,
+-          digit_options.maximum_significant_digits);
+-      break;
+-    case Intl::RoundingType::kFractionDigits:
+-      precision = icu::number::Precision::minMaxFraction(
+-          digit_options.minimum_fraction_digits,
+-          digit_options.maximum_fraction_digits);
+-      break;
+-    case Intl::RoundingType::kMorePrecision:
+-      relaxed = true;
+-      [[fallthrough]];
+-    case Intl::RoundingType::kLessPrecision:
+-      precision =
+-          icu::number::Precision::minMaxFraction(
+-              digit_options.minimum_fraction_digits,
+-              digit_options.maximum_fraction_digits)
+-              .withSignificantDigits(digit_options.minimum_significant_digits,
+-                                     digit_options.maximum_significant_digits,
+-                                     relaxed ? UNUM_ROUNDING_PRIORITY_RELAXED
+-                                             : UNUM_ROUNDING_PRIORITY_STRICT);
+-      break;
+-  }
+-  if (digit_options.rounding_increment != 1) {
+-    precision = ::icu::number::Precision::incrementExact(
+-                    digit_options.rounding_increment,
+-                    -digit_options.maximum_fraction_digits)
+-                    .withMinFraction(digit_options.minimum_fraction_digits);
+-  }
+-  if (digit_options.trailing_zero_display ==
+-      Intl::TrailingZeroDisplay::kStripIfInteger) {
+-    precision = precision.trailingZeroDisplay(UNUM_TRAILING_ZERO_HIDE_IF_WHOLE);
+-  }
+-  return result.precision(precision);
+-}
+-
+-// static
+-// ecma402 #sec-intl.numberformat.prototype.resolvedoptions
+ DirectHandle<JSObject> JSNumberFormat::ResolvedOptions(
+     Isolate* isolate, DirectHandle<JSNumberFormat> number_format) {
+   Factory* factory = isolate->factory();
+-
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::number::LocalizedNumberFormatter* fmt =
+-      number_format->icu_number_formatter()->raw();
+-  icu::UnicodeString skeleton = fmt->toSkeleton(status);
+-  DCHECK(U_SUCCESS(status));
+-
+-  // 4. Let options be ! ObjectCreate(%ObjectPrototype%).
+-  DirectHandle<JSObject> options =
+-      factory->NewJSObject(isolate->object_function());
+-
+-  DirectHandle<String> locale =
+-      DirectHandle<String>(number_format->locale(), isolate);
+-  const icu::UnicodeString numberingSystem_ustr =
+-      JSNumberFormat::NumberingSystemFromSkeleton(skeleton);
+-  // 5. For each row of Table 4, except the header row, in table order, do
+-  // Table 4: Resolved Options of NumberFormat Instances
+-  //  Internal Slot                    Property
+-  //    [[Locale]]                      "locale"
+-  //    [[NumberingSystem]]             "numberingSystem"
+-  //    [[Style]]                       "style"
+-  //    [[Currency]]                    "currency"
+-  //    [[CurrencyDisplay]]             "currencyDisplay"
+-  //    [[CurrencySign]]                "currencySign"
+-  //    [[Unit]]                        "unit"
+-  //    [[UnitDisplay]]                 "unitDisplay"
+-  //    [[MinimumIntegerDigits]]        "minimumIntegerDigits"
+-  //    [[MinimumFractionDigits]]       "minimumFractionDigits"
+-  //    [[MaximumFractionDigits]]       "maximumFractionDigits"
+-  //    [[MinimumSignificantDigits]]    "minimumSignificantDigits"
+-  //    [[MaximumSignificantDigits]]    "maximumSignificantDigits"
+-  //    [[UseGrouping]]                 "useGrouping"
+-  //    [[Notation]]                    "notation"
+-  //    [[CompactDisplay]]              "compactDisplay"
+-  //    [[SignDisplay]]                 "signDisplay"
+-  //    [[RoundingIncrement]]           "roundingIncrement"
+-  //    [[RoundingMode]]                "roundingMode"
+-  //    [[ComputedRoundingPriority]]    "roundingPriority"
+-  //    [[TrailingZeroDisplay]]         "trailingZeroDisplay"
+-
+-  CHECK(JSReceiver::CreateDataProperty(isolate, options,
+-                                       factory->locale_string(), locale,
+-                                       Just(kDontThrow))
+-            .FromJust());
+-  DirectHandle<String> numberingSystem_string;
+-  CHECK(Intl::ToString(isolate, numberingSystem_ustr)
+-            .ToHandle(&numberingSystem_string));
+-  CHECK(JSReceiver::CreateDataProperty(isolate, options,
+-                                       factory->numberingSystem_string(),
+-                                       numberingSystem_string, Just(kDontThrow))
+-            .FromJust());
+-  Style style = StyleFromSkeleton(skeleton);
+-  CHECK(JSReceiver::CreateDataProperty(
+-            isolate, options, factory->style_string(),
+-            StyleAsString(isolate, style), Just(kDontThrow))
+-            .FromJust());
+-  const icu::UnicodeString currency_ustr = CurrencyFromSkeleton(skeleton);
+-  if (!currency_ustr.isEmpty()) {
+-    DirectHandle<String> currency_string;
+-    CHECK(Intl::ToString(isolate, currency_ustr).ToHandle(&currency_string));
+-    CHECK(JSReceiver::CreateDataProperty(isolate, options,
+-                                         factory->currency_string(),
+-                                         currency_string, Just(kDontThrow))
+-              .FromJust());
+-
+-    CHECK(JSReceiver::CreateDataProperty(
+-              isolate, options, factory->currencyDisplay_string(),
+-              CurrencyDisplayString(isolate, skeleton), Just(kDontThrow))
+-              .FromJust());
+-    CHECK(JSReceiver::CreateDataProperty(
+-              isolate, options, factory->currencySign_string(),
+-              CurrencySignString(isolate, skeleton), Just(kDontThrow))
+-              .FromJust());
+-  }
+-
+-  if (style == Style::UNIT) {
+-    std::string unit = UnitFromSkeleton(skeleton);
+-    if (!unit.empty()) {
+-      CHECK(JSReceiver::CreateDataProperty(
+-                isolate, options, factory->unit_string(),
+-                isolate->factory()->NewStringFromAsciiChecked(unit.c_str()),
+-                Just(kDontThrow))
+-                .FromJust());
+-    }
+-    CHECK(JSReceiver::CreateDataProperty(
+-              isolate, options, factory->unitDisplay_string(),
+-              UnitDisplayString(isolate, skeleton), Just(kDontThrow))
+-              .FromJust());
+-  }
+-
+-  CHECK(
+-      JSReceiver::CreateDataProperty(
+-          isolate, options, factory->minimumIntegerDigits_string(),
+-          factory->NewNumberFromInt(MinimumIntegerDigitsFromSkeleton(skeleton)),
+-          Just(kDontThrow))
+-          .FromJust());
+-
+-  int32_t mnsd = 0, mxsd = 0, mnfd = 0, mxfd = 0;
+-  if (FractionDigitsFromSkeleton(skeleton, &mnfd, &mxfd)) {
+-    CHECK(JSReceiver::CreateDataProperty(
+-              isolate, options, factory->minimumFractionDigits_string(),
+-              factory->NewNumberFromInt(mnfd), Just(kDontThrow))
+-              .FromJust());
+-    CHECK(JSReceiver::CreateDataProperty(
+-              isolate, options, factory->maximumFractionDigits_string(),
+-              factory->NewNumberFromInt(mxfd), Just(kDontThrow))
+-              .FromJust());
+-  }
+-  if (SignificantDigitsFromSkeleton(skeleton, &mnsd, &mxsd)) {
+-    CHECK(JSReceiver::CreateDataProperty(
+-              isolate, options, factory->minimumSignificantDigits_string(),
+-              factory->NewNumberFromInt(mnsd), Just(kDontThrow))
+-              .FromJust());
+-    CHECK(JSReceiver::CreateDataProperty(
+-              isolate, options, factory->maximumSignificantDigits_string(),
+-              factory->NewNumberFromInt(mxsd), Just(kDontThrow))
+-              .FromJust());
+-  }
+-
+-  CHECK(JSReceiver::CreateDataProperty(
+-            isolate, options, factory->useGrouping_string(),
+-            UseGroupingFromSkeleton(isolate, skeleton), Just(kDontThrow))
+-            .FromJust());
+-
+-  Intl::Notation notation = Intl::NotationFromSkeleton(skeleton);
+-  CHECK(JSReceiver::CreateDataProperty(
+-            isolate, options, factory->notation_string(),
+-            Intl::NotationAsString(isolate, notation), Just(kDontThrow))
+-            .FromJust());
+-  // Only output compactDisplay when notation is compact.
+-  if (notation == Intl::Notation::COMPACT) {
+-    CHECK(JSReceiver::CreateDataProperty(
+-              isolate, options, factory->compactDisplay_string(),
+-              Intl::CompactDisplayString(isolate, skeleton), Just(kDontThrow))
+-              .FromJust());
+-  }
+-  CHECK(JSReceiver::CreateDataProperty(
+-            isolate, options, factory->signDisplay_string(),
+-            SignDisplayString(isolate, skeleton), Just(kDontThrow))
+-            .FromJust());
+-  CHECK(JSReceiver::CreateDataProperty(
+-            isolate, options, factory->roundingIncrement_string(),
+-            RoundingIncrement(isolate, skeleton), Just(kDontThrow))
+-            .FromJust());
+-  CHECK(JSReceiver::CreateDataProperty(
+-            isolate, options, factory->roundingMode_string(),
+-            RoundingModeString(isolate, skeleton), Just(kDontThrow))
+-            .FromJust());
+-  CHECK(JSReceiver::CreateDataProperty(
+-            isolate, options, factory->roundingPriority_string(),
+-            RoundingPriorityString(isolate, skeleton), Just(kDontThrow))
+-            .FromJust());
+-  CHECK(JSReceiver::CreateDataProperty(
+-            isolate, options, factory->trailingZeroDisplay_string(),
+-            TrailingZeroDisplayString(isolate, skeleton), Just(kDontThrow))
+-            .FromJust());
++  auto options = factory->NewJSObject(isolate->object_function());
++  const auto state = number_format->rust_number_format()->get();
++  const auto& digits = state->options;
++  const auto set = [&](DirectHandle<String> key, DirectHandle<Object> value) {
++    CHECK(JSReceiver::CreateDataProperty(isolate, options, key, value,
++                                         Just(kDontThrow)).FromJust());
++  };
++  const auto str = [&](std::string_view value) {
++    return factory->NewStringFromAsciiChecked(value);
++  };
++  const auto integer = [&](int value) { return factory->NewNumberFromInt(value); };
++  set(factory->locale_string(), direct_handle(number_format->locale(), isolate));
++  set(factory->numberingSystem_string(), str(state->numbering));
++  set(factory->style_string(), StyleAsString(isolate, state->style));
++  if (state->style == Style::CURRENCY) {
++    constexpr const char* displays[]{"code", "symbol", "name", "narrowSymbol"};
++    set(factory->currency_string(), str(state->measure));
++    set(factory->currencyDisplay_string(), str(displays[static_cast<unsigned>(state->currency_display)]));
++    set(factory->currencySign_string(),
++        (state->currency_sign == CurrencySign::ACCOUNTING && state->sign != SignDisplay::NEVER)
++            ? factory->accounting_string() : factory->standard_string());
++  }
++  if (state->style == Style::UNIT) {
++    constexpr const char* displays[]{"short", "narrow", "long"};
++    set(factory->unit_string(), str(state->measure));
++    set(factory->unitDisplay_string(), str(displays[static_cast<unsigned>(state->unit_display)]));
++  }
++  set(factory->minimumIntegerDigits_string(), integer(digits.minimum_integer_digits));
++  if (digits.rounding_type != Intl::RoundingType::kSignificantDigits) {
++    set(factory->minimumFractionDigits_string(), integer(digits.minimum_fraction_digits));
++    set(factory->maximumFractionDigits_string(), integer(digits.maximum_fraction_digits));
++  }
++  if (digits.rounding_type != Intl::RoundingType::kFractionDigits) {
++    set(factory->minimumSignificantDigits_string(), integer(digits.minimum_significant_digits));
++    set(factory->maximumSignificantDigits_string(), integer(digits.maximum_significant_digits));
++  }
++  constexpr const char* grouping[]{"", "min2", "auto", "always"};
++  if (state->grouping == UseGrouping::OFF) {
++    set(factory->useGrouping_string(), factory->false_value());
++  } else {
++    set(factory->useGrouping_string(), str(grouping[static_cast<unsigned>(state->grouping)]));
++  }
++  set(factory->notation_string(), Intl::NotationAsString(isolate, state->notation));
++  if (state->notation == Intl::Notation::COMPACT) {
++    set(factory->compactDisplay_string(),
++        state->compact_display == Intl::CompactDisplay::LONG
++            ? factory->long_string() : factory->short_string());
++  }
++  constexpr const char* signs[]{"auto", "always", "never", "exceptZero", "negative"};
++  set(factory->signDisplay_string(), str(signs[static_cast<unsigned>(state->sign)]));
++  set(factory->roundingIncrement_string(), integer(digits.rounding_increment));
++  constexpr const char* modes[]{"ceil", "floor", "expand", "trunc", "halfCeil",
++                                "halfFloor", "halfExpand", "halfTrunc", "halfEven"};
++  set(factory->roundingMode_string(), str(modes[static_cast<unsigned>(digits.rounding_mode)]));
++  const char* priority = digits.rounding_type == Intl::RoundingType::kMorePrecision
++                             ? "morePrecision"
++                         : digits.rounding_type == Intl::RoundingType::kLessPrecision
++                             ? "lessPrecision" : "auto";
++  set(factory->roundingPriority_string(), str(priority));
++  set(factory->trailingZeroDisplay_string(),
++      digits.trailing_zero_display == Intl::TrailingZeroDisplay::kStripIfInteger
++          ? factory->stripIfInteger_string() : factory->auto_string());
+   return options;
+ }
+ 
+@@ -1093,47 +345,18 @@
+     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+   }
+ 
+-  icu::Locale icu_locale = r.LegacyLocale();
+-  UErrorCode status = U_ZERO_ERROR;
+-  if (maybe_numberingSystem.FromJust()) {
+-    auto nu_extension_it = r.extensions.find("nu");
+-    if (nu_extension_it != r.extensions.end() &&
+-        nu_extension_it->second != numbering_system_str &&
+-        Intl::IsValidNumberingSystem(numbering_system_str)) {
+-      icu_locale.setUnicodeKeywordValue("nu", nullptr, status);
+-      DCHECK(U_SUCCESS(status));
+-    }
+-  }
+-
+-  // 9. Set numberFormat.[[Locale]] to r.[[locale]].
+-  Maybe<std::string> maybe_locale_str = Intl::ToLanguageTag(icu_locale);
+-  MAYBE_RETURN(maybe_locale_str, MaybeDirectHandle<JSNumberFormat>());
+-  DirectHandle<String> locale_str =
+-      isolate->factory()->NewStringFromAsciiChecked(
+-          maybe_locale_str.FromJust().c_str());
+-
+-  if (maybe_numberingSystem.FromJust() &&
+-      Intl::IsValidNumberingSystem(numbering_system_str)) {
+-    icu_locale.setUnicodeKeywordValue("nu", numbering_system_str, status);
+-    DCHECK(U_SUCCESS(status));
+-  }
+-
+-  std::string numbering_system = Intl::GetNumberingSystem(icu_locale);
+-
+-  // 11. Let dataLocale be r.[[dataLocale]].
+-
+-  icu::number::UnlocalizedNumberFormatter settings =
+-      icu::number::UnlocalizedNumberFormatter().roundingMode(UNUM_ROUND_HALFUP);
+-
+-  // For 'latn' numbering system, skip the adoptSymbols which would cause
+-  // 10.1%-13.7% of regression of JSTests/Intl-NewIntlNumberFormat
+-  // See crbug/1052751 so we skip calling adoptSymbols and depending on the
+-  // default instead.
+-  if (!numbering_system.empty() && numbering_system != "latn") {
+-    settings = settings.adoptSymbols(icu::NumberingSystem::createInstanceByName(
+-        numbering_system.c_str(), status));
+-    DCHECK(U_SUCCESS(status));
+-  }
++  const bool override_numbering = maybe_numberingSystem.FromJust() &&
++      Intl::IsValidNumberingSystem(numbering_system_str);
++  auto nu = r.extensions.find("nu");
++  if (override_numbering && nu != r.extensions.end() &&
++      nu->second != numbering_system_str) {
++    r.extensions.erase(nu);
++  }
++  auto locale_str = factory->NewStringFromAsciiChecked(r.ToTag());
++  if (override_numbering) r.extensions["nu"] = numbering_system_str;
++  auto selected = r.extensions.find("nu");
++  std::string numbering = selected == r.extensions.end() ? "latn" : selected->second;
++  r.extensions["nu"] = numbering;
+ 
+   // ==== Start SetNumberFormatUnitOptions ====
+   // 3. Let style be ? GetOption(options, "style", "string",  « "decimal",
+@@ -1210,21 +433,16 @@
+       isolate, options, isolate->factory()->unit_string(), service, &unit_str);
+   MAYBE_RETURN(found_unit, MaybeDirectHandle<JSNumberFormat>());
+ 
+-  std::pair<icu::MeasureUnit, icu::MeasureUnit> unit_pair;
++  std::string unit;
+   // 11. If unit is not undefined, then
+   if (found_unit.FromJust()) {
+-    std::string unit_stdstr = unit_str->ToStdString();
+-    // 11.a If the result of IsWellFormedUnitIdentifier(unit) is false, throw a
+-    // RangeError exception.
+-    Maybe<std::pair<icu::MeasureUnit, icu::MeasureUnit>> maybe_wellformed_unit =
+-        IsWellFormedUnitIdentifier(isolate, unit_stdstr);
+-    if (maybe_wellformed_unit.IsNothing()) {
++    unit = unit_str->ToStdString();
++    if (!IsWellFormedUnitIdentifier(unit)) {
+       THROW_NEW_ERROR(
+           isolate,
+           NewRangeError(MessageTemplate::kInvalidUnit,
+                         factory->NewStringFromAsciiChecked(service), unit_str));
+     }
+-    unit_pair = maybe_wellformed_unit.FromJust();
+   } else {
+     // 12. If style is "unit" and unit is undefined, throw a TypeError
+     // exception.
+@@ -1246,63 +464,11 @@
+   MAYBE_RETURN(maybe_unit_display, MaybeDirectHandle<JSNumberFormat>());
+   UnitDisplay unit_display = maybe_unit_display.FromJust();
+ 
+-  // 14. If style is "currency", then
+-  icu::UnicodeString currency_ustr;
+   if (style == Style::CURRENCY) {
+-    // 14.a. If currency is undefined, throw a TypeError exception.
+-    if (!found_currency.FromJust()) {
+-      THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kCurrencyCode));
+-    }
+-    // 14.a. Let currency be the result of converting currency to upper case as
+-    //    specified in 6.1
+     std::transform(currency.begin(), currency.end(), currency.begin(), toupper);
+-    currency_ustr = currency.c_str();
+-
+-    // 14.b. Set numberFormat.[[Currency]] to currency.
+-    if (!currency_ustr.isEmpty()) {
+-      DirectHandle<String> currency_string;
+-      ASSIGN_RETURN_ON_EXCEPTION(isolate, currency_string,
+-                                 Intl::ToString(isolate, currency_ustr));
+-
+-      settings =
+-          settings.unit(icu::CurrencyUnit(currency_ustr.getBuffer(), status));
+-      DCHECK(U_SUCCESS(status));
+-      // 14.c Set intlObj.[[CurrencyDisplay]] to currencyDisplay.
+-      // The default unitWidth is SHORT in ICU and that mapped from
+-      // Symbol so we can skip the setting for optimization.
+-      if (currency_display != CurrencyDisplay::SYMBOL) {
+-        settings = settings.unitWidth(ToUNumberUnitWidth(currency_display));
+-      }
+-      DCHECK(U_SUCCESS(status));
+-    }
+-  }
+-
+-  // 15. If style is "unit", then
++  }
+   if (style == Style::UNIT) {
+-    // Track newer style "unit".
+     isolate->CountUsage(v8::Isolate::UseCounterFeature::kNumberFormatStyleUnit);
+-
+-    icu::MeasureUnit none = icu::MeasureUnit();
+-    // 13.b Set intlObj.[[Unit]] to unit.
+-    if (unit_pair.first != AVOID_AMBIGUOUS_OP_WARNING(none)) {
+-      settings = settings.unit(unit_pair.first);
+-    }
+-    if (unit_pair.second != AVOID_AMBIGUOUS_OP_WARNING(none)) {
+-      settings = settings.perUnit(unit_pair.second);
+-    }
+-
+-    // The default unitWidth is SHORT in ICU and that mapped from
+-    // Symbol so we can skip the setting for optimization.
+-    if (unit_display != UnitDisplay::SHORT) {
+-      settings = settings.unitWidth(ToUNumberUnitWidth(unit_display));
+-    }
+-  }
+-
+-  // === End of SetNumberFormatUnitOptions
+-
+-  if (style == Style::PERCENT) {
+-    settings = settings.unit(icu::MeasureUnit::getPercent())
+-                   .scale(icu::number::Scale::powerOfTen(2));
+   }
+ 
+   Intl::Notation notation = Intl::Notation::STANDARD;
+@@ -1353,17 +519,6 @@
+   MAYBE_RETURN(maybe_digit_options, DirectHandle<JSNumberFormat>());
+   Intl::NumberFormatDigitOptions digit_options = maybe_digit_options.FromJust();
+ 
+-  // 13. If roundingIncrement is not 1, set mxfdDefault to mnfdDefault.
+-  if (digit_options.rounding_increment != 1) {
+-    mxfd_default = mnfd_default;
+-  }
+-  // 14. Set intlObj.[[RoundingIncrement]] to roundingIncrement.
+-
+-  // 15. Set intlObj.[[RoundingMode]] to roundingMode.
+-
+-  // 16. Set intlObj.[[TrailingZeroDisplay]] to trailingZeroDisplay.
+-  settings = SetDigitOptionsToFormatter(settings, digit_options);
+-
+   // 28. Let compactDisplay be ? GetOption(options, "compactDisplay",
+   // "string", « "short", "long" »,  "short").
+   Maybe<Intl::CompactDisplay> maybe_compact_display =
+@@ -1375,13 +530,6 @@
+   MAYBE_RETURN(maybe_compact_display, MaybeDirectHandle<JSNumberFormat>());
+   Intl::CompactDisplay compact_display = maybe_compact_display.FromJust();
+ 
+-  // The default notation in ICU is Simple, which mapped from STANDARD
+-  // so we can skip setting it.
+-  if (notation != Intl::Notation::STANDARD) {
+-    settings =
+-        settings.notation(Intl::ToICUNotation(notation, compact_display));
+-  }
+-
+   // 28. Let defaultUseGrouping be "auto".
+   UseGrouping default_use_grouping = UseGrouping::AUTO;
+ 
+@@ -1398,7 +546,7 @@
+     // starting in ICU 76 it is "1234". There were bug reports against Firefox
+     // and iOS due to this. Setting the default grouping to "always" restores
+     // the old behavior.
+-    if (strcmp(icu_locale.getLanguage(), "it") == 0) {
++    if (r.language() == "it") {
+       default_use_grouping = UseGrouping::ALWAYS;
+     }
+   }
+@@ -1414,11 +562,6 @@
+       default_use_grouping);  // fallbackValue
+   MAYBE_RETURN(maybe_use_grouping, MaybeDirectHandle<JSNumberFormat>());
+   UseGrouping use_grouping = maybe_use_grouping.FromJust();
+-  // 31. Set numberFormat.[[UseGrouping]] to useGrouping.
+-  if (use_grouping != UseGrouping::AUTO) {
+-    settings = settings.grouping(ToUNumberGroupingStrategy(use_grouping));
+-  }
+-
+   // 32. Let signDisplay be ? GetOption(options, "signDisplay", "string", «
+   // "auto", "never", "always",  "exceptZero", "negative" », "auto").
+   Maybe<SignDisplay> maybe_sign_display = Nothing<SignDisplay>();
+@@ -1432,36 +575,14 @@
+   MAYBE_RETURN(maybe_sign_display, MaybeDirectHandle<JSNumberFormat>());
+   SignDisplay sign_display = maybe_sign_display.FromJust();
+ 
+-  // 33. Set numberFormat.[[SignDisplay]] to signDisplay.
+-  // The default sign in ICU is UNUM_SIGN_AUTO which is mapped from
+-  // SignDisplay::AUTO and CurrencySign::STANDARD so we can skip setting
+-  // under that values for optimization.
+-  if (sign_display != SignDisplay::AUTO ||
+-      currency_sign != CurrencySign::STANDARD) {
+-    settings = settings.sign(ToUNumberSignDisplay(sign_display, currency_sign));
+-  }
+-
+-  // 25. Let dataLocaleData be localeData.[[<dataLocale>]].
+-  //
+-  // 26. Let patterns be dataLocaleData.[[patterns]].
+-  //
+-  // 27. Assert: patterns is a record (see 11.3.3).
+-  //
+-  // 28. Let stylePatterns be patterns.[[<style>]].
+-  //
+-  // 29. Set numberFormat.[[PositivePattern]] to
+-  // stylePatterns.[[positivePattern]].
+-  //
+-  // 30. Set numberFormat.[[NegativePattern]] to
+-  // stylePatterns.[[negativePattern]].
+-  //
+-  icu::number::LocalizedNumberFormatter fmt = settings.locale(icu_locale);
+-
+-  DirectHandle<Managed<icu::number::LocalizedNumberFormatter>>
+-      managed_number_formatter =
+-          Managed<icu::number::LocalizedNumberFormatter>::From(
+-              isolate, 0,
+-              std::make_shared<icu::number::LocalizedNumberFormatter>(fmt));
++  auto state = Managed<RustNumberFormat>::From(
++      isolate, 0, std::make_shared<RustNumberFormat>(RustNumberFormat{
++          digit_options, notation, compact_display, style, currency_display,
++          currency_sign, unit_display, use_grouping, sign_display,
++          style == Style::UNIT ? std::move(unit)
++              : style == Style::CURRENCY ? std::move(currency) : std::string(),
++          std::move(numbering), r.ToTag(),
++      }));
+ 
+   // Now all properties are ready, so we can allocate the result object.
+   DirectHandle<JSNumberFormat> number_format = Cast<JSNumberFormat>(
+@@ -1469,41 +590,12 @@
+   DisallowGarbageCollection no_gc;
+   number_format->set_locale(*locale_str);
+ 
+-  number_format->set_icu_number_formatter(*managed_number_formatter);
++  number_format->set_rust_number_format(*state);
+   number_format->set_bound_format(*factory->undefined_value());
+ 
+   // 31. Return numberFormat.
+   return number_format;
+ }
+-
+-namespace {
+-
+-template <typename StringHandle>
+-int32_t SignedStringLength(StringHandle string) {
+-  uint32_t unsigned_length = string->length();
+-  static_assert(String::kMaxLength < std::numeric_limits<int32_t>::max());
+-  SBXCHECK_LE(unsigned_length, String::kMaxLength);
+-  return static_cast<int32_t>(unsigned_length);
+-}
+-
+-icu::number::FormattedNumber FormatDecimalString(
+-    Isolate* isolate,
+-    std::shared_ptr<icu::number::LocalizedNumberFormatter> lfmt,
+-    Handle<String> string, UErrorCode& status) {
+-  string = String::Flatten(isolate, string);
+-  DisallowGarbageCollection no_gc;
+-  const String::FlatContent& flat = string->GetFlatContent(no_gc);
+-  int32_t length = SignedStringLength(string);
+-  if (flat.IsOneByte()) {
+-    const char* char_buffer =
+-        reinterpret_cast<const char*>(flat.ToOneByteVector().begin());
+-    return lfmt->formatDecimal({char_buffer, length}, status);
+-  }
+-  auto converted = string->ToStdString();
+-  return lfmt->formatDecimal(converted, status);
+-}
+-
+-}  // namespace
+ 
+ bool IntlMathematicalValue::IsNaN() const { return i::IsNaN(*value_); }
+ 
+@@ -1529,106 +621,6 @@
+   }
+   DCHECK(IsString(*value_));
+   return Cast<String>(value_);
+-}
+-
+-namespace {
+-Maybe<icu::number::FormattedNumber> IcuFormatNumber(
+-    Isolate* isolate,
+-    std::shared_ptr<icu::number::LocalizedNumberFormatter> lfmt,
+-    Handle<Object> numeric_obj) {
+-  icu::number::FormattedNumber formatted;
+-  // If it is BigInt, handle it differently.
+-  UErrorCode status = U_ZERO_ERROR;
+-  if (IsBigInt(*numeric_obj)) {
+-    auto big_int = Cast<BigInt>(numeric_obj);
+-    Handle<String> big_int_string;
+-    ASSIGN_RETURN_ON_EXCEPTION(isolate, big_int_string,
+-                               BigInt::ToString(isolate, big_int));
+-    big_int_string = String::Flatten(isolate, big_int_string);
+-    DisallowGarbageCollection no_gc;
+-    const String::FlatContent& flat = big_int_string->GetFlatContent(no_gc);
+-    int32_t length = SignedStringLength(big_int_string);
+-    DCHECK(flat.IsOneByte());
+-    const char* char_buffer =
+-        reinterpret_cast<const char*>(flat.ToOneByteVector().begin());
+-    formatted = lfmt->formatDecimal({char_buffer, length}, status);
+-  } else {
+-    if (IsString(*numeric_obj)) {
+-      // TODO(ftang) Correct the handling of string after the resolution of
+-      // https://github.com/tc39/proposal-intl-numberformat-v3/pull/82
+-      DirectHandle<String> string =
+-          String::Flatten(isolate, Cast<String>(numeric_obj));
+-      DisallowGarbageCollection no_gc;
+-      const String::FlatContent& flat = string->GetFlatContent(no_gc);
+-      int32_t length = SignedStringLength(string);
+-      if (flat.IsOneByte()) {
+-        const char* char_buffer =
+-            reinterpret_cast<const char*>(flat.ToOneByteVector().begin());
+-        formatted = lfmt->formatDecimal({char_buffer, length}, status);
+-      } else {
+-        // We may have two bytes string such as "漢 123456789".substring(2)
+-        // The value will be "123456789" only in ASCII range, but encoded
+-        // in two bytes string.
+-        // ICU accepts UTF8 string, so if the source is two-byte encoded,
+-        // copy into a UTF8 string via ToStdString.
+-        auto std_string = string->ToStdString();
+-        formatted = lfmt->formatDecimal(std_string, status);
+-      }
+-    } else {
+-      double number = IsNaN(*numeric_obj)
+-                          ? std::numeric_limits<double>::quiet_NaN()
+-                          : Object::NumberValue(*numeric_obj);
+-      formatted = lfmt->formatDouble(number, status);
+-    }
+-  }
+-  if (U_FAILURE(status)) {
+-    // This happen because of icu data trimming trim out "unit".
+-    // See https://bugs.chromium.org/p/v8/issues/detail?id=8641
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-  return Just(std::move(formatted));
+-}
+-
+-}  // namespace
+-
+-Maybe<icu::number::FormattedNumber> IntlMathematicalValue::FormatNumeric(
+-    Isolate* isolate,
+-    std::shared_ptr<icu::number::LocalizedNumberFormatter> lfmt,
+-    const IntlMathematicalValue& x) {
+-  if (IsString(*x.value_)) {
+-    Handle<String> string;
+-    ASSIGN_RETURN_ON_EXCEPTION(isolate, string, x.ToString(isolate));
+-    UErrorCode status = U_ZERO_ERROR;
+-    icu::number::FormattedNumber result =
+-        FormatDecimalString(isolate, std::move(lfmt), string, status);
+-    if (U_FAILURE(status)) {
+-      THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-    }
+-    return Just(std::move(result));
+-  }
+-  CHECK(IsNumber(*x.value_) || IsBigInt(*x.value_));
+-  return IcuFormatNumber(isolate, std::move(lfmt), x.value_);
+-}
+-
+-Maybe<icu::number::FormattedNumberRange> IntlMathematicalValue::FormatRange(
+-    Isolate* isolate,
+-    const icu::number::LocalizedNumberRangeFormatter& number_range_format,
+-    const IntlMathematicalValue& x, const IntlMathematicalValue& y) {
+-  icu::Formattable x_formatable;
+-  ASSIGN_RETURN_ON_EXCEPTION(isolate, x_formatable, x.ToFormattable(isolate));
+-
+-  icu::Formattable y_formatable;
+-  ASSIGN_RETURN_ON_EXCEPTION(isolate, y_formatable, y.ToFormattable(isolate));
+-
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::number::FormattedNumberRange result =
+-      number_range_format.formatFormattableRange(x_formatable, y_formatable,
+-                                                 status);
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-
+-  return Just(std::move(result));
+ }
+ 
+ namespace {
+@@ -1772,33 +764,6 @@
+   return Just(result);
+ }
+ 
+-Maybe<icu::Formattable> IntlMathematicalValue::ToFormattable(
+-    Isolate* isolate) const {
+-  if (IsNumber(*value_)) {
+-    return Just(icu::Formattable(approx_));
+-  }
+-  DirectHandle<String> string;
+-  ASSIGN_RETURN_ON_EXCEPTION(isolate, string, ToString(isolate));
+-  UErrorCode status = U_ZERO_ERROR;
+-  {
+-    DisallowGarbageCollection no_gc;
+-    const String::FlatContent& flat = string->GetFlatContent(no_gc);
+-    int32_t length = SignedStringLength(string);
+-    if (flat.IsOneByte()) {
+-      icu::Formattable result(
+-          {reinterpret_cast<const char*>(flat.ToOneByteVector().begin()),
+-           length},
+-          status);
+-      if (U_SUCCESS(status)) return Just(result);
+-    } else {
+-      auto converted = string->ToStdString();
+-      icu::Formattable result(converted, status);
+-      if (U_SUCCESS(status)) return Just(result);
+-    }
+-  }
+-  THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-}
+-
+ namespace {
+ bool cmp_NumberFormatSpan(const NumberFormatSpan& a,
+                           const NumberFormatSpan& b) {
+@@ -2014,13 +979,10 @@
+                                          bool range);
+ 
+ // #sec-partitionnumberrangepattern
+-template <typename T,
+-          MaybeDirectHandle<T> (*F)(
+-              Isolate*, const icu::FormattedValue&,
+-              std::shared_ptr<icu::number::LocalizedNumberFormatter>, bool)>
++template <typename T>
+ MaybeDirectHandle<T> PartitionNumberRangePattern(
+     Isolate* isolate, DirectHandle<JSNumberFormat> number_format,
+-    Handle<Object> start, Handle<Object> end, const char* func_name) {
++    Handle<Object> start, Handle<Object> end) {
+   Factory* factory = isolate->factory();
+   // 4. Let x be ? ToIntlMathematicalValue(start).
+   IntlMathematicalValue x;
+@@ -2054,164 +1016,15 @@
+     }
+   }
+ 
+-  Maybe<icu::number::LocalizedNumberRangeFormatter> maybe_range_formatter =
+-      JSNumberFormat::GetRangeFormatter(
+-          isolate, number_format->locale(),
+-          *number_format->icu_number_formatter()->raw());
+-  MAYBE_RETURN(maybe_range_formatter, MaybeDirectHandle<T>());
+-
+-  icu::number::LocalizedNumberRangeFormatter nrfmt =
+-      maybe_range_formatter.FromJust();
+-
+-  Maybe<icu::number::FormattedNumberRange> maybe_formatted =
+-      IntlMathematicalValue::FormatRange(isolate, nrfmt, x, y);
+-  MAYBE_RETURN(maybe_formatted, DirectHandle<T>());
+-  icu::number::FormattedNumberRange formatted =
+-      std::move(maybe_formatted).FromJust();
+-
+-  return F(isolate, formatted, number_format->icu_number_formatter()->get(),
+-           false /* is_nan */);
+-}
+-
+-MaybeDirectHandle<String> FormatToString(Isolate* isolate,
+-                                         const icu::FormattedValue& formatted) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeString result = formatted.toString(status);
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-  return Intl::ToString(isolate, result);
+-}
+-MaybeDirectHandle<String> FormatToString(
+-    Isolate* isolate, const icu::FormattedValue& formatted,
+-    std::shared_ptr<icu::number::LocalizedNumberFormatter>, bool) {
+-  return FormatToString(isolate, formatted);
+-}
+-
+-MaybeDirectHandle<JSArray> FormatToJSArray(
+-    Isolate* isolate, const icu::FormattedValue& formatted,
+-    std::shared_ptr<icu::number::LocalizedNumberFormatter> lfmt, bool is_nan,
+-    bool output_source) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  bool is_unit = Style::UNIT == StyleFromSkeleton(lfmt->toSkeleton(status));
+-  CHECK(U_SUCCESS(status));
+-
+-  Factory* factory = isolate->factory();
+-  DirectHandle<JSArray> result = factory->NewJSArray(0);
+-
+-  int format_to_parts;
+-  ASSIGN_RETURN_ON_EXCEPTION(
+-      isolate, format_to_parts,
+-      ConstructParts(isolate, formatted, result, 0, is_unit, is_nan,
+-                     output_source, false, DirectHandle<String>()));
+-  USE(format_to_parts);
+-
+-  return result;
+-}
+-
+-MaybeDirectHandle<JSArray> FormatRangeToJSArray(
+-    Isolate* isolate, const icu::FormattedValue& formatted,
+-    std::shared_ptr<icu::number::LocalizedNumberFormatter> lfmt, bool is_nan) {
+-  return FormatToJSArray(isolate, formatted, std::move(lfmt), is_nan, true);
+-}
+-
+-}  // namespace
+-
+-Maybe<icu::number::LocalizedNumberRangeFormatter>
+-JSNumberFormat::GetRangeFormatter(
+-    Isolate* isolate, Tagged<String> locale,
+-    const icu::number::LocalizedNumberFormatter& number_formatter) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  UParseError perror;
+-  auto locale_str = locale->ToStdString();
+-  icu::number::LocalizedNumberRangeFormatter range_formatter =
+-      icu::number::UnlocalizedNumberRangeFormatter()
+-          .numberFormatterBoth(icu::number::NumberFormatter::forSkeleton(
+-              number_formatter.toSkeleton(status), perror, status))
+-          .locale(icu::Locale::forLanguageTag(locale_str, status));
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-  return Just(range_formatter);
+-}
+-
+-MaybeDirectHandle<String> JSNumberFormat::FormatNumeric(
+-    Isolate* isolate,
+-    std::shared_ptr<icu::number::LocalizedNumberFormatter> lfmt,
+-    Handle<Object> numeric_obj) {
+-  Maybe<icu::number::FormattedNumber> maybe_format =
+-      IcuFormatNumber(isolate, std::move(lfmt), numeric_obj);
+-  MAYBE_RETURN(maybe_format, DirectHandle<String>());
+-  icu::number::FormattedNumber formatted = std::move(maybe_format).FromJust();
+-
+-  return FormatToString(isolate, formatted);
+-}
+-
+-namespace {
++  if (isolate->has_exception()) return {};
++  THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
++}
+ 
+ bool TryRustDecimal(Isolate* isolate, DirectHandle<JSNumberFormat> format,
+                     const IntlMathematicalValue& value, RustNumberParts* out,
+                     const IntlMathematicalValue* end) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  const auto skeleton = format->icu_number_formatter()->raw()->toSkeleton(status);
+-  const Style style = StyleFromSkeleton(skeleton);
+-  const Intl::Notation notation = Intl::NotationFromSkeleton(skeleton);
+-  if (U_FAILURE(status)) return false;
+-  int32_t min_fraction = 0, max_fraction = 0, min_significant = 1,
+-          max_significant = 21;
+-  const bool fraction = JSNumberFormat::FractionDigitsFromSkeleton(
+-      skeleton, &min_fraction, &max_fraction);
+-  const bool significant = JSNumberFormat::SignificantDigitsFromSkeleton(
+-      skeleton, &min_significant, &max_significant);
+-  Factory* factory = isolate->factory();
+-  uint8_t type = 0;
+-  if (significant) {
+-    type = 1;
+-    if (fraction) {
+-      auto precision_skeleton = skeleton;
+-      const int32_t trailing_zero = precision_skeleton.indexOf("/w");
+-      if (trailing_zero >= 0) precision_skeleton.remove(trailing_zero, 2);
+-      type = *JSNumberFormat::RoundingPriorityString(isolate, precision_skeleton) ==
+-                     *factory->morePrecision_string()
+-                 ? 2
+-                 : 3;
+-    }
+-  }
+-  const auto mode = JSNumberFormat::RoundingModeString(isolate, skeleton);
+-  const auto modes = std::array{
+-      factory->ceil_string(), factory->floor_string(), factory->expand_string(),
+-      factory->trunc_string(), factory->halfCeil_string(), factory->halfFloor_string(),
+-      factory->halfExpand_string(), factory->halfTrunc_string(), factory->halfEven_string(),
+-  };
+-  const auto group = UseGroupingFromSkeleton(isolate, skeleton);
+-  const auto grouping = std::array<DirectHandle<Object>, 4>{
+-      factory->auto_string(), factory->false_value(), factory->always_string(),
+-      factory->min2_string(),
+-  };
+-  const auto sign = SignDisplayString(isolate, skeleton);
+-  const auto signs = std::array{
+-      factory->auto_string(), factory->never_string(), factory->always_string(),
+-      factory->exceptZero_string(), factory->negative_string(),
+-  };
+-  const auto index = [](const auto& items, auto target) {
+-    return static_cast<uint8_t>(std::find_if(items.begin(), items.end(),
+-        [&](const auto& item) { return *item == *target; }) - items.begin());
+-  };
+-  const node_icu4x_digit_options digits{
+-      static_cast<uint8_t>(JSNumberFormat::MinimumIntegerDigitsFromSkeleton(skeleton)),
+-      static_cast<uint8_t>(min_fraction), static_cast<uint8_t>(max_fraction),
+-      static_cast<uint8_t>(min_significant), static_cast<uint8_t>(max_significant),
+-      type, index(modes, mode),
+-      *JSNumberFormat::TrailingZeroDisplayString(isolate, skeleton) ==
+-          *factory->stripIfInteger_string(),
+-      static_cast<uint16_t>(Object::NumberValue(
+-          *JSNumberFormat::RoundingIncrement(isolate, skeleton))),
+-      style == Style::PERCENT,
+-      static_cast<uint8_t>(notation == Intl::Notation::SCIENTIFIC ? 1 :
+-                           notation == Intl::Notation::ENGINEERING ? 3 : 0),
+-      static_cast<uint8_t>(notation != Intl::Notation::COMPACT ? 0 :
+-                           skeleton.indexOf("compact-long") >= 0 ? 2 : 1),
+-  };
++  const auto state = format->rust_number_format()->get();
++  const auto digits = state->Digits();
+   Handle<String> input;
+   if (!value.ToDecimalString(isolate).ToHandle(&input)) return false;
+   const std::string text = input->ToStdString();
+@@ -2220,33 +1033,24 @@
+     if (!end->ToDecimalString(isolate).ToHandle(&input)) return false;
+     end_text = input->ToStdString();
+   }
+-  std::string numbering;
+-  JSNumberFormat::NumberingSystemFromSkeleton(skeleton).toUTF8String(numbering);
+-  auto data_locale =
+-      icu::Locale::forLanguageTag(format->locale()->ToStdString(), status);
+-  data_locale.setUnicodeKeywordValue("nu", numbering, status);
+-  if (U_FAILURE(status)) return false;
+-  auto langtag = Intl::ToLanguageTag(data_locale);
+-  if (langtag.IsNothing()) return false;
+-  const auto& tag = langtag.FromJust();
+-  std::string measure;
++  constexpr uint8_t currency_widths[]{2, 0, 3, 1};
++  constexpr uint8_t groupings[]{1, 3, 0, 2};
++  constexpr uint8_t signs[]{0, 2, 1, 3, 4};
+   uint8_t measure_width = 0;
+   uint8_t measure_kind = 0;
+-  if (style == Style::UNIT) {
+-    measure = UnitFromSkeleton(skeleton);
+-    measure_width = skeleton.indexOf("unit-width-full-name") >= 0 ? 2 :
+-                    skeleton.indexOf("unit-width-narrow") >= 0 ? 1 : 0;
+-  } else if (style == Style::CURRENCY) {
+-    CurrencyFromSkeleton(skeleton).toUTF8String(measure);
+-    measure_width = skeleton.indexOf("unit-width-full-name") >= 0 ? 3 :
+-                    skeleton.indexOf("unit-width-iso-code") >= 0 ? 2 :
+-                    skeleton.indexOf("unit-width-narrow") >= 0 ? 1 : 0;
+-    measure_kind = skeleton.indexOf("sign-accounting") >= 0 ? 2 : 1;
+-  }
++  if (state->style == Style::UNIT) {
++    measure_width = static_cast<uint8_t>(state->unit_display);
++  } else if (state->style == Style::CURRENCY) {
++    measure_width = currency_widths[static_cast<unsigned>(state->currency_display)];
++    measure_kind = state->currency_sign == CurrencySign::ACCOUNTING ? 2 : 1;
++  }
++  const auto& tag = state->data_locale;
++  const auto& measure = state->measure;
+   return node_icu4x_format_decimal(
+       tag.data(), tag.size(), &digits, measure.data(), measure.size(),
+       measure_width, measure_kind,
+-      index(grouping, group), index(signs, sign),
++      groupings[static_cast<unsigned>(state->grouping)],
++      signs[static_cast<unsigned>(state->sign)],
+       text.data(), text.size(), value.NumberOrNaN(),
+       end ? end_text.data() : nullptr, end_text.size(),
+       end ? end->NumberOrNaN() : 0.0,
+@@ -2308,14 +1112,8 @@
+   if (TryRustDecimal(isolate, number_format, x, &parts)) {
+     return RustNumberString(isolate, parts);
+   }
+-  Maybe<icu::number::FormattedNumber> maybe_formatted =
+-      IntlMathematicalValue::FormatNumeric(
+-          isolate, number_format->icu_number_formatter()->get(), x);
+-  MAYBE_RETURN(maybe_formatted, DirectHandle<String>());
+-  icu::number::FormattedNumber formatted =
+-      std::move(maybe_formatted).FromJust();
+-
+-  return FormatToString(isolate, formatted);
++  if (isolate->has_exception()) return {};
++  THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+ }
+ 
+ MaybeDirectHandle<JSArray> JSNumberFormat::FormatToParts(
+@@ -2330,16 +1128,8 @@
+     return RustNumberArray(isolate, parts, false);
+   }
+ 
+-  std::shared_ptr<icu::number::LocalizedNumberFormatter> lfmt(
+-      number_format->icu_number_formatter()->get());
+-  Maybe<icu::number::FormattedNumber> maybe_formatted =
+-      IntlMathematicalValue::FormatNumeric(isolate, lfmt, value);
+-  MAYBE_RETURN(maybe_formatted, DirectHandle<JSArray>());
+-  icu::number::FormattedNumber formatted =
+-      std::move(maybe_formatted).FromJust();
+-
+-  return FormatToJSArray(isolate, formatted, std::move(lfmt), value.IsNaN(),
+-                         false);
++  if (isolate->has_exception()) return {};
++  THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+ }
+ 
+ // #sec-number-format-functions
+@@ -2347,17 +1137,13 @@
+ MaybeDirectHandle<String> JSNumberFormat::FormatNumericRange(
+     Isolate* isolate, DirectHandle<JSNumberFormat> number_format,
+     Handle<Object> x_obj, Handle<Object> y_obj) {
+-  return PartitionNumberRangePattern<String, FormatToString>(
+-      isolate, number_format, x_obj, y_obj,
+-      "Intl.NumberFormat.prototype.formatRange");
++  return PartitionNumberRangePattern<String>(isolate, number_format, x_obj, y_obj);
+ }
+ 
+ MaybeDirectHandle<JSArray> JSNumberFormat::FormatNumericRangeToParts(
+     Isolate* isolate, DirectHandle<JSNumberFormat> number_format,
+     Handle<Object> x_obj, Handle<Object> y_obj) {
+-  return PartitionNumberRangePattern<JSArray, FormatRangeToJSArray>(
+-      isolate, number_format, x_obj, y_obj,
+-      "Intl.NumberFormat.prototype.formatRangeToParts");
++  return PartitionNumberRangePattern<JSArray>(isolate, number_format, x_obj, y_obj);
+ }
+ 
+ const std::set<std::string>& JSNumberFormat::GetAvailableLocales() {
+diff --git a/deps/v8/src/objects/js-number-format.h b/deps/v8/src/objects/js-number-format.h
+--- a/deps/v8/src/objects/js-number-format.h
++++ b/deps/v8/src/objects/js-number-format.h
+@@ -23,21 +23,15 @@
+ #include "src/objects/object-macros.h"
+ 
+ namespace U_ICU_NAMESPACE {
+-class Formattable;
+ class UnicodeString;
+-namespace number {
+-class FormattedNumber;
+-class FormattedNumberRange;
+-class LocalizedNumberFormatter;
+-class LocalizedNumberRangeFormatter;
+-class UnlocalizedNumberFormatter;
+-}  //  namespace number
+-}  //  namespace U_ICU_NAMESPACE
++}
+ 
+ namespace v8 {
+ namespace internal {
+ 
+ #include "torque-generated/src/objects/js-number-format-tq.inc"
++
++struct RustNumberFormat;
+ 
+ class JSNumberFormat
+     : public TorqueGeneratedJSNumberFormat<JSNumberFormat, JSObject> {
+@@ -75,48 +69,14 @@
+                             DirectHandle<JSNumberFormat> number_format,
+                             Handle<Object> x, Handle<Object> y);
+ 
+-  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<String> FormatNumeric(
+-      Isolate* isolate,
+-      std::shared_ptr<icu::number::LocalizedNumberFormatter> lfmt,
+-      Handle<Object> numeric_obj);
+-
+   V8_EXPORT_PRIVATE static const std::set<std::string>& GetAvailableLocales();
+-
+-  // Helper functions shared with JSPluralRules.
+-  static int32_t MinimumIntegerDigitsFromSkeleton(
+-      const icu::UnicodeString& skeleton);
+-  static bool FractionDigitsFromSkeleton(const icu::UnicodeString& skeleton,
+-                                         int32_t* minimum, int32_t* maximum);
+-  static bool SignificantDigitsFromSkeleton(const icu::UnicodeString& skeleton,
+-                                            int32_t* minimum, int32_t* maximum);
+-
+-  static DirectHandle<String> RoundingModeString(
+-      Isolate* isolate, const icu::UnicodeString& skeleton);
+-  static DirectHandle<String> RoundingPriorityString(
+-      Isolate* isolate, const icu::UnicodeString& skeleton);
+-  static DirectHandle<String> TrailingZeroDisplayString(
+-      Isolate* isolate, const icu::UnicodeString& skeleton);
+-  static DirectHandle<Object> RoundingIncrement(
+-      Isolate* isolate, const icu::UnicodeString& skeleton);
+-
+-  enum class ShowTrailingZeros { kShow, kHide };
+-
+-  static icu::number::UnlocalizedNumberFormatter SetDigitOptionsToFormatter(
+-      const icu::number::UnlocalizedNumberFormatter& settings,
+-      const Intl::NumberFormatDigitOptions& digit_options);
+ 
+   static const icu::UnicodeString NumberingSystemFromSkeleton(
+       const icu::UnicodeString& skeleton);
+ 
+-  V8_WARN_UNUSED_RESULT static Maybe<icu::number::LocalizedNumberRangeFormatter>
+-  GetRangeFormatter(
+-      Isolate* isolate, Tagged<String> locale,
+-      const icu::number::LocalizedNumberFormatter& number_formatter);
+-
+   DECL_PRINTER(JSNumberFormat)
+ 
+-  DECL_ACCESSORS(icu_number_formatter,
+-                 Tagged<Managed<icu::number::LocalizedNumberFormatter>>)
++  DECL_ACCESSORS(rust_number_format, Tagged<Managed<RustNumberFormat>>)
+ 
+   TQ_OBJECT_CONSTRUCTORS(JSNumberFormat)
+ };
+@@ -136,20 +96,9 @@
+   V8_EXPORT_PRIVATE static Maybe<IntlMathematicalValue> From(
+       Isolate* isolate, Handle<Object> value);
+ 
+-  static Maybe<icu::number::FormattedNumber> FormatNumeric(
+-      Isolate* isolate,
+-      std::shared_ptr<icu::number::LocalizedNumberFormatter> lfmt,
+-      const IntlMathematicalValue& x);
+-
+-  static Maybe<icu::number::FormattedNumberRange> FormatRange(
+-      Isolate* isolate,
+-      const icu::number::LocalizedNumberRangeFormatter& number_range_format,
+-      const IntlMathematicalValue& x, const IntlMathematicalValue& y);
+-
+  private:
+   double approx_;
+   Handle<Object> value_;  // Number, BigInt or String
+-  Maybe<icu::Formattable> ToFormattable(Isolate* isolate) const;
+   MaybeHandle<String> ToString(Isolate* isolate) const;
+ };
+ 
+diff --git a/deps/v8/src/objects/js-number-format-inl.h b/deps/v8/src/objects/js-number-format-inl.h
+--- a/deps/v8/src/objects/js-number-format-inl.h
++++ b/deps/v8/src/objects/js-number-format-inl.h
+@@ -24,9 +24,8 @@
+ 
+ TQ_OBJECT_CONSTRUCTORS_IMPL(JSNumberFormat)
+ 
+-ACCESSORS(JSNumberFormat, icu_number_formatter,
+-          Tagged<Managed<icu::number::LocalizedNumberFormatter>>,
+-          kIcuNumberFormatterOffset)
++ACCESSORS(JSNumberFormat, rust_number_format, Tagged<Managed<RustNumberFormat>>,
++          kRustNumberFormatOffset)
+ 
+ }  // namespace internal
+ }  // namespace v8
+diff --git a/deps/v8/src/objects/js-number-format.tq b/deps/v8/src/objects/js-number-format.tq
+--- a/deps/v8/src/objects/js-number-format.tq
++++ b/deps/v8/src/objects/js-number-format.tq
+@@ -6,7 +6,6 @@
+ 
+ extern class JSNumberFormat extends JSObject {
+   locale: String;
+-  icu_number_formatter:
+-      Foreign;  // Managed<icu::number::LocalizedNumberFormatter>
++  rust_number_format: Foreign;  // Managed<RustNumberFormat>
+   bound_format: JSFunction|Undefined;
+ }
+diff --git a/deps/v8/src/objects/intl-objects.h b/deps/v8/src/objects/intl-objects.h
+--- a/deps/v8/src/objects/intl-objects.h
++++ b/deps/v8/src/objects/intl-objects.h
+@@ -400,16 +400,9 @@
+   static std::string TimeZoneIdToString(const icu::UnicodeString& id);
+   static std::string DefaultTimeZone();
+ 
+-  static icu::number::Notation ToICUNotation(
+-      Intl::Notation notation, Intl::CompactDisplay compact_display);
+-
+-  V8_WARN_UNUSED_RESULT static Notation NotationFromSkeleton(
+-      const icu::UnicodeString& skeleton);
+   V8_WARN_UNUSED_RESULT static DirectHandle<String> NotationAsString(
+       Isolate* isolate, Notation notation);
+ 
+-  V8_WARN_UNUSED_RESULT static DirectHandle<String> CompactDisplayString(
+-      Isolate* isolate, const icu::UnicodeString& skeleton);
+ };
+ 
+ }  // namespace v8::internal
+diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -1293,25 +1293,6 @@
+   ASSIGN_RETURN_ON_EXCEPTION(isolate, numeric_obj,
+                              Object::ToNumeric(isolate, num));
+ 
+-  // We only cache the instance when locales is a string/undefined and
+-  // options is undefined, as that is the only case when the specified
+-  // side-effects of examining those arguments are unobservable.
+-  bool can_cache = (IsString(*locales) || IsUndefined(*locales, isolate)) &&
+-                   IsUndefined(*options, isolate);
+-  if (can_cache) {
+-    icu::number::LocalizedNumberFormatter* cached_number_format =
+-        static_cast<icu::number::LocalizedNumberFormatter*>(
+-            isolate->get_cached_icu_object(
+-                Isolate::ICUObjectCacheType::kDefaultNumberFormat, locales));
+-    // We may use the cached icu::NumberFormat for a fast path.
+-    if (cached_number_format != nullptr) {
+-      std::shared_ptr<icu::number::LocalizedNumberFormatter> lfmt =
+-          std::make_shared<icu::number::LocalizedNumberFormatter>(
+-              *cached_number_format);
+-      return JSNumberFormat::FormatNumeric(isolate, lfmt, numeric_obj);
+-    }
+-  }
+-
+   DirectHandle<JSFunction> constructor(
+       Cast<JSFunction>(
+           isolate->context()->native_context()->intl_number_format_function()),
+@@ -1329,17 +1310,8 @@
+       isolate, number_format,
+       New<JSNumberFormat>(isolate, constructor, locales, options, method_name));
+ 
+-  if (can_cache) {
+-    isolate->set_icu_object_in_cache(
+-        Isolate::ICUObjectCacheType::kDefaultNumberFormat, locales,
+-        std::static_pointer_cast<icu::UMemory>(
+-            number_format->icu_number_formatter()->get()));
+-  }
+-
+-  // Return FormatNumber(numberFormat, x).
+-
+-  return JSNumberFormat::FormatNumeric(
+-      isolate, number_format->icu_number_formatter()->get(), numeric_obj);
++  return JSNumberFormat::NumberFormatFunction(isolate, number_format,
++                                              numeric_obj);
+ }
+ 
+ namespace {
+diff --git a/deps/v8/src/execution/isolate.h b/deps/v8/src/execution/isolate.h
+--- a/deps/v8/src/execution/isolate.h
++++ b/deps/v8/src/execution/isolate.h
+@@ -1637,9 +1637,9 @@
+   }
+ 
+   enum class ICUObjectCacheType{
+-      kDefaultNumberFormat, kDefaultSimpleDateFormat,
++      kDefaultSimpleDateFormat,
+       kDefaultSimpleDateFormatForTime, kDefaultSimpleDateFormatForDate};
+-  static constexpr int kICUObjectCacheTypeCount = 4;
++  static constexpr int kICUObjectCacheTypeCount = 3;
+ 
+   RustCollator* get_cached_rust_collator(DirectHandle<Object> locales);
+   void set_cached_rust_collator(DirectHandle<Object> locales,
+diff --git a/deps/v8/src/diagnostics/objects-printer.cc b/deps/v8/src/diagnostics/objects-printer.cc
+--- a/deps/v8/src/diagnostics/objects-printer.cc
++++ b/deps/v8/src/diagnostics/objects-printer.cc
+@@ -3623,7 +3623,7 @@
+ void JSNumberFormat::JSNumberFormatPrint(std::ostream& os) {
+   JSObjectPrintHeader(os, *this, "JSNumberFormat");
+   os << "\n - locale: " << Brief(locale());
+-  os << "\n - icu_number_formatter: " << Brief(icu_number_formatter());
++  os << "\n - rust_number_format: " << Brief(rust_number_format());
+   os << "\n - bound_format: " << Brief(bound_format());
+   JSObjectPrintBody(os, *this);
+ }
+diff --git a/deps/v8/src/profiler/heap-snapshot-generator.cc b/deps/v8/src/profiler/heap-snapshot-generator.cc
+--- a/deps/v8/src/profiler/heap-snapshot-generator.cc
++++ b/deps/v8/src/profiler/heap-snapshot-generator.cc
+@@ -1067,9 +1067,9 @@
+         break;
+       case kIcuRelativeDateTimeFormatterTag:
+         name = "system / Managed<RustRelativeTimeFormatter>";
+         break;
+-      case kIcuLocalizedNumberFormatterTag:
+-        name = "system / Managed<icu::LocalizedNumberFormatter>";
++      case kRustNumberFormatTag:
++        name = "system / Managed<RustNumberFormat>";
+         break;
+       case kIcuPluralRulesTag:
+         name = "system / Managed<RustPluralRules>";
+diff --git a/deps/v8/include/v8-internal.h b/deps/v8/include/v8-internal.h
+--- a/deps/v8/include/v8-internal.h
++++ b/deps/v8/include/v8-internal.h
+@@ -669,7 +669,6 @@
+   kIcuSimpleDateFormatTag,
+   kIcuDateIntervalFormatTag,
+   kIcuRelativeDateTimeFormatterTag,
+-  kIcuLocalizedNumberFormatterTag,
+   kIcuPluralRulesTag,
+   kIcuCollatorTag,
+   kTemporalDurationTag,
+@@ -684,7 +683,8 @@
+   kD8WorkerTag,
+   kD8ModuleEmbedderDataTag,
+   kGraphemeBoundariesTag,
+-  kLastForeignExternalPointerTag = kGraphemeBoundariesTag,
++  kRustNumberFormatTag,
++  kLastForeignExternalPointerTag = kRustNumberFormatTag,
+   kLastManagedExternalPointerTag = kLastForeignExternalPointerTag,
+   // External resources whose lifetime is tied to their entry in the external
+   // pointer table but which are not referenced via a Managed

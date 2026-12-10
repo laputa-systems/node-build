@@ -16,7 +16,7 @@ BANNED_SUBSTRINGS = (
 
 REQUIRED_CONFIGURE_ARGS = (
     "--without-npm",
-    "--with-intl=small-icu",
+    "--with-intl=icu4x",
 )
 
 
@@ -26,7 +26,7 @@ def macos_recipe() -> dict:
             "--dest-os=mac",
             "--dest-cpu=arm64",
             "--without-npm",
-            "--with-intl=small-icu",
+            "--with-intl=icu4x",
         ],
         "cflags": ["-mcpu=apple-m1"],
         "optimization": "-O3",
@@ -40,10 +40,10 @@ def _linux_recipe(dest_cpu: str, target: targets.Target) -> dict:
             "--dest-os=linux",
             f"--dest-cpu={dest_cpu}",
             "--without-npm",
-            "--with-intl=small-icu",
+            "--with-intl=icu4x",
         ],
         "cflags": target.cpu_baseline_cflag.split(),
-        "ldflags": ["-static-libstdc++", "-static-libgcc", "-fuse-ld=mold", "-Wl,--strip-all"],
+        "ldflags": ["-static-libstdc++", "-static-libgcc", "-fuse-ld=mold"],
         "optimization": "-O3",
         "deployment_target": "1.2.6",
     }

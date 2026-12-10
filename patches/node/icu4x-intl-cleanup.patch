@@ -1,0 +1,372 @@
+--- a/deps/v8/src/date/date.cc
++++ b/deps/v8/src/date/date.cc
+@@ -48,11 +48,11 @@
+   before_ = &cache_[0];
+   after_ = &cache_[1];
+   ymd_valid_ = false;
+-#ifdef V8_INTL_SUPPORT
++#if defined(V8_INTL_SUPPORT) && defined(V8_TEMPORAL_SUPPORT)
+   if (!v8_flags.icu_timezone_data) {
+ #endif
+     local_offset_ms_ = kInvalidLocalOffsetInMs;
+-#ifdef V8_INTL_SUPPORT
++#if defined(V8_INTL_SUPPORT) && defined(V8_TEMPORAL_SUPPORT)
+   }
+ #endif
+   tz_cache_->Clear(time_zone_detection);
+@@ -202,12 +202,12 @@
+ // ECMA 262 - ES#sec-local-time-zone-adjustment
+ int DateCache::GetLocalOffsetFromOS(int64_t time_ms, bool is_utc) {
+   double offset;
+-#ifdef V8_INTL_SUPPORT
++#if defined(V8_INTL_SUPPORT) && defined(V8_TEMPORAL_SUPPORT)
+   if (v8_flags.icu_timezone_data) {
+     offset = tz_cache_->LocalTimeOffset(static_cast<double>(time_ms), is_utc);
+   } else {
+ #endif
+-    // When ICU timezone data is not used, we need to compute the timezone
++    // When static timezone data is not used, we need to compute the timezone
+     // offset for a given local time.
+     //
+     // The following shows that using DST for (t - LocalTZA - hour) produces
+@@ -256,7 +256,7 @@
+       time_ms -= (offset + kMsPerHour);
+     }
+     offset += DaylightSavingsOffsetInMs(time_ms);
+-#ifdef V8_INTL_SUPPORT
++#if defined(V8_INTL_SUPPORT) && defined(V8_TEMPORAL_SUPPORT)
+   }
+ #endif
+   DCHECK_LT(offset, kInvalidLocalOffsetInMs);
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -44,14 +44,10 @@
+ #include "src/strings/string-case.h"
+ #pragma GCC diagnostic push
+ #pragma GCC diagnostic ignored "-Wshadow"
+-#ifndef V8_TEMPORAL_SUPPORT
+-#include "unicode/basictz.h"
+-#endif
+ #include "unicode/calendar.h"
+ #include "unicode/ucol.h"
+ #include "unicode/datefmt.h"
+ #include "unicode/decimfmt.h"
+-#include "unicode/formattedvalue.h"
+ #include "unicode/localebuilder.h"
+ #include "unicode/locid.h"
+ #include "unicode/numberformatter.h"
+@@ -79,13 +75,6 @@
+ 
+ namespace {
+ 
+-// Performs a SBXCHECK-ed conversion from V8 length to ICU length (int32_t).
+-int32_t to_icu_length(uint32_t value) {
+-  int32_t result = static_cast<int32_t>(value);
+-  SBXCHECK_LE(0, result);
+-  return result;
+-}
+-
+ // Performs a SBXCHECK-ed conversion from ICU length (int32_t) to V8 length.
+ uint32_t from_icu_length(int32_t value) {
+   SBXCHECK_LE(0, value);
+@@ -205,18 +194,18 @@
+   return length;
+ }
+ 
+-const UChar* GetUCharBufferFromFlat(const String::FlatContent& flat,
+-                                    std::unique_ptr<base::uc16[]>* dest,
+-                                    uint32_t length) {
++const uint16_t* GetUC16BufferFromFlat(const String::FlatContent& flat,
++                                      std::unique_ptr<base::uc16[]>* dest,
++                                      uint32_t length) {
+   DCHECK(flat.IsFlat());
+   if (flat.IsOneByte()) {
+     if (!*dest) {
+       dest->reset(NewArray<base::uc16>(length));
+       CopyChars(dest->get(), flat.ToOneByteVector().begin(), length);
+     }
+-    return reinterpret_cast<const UChar*>(dest->get());
++    return dest->get();
+   } else {
+-    return reinterpret_cast<const UChar*>(flat.ToUC16Vector().begin());
++    return flat.ToUC16Vector().begin();
+   }
+ }
+ 
+@@ -235,39 +224,6 @@
+ 
+ const uint8_t* Intl::ToLatin1LowerTable() { return &kToLower[0]; }
+ 
+-icu::UnicodeString Intl::ToICUUnicodeString(Isolate* isolate,
+-                                            DirectHandle<String> string,
+-                                            uint32_t offset) {
+-  DCHECK(string->IsFlat());
+-  DisallowGarbageCollection no_gc;
+-  std::unique_ptr<base::uc16[]> sap;
+-  // Short one-byte strings can be expanded on the stack to avoid allocating a
+-  // temporary buffer.
+-  constexpr unsigned int kShortStringSize = 80;
+-  UChar short_string_buffer[kShortStringSize];
+-  const UChar* uchar_buffer = nullptr;
+-  const String::FlatContent& flat = string->GetFlatContent(no_gc);
+-  // We read the length from the heap, so it may be untrusted (in the sandbox
+-  // attacker model) and we therefore need to use an unsigned int here when
+-  // comparing it against the kShortStringSize.
+-  uint32_t length = string->length();
+-  if (flat.IsOneByte() && length <= kShortStringSize) {
+-    CopyChars(short_string_buffer, flat.ToOneByteVector().begin(), length);
+-    uchar_buffer = short_string_buffer;
+-  } else {
+-    uchar_buffer = GetUCharBufferFromFlat(flat, &sap, length);
+-  }
+-  // As the length is untrusted, we should also double-check the offset here.
+-  // Technically it's fine for the offset to go out-of-bounds since it will
+-  // only cause an OOB read (not write) outside the sandbox, but we still want
+-  // to avoid these issues. An alternative would be for this function to
+-  // allocate temporary buffers inside the sandbox, then there would be no need
+-  // for additional bounds checks here (since we're using 32-bit sizes/offsets).
+-  SBXCHECK_LE(offset, length);
+-  return icu::UnicodeString(uchar_buffer + offset,
+-                            to_icu_length(length - offset));
+-}
+-
+ namespace {
+ 
+ MaybeHandle<String> LocaleConvertCase(Isolate* isolate, DirectHandle<String> s,
+@@ -285,8 +241,7 @@
+       DisallowGarbageCollection no_gc;
+       DCHECK(s->IsFlat());
+       String::FlatContent flat = s->GetFlatContent(no_gc);
+-      const auto* src = reinterpret_cast<const uint16_t*>(
+-          GetUCharBufferFromFlat(flat, &sap, src_length));
++      const auto* src = GetUC16BufferFromFlat(flat, &sap, src_length);
+       count = node_icu4x_case(is_to_upper, locale, src, src_length,
+                              result->GetChars(no_gc), capacity);
+     }
+@@ -2375,103 +2330,13 @@
+   std::string standard_name_;
+   std::string daylight_name_;
+ };
+-#else
+-class ICUTimezoneCache : public base::TimezoneCache {
+- public:
+-  ICUTimezoneCache() : timezone_(nullptr) { Clear(TimeZoneDetection::kSkip); }
+-
+-  ~ICUTimezoneCache() override { Clear(TimeZoneDetection::kSkip); }
+-
+-  const char* LocalTimezone(double time_ms) override;
+-
+-  double DaylightSavingsOffset(double time_ms) override;
+-
+-  double LocalTimeOffset(double time_ms, bool is_utc) override;
+-
+-  void Clear(TimeZoneDetection time_zone_detection) override;
+-
+- private:
+-  icu::TimeZone* GetTimeZone();
+-
+-  bool GetOffsets(double time_ms, bool is_utc, int32_t* raw_offset,
+-                  int32_t* dst_offset);
+-
+-  icu::TimeZone* timezone_;
+-
+-  std::string timezone_name_;
+-  std::string dst_timezone_name_;
+-};
+-
+-const char* ICUTimezoneCache::LocalTimezone(double time_ms) {
+-  bool is_dst = DaylightSavingsOffset(time_ms) != 0;
+-  std::string* name = is_dst ? &dst_timezone_name_ : &timezone_name_;
+-  if (name->empty()) {
+-    icu::UnicodeString result;
+-    GetTimeZone()->getDisplayName(is_dst, icu::TimeZone::LONG, result);
+-    result += '\0';
+-
+-    icu::StringByteSink<std::string> byte_sink(name);
+-    result.toUTF8(byte_sink);
+-  }
+-  DCHECK(!name->empty());
+-  return name->c_str();
+-}
+-
+-icu::TimeZone* ICUTimezoneCache::GetTimeZone() {
+-  if (timezone_ == nullptr) {
+-    timezone_ = icu::TimeZone::createDefault();
+-  }
+-  return timezone_;
+-}
+-
+-bool ICUTimezoneCache::GetOffsets(double time_ms, bool is_utc,
+-                                  int32_t* raw_offset, int32_t* dst_offset) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  if (is_utc) {
+-    GetTimeZone()->getOffset(time_ms, false, *raw_offset, *dst_offset, status);
+-  } else {
+-    // Note that casting TimeZone to BasicTimeZone is safe because we know that
+-    // icu::TimeZone used here is a BasicTimeZone.
+-    static_cast<const icu::BasicTimeZone*>(GetTimeZone())
+-        ->getOffsetFromLocal(time_ms, UCAL_TZ_LOCAL_FORMER,
+-                             UCAL_TZ_LOCAL_FORMER, *raw_offset, *dst_offset,
+-                             status);
+-  }
+-
+-  return U_SUCCESS(status);
+-}
+-
+-double ICUTimezoneCache::DaylightSavingsOffset(double time_ms) {
+-  int32_t raw_offset, dst_offset;
+-  if (!GetOffsets(time_ms, true, &raw_offset, &dst_offset)) return 0;
+-  return dst_offset;
+-}
+-
+-double ICUTimezoneCache::LocalTimeOffset(double time_ms, bool is_utc) {
+-  int32_t raw_offset, dst_offset;
+-  if (!GetOffsets(time_ms, is_utc, &raw_offset, &dst_offset)) return 0;
+-  return raw_offset + dst_offset;
+-}
+-
+-void ICUTimezoneCache::Clear(TimeZoneDetection time_zone_detection) {
+-  delete timezone_;
+-  timezone_ = nullptr;
+-  timezone_name_.clear();
+-  dst_timezone_name_.clear();
+-  if (time_zone_detection == TimeZoneDetection::kRedetect) {
+-    icu::TimeZone::adoptDefault(icu::TimeZone::detectHostTimeZone());
+-  }
+-}
+ #endif
+ 
+ base::TimezoneCache* Intl::CreateTimeZoneCache() {
+ #ifdef V8_TEMPORAL_SUPPORT
+-  return v8_flags.icu_timezone_data ? new StaticTimezoneCache()
+-                                    : base::OS::CreateTimezoneCache();
+-#else
+-  return v8_flags.icu_timezone_data ? new ICUTimezoneCache()
+-                                    : base::OS::CreateTimezoneCache();
++  if (v8_flags.icu_timezone_data) return new StaticTimezoneCache();
+ #endif
++  return base::OS::CreateTimezoneCache();
+ }
+ 
+ Maybe<Intl::MatcherOption> Intl::GetLocaleMatcher(
+@@ -2539,17 +2404,6 @@
+   return isolate->factory()->NewStringFromAsciiChecked(types[kind]);
+ }
+ 
+-// A helper function to convert the FormattedValue for several Intl objects.
+-MaybeDirectHandle<String> Intl::FormattedToString(
+-    Isolate* isolate, const icu::FormattedValue& formatted) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeString result = formatted.toString(status);
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-  return Intl::ToString(isolate, result);
+-}
+-
+ MaybeDirectHandle<JSArray> Intl::CollationsForLocale(
+     Isolate* isolate, std::string_view extension) {
+   if (!extension.empty()) {
+--- a/deps/v8/src/objects/intl-objects.h
++++ b/deps/v8/src/objects/intl-objects.h
+@@ -31,7 +31,6 @@
+ class SimpleDateFormat;
+ class DateIntervalFormat;
+ class PluralRules;
+-class FormattedValue;
+ class TimeZone;
+ class UnicodeString;
+ namespace number {
+@@ -248,10 +247,6 @@
+       Isolate* isolate, const icu::UnicodeString& string, int32_t begin,
+       int32_t end);
+ 
+-  // Helper function to convert a FormattedValue to String
+-  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<String> FormattedToString(
+-      Isolate* isolate, const icu::FormattedValue& formatted);
+-
+   static DirectHandle<String> NumberPartType(Isolate* isolate, uint8_t kind);
+ 
+   // A helper function to implement formatToParts which add element to array as
+@@ -333,11 +328,6 @@
+       DirectHandle<Object> form_input);
+   static base::TimezoneCache* CreateTimeZoneCache();
+ 
+-  // Convert a Handle<String> to icu::UnicodeString
+-  static icu::UnicodeString ToICUUnicodeString(Isolate* isolate,
+-                                               DirectHandle<String> string,
+-                                               uint32_t offset = 0);
+-
+   static const uint8_t* ToLatin1LowerTable();
+ 
+   static const uint8_t* AsciiCollationWeightsL1();
+--- a/deps/v8/src/builtins/builtins-intl.cc
++++ b/deps/v8/src/builtins/builtins-intl.cc
+@@ -34,7 +34,6 @@
+ #include "src/objects/option-utils.h"
+ #include "src/objects/property-descriptor.h"
+ #include "src/objects/smi.h"
+-#include "unicode/brkiter.h"
+ 
+ namespace v8 {
+ namespace internal {
+--- a/deps/v8/src/objects/js-temporal-objects.cc
++++ b/deps/v8/src/objects/js-temporal-objects.cc
+@@ -32,8 +32,6 @@
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/js-date-time-format.h"
+ #include "src/objects/js-duration-format.h"
+-#include "unicode/calendar.h"
+-#include "unicode/unistr.h"
+ #endif  // V8_INTL_SUPPORT
+ 
+ namespace v8::internal {
+--- a/deps/v8/src/objects/js-segment-iterator.h
++++ b/deps/v8/src/objects/js-segment-iterator.h
+@@ -15,16 +15,10 @@
+ #include "src/objects/js-segmenter.h"
+ #include "src/objects/managed.h"
+ #include "src/objects/objects.h"
+-#include "unicode/uversion.h"
+ 
+ // Has to be the last include (doesn't have include guards):
+ #include "src/objects/object-macros.h"
+ 
+-namespace U_ICU_NAMESPACE {
+-class BreakIterator;
+-class UnicodeString;
+-}  // namespace U_ICU_NAMESPACE
+-
+ namespace v8 {
+ namespace internal {
+ 
+--- a/deps/v8/src/objects/js-segments.h
++++ b/deps/v8/src/objects/js-segments.h
+@@ -15,7 +15,6 @@
+ #include "src/objects/js-segmenter.h"
+ #include "src/objects/managed.h"
+ #include "src/objects/objects.h"
+-#include "unicode/uversion.h"
+ 
+ // Has to be the last include (doesn't have include guards):
+ #include "src/objects/object-macros.h"
+--- a/deps/v8/src/objects/js-list-format.h
++++ b/deps/v8/src/objects/js-list-format.h
+@@ -20,7 +20,6 @@
+ #include "src/heap/factory.h"
+ #include "src/objects/managed.h"
+ #include "src/objects/objects.h"
+-#include "unicode/uversion.h"
+ 
+ // Has to be the last include (doesn't have include guards):
+ #include "src/objects/object-macros.h"
+--- a/deps/v8/src/objects/js-relative-time-format.h
++++ b/deps/v8/src/objects/js-relative-time-format.h
+@@ -18,7 +18,6 @@
+ #include "src/heap/factory.h"
+ #include "src/objects/managed.h"
+ #include "src/objects/objects.h"
+-#include "unicode/uversion.h"
+ 
+ // Has to be the last include (doesn't have include guards):
+ #include "src/objects/object-macros.h"

@@ -146,7 +146,10 @@ def check_locale_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFin
 
 
 def check_number_format_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
-    return _check_contract(node, work, tests, "number-format", "number-format-contract", "currency precision")
+    return _check_contract(
+        node, work, tests, "number-format", "number-format-contract",
+        "currency precision and rendering", baseline="icu4x",
+    )
 
 
 def check_number_rendering_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:

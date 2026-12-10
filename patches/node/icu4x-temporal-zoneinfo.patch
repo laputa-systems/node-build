@@ -1,15 +1,3 @@
-diff --git a/deps/crates/crates.gyp b/deps/crates/crates.gyp
---- a/deps/crates/crates.gyp
-+++ b/deps/crates/crates.gyp
-@@ -162,7 +162,7 @@
-           'action_name': 'make_temporal_zoneinfo_cpp',
-           'inputs': [
-             '../v8/tools/include-file-as-bytes.py',
--            '<(cargo_vendor_dir)/<(zoneinfo64_dir)/src/data/zoneinfo64.res',
-+            '../../node-build-icu4x/zoneinfo64.res',
-           ],
-           'outputs': [
-             '<(temporal_zoneinfo64_data_output)',
 diff --git a/tools/v8_gypfiles/v8.gyp b/tools/v8_gypfiles/v8.gyp
 --- a/tools/v8_gypfiles/v8.gyp
 +++ b/tools/v8_gypfiles/v8.gyp

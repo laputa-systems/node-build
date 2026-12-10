@@ -1,0 +1,1343 @@
+diff --git a/deps/v8/src/objects/js-duration-format.cc b/deps/v8/src/objects/js-duration-format.cc
+--- a/deps/v8/src/objects/js-duration-format.cc
++++ b/deps/v8/src/objects/js-duration-format.cc
+@@ -8,32 +8,27 @@
+ 
+ #include "src/objects/js-duration-format.h"
+ 
+-#include <map>
+-#include <memory>
++#include <sstream>
+ #include <string>
+ #include <string_view>
+ 
++#include "node-icu4x.h"
+ #include "src/common/globals.h"
+ #include "src/execution/isolate.h"
+ #include "src/heap/factory.h"
++#include "src/numbers/conversions.h"
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/js-duration-format-inl.h"
+ #include "src/objects/js-list-format.h"
+ #include "src/objects/js-number-format.h"
+ #include "src/objects/js-temporal-helpers.h"
+-#include "src/objects/managed-inl.h"
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/option-utils.h"
+-#pragma GCC diagnostic push
+-#pragma GCC diagnostic ignored "-Wshadow"
+-#include "unicode/dtfmtsym.h"
+-#include "unicode/locid.h"
+-#include "unicode/numberformatter.h"
+-#include "unicode/unumberformatter.h"
+ #ifdef V8_TEMPORAL_SUPPORT
+ #include "src/objects/js-temporal-objects.h"
+ #endif
+-#pragma GCC diagnostic pop
++#include "src/strings/unicode-decoder.h"
++#include "absl/numeric/int128.h"
+ 
+ namespace v8 {
+ namespace internal {
+@@ -218,26 +213,6 @@
+   return Just(DurationUnitOptions({style, display}));
+ }
+ 
+-JSDurationFormat::Separator GetSeparator(const icu::Locale& l) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::DateFormatSymbols sym(l, status);
+-  if (U_FAILURE(status)) return JSDurationFormat::Separator::kColon;
+-  icu::UnicodeString sep;
+-  sym.getTimeSeparatorString(sep);
+-  if (sep.length() != 1) return JSDurationFormat::Separator::kColon;
+-  switch (sep.charAt(0)) {
+-    case u'.':
+-      return JSDurationFormat::Separator::kFullStop;
+-    case u'\uFF1A':
+-      return JSDurationFormat::Separator::kFullwidthColon;
+-    case u'\u066B':
+-      return JSDurationFormat::Separator::kArabicDecimalSeparator;
+-    // By default, or if we get anything else, just use ':'.
+-    default:
+-      return JSDurationFormat::Separator::kColon;
+-  }
+-}
+-
+ }  // namespace
+ MaybeDirectHandle<JSDurationFormat> JSDurationFormat::New(
+     Isolate* isolate, DirectHandle<Map> map, DirectHandle<Object> locales,
+@@ -288,27 +263,22 @@
+     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+   }
+ 
+-  // 10. Let locale be r.[[locale]].
+-  icu::Locale r_locale = r.LegacyLocale();
+-  UErrorCode status = U_ZERO_ERROR;
+-  // 11. Set durationFormat.[[Locale]] to locale.
+-  // 12. Set durationFormat.[[NumberingSystem]] to r.[[nu]].
+-  if (get) {
+-    auto nu_extension_it = r.extensions.find("nu");
+-    if (nu_extension_it != r.extensions.end() &&
+-        nu_extension_it->second != numbering_system_str &&
+-        Intl::IsValidNumberingSystem(numbering_system_str)) {
+-      r_locale.setUnicodeKeywordValue("nu", nullptr, status);
+-      DCHECK(U_SUCCESS(status));
+-    }
+-  }
+-  icu::Locale icu_locale = r_locale;
+-  if (get && Intl::IsValidNumberingSystem(numbering_system_str)) {
+-    r_locale.setUnicodeKeywordValue("nu", numbering_system_str, status);
+-    DCHECK(U_SUCCESS(status));
+-  }
+-  std::string numbering_system = Intl::GetNumberingSystem(r_locale);
+-  Separator separator = GetSeparator(r_locale);
++  const bool override_numbering =
++      get && Intl::IsValidNumberingSystem(numbering_system_str);
++  auto nu = r.extensions.find("nu");
++  if (override_numbering && nu != r.extensions.end() &&
++      nu->second != numbering_system_str) {
++    r.extensions.erase(nu);
++  }
++  auto locale = factory->NewStringFromAsciiChecked(r.ToTag());
++  if (override_numbering) r.extensions["nu"] = numbering_system_str;
++  auto selected = r.extensions.find("nu");
++  std::string numbering =
++      selected == r.extensions.end() ? "latn" : selected->second;
++  auto numbering_system = factory->NewStringFromAsciiChecked(numbering);
++  Separator separator = numbering == "arabext"
++                            ? Separator::kArabicDecimalSeparator
++                            : Separator::kColon;
+ 
+   // 13. Let style be ? GetOption(options, "style", "string", « "long", "short",
+   // "narrow", "digital" », "long").
+@@ -324,10 +294,6 @@
+                              Style::kShort));
+ 
+   // 14. Set durationFormat.[[Style]] to style.
+-  // 15. Set durationFormat.[[DataLocale]] to r.[[dataLocale]].
+-  DirectHandle<Managed<icu::Locale>> managed_locale =
+-      Managed<icu::Locale>::From(
+-          isolate, 0, std::shared_ptr<icu::Locale>{icu_locale.clone()});
+   // 16. Let prevStyle be the empty String.
+   // 17. For each row of Table 1, except the header row, in table order, do
+   //   a. Let styleSlot be the Style Slot value of the current row.
+@@ -432,21 +398,6 @@
+       GetNumberOption(isolate, options, factory->fractionalDigits_string(), 0,
+                       9, kUndefinedFractionalDigits));
+ 
+-  icu::number::LocalizedNumberFormatter fmt =
+-      icu::number::UnlocalizedNumberFormatter()
+-          .roundingMode(UNUM_ROUND_HALFUP)
+-          .locale(icu_locale);
+-  if (!numbering_system.empty() && numbering_system != "latn") {
+-    fmt = fmt.adoptSymbols(icu::NumberingSystem::createInstanceByName(
+-        numbering_system.c_str(), status));
+-    DCHECK(U_SUCCESS(status));
+-  }
+-  DirectHandle<Managed<icu::number::LocalizedNumberFormatter>>
+-      managed_number_formatter =
+-          Managed<icu::number::LocalizedNumberFormatter>::From(
+-              isolate, 0,
+-              std::make_shared<icu::number::LocalizedNumberFormatter>(fmt));
+-
+   // 19. Return durationFormat.
+   DirectHandle<JSDurationFormat> duration_format =
+       Cast<JSDurationFormat>(factory->NewFastOrSlowJSObjectFromMap(map));
+@@ -478,8 +429,8 @@
+ 
+   duration_format->set_fractional_digits(fractional_digits);
+ 
+-  duration_format->set_icu_locale(*managed_locale);
+-  duration_format->set_icu_number_formatter(*managed_number_formatter);
++  duration_format->set_locale(*locale);
++  duration_format->set_numbering_system(*numbering_system);
+ 
+   return duration_format;
+ }
+@@ -550,17 +501,8 @@
+   DirectHandle<JSObject> options =
+       factory->NewJSObject(isolate->object_function());
+ 
+-  DirectHandle<String> locale = factory->NewStringFromAsciiChecked(
+-      Intl::ToLanguageTag(*format->icu_locale()->raw()).FromJust().c_str());
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeString skeleton =
+-      format->icu_number_formatter()->raw()->toSkeleton(status);
+-  DCHECK(U_SUCCESS(status));
+-
+-  DirectHandle<String> numbering_system;
+-  CHECK(Intl::ToString(isolate,
+-                       JSNumberFormat::NumberingSystemFromSkeleton(skeleton))
+-            .ToHandle(&numbering_system));
++  auto locale = direct_handle(format->locale(), isolate);
++  auto numbering_system = direct_handle(format->numbering_system(), isolate);
+ 
+   bool created;
+ 
+@@ -622,247 +564,120 @@
+ 
+ namespace {
+ 
+-UNumberUnitWidth ToUNumberUnitWidth(JSDurationFormat::FieldStyle style) {
+-  switch (style) {
+-    case JSDurationFormat::FieldStyle::kShort:
+-      return UNumberUnitWidth::UNUM_UNIT_WIDTH_SHORT;
+-    case JSDurationFormat::FieldStyle::kLong:
+-      return UNumberUnitWidth::UNUM_UNIT_WIDTH_FULL_NAME;
+-    case JSDurationFormat::FieldStyle::kNarrow:
+-      return UNumberUnitWidth::UNUM_UNIT_WIDTH_NARROW;
+-    default:
+-      UNREACHABLE();
+-  }
+-  // Avoid undefined behavior for enum values not handled by the exhaustive
+-  // switch, since they're read from inside the sandbox.
++using FieldStyle = JSDurationFormat::FieldStyle;
++using Display = JSDurationFormat::Display;
++using Separator = JSDurationFormat::Separator;
++using UnitStrings = std::vector<std::string>;
++
++struct Part {
++  uint8_t kind;
++  std::string value;
++  const char* unit;
++};
++
++std::string_view SeparatorText(Separator separator) {
++  switch (separator) {
++    case Separator::kColon:
++      return ":";
++    case Separator::kFullStop:
++      return ".";
++    case Separator::kFullwidthColon:
++      return "\xEF\xBC\x9A";
++    case Separator::kArabicDecimalSeparator:
++      return "\xD9\xAB";
++  }
+   UNREACHABLE();
+ }
+ 
+-struct Part {
+-  enum Type { kFormatted, kSeparator };
+-  Type part_type;
+-  std::string type;
+-  icu::number::FormattedNumber formatted;
++struct DurationOutput {
++  std::string locale;
++  Separator separator;
++  bool collect_parts;
++  bool negative;
++  bool display_negative_sign = true;
++  bool ok = true;
++  UnitStrings strings;
++  std::vector<std::vector<Part>> parts;
++
++  void Append(const char* unit, std::string_view value, FieldStyle style,
++              bool join, uint8_t min_fraction = 0, uint8_t max_fraction = 0) {
++    if (!ok) return;
++    uint8_t width;
++    switch (style) {
++      case FieldStyle::kLong: width = 2; break;
++      case FieldStyle::kShort: width = 0; break;
++      case FieldStyle::kNarrow: width = 1; break;
++      case FieldStyle::kNumeric:
++      case FieldStyle::k2Digit: width = 0; break;
++      default: UNREACHABLE();
++    }
++    const bool numeric = style == FieldStyle::kNumeric ||
++                         style == FieldStyle::k2Digit;
++    const auto minimum_integer = static_cast<uint8_t>(
++        style == FieldStyle::k2Digit ? 2 : 1);
++    const node_icu4x_digit_options options{
++        minimum_integer, min_fraction, max_fraction, 0, 0,
++        static_cast<uint8_t>(Intl::RoundingType::kFractionDigits),
++        static_cast<uint8_t>(Intl::RoundingMode::kTrunc),
++        false, 1, false, 0, 0};
++    if (!join || strings.empty()) {
++      strings.emplace_back();
++      if (collect_parts) parts.emplace_back();
++    } else {
++      strings.back().append(SeparatorText(separator));
++      if (collect_parts) {
++        parts.back().push_back({NODE_ICU4X_NUMBER_LITERAL,
++                                std::string(SeparatorText(separator)), nullptr});
++      }
++    }
++    std::pair<DurationOutput*, const char*> context{this, unit};
++    ok = node_icu4x_format_decimal(
++        locale.data(), locale.size(), &options, unit,
++        numeric ? 0 : std::char_traits<char>::length(unit), width, 0,
++        numeric ? 1 : 0, display_negative_sign ? 0 : 1,
++        value.data(), value.size(), 0, nullptr, 0, 0,
++        [](void* ptr, uint8_t kind, uint8_t, const char* bytes, size_t len) {
++          const auto& [output, unit] =
++              *static_cast<std::pair<DurationOutput*, const char*>*>(ptr);
++          output->strings.back().append(bytes, len);
++          if (output->collect_parts) {
++            output->parts.back().push_back(
++                {kind, std::string(bytes, len), unit});
++          }
++        }, &context);
++    display_negative_sign = false;
++  }
++
++  void Integer(const char* unit, double value, Display display,
++               FieldStyle style, bool join = false, bool required = false) {
++    if (value == 0 && display == Display::kAuto && !required) return;
++    char buffer[kDoubleToStringMinBufferSize];
++    std::string_view text = value == 0 && negative
++                                ? "-0"
++                                : DoubleToStringView(value, base::ArrayVector(buffer));
++    Append(unit, text, style,
++           join && (style == FieldStyle::kNumeric || style == FieldStyle::k2Digit));
++  }
++
++  void Fractional(const char* unit, absl::int128 value, int64_t factor,
++                  size_t scale, Display display, FieldStyle style,
++                  uint8_t min_fraction, uint8_t max_fraction) {
++    if (value == 0 && display == Display::kAuto) return;
++    auto integer = value / factor;
++    auto fraction = static_cast<int64_t>(value % factor);
++    std::ostringstream digits;
++    if (integer == 0 && negative) digits << '-';
++    digits << integer;
++    std::string text = digits.str();
++    std::string tail = std::to_string(std::abs(fraction));
++    text.push_back('.');
++    text.append(scale - tail.size(), '0');
++    text.append(tail);
++    Append(unit, text, style,
++           style == FieldStyle::kNumeric || style == FieldStyle::k2Digit,
++           min_fraction, max_fraction);
++  }
+ };
+-
+-char16_t SeparatorToChar(JSDurationFormat::Separator separator) {
+-  switch (separator) {
+-    case JSDurationFormat::Separator::kColon:
+-      return u':';
+-    case JSDurationFormat::Separator::kFullStop:
+-      return u'.';
+-    case JSDurationFormat::Separator::kFullwidthColon:
+-      return u'\uFF1A';
+-    case JSDurationFormat::Separator::kArabicDecimalSeparator:
+-      return u'\u066B';
+-  }
+-}
+-
+-bool FormattedToParts(const char*, icu::number::FormattedNumber&, bool, bool,
+-                      JSDurationFormat::Separator,
+-                      std::vector<std::vector<Part>>*,
+-                      std::vector<icu::UnicodeString>*);
+-
+-bool Output(const char* type, double value,
+-            const icu::number::LocalizedNumberFormatter& fmt, bool addToLast,
+-            bool display_negative_sign, bool negative_duration,
+-            JSDurationFormat::Separator separator,
+-            std::vector<std::vector<Part>>* parts,
+-            std::vector<icu::UnicodeString>* strings) {
+-  icu::number::LocalizedNumberFormatter nfOpts(fmt);
+-  // i. If displayNegativeSign is true, then
+-  if (display_negative_sign) {
+-    // 1. Set displayNegativeSign to false.
+-    display_negative_sign = false;
+-    // 2. If value is 0 and DurationRecordSign(duration) is -1, then
+-    if (value == 0.0 && negative_duration) {
+-      // a. Set value to negative-zero.
+-      value = -0.0;
+-    }
+-  } else {  // ii. Else,
+-    // 1. Perform ! CreateDataPropertyOrThrow(nfOpts, "signDisplay", "never").
+-    nfOpts = nfOpts.sign(UNumberSignDisplay::UNUM_SIGN_NEVER);
+-  }
+-
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::number::FormattedNumber formatted = nfOpts.formatDouble(value, status);
+-  DCHECK(U_SUCCESS(status));
+-  return FormattedToParts(type, formatted, addToLast, display_negative_sign,
+-                          separator, parts, strings);
+-}
+-
+-bool FormattedToParts(const char* type, icu::number::FormattedNumber& formatted,
+-                      bool addToLast, bool display_negative_sign,
+-                      JSDurationFormat::Separator separator,
+-                      std::vector<std::vector<Part>>* parts,
+-                      std::vector<icu::UnicodeString>* strings) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeString unit_string = formatted.toString(status);
+-  DCHECK(U_SUCCESS(status));
+-  Part p = {Part::Type::kFormatted, std::string(type), std::move(formatted)};
+-  if (addToLast && !strings->empty()) {
+-    strings->back().append(SeparatorToChar(separator));
+-    strings->back() += unit_string;
+-
+-    if (parts != nullptr) {
+-      icu::number::FormattedNumber dummy;
+-      Part s = {Part::Type::kSeparator, std::string(), std::move(dummy)};
+-      parts->back().push_back(std::move(s));
+-      parts->back().push_back(std::move(p));
+-    }
+-    return display_negative_sign;
+-  }
+-  strings->push_back(unit_string);
+-  if (parts != nullptr) {
+-    std::vector<Part> v;
+-    v.push_back(std::move(p));
+-    parts->push_back(std::move(v));
+-  }
+-  return display_negative_sign;
+-}
+-
+-bool OutputLongShortOrNarrow(const char* type, double value,
+-                             JSDurationFormat::Display display,
+-                             const icu::number::LocalizedNumberFormatter& fmt,
+-                             bool addToLast, bool display_negative_sign,
+-                             bool negative_duration,
+-                             JSDurationFormat::Separator separator,
+-                             std::vector<std::vector<Part>>* parts,
+-                             std::vector<icu::UnicodeString>* strings) {
+-  if (value == 0 && display == JSDurationFormat::Display::kAuto)
+-    return display_negative_sign;
+-  return Output(type, value, fmt, addToLast, display_negative_sign,
+-                negative_duration, separator, parts, strings);
+-}
+-
+-bool OutputLongShortNarrowOrNumeric(
+-    const char* type, double value, JSDurationFormat::Display display,
+-    JSDurationFormat::FieldStyle style,
+-    const icu::number::LocalizedNumberFormatter& fmt, icu::MeasureUnit unit,
+-    bool addToLast, bool display_negative_sign, bool negative_duration,
+-    JSDurationFormat::Separator separator,
+-    std::vector<std::vector<Part>>* parts,
+-    std::vector<icu::UnicodeString>* strings) {
+-  if (value == 0 && display == JSDurationFormat::Display::kAuto)
+-    return display_negative_sign;
+-  if (style == JSDurationFormat::FieldStyle::kNumeric) {
+-    return Output(type, value,
+-                  fmt.grouping(UNumberGroupingStrategy::UNUM_GROUPING_OFF),
+-                  addToLast, display_negative_sign, negative_duration,
+-                  separator, parts, strings);
+-  }
+-  return OutputLongShortOrNarrow(
+-      type, value, display, fmt.unit(unit).unitWidth(ToUNumberUnitWidth(style)),
+-      addToLast, display_negative_sign, negative_duration, separator, parts,
+-      strings);
+-}
+-
+-// To format seconds/milliseconds/microseconds with high precision, the values
+-// to be formatted are passed in three fields as value = integer * 10^powerOfTen
+-// + nanoseconds This allow we pass in the information as large as 2^63 seconds,
+-// which is more than the required 2^53
+-void OutputFractional(const char* type, int64_t integer, int32_t powerOfTen,
+-                      int64_t nanoseconds, JSDurationFormat::Display display,
+-                      JSDurationFormat::FieldStyle style,
+-                      const icu::number::LocalizedNumberFormatter& fmt,
+-                      icu::MeasureUnit unit, bool display_negative_sign,
+-                      bool negative_duration,
+-                      JSDurationFormat::Separator separator,
+-                      std::vector<std::vector<Part>>* parts,
+-                      std::vector<icu::UnicodeString>* strings) {
+-  // k. If value is not 0 or display is not "auto" or displayRequired is "true",
+-  // then
+-  if (integer == 0 && nanoseconds == 0 &&
+-      display == JSDurationFormat::Display::kAuto) {
+-    return;
+-  }
+-  icu::number::LocalizedNumberFormatter nfOpts(fmt);
+-  bool addToLast;
+-  // i. If displayNegativeSign is true, then
+-  if (display_negative_sign) {
+-    // 1. Set displayNegativeSign to false.
+-    display_negative_sign = false;
+-  } else {  // ii. Else,
+-    // 1. Perform ! CreateDataPropertyOrThrow(nfOpts, "signDisplay", "never").
+-    nfOpts = nfOpts.sign(UNumberSignDisplay::UNUM_SIGN_NEVER);
+-  }
+-
+-  switch (style) {
+-    case JSDurationFormat::FieldStyle::k2Digit:
+-      nfOpts = nfOpts.integerWidth(icu::number::IntegerWidth::zeroFillTo(2))
+-                   .grouping(UNumberGroupingStrategy::UNUM_GROUPING_OFF);
+-      addToLast = true;
+-      break;
+-    case JSDurationFormat::FieldStyle::kNumeric:
+-      nfOpts = nfOpts.grouping(UNumberGroupingStrategy::UNUM_GROUPING_OFF);
+-      addToLast = true;
+-      break;
+-    default:
+-      nfOpts = nfOpts.unit(unit).unitWidth(ToUNumberUnitWidth(style));
+-      addToLast = false;
+-      break;
+-  }
+-
+-  // Pass in the value as int64_t and ask ICU to scale down.
+-  nfOpts = nfOpts.scale(icu::number::Scale::powerOfTen(-powerOfTen));
+-
+-  int64_t factor = static_cast<int64_t>(std::pow(10.0L, powerOfTen));
+-  int64_t bound = std::numeric_limits<int64_t>::max() / factor - 1;
+-  UErrorCode status = U_ZERO_ERROR;
+-  // Use faster ICU API formatInt if the value fit the precision int64_t,
+-  // otherwise convert the value to string and use the slower
+-  // formatDecimal method.
+-  if (std::llabs(integer) < bound) {
+-    icu::number::FormattedNumber formatted =
+-        nfOpts.formatInt(nanoseconds + integer * factor, status);
+-    CHECK(U_SUCCESS(status));
+-    FormattedToParts(type, formatted, addToLast, display_negative_sign,
+-                     separator, parts, strings);
+-  } else {
+-    std::string fraction =
+-        std::to_string(nanoseconds < 0 ? -nanoseconds : nanoseconds);
+-    std::string digits = std::to_string(integer);
+-    // add padding '0' to form total powerOfTen digits after '.'.
+-    if (static_cast<int32_t>(fraction.length()) < powerOfTen) {
+-      digits.append(powerOfTen - fraction.length(), '0');
+-    }
+-    digits.append(fraction);
+-    icu::number::FormattedNumber formatted =
+-        nfOpts.formatDecimal(digits.c_str(), status);
+-
+-    CHECK(U_SUCCESS(status));
+-    FormattedToParts(type, formatted, addToLast, display_negative_sign,
+-                     separator, parts, strings);
+-  }
+-}
+-
+-bool OutputLongShortNarrowNumericOr2Digit(
+-    const char* type, double value, JSDurationFormat::Display display,
+-    JSDurationFormat::FieldStyle style,
+-    const icu::number::LocalizedNumberFormatter& fmt, icu::MeasureUnit unit,
+-    bool maybeAddToLast, bool displayRequired, bool display_negative_sign,
+-    bool negative_duration, JSDurationFormat::Separator separator,
+-    std::vector<std::vector<Part>>* parts,
+-    std::vector<icu::UnicodeString>* strings) {
+-  // k. If value is not 0 or display is not "auto" or displayRequired is "true",
+-  // then
+-  if ((value != 0) || (display != JSDurationFormat::Display::kAuto) ||
+-      displayRequired) {
+-    if (style == JSDurationFormat::FieldStyle::k2Digit) {
+-      return Output(type, value,
+-                    fmt.integerWidth(icu::number::IntegerWidth::zeroFillTo(2))
+-                        .grouping(UNumberGroupingStrategy::UNUM_GROUPING_OFF),
+-                    maybeAddToLast, display_negative_sign, negative_duration,
+-                    separator, parts, strings);
+-    }
+-    bool addToLast =
+-        maybeAddToLast && (JSDurationFormat::FieldStyle::kNumeric == style);
+-    return OutputLongShortNarrowOrNumeric(
+-        type, value, display, style, fmt, unit, addToLast,
+-        display_negative_sign, negative_duration, separator, parts, strings);
+-  }
+-  return display_negative_sign;
+-}
+ 
+ bool DisplayRequired(DirectHandle<JSDurationFormat> df,
+                      const DurationRecord& record) {
+@@ -893,138 +708,54 @@
+   return false;
+ }
+ 
+-void DurationRecordToListOfFormattedNumber(
+-    DirectHandle<JSDurationFormat> df,
+-    const icu::number::LocalizedNumberFormatter& fmt,
+-    const DurationRecord& record, std::vector<std::vector<Part>>* parts,
+-    std::vector<icu::UnicodeString>* strings) {
+-  JSDurationFormat::Separator separator = df->separator();
+-  // 4. Let displayNegativeSign be true.
+-  bool display_negative_sign = true;
+-  bool negative_duration = DurationRecord::Sign(record) == -1;
+-
+-  display_negative_sign = OutputLongShortOrNarrow(
+-      "year", record.years, df->years_display(),
+-      fmt.unit(icu::MeasureUnit::getYear())
+-          .unitWidth(ToUNumberUnitWidth(df->years_style())),
+-      false, display_negative_sign, negative_duration, separator, parts,
+-      strings);
+-  display_negative_sign = OutputLongShortOrNarrow(
+-      "month", record.months, df->months_display(),
+-      fmt.unit(icu::MeasureUnit::getMonth())
+-          .unitWidth(ToUNumberUnitWidth(df->months_style())),
+-      false, display_negative_sign, negative_duration, separator, parts,
+-      strings);
+-  display_negative_sign = OutputLongShortOrNarrow(
+-      "week", record.weeks, df->weeks_display(),
+-      fmt.unit(icu::MeasureUnit::getWeek())
+-          .unitWidth(ToUNumberUnitWidth(df->weeks_style())),
+-      false, display_negative_sign, negative_duration, separator, parts,
+-      strings);
+-  display_negative_sign = OutputLongShortOrNarrow(
+-      "day", record.time_duration.days, df->days_display(),
+-      fmt.unit(icu::MeasureUnit::getDay())
+-          .unitWidth(ToUNumberUnitWidth(df->days_style())),
+-      false, display_negative_sign, negative_duration, separator, parts,
+-      strings);
+-  display_negative_sign = OutputLongShortNarrowNumericOr2Digit(
+-      "hour", record.time_duration.hours, df->hours_display(),
+-      df->hours_style(), fmt, icu::MeasureUnit::getHour(), false, false,
+-      display_negative_sign, negative_duration, separator, parts, strings);
+-  bool minuteCouldAddToLast =
+-      df->hours_style() == JSDurationFormat::FieldStyle::kNumeric ||
+-      df->hours_style() == JSDurationFormat::FieldStyle::k2Digit;
+-  display_negative_sign = OutputLongShortNarrowNumericOr2Digit(
+-      "minute", record.time_duration.minutes, df->minutes_display(),
+-      df->minutes_style(), fmt, icu::MeasureUnit::getMinute(),
+-      minuteCouldAddToLast, DisplayRequired(df, record), display_negative_sign,
+-      negative_duration, separator, parts, strings);
+-  int32_t fractional_digits = df->fractional_digits();
+-  int32_t maximumFractionDigits;
+-  int32_t minimumFractionDigits;
+-  // 2. If durationFormat.[[FractionalDigits]] is undefined, then
+-  if (fractional_digits == JSDurationFormat::kUndefinedFractionalDigits) {
+-    // a. Let maximumFractionDigits be 9𝔽.
+-    maximumFractionDigits = 9;
+-    // b. Let minimumFractionDigits be +0𝔽.
+-    minimumFractionDigits = 0;
+-  } else {  // 3. Else,
+-    // a. Let maximumFractionDigits be 𝔽(durationFormat.[[FractionalDigits]]).
+-    maximumFractionDigits = fractional_digits;
+-    // b. Let minimumFractionDigits be 𝔽(durationFormat.[[FractionalDigits]]).
+-    minimumFractionDigits = fractional_digits;
+-  }
+-  // 4. Perform ! CreateDataPropertyOrThrow(nfOpts, "maximumFractionDigits",
+-  // maximumFractionDigits ).
+-  // 5. Perform ! CreateDataPropertyOrThrow(nfOpts, "minimumFractionDigits",
+-  // minimumFractionDigits ).
+-  icu::number::LocalizedNumberFormatter nfOps =
+-      fmt.precision(icu::number::Precision::minMaxFraction(
+-                        minimumFractionDigits, maximumFractionDigits))
+-          // 6. Perform ! CreateDataPropertyOrThrow(nfOpts, "roundingMode",
+-          // "trunc").
+-          .roundingMode(UNumberFormatRoundingMode::UNUM_ROUND_DOWN);
+-
+-  if (df->milliseconds_style() == JSDurationFormat::FieldStyle::kFractional) {
+-    // 1. Set value to value + AddFractionalDigits(durationFormat, duration).
+-    int64_t nanoseconds = record.time_duration.nanoseconds +
+-                          record.time_duration.microseconds * 1000LL +
+-                          record.time_duration.milliseconds * 1000000LL;
+-    int64_t seconds = record.time_duration.seconds + nanoseconds / 1000000000LL;
+-    nanoseconds = nanoseconds % 1000000000LL;
+-
+-    OutputFractional("second", seconds, 9, nanoseconds, df->seconds_display(),
+-                     df->seconds_style(), nfOps, icu::MeasureUnit::getSecond(),
+-                     display_negative_sign, negative_duration, separator, parts,
+-                     strings);
++void RenderDuration(DirectHandle<JSDurationFormat> df,
++                    const DurationRecord& record, DurationOutput& out) {
++  const auto& time = record.time_duration;
++  out.Integer("year", record.years, df->years_display(), df->years_style());
++  out.Integer("month", record.months, df->months_display(), df->months_style());
++  out.Integer("week", record.weeks, df->weeks_display(), df->weeks_style());
++  out.Integer("day", time.days, df->days_display(), df->days_style());
++  out.Integer("hour", time.hours, df->hours_display(), df->hours_style());
++  const bool join_minutes = df->hours_style() == FieldStyle::kNumeric ||
++                            df->hours_style() == FieldStyle::k2Digit;
++  out.Integer("minute", time.minutes, df->minutes_display(), df->minutes_style(),
++              join_minutes, DisplayRequired(df, record));
++
++  const auto fraction = df->fractional_digits();
++  const bool default_fraction = fraction == JSDurationFormat::kUndefinedFractionalDigits;
++  const uint8_t min = default_fraction ? 0 : fraction;
++  const uint8_t max = default_fraction ? 9 : fraction;
++  if (df->milliseconds_style() == FieldStyle::kFractional) {
++    const auto nanos = absl::int128(time.nanoseconds) +
++                       absl::int128(time.microseconds) * 1000 +
++                       absl::int128(time.milliseconds) * 1000000 +
++                       absl::int128(time.seconds) * 1000000000;
++    out.Fractional("second", nanos, 1000000000, 9, df->seconds_display(),
++                   df->seconds_style(), min, max);
+     return;
+   }
+-  display_negative_sign = OutputLongShortNarrowNumericOr2Digit(
+-      "second", record.time_duration.seconds, df->seconds_display(),
+-      df->seconds_style(), fmt, icu::MeasureUnit::getSecond(), true, false,
+-      display_negative_sign, negative_duration, separator, parts, strings);
+-
+-  if (df->microseconds_style() == JSDurationFormat::FieldStyle::kFractional) {
+-    // 1. Set value to value + AddFractionalDigits(durationFormat, duration).
+-    int64_t nanoseconds = record.time_duration.nanoseconds +
+-                          record.time_duration.microseconds * 1000LL;
+-    int64_t milliseconds =
+-        record.time_duration.milliseconds + nanoseconds / 1000000LL;
+-    nanoseconds = nanoseconds % 1000000LL;
+-    OutputFractional(
+-        "millisecond", milliseconds, 6, nanoseconds, df->milliseconds_display(),
+-        df->milliseconds_style(), nfOps, icu::MeasureUnit::getMillisecond(),
+-        display_negative_sign, negative_duration, separator, parts, strings);
++  out.Integer("second", time.seconds, df->seconds_display(), df->seconds_style(), true);
++  if (df->microseconds_style() == FieldStyle::kFractional) {
++    const auto nanos = absl::int128(time.nanoseconds) +
++                       absl::int128(time.microseconds) * 1000 +
++                       absl::int128(time.milliseconds) * 1000000;
++    out.Fractional("millisecond", nanos, 1000000, 6, df->milliseconds_display(),
++                   df->milliseconds_style(), min, max);
+     return;
+   }
+-  display_negative_sign = OutputLongShortNarrowOrNumeric(
+-      "millisecond", record.time_duration.milliseconds,
+-      df->milliseconds_display(), df->milliseconds_style(), fmt,
+-      icu::MeasureUnit::getMillisecond(), false, display_negative_sign,
+-      negative_duration, separator, parts, strings);
+-
+-  if (df->nanoseconds_style() == JSDurationFormat::FieldStyle::kFractional) {
+-    // 1. Set value to value + AddFractionalDigits(durationFormat, duration).
+-    int64_t nanoseconds = record.time_duration.nanoseconds;
+-    int64_t microseconds =
+-        record.time_duration.microseconds + nanoseconds / 1000LL;
+-    nanoseconds = nanoseconds % 1000LL;
+-    OutputFractional(
+-        "microsecond", microseconds, 3, nanoseconds, df->microseconds_display(),
+-        df->microseconds_style(), nfOps, icu::MeasureUnit::getMicrosecond(),
+-        display_negative_sign, negative_duration, separator, parts, strings);
++  out.Integer("millisecond", time.milliseconds, df->milliseconds_display(),
++              df->milliseconds_style());
++  if (df->nanoseconds_style() == FieldStyle::kFractional) {
++    const auto nanos = absl::int128(time.nanoseconds) +
++                       absl::int128(time.microseconds) * 1000;
++    out.Fractional("microsecond", nanos, 1000, 3, df->microseconds_display(),
++                   df->microseconds_style(), min, max);
+     return;
+   }
+-  display_negative_sign = OutputLongShortNarrowOrNumeric(
+-      "microsecond", record.time_duration.microseconds,
+-      df->microseconds_display(), df->microseconds_style(), fmt,
+-      icu::MeasureUnit::getMicrosecond(), false, display_negative_sign,
+-      negative_duration, separator, parts, strings);
+-
+-  OutputLongShortNarrowOrNumeric(
+-      "nanosecond", record.time_duration.nanoseconds, df->nanoseconds_display(),
+-      df->nanoseconds_style(), fmt, icu::MeasureUnit::getNanosecond(), false,
+-      display_negative_sign, negative_duration, separator, parts, strings);
++  out.Integer("microsecond", time.microseconds, df->microseconds_display(),
++              df->microseconds_style());
++  out.Integer("nanosecond", time.nanoseconds, df->nanoseconds_display(),
++              df->nanoseconds_style());
+ }
+ 
+ JSListFormat::Style UnitListStyle(JSDurationFormat::Style style) {
+@@ -1046,15 +777,20 @@
+ };
+ 
+ using DurationList = std::vector<DurationListPart>;
+-using UnitStrings = std::vector<icu::UnicodeString>;
+ 
+ bool ComposeUnitList(const RustListFormatter& formatter,
+                      const UnitStrings& strings, DurationList* parts) {
+   std::vector<NodeIcu4xListElement> elements;
+   elements.reserve(strings.size());
++  std::vector<std::vector<uint16_t>> storage;
++  storage.reserve(strings.size());
+   for (const auto& string : strings) {
+-    elements.push_back({reinterpret_cast<const uint16_t*>(string.getBuffer()),
+-                        static_cast<size_t>(string.length())});
++    auto bytes = base::VectorOf(reinterpret_cast<const uint8_t*>(string.data()),
++                                string.size());
++    Utf8Decoder decoder(bytes);
++    auto& utf16 = storage.emplace_back(decoder.utf16_length());
++    decoder.Decode(utf16.data(), bytes);
++    elements.push_back({utf16.data(), utf16.size()});
+   }
+   return node_icu4x_list_format(
+       formatter.handle(), elements.data(), elements.size(),
+@@ -1074,29 +810,27 @@
+ template <typename T, bool Details,
+           MaybeDirectHandle<T> (*Format)(Isolate*, const DurationList&,
+                                          const UnitStrings&,
+-                                         const std::vector<std::vector<Part>>*,
+-                                         JSDurationFormat::Separator separator)>
++                                         const std::vector<std::vector<Part>>*)>
+ MaybeDirectHandle<T> PartitionDurationFormatPattern(
+     Isolate* isolate, DirectHandle<JSDurationFormat> df,
+     const DurationRecord& record) {
+-  std::string locale;
+-  if (!Intl::ToLanguageTag(*df->icu_locale()->raw()).To(&locale)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
++  std::string locale = df->locale()->ToStdString();
+   RustListFormatter formatter(locale, JSListFormat::Type::UNIT,
+                               UnitListStyle(df->style()));
+-  std::vector<std::vector<Part>> list;
+-  std::vector<std::vector<Part>>* parts = Details ? &list : nullptr;
+-  UnitStrings string_list;
+-
+-  DurationRecordToListOfFormattedNumber(
+-      df, *(df->icu_number_formatter()->raw()), record, parts, &string_list);
++  auto data_locale = locale.substr(0, locale.find("-u-")) + "-u-nu-" +
++                     df->numbering_system()->ToStdString();
++  DurationOutput output{std::move(data_locale), df->separator(), Details,
++                        DurationRecord::Sign(record) == -1, true, true, {}, {}};
++  RenderDuration(df, record, output);
++  if (!output.ok) {
++    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
++  }
+ 
+   DurationList formatted;
+-  if (!ComposeUnitList(formatter, string_list, &formatted)) {
++  if (!ComposeUnitList(formatter, output.strings, &formatted)) {
+     THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+   }
+-  return Format(isolate, formatted, string_list, parts, df->separator());
++  return Format(isolate, formatted, output.strings, Details ? &output.parts : nullptr);
+ }
+ 
+ #ifndef V8_TEMPORAL_SUPPORT
+@@ -1137,8 +871,7 @@
+ template <typename T, bool Details,
+           MaybeDirectHandle<T> (*Format)(Isolate*, const DurationList&,
+                                          const UnitStrings&,
+-                                         const std::vector<std::vector<Part>>*,
+-                                         JSDurationFormat::Separator)>
++                                         const std::vector<std::vector<Part>>*)>
+ MaybeDirectHandle<T> FormatCommon(Isolate* isolate,
+                                   DirectHandle<JSDurationFormat> df,
+                                   DirectHandle<Object> duration,
+@@ -1163,23 +896,22 @@
+ 
+ MaybeDirectHandle<String> FormattedToString(
+     Isolate* isolate, const DurationList& formatted, const UnitStrings& units,
+-    const std::vector<std::vector<Part>>* parts, JSDurationFormat::Separator) {
++    const std::vector<std::vector<Part>>* parts) {
+   DCHECK_NULL(parts);
+-  icu::UnicodeString result;
++  std::string result;
+   for (const auto& part : formatted) {
+     if (part.literal.empty()) {
+       result.append(units[part.index]);
+     } else {
+-      result.append(icu::UnicodeString::fromUTF8(part.literal));
++      result.append(part.literal);
+     }
+   }
+-  return Intl::ToString(isolate, result);
++  return isolate->factory()->NewStringFromUtf8(result);
+ }
+ 
+ MaybeDirectHandle<JSArray> FormattedListToJSArray(
+     Isolate* isolate, const DurationList& formatted, const UnitStrings&,
+-    const std::vector<std::vector<Part>>* parts,
+-    JSDurationFormat::Separator separator) {
++    const std::vector<std::vector<Part>>* parts) {
+   DCHECK_NOT_NULL(parts);
+   Factory* factory = isolate->factory();
+   DirectHandle<JSArray> array = factory->NewJSArray(0);
+@@ -1187,23 +919,16 @@
+   for (const auto& part : formatted) {
+     if (part.literal.empty()) {
+       for (const auto& it : parts->at(part.index)) {
+-        switch (it.part_type) {
+-          case Part::Type::kSeparator: {
+-            icu::UnicodeString sep(SeparatorToChar(separator));
+-            DirectHandle<String> separator_string;
+-            ASSIGN_RETURN_ON_EXCEPTION(isolate, separator_string,
+-                                       Intl::ToString(isolate, sep));
+-            Intl::AddElement(isolate, array, index++, factory->literal_string(),
+-                             separator_string);
+-          } break;
+-          case Part::Type::kFormatted:
+-            DirectHandle<String> type_string =
+-                factory->NewStringFromAsciiChecked(it.type.c_str());
+-            Maybe<int> index_after_add = Intl::AddNumberElements(
+-                isolate, it.formatted, array, index, type_string);
+-            MAYBE_RETURN(index_after_add, MaybeDirectHandle<JSArray>());
+-            index = index_after_add.FromJust();
+-            break;
++        DirectHandle<String> value;
++        ASSIGN_RETURN_ON_EXCEPTION(isolate, value,
++                                   factory->NewStringFromUtf8(it.value));
++        auto type = Intl::NumberPartType(isolate, it.kind);
++        if (it.unit == nullptr) {
++          Intl::AddElement(isolate, array, index++, type, value);
++        } else {
++          Intl::AddElement(isolate, array, index++, type, value,
++                           factory->unit_string(),
++                           factory->NewStringFromAsciiChecked(it.unit));
+         }
+       }
+     } else {
+diff --git a/deps/v8/src/objects/js-duration-format.h b/deps/v8/src/objects/js-duration-format.h
+--- a/deps/v8/src/objects/js-duration-format.h
++++ b/deps/v8/src/objects/js-duration-format.h
+@@ -16,13 +16,6 @@
+ 
+ // Has to be the last include (doesn't have include guards):
+ #include "src/objects/object-macros.h"
+-
+-namespace U_ICU_NAMESPACE {
+-class Locale;
+-namespace number {
+-class LocalizedNumberFormatter;
+-}  // namespace number
+-}  // namespace U_ICU_NAMESPACE
+ 
+ namespace v8 {
+ namespace internal {
+@@ -172,10 +165,6 @@
+   static_assert(MicrosecondsStyleBits::is_valid(FieldStyle::kStyle4Max));
+   static_assert(NanosecondsStyleBits::is_valid(FieldStyle::kStyle4Max));
+ 
+-  DECL_ACCESSORS(icu_locale, Tagged<Managed<icu::Locale>>)
+-  DECL_ACCESSORS(icu_number_formatter,
+-                 Tagged<Managed<icu::number::LocalizedNumberFormatter>>)
+-
+   DECL_PRINTER(JSDurationFormat)
+ 
+   TQ_OBJECT_CONSTRUCTORS(JSDurationFormat)
+diff --git a/deps/v8/src/objects/js-duration-format-inl.h b/deps/v8/src/objects/js-duration-format-inl.h
+--- a/deps/v8/src/objects/js-duration-format-inl.h
++++ b/deps/v8/src/objects/js-duration-format-inl.h
+@@ -23,9 +23,6 @@
+ #include "torque-generated/src/objects/js-duration-format-tq-inl.inc"
+ 
+ TQ_OBJECT_CONSTRUCTORS_IMPL(JSDurationFormat)
+-
+-ACCESSORS(JSDurationFormat, icu_locale, Tagged<Managed<icu::Locale>>,
+-          kIcuLocaleOffset)
+ 
+ #define IMPL_INLINE_SETTER_GETTER(T, n, B, f, M)           \
+   inline void JSDurationFormat::set_##n(T value) {         \
+@@ -96,9 +93,6 @@
+   return v;
+ }
+ 
+-ACCESSORS(JSDurationFormat, icu_number_formatter,
+-          Tagged<Managed<icu::number::LocalizedNumberFormatter>>,
+-          kIcuNumberFormatterOffset)
+ }  // namespace internal
+ }  // namespace v8
+ 
+diff --git a/deps/v8/src/objects/js-duration-format.tq b/deps/v8/src/objects/js-duration-format.tq
+--- a/deps/v8/src/objects/js-duration-format.tq
++++ b/deps/v8/src/objects/js-duration-format.tq
+@@ -43,7 +43,6 @@
+ extern class JSDurationFormat extends JSObject {
+   style_flags: SmiTagged<JSDurationFormatStyleFlags>;
+   display_flags: SmiTagged<JSDurationFormatDisplayFlags>;
+-  icu_locale: Foreign;  // Managed<icu::Locale>
+-  icu_number_formatter:
+-      Foreign;  // Managed<icu::number::LocalizedNumberFormatter>
++  locale: String;
++  numbering_system: String;
+ }
+diff --git a/deps/v8/src/diagnostics/objects-printer.cc b/deps/v8/src/diagnostics/objects-printer.cc
+--- a/deps/v8/src/diagnostics/objects-printer.cc
++++ b/deps/v8/src/diagnostics/objects-printer.cc
+@@ -3600,8 +3600,8 @@
+   JSObjectPrintHeader(os, *this, "JSDurationFormat");
+   os << "\n - style_flags: " << style_flags();
+   os << "\n - display_flags: " << display_flags();
+-  os << "\n - icu locale: " << Brief(icu_locale());
+-  os << "\n - icu number formatter: " << Brief(icu_number_formatter());
++  os << "\n - locale: " << Brief(locale());
++  os << "\n - numbering system: " << Brief(numbering_system());
+   JSObjectPrintBody(os, *this);
+ }
+ 
+diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-number-format.cc
+--- a/deps/v8/src/objects/js-number-format.cc
++++ b/deps/v8/src/objects/js-number-format.cc
+@@ -21,12 +21,6 @@
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/option-utils.h"
+ #include "src/strings/char-predicates-inl.h"
+-#pragma GCC diagnostic push
+-#pragma GCC diagnostic ignored "-Wshadow"
+-#include "unicode/formattedvalue.h"
+-#include "unicode/unum.h"
+-#pragma GCC diagnostic pop
+-
+ namespace v8 {
+ namespace internal {
+ 
+@@ -173,18 +167,6 @@
+ }
+ 
+ }  // namespace
+-const icu::UnicodeString JSNumberFormat::NumberingSystemFromSkeleton(
+-    const icu::UnicodeString& skeleton) {
+-  const char numbering_system[] = "numbering-system/";
+-  int32_t index = skeleton.indexOf(numbering_system);
+-  if (index < 0) return "latn";
+-  index += static_cast<int32_t>(std::strlen(numbering_system));
+-  const icu::UnicodeString res = skeleton.tempSubString(index);
+-  index = res.indexOf(" ");
+-  if (index < 0) return res;
+-  return res.tempSubString(0, index);
+-}
+-
+ DirectHandle<String> Intl::NotationAsString(Isolate* isolate,
+                                             Intl::Notation notation) {
+   switch (notation) {
+@@ -765,203 +747,6 @@
+ }
+ 
+ namespace {
+-bool cmp_NumberFormatSpan(const NumberFormatSpan& a,
+-                          const NumberFormatSpan& b) {
+-  // Regions that start earlier should be encountered earlier.
+-  if (a.begin_pos < b.begin_pos) return true;
+-  if (a.begin_pos > b.begin_pos) return false;
+-  // For regions that start in the same place, regions that last longer should
+-  // be encountered earlier.
+-  if (a.end_pos < b.end_pos) return false;
+-  if (a.end_pos > b.end_pos) return true;
+-  // For regions that are exactly the same, one of them must be the "literal"
+-  // backdrop we added, which has a field_id of -1, so consider higher field_ids
+-  // to be later.
+-  return a.field_id < b.field_id;
+-}
+-
+-}  // namespace
+-
+-// Flattens a list of possibly-overlapping "regions" to a list of
+-// non-overlapping "parts". At least one of the input regions must span the
+-// entire space of possible indexes. The regions parameter will sorted in-place
+-// according to some criteria; this is done for performance to avoid copying the
+-// input.
+-std::vector<NumberFormatSpan> FlattenRegionsToParts(
+-    std::vector<NumberFormatSpan>* regions) {
+-  // The intention of this algorithm is that it's used to translate ICU "fields"
+-  // to JavaScript "parts" of a formatted string. Each ICU field and JavaScript
+-  // part has an integer field_id, which corresponds to something like "grouping
+-  // separator", "fraction", or "percent sign", and has a begin and end
+-  // position. Here's a diagram of:
+-
+-  // var nf = new Intl.NumberFormat(['de'], {style:'currency',currency:'EUR'});
+-  // nf.formatToParts(123456.78);
+-
+-  //               :       6
+-  //  input regions:    0000000211 7
+-  // ('-' means -1):    ------------
+-  // formatted string: "123.456,78 €"
+-  // output parts:      0006000211-7
+-
+-  // To illustrate the requirements of this algorithm, here's a contrived and
+-  // convoluted example of inputs and expected outputs:
+-
+-  //              :          4
+-  //              :      22 33    3
+-  //              :      11111   22
+-  // input regions:     0000000  111
+-  //              :     ------------
+-  // formatted string: "abcdefghijkl"
+-  // output parts:      0221340--231
+-  // (The characters in the formatted string are irrelevant to this function.)
+-
+-  // We arrange the overlapping input regions like a mountain range where
+-  // smaller regions are "on top" of larger regions, and we output a birds-eye
+-  // view of the mountains, so that smaller regions take priority over larger
+-  // regions.
+-  std::sort(regions->begin(), regions->end(), cmp_NumberFormatSpan);
+-  std::vector<size_t> overlapping_region_index_stack;
+-  // At least one item in regions must be a region spanning the entire string.
+-  // Due to the sorting above, the first item in the vector will be one of them.
+-  overlapping_region_index_stack.push_back(0);
+-  NumberFormatSpan top_region = regions->at(0);
+-  size_t region_iterator = 1;
+-  int32_t entire_size = top_region.end_pos;
+-
+-  std::vector<NumberFormatSpan> out_parts;
+-
+-  // The "climber" is a cursor that advances from left to right climbing "up"
+-  // and "down" the mountains. Whenever the climber moves to the right, that
+-  // represents an item of output.
+-  int32_t climber = 0;
+-  while (climber < entire_size) {
+-    int32_t next_region_begin_pos;
+-    if (region_iterator < regions->size()) {
+-      next_region_begin_pos = regions->at(region_iterator).begin_pos;
+-    } else {
+-      // finish off the rest of the input by proceeding to the end.
+-      next_region_begin_pos = entire_size;
+-    }
+-
+-    if (climber < next_region_begin_pos) {
+-      while (top_region.end_pos < next_region_begin_pos) {
+-        if (climber < top_region.end_pos) {
+-          // step down
+-          out_parts.push_back(NumberFormatSpan(top_region.field_id, climber,
+-                                               top_region.end_pos));
+-          climber = top_region.end_pos;
+-        } else {
+-          // drop down
+-        }
+-        overlapping_region_index_stack.pop_back();
+-        top_region = regions->at(overlapping_region_index_stack.back());
+-      }
+-      if (climber < next_region_begin_pos) {
+-        // cross a plateau/mesa/valley
+-        out_parts.push_back(NumberFormatSpan(top_region.field_id, climber,
+-                                             next_region_begin_pos));
+-        climber = next_region_begin_pos;
+-      }
+-    }
+-    if (region_iterator < regions->size()) {
+-      overlapping_region_index_stack.push_back(region_iterator++);
+-      top_region = regions->at(overlapping_region_index_stack.back());
+-    }
+-  }
+-  return out_parts;
+-}
+-
+-namespace {
+-Maybe<int> ConstructParts(Isolate* isolate,
+-                          const icu::FormattedValue& formatted,
+-                          DirectHandle<JSArray> result, int start_index,
+-                          bool style_is_unit, bool is_nan, bool output_source,
+-                          bool output_unit, DirectHandle<String> unit) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeString formatted_text = formatted.toString(status);
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-  int32_t length = formatted_text.length();
+-  int index = start_index;
+-  if (length == 0) return Just(index);
+-
+-  std::vector<NumberFormatSpan> regions;
+-  // Add a "literal" backdrop for the entire string. This will be used if no
+-  // other region covers some part of the formatted string. It's possible
+-  // there's another field with exactly the same begin and end as this backdrop,
+-  // in which case the backdrop's field_id of -1 will give it lower priority.
+-  regions.push_back(NumberFormatSpan(-1, 0, formatted_text.length()));
+-  Intl::FormatRangeSourceTracker tracker;
+-  {
+-    icu::ConstrainedFieldPosition cfpos;
+-    while (formatted.nextPosition(cfpos, status)) {
+-      int32_t category = cfpos.getCategory();
+-      int32_t field = cfpos.getField();
+-      int32_t start = cfpos.getStart();
+-      int32_t limit = cfpos.getLimit();
+-      if (category == UFIELD_CATEGORY_NUMBER_RANGE_SPAN) {
+-        DCHECK_LE(field, 2);
+-        tracker.Add(field, start, limit);
+-      } else {
+-        regions.push_back(NumberFormatSpan(field, start, limit));
+-      }
+-    }
+-  }
+-
+-  std::vector<NumberFormatSpan> parts = FlattenRegionsToParts(&regions);
+-
+-  for (auto it = parts.begin(); it < parts.end(); it++) {
+-    NumberFormatSpan part = *it;
+-    DirectHandle<String> field_type_string =
+-        isolate->factory()->literal_string();
+-    if (part.field_id != -1) {
+-      if (style_is_unit && static_cast<UNumberFormatFields>(part.field_id) ==
+-                               UNUM_PERCENT_FIELD) {
+-        // Special case when style is unit.
+-        field_type_string = isolate->factory()->unit_string();
+-      } else {
+-        field_type_string =
+-            Intl::NumberFieldToType(isolate, part, formatted_text, is_nan);
+-      }
+-    }
+-    DirectHandle<String> substring;
+-    ASSIGN_RETURN_ON_EXCEPTION(
+-        isolate, substring,
+-        Intl::ToString(isolate, formatted_text, part.begin_pos, part.end_pos));
+-
+-    if (output_source) {
+-      Intl::AddElement(
+-          isolate, result, index, field_type_string, substring,
+-          isolate->factory()->source_string(),
+-          Intl::SourceString(isolate,
+-                             tracker.GetSource(part.begin_pos, part.end_pos)));
+-    } else {
+-      if (output_unit) {
+-        Intl::AddElement(isolate, result, index, field_type_string, substring,
+-                         isolate->factory()->unit_string(), unit);
+-      } else {
+-        Intl::AddElement(isolate, result, index, field_type_string, substring);
+-      }
+-    }
+-    ++index;
+-  }
+-  JSObject::ValidateElements(isolate, *result);
+-  return Just(index);
+-}
+-
+-}  // namespace
+-
+-Maybe<int> Intl::AddNumberElements(Isolate* isolate,
+-                                   const icu::FormattedValue& formatted,
+-                                   DirectHandle<JSArray> result,
+-                                   int start_index, DirectHandle<String> unit) {
+-  return ConstructParts(isolate, formatted, result, start_index, true, false,
+-                        false, true, unit);
+-}
+-
+-namespace {
+ 
+ struct RustNumberPart {
+   uint8_t kind;
+@@ -1070,22 +855,15 @@
+ MaybeDirectHandle<JSArray> RustNumberArray(Isolate* isolate,
+                                          const RustNumberParts& parts,
+                                          bool range) {
+-  constexpr std::array<const char*, 17> types{
+-      "literal", "integer", "group", "decimal", "fraction", "plusSign",
+-      "minusSign", "percentSign", "exponentSeparator", "exponentMinusSign",
+-      "exponentInteger", "nan", "infinity", "approximatelySign", "compact",
+-      "unit", "currency",
+-  };
+   Factory* factory = isolate->factory();
+   const std::array sources{factory->shared_string(), factory->startRange_string(),
+                            factory->endRange_string()};
+   DirectHandle<JSArray> result = factory->NewJSArray(0);
+   int index = 0;
+   for (const auto& [kind, source, text] : parts) {
+-    CHECK_LT(kind, types.size());
+     DirectHandle<String> part;
+     ASSIGN_RETURN_ON_EXCEPTION(isolate, part, factory->NewStringFromUtf8(text));
+-    auto type = factory->NewStringFromAsciiChecked(types[kind]);
++    auto type = Intl::NumberPartType(isolate, kind);
+     if (range) {
+       CHECK_LT(source, sources.size());
+       Intl::AddElement(isolate, result, index++, type, part,
+diff --git a/deps/v8/src/objects/js-number-format.h b/deps/v8/src/objects/js-number-format.h
+--- a/deps/v8/src/objects/js-number-format.h
++++ b/deps/v8/src/objects/js-number-format.h
+@@ -71,8 +71,7 @@
+ 
+   V8_EXPORT_PRIVATE static const std::set<std::string>& GetAvailableLocales();
+ 
+-  static const icu::UnicodeString NumberingSystemFromSkeleton(
+-      const icu::UnicodeString& skeleton);
++
+ 
+   DECL_PRINTER(JSNumberFormat)
+ 
+diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -2503,59 +2503,15 @@
+ 
+ constexpr uint16_t kInfinityChar = 0x221e;
+ 
+-DirectHandle<String> Intl::NumberFieldToType(Isolate* isolate,
+-                                             const NumberFormatSpan& part,
+-                                             const icu::UnicodeString& text,
+-                                             bool is_nan) {
+-  switch (static_cast<UNumberFormatFields>(part.field_id)) {
+-    case UNUM_INTEGER_FIELD:
+-      if (is_nan) return isolate->factory()->nan_string();
+-      if (text.charAt(part.begin_pos) == kInfinityChar ||
+-          // en-US-POSIX output "INF" for Infinity
+-          (part.end_pos - part.begin_pos == 3 &&
+-           text.tempSubString(part.begin_pos, 3) == "INF")) {
+-        return isolate->factory()->infinity_string();
+-      }
+-      return isolate->factory()->integer_string();
+-    case UNUM_FRACTION_FIELD:
+-      return isolate->factory()->fraction_string();
+-    case UNUM_DECIMAL_SEPARATOR_FIELD:
+-      return isolate->factory()->decimal_string();
+-    case UNUM_GROUPING_SEPARATOR_FIELD:
+-      return isolate->factory()->group_string();
+-    case UNUM_CURRENCY_FIELD:
+-      return isolate->factory()->currency_string();
+-    case UNUM_PERCENT_FIELD:
+-      return isolate->factory()->percentSign_string();
+-    case UNUM_SIGN_FIELD:
+-      return (text.charAt(part.begin_pos) == '+')
+-                 ? isolate->factory()->plusSign_string()
+-                 : isolate->factory()->minusSign_string();
+-    case UNUM_EXPONENT_SYMBOL_FIELD:
+-      return isolate->factory()->exponentSeparator_string();
+-
+-    case UNUM_EXPONENT_SIGN_FIELD:
+-      return isolate->factory()->exponentMinusSign_string();
+-
+-    case UNUM_EXPONENT_FIELD:
+-      return isolate->factory()->exponentInteger_string();
+-
+-    case UNUM_PERMILL_FIELD:
+-      // We're not creating any permill formatter, and it's not even clear how
+-      // that would be possible with the ICU API.
+-      UNREACHABLE();
+-
+-    case UNUM_COMPACT_FIELD:
+-      return isolate->factory()->compact_string();
+-    case UNUM_MEASURE_UNIT_FIELD:
+-      return isolate->factory()->unit_string();
+-
+-    case UNUM_APPROXIMATELY_SIGN_FIELD:
+-      return isolate->factory()->approximatelySign_string();
+-
+-    default:
+-      UNREACHABLE();
+-  }
++DirectHandle<String> Intl::NumberPartType(Isolate* isolate, uint8_t kind) {
++  constexpr std::array<const char*, 17> types{
++      "literal", "integer", "group", "decimal", "fraction", "plusSign",
++      "minusSign", "percentSign", "exponentSeparator", "exponentMinusSign",
++      "exponentInteger", "nan", "infinity", "approximatelySign", "compact",
++      "unit", "currency",
++  };
++  CHECK_LT(kind, types.size());
++  return isolate->factory()->NewStringFromAsciiChecked(types[kind]);
+ }
+ 
+ // A helper function to convert the FormattedValue for several Intl objects.
+diff --git a/deps/v8/src/objects/intl-objects.h b/deps/v8/src/objects/intl-objects.h
+--- a/deps/v8/src/objects/intl-objects.h
++++ b/deps/v8/src/objects/intl-objects.h
+@@ -35,7 +35,6 @@
+ class TimeZone;
+ class UnicodeString;
+ namespace number {
+-class LocalizedNumberFormatter;
+ class Notation;
+ }  //  namespace number
+ }  // namespace U_ICU_NAMESPACE
+@@ -52,23 +51,9 @@
+   V(icu::RelativeDateTimeFormatter, kIcuRelativeDateTimeFormatterTag) \
+   V(icu::ListFormatter, kIcuListFormatterTag)                         \
+   V(RustCollator, kIcuCollatorTag)                                    \
+-  V(icu::PluralRules, kIcuPluralRulesTag)                             \
+-  V(icu::number::LocalizedNumberFormatter, kIcuLocalizedNumberFormatterTag)
++  V(icu::PluralRules, kIcuPluralRulesTag)
+ ICU_EXTERNAL_POINTER_TAG_LIST(ASSIGN_EXTERNAL_POINTER_TAG_FOR_MANAGED)
+ #undef ICU_EXTERNAL_POINTER_TAG_LIST
+-
+-struct NumberFormatSpan {
+-  int32_t field_id;
+-  int32_t begin_pos;
+-  int32_t end_pos;
+-
+-  NumberFormatSpan() = default;
+-  NumberFormatSpan(int32_t field_id, int32_t begin_pos, int32_t end_pos)
+-      : field_id(field_id), begin_pos(begin_pos), end_pos(end_pos) {}
+-};
+-
+-V8_EXPORT_PRIVATE std::vector<NumberFormatSpan> FlattenRegionsToParts(
+-    std::vector<NumberFormatSpan>* regions);
+ 
+ class JSCollator;
+ 
+@@ -267,11 +252,7 @@
+   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<String> FormattedToString(
+       Isolate* isolate, const icu::FormattedValue& formatted);
+ 
+-  // Helper function to convert number field id to type string.
+-  static DirectHandle<String> NumberFieldToType(Isolate* isolate,
+-                                                const NumberFormatSpan& part,
+-                                                const icu::UnicodeString& text,
+-                                                bool is_nan);
++  static DirectHandle<String> NumberPartType(Isolate* isolate, uint8_t kind);
+ 
+   // A helper function to implement formatToParts which add element to array as
+   // $array[$index] = { type: $field_type_string, value: $value }
+@@ -289,13 +270,6 @@
+                          DirectHandle<String> value,
+                          DirectHandle<String> additional_property_name,
+                          DirectHandle<String> additional_property_value);
+-
+-  // A helper function to implement formatToParts which add element to array
+-  static Maybe<int> AddNumberElements(Isolate* isolate,
+-                                      const icu::FormattedValue& formatted,
+-                                      DirectHandle<JSArray> result,
+-                                      int start_index,
+-                                      DirectHandle<String> unit);
+ 
+   // In ECMA 402 v1, Intl constructors supported a mode of operation
+   // where calling them with an existing object as a receiver would

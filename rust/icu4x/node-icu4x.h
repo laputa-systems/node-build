@@ -77,6 +77,11 @@ bool node_icu4x_format_decimal(
 
 typedef void (*node_icu4x_datetime_part)(void*, const char*, size_t,
                                         const char*, size_t);
+/* Styles: 0 omitted, 1 full, 2 long, 3 medium, 4 short. */
+ptrdiff_t node_icu4x_datetime_pattern(
+    const uint8_t* locale, size_t locale_len, const uint8_t* skeleton,
+    size_t skeleton_len, uint8_t date_style, uint8_t time_style,
+    uint8_t* output, size_t capacity);
 bool node_icu4x_format_datetime(
     const char* locale, size_t locale_len, const char* pattern,
     size_t pattern_len, const char* zone, size_t zone_len, int32_t offset,

@@ -1,0 +1,67 @@
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -557,23 +557,48 @@
+ 
+ namespace {
+ 
+-// Build the shortened locale; eg, convert xx_Yyyy_ZZ  to xx_ZZ.
+-//
+-// If locale has a script tag then return true and the locale without the
+-// script else return false and an empty string.
+-bool RemoveLocaleScriptTag(const std::string& icu_locale,
+-                           std::string* locale_less_script) {
+-  icu::Locale new_locale = icu::Locale::createCanonical(icu_locale.c_str());
+-  const char* icu_script = new_locale.getScript();
+-  if (icu_script == nullptr || strlen(icu_script) == 0) {
+-    *locale_less_script = std::string();
+-    return false;
++bool RemoveLocaleScriptTag(std::string_view tag, std::string* locale_less_script) {
++  const auto alpha = [](char c) {
++    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
++  };
++  const auto is_script = [alpha](std::string_view subtag) {
++    return subtag.size() == 4 &&
++           std::all_of(subtag.begin(), subtag.end(), alpha);
++  };
++  const auto language_end = tag.find('-');
++  if (language_end == std::string_view::npos) return false;
++  auto tail = tag.substr(language_end + 1);
++  if (!is_script(tail.substr(0, tail.find('-')))) return false;
++  std::string canonical(tag.size(), '\0');
++  auto canonicalize = [&] {
++    return node_icu4x_canonicalize_locale(
++        reinterpret_cast<const uint8_t*>(tag.data()), tag.size(),
++        reinterpret_cast<uint8_t*>(canonical.data()), canonical.size());
++  };
++  const ptrdiff_t length = canonicalize();
++  if (length < 0) return false;
++  const bool retry = static_cast<size_t>(length) > canonical.size();
++  canonical.resize(static_cast<size_t>(length));
++  if (retry) CHECK_EQ(canonicalize(), length);
++  const auto canonical_language_end = canonical.find('-');
++  std::string shortened = canonical.substr(0, canonical_language_end);
++  if (canonical_language_end != std::string::npos) {
++    auto rest = std::string_view(canonical).substr(canonical_language_end + 1);
++    auto first = rest.substr(0, rest.find('-'));
++    if (is_script(first)) {
++      rest.remove_prefix(std::min(rest.size(), first.size() + 1));
++      first = rest.substr(0, rest.find('-'));
++    }
++    const bool alpha_region =
++        first.size() == 2 && std::all_of(first.begin(), first.end(), alpha);
++    const bool numeric_region =
++        first.size() == 3 && std::all_of(first.begin(), first.end(),
++                                        [](char c) { return c >= '0' && c <= '9'; });
++    if (alpha_region || numeric_region) {
++      shortened.append("-").append(first);
++    }
+   }
+-
+-  const char* icu_language = new_locale.getLanguage();
+-  const char* icu_country = new_locale.getCountry();
+-  icu::Locale short_locale = icu::Locale(icu_language, icu_country);
+-  *locale_less_script = short_locale.getName();
++  *locale_less_script = std::move(shortened);
+   return true;
+ }
+ 

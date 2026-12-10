@@ -12,7 +12,7 @@ from pathlib import Path
 
 from buildlib import hashing, locks
 
-from buildsys import icu4x, inputs, recipes, regexp_data, temporal_data
+from buildsys import icu4x, inputs, recipes, regexp_data
 from buildsys.product import NODE_VERSION
 from buildsys.release import clean_build_revision
 
@@ -114,7 +114,6 @@ LIST_PATCH = GRAPHEME_PATCH.with_name("icu4x-list.patch")
 PLURAL_PATCH = GRAPHEME_PATCH.with_name("icu4x-plural.patch")
 RELATIVE_PATCH = GRAPHEME_PATCH.with_name("icu4x-relative-time.patch")
 NUMBER_PATCH = GRAPHEME_PATCH.with_name("icu4x-number-format.patch")
-ROUNDING_PATCH = GRAPHEME_PATCH.with_name("icu4x-decimal-rounding.patch")
 DURATION_PATCH = GRAPHEME_PATCH.with_name("icu4x-duration-format.patch")
 DISPLAY_NAMES_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-names.patch")
 DISPLAY_REGION_CALENDAR_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-region-calendar.patch")
@@ -139,6 +138,13 @@ DISPLAY_NAMES_CLOSURE_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-names-clos
 RESOLVED_LOCALE_PATCH = GRAPHEME_PATCH.with_name("icu4x-resolved-locale.patch")
 RELATIVE_CLOSURE_PATCH = GRAPHEME_PATCH.with_name("icu4x-relative-closure.patch")
 PLURAL_CLOSURE_PATCH = GRAPHEME_PATCH.with_name("icu4x-plural-closure.patch")
+NUMBER_CLOSURE_PATCH = GRAPHEME_PATCH.with_name("icu4x-number-closure.patch")
+DURATION_CLOSURE_PATCH = GRAPHEME_PATCH.with_name("icu4x-duration-closure.patch")
+NODE_RUNTIME_PATCH = GRAPHEME_PATCH.with_name("icu4x-node-runtime.patch")
+LOCALE_INVENTORY_CLOSURE_PATCH = GRAPHEME_PATCH.with_name("icu4x-locale-inventory-closure.patch")
+INTL_CLEANUP_PATCH = GRAPHEME_PATCH.with_name("icu4x-intl-cleanup.patch")
+DATETIME_CLOSURE_PATCH = GRAPHEME_PATCH.with_name("icu4x-datetime-closure.patch")
+ICU4C_REMOVAL_PATCH = GRAPHEME_PATCH.with_name("icu4x-remove-icu4c.patch")
 REGEXP_CASE_DATA = "node-regexp-case-data.h"
 
 PRODUCT_PATCHES = (
@@ -166,55 +172,9 @@ HELP_PATCHES = (
 )
 
 
-ICU_PATCHES = (
-    (
-        "tools/icu/icu_small.json",
-        """    "brkitr": "locales",
-    "coll": "locales",
-    "curr": "locales",
-    "lang": "none",
-    "rbnf": "none",
-    "region": "none",
-    "zone": "locales",
-    "converters": "none",
-    "stringprep": "locales",
-    "translit": "locales",
-    "brkfiles": "leavealone",
-    "brkdict": "leavealone",
-    "confusables": "none",
-    "unit": "locales"
-  },
-  "remove": [
-    "cnvalias.icu",
-    "postalCodeData.res",
-    "genderList.res",""",
-        """    "brkitr": "none",
-    "coll": "locales",
-    "curr": "locales",
-    "lang": "none",
-    "rbnf": "none",
-    "region": "none",
-    "zone": "locales",
-    "converters": "none",
-    "stringprep": "locales",
-    "translit": "locales",
-    "brkfiles": "none",
-    "brkdict": "none",
-    "confusables": "none",
-    "unit": "locales"
-  },
-  "remove": [
-    "cnvalias.icu",
-    "postalCodeData.res",
-    "genderList.res",
-    "brkitr/root.res",""",
-    ),
-)
-
-
 def apply_product_patches(source: Path, triple: str) -> list[str]:
     applied: list[str] = []
-    for relative, old, new in HELP_PATCHES + ICU_PATCHES + (PRODUCT_PATCHES if triple == "aarch64-apple-darwin" else ()):
+    for relative, old, new in HELP_PATCHES + (PRODUCT_PATCHES if triple == "aarch64-apple-darwin" else ()):
         target = source / relative
         text = target.read_text(encoding="utf-8")
         if text.count(new) == 1 and text.count(old) == new.count(old):
@@ -275,7 +235,6 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, PLURAL_PATCH)
     _apply_patch(target, RELATIVE_PATCH)
     _apply_patch(target, NUMBER_PATCH)
-    _apply_patch(target, ROUNDING_PATCH)
     _apply_patch(target, DURATION_PATCH)
     _apply_patch(target, DISPLAY_NAMES_PATCH)
     _apply_patch(target, DISPLAY_REGION_CALENDAR_PATCH)
@@ -302,6 +261,13 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, RESOLVED_LOCALE_PATCH)
     _apply_patch(target, RELATIVE_CLOSURE_PATCH)
     _apply_patch(target, PLURAL_CLOSURE_PATCH)
+    _apply_patch(target, NUMBER_CLOSURE_PATCH)
+    _apply_patch(target, DURATION_CLOSURE_PATCH)
+    _apply_patch(target, NODE_RUNTIME_PATCH)
+    _apply_patch(target, LOCALE_INVENTORY_CLOSURE_PATCH)
+    _apply_patch(target, INTL_CLEANUP_PATCH)
+    _apply_patch(target, DATETIME_CLOSURE_PATCH)
+    _apply_patch(target, ICU4C_REMOVAL_PATCH)
     stack_marker.write_bytes(stack_fingerprint)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
@@ -389,7 +355,6 @@ def recipe_fingerprint(recipe: dict) -> str:
             "plural_patch_sha256": hashing.sha256_file(PLURAL_PATCH),
             "relative_patch_sha256": hashing.sha256_file(RELATIVE_PATCH),
             "number_patch_sha256": hashing.sha256_file(NUMBER_PATCH),
-            "rounding_patch_sha256": hashing.sha256_file(ROUNDING_PATCH),
             "duration_patch_sha256": hashing.sha256_file(DURATION_PATCH),
             "display_names_patch_sha256": hashing.sha256_file(DISPLAY_NAMES_PATCH),
             "display_region_calendar_patch_sha256": hashing.sha256_file(DISPLAY_REGION_CALENDAR_PATCH),
@@ -415,6 +380,13 @@ def recipe_fingerprint(recipe: dict) -> str:
             "resolved_locale_patch_sha256": hashing.sha256_file(RESOLVED_LOCALE_PATCH),
             "relative_closure_patch_sha256": hashing.sha256_file(RELATIVE_CLOSURE_PATCH),
             "plural_closure_patch_sha256": hashing.sha256_file(PLURAL_CLOSURE_PATCH),
+            "number_closure_patch_sha256": hashing.sha256_file(NUMBER_CLOSURE_PATCH),
+            "duration_closure_patch_sha256": hashing.sha256_file(DURATION_CLOSURE_PATCH),
+            "node_runtime_patch_sha256": hashing.sha256_file(NODE_RUNTIME_PATCH),
+            "locale_inventory_closure_patch_sha256": hashing.sha256_file(LOCALE_INVENTORY_CLOSURE_PATCH),
+            "intl_cleanup_patch_sha256": hashing.sha256_file(INTL_CLEANUP_PATCH),
+            "datetime_closure_patch_sha256": hashing.sha256_file(DATETIME_CLOSURE_PATCH),
+            "icu4c_removal_patch_sha256": hashing.sha256_file(ICU4C_REMOVAL_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -471,6 +443,51 @@ def built_node(source: Path) -> Path:
     if not candidate.exists():
         raise BuildError(f"build produced no binary: {candidate}")
     return candidate
+
+
+def audit_icu4c_symbols(out: Path) -> dict[str, str]:
+    digests = {}
+    for name in ("node", "mksnapshot", "node_mksnapshot"):
+        executable = out / name
+        try:
+            result = subprocess.run(
+                ["nm", "-an", str(executable)], capture_output=True, text=True,
+                env={**os.environ, "LC_ALL": "C"}, check=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise BuildError(f"could not audit symbols in {executable}: {error}") from error
+        symbols = [line.split()[-1] for line in result.stdout.splitlines() if line.strip()]
+        if "main" not in symbols and "_main" not in symbols:
+            raise BuildError(f"no unstripped symbol table in {executable}")
+        legacy = [symbol for symbol in symbols if symbol.endswith("_78")]
+        if legacy:
+            raise BuildError(f"ICU4C symbols in {executable}: {', '.join(legacy[:8])}")
+        print(f"{name}: 0 ICU4C _78 symbols (nm -an)")
+        digests[name] = hashing.sha256_file(executable)
+    return digests
+
+
+def audit_icu4c_links(out: Path) -> None:
+    archives = {"libicudata.a", "libicui18n.a", "libicuuc.a", "libicuucx.a", "libicustubdata.a"}
+    for name in ("node", "mksnapshot", "node_mksnapshot"):
+        executable = out / name
+        escaped = str(executable.resolve()).replace(" ", "?")
+        record = out / ".deps" / (escaped.lstrip("/") + ".d")
+        try:
+            command = record.read_text(encoding="utf-8").split("\n", 1)[0]
+            prefix, args = command.split(" := ", 1)
+            if prefix != f"cmd_{escaped}":
+                raise ValueError("unexpected target in link record")
+            tokens = shlex.split(args)
+        except (OSError, ValueError) as error:
+            raise BuildError(f"could not audit link inputs for {executable}: {error}") from error
+        inputs = {Path(token).name for arg in tokens for token in arg.split(",")}
+        inputs.update(f"lib{token[2:]}.a" for token in tuple(inputs) if token.startswith("-l"))
+        if forbidden := sorted(inputs & archives):
+            raise BuildError(f"ICU4C link inputs for {name}: {', '.join(forbidden)}")
+        if "libnode_icu4x.a" not in inputs:
+            raise BuildError(f"missing static ICU4X link input for {name}")
+        print(f"{name}: libnode_icu4x.a present, no ICU4C link inputs")
 
 
 def source_record(item: locks.Input) -> dict:
@@ -540,10 +557,6 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
     source_revision = clean_build_revision(repo_root)
     source = ensure_extracted(repo_root, triple)
     prepare_segmenter_archive(repo_root, source, triple, jobs)
-    try:
-        temporal_data.stage(source)
-    except (OSError, ValueError) as error:
-        raise BuildError(f"could not stage Temporal time-zone data: {error}") from error
     compiler_cache = {"kind": cache.value}
     if cache is CompilerCache.KACHE:
         compiler_cache["version"] = kache_version()
@@ -551,11 +564,13 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         run_configure(source, repo_root, triple, recipe, cache)
     run_make(source, recipe, jobs, work_dir(repo_root, triple) / "make.log", cache)
     binary = built_node(source)
+    audit_icu4c_links(binary.parent)
+    audited_binaries = audit_icu4c_symbols(binary.parent)
     applied = [
         *apply_product_patches(source, triple), GRAPHEME_PATCH.name, SEGMENTER_PATCH.name,
         NORMALIZATION_PATCH.name, CASING_PATCH.name, PROPERTIES_PATCH.name,
         REGEXP_PATCH.name, COLLATION_PATCH.name, LIST_PATCH.name, PLURAL_PATCH.name,
-        RELATIVE_PATCH.name, NUMBER_PATCH.name, ROUNDING_PATCH.name, DURATION_PATCH.name,
+        RELATIVE_PATCH.name, NUMBER_PATCH.name, DURATION_PATCH.name,
         DISPLAY_NAMES_PATCH.name, DISPLAY_REGION_CALENDAR_PATCH.name, DISPLAY_LANGUAGE_PATCH.name,
         TEMPORAL_ZONEINFO_PATCH.name, TRACING_PATCH.name,
         COLLATION_KEYWORDS_PATCH.name, TRANSCODE_PATCH.name,
@@ -571,10 +586,18 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         RESOLVED_LOCALE_PATCH.name,
         RELATIVE_CLOSURE_PATCH.name,
         PLURAL_CLOSURE_PATCH.name,
+        NUMBER_CLOSURE_PATCH.name,
+        DURATION_CLOSURE_PATCH.name,
+        NODE_RUNTIME_PATCH.name,
+        LOCALE_INVENTORY_CLOSURE_PATCH.name,
+        INTL_CLEANUP_PATCH.name,
+        DATETIME_CLOSURE_PATCH.name,
+        ICU4C_REMOVAL_PATCH.name,
     ]
     details = {
         "built_node": str(binary),
-        "built_node_sha256": hashing.sha256_file(binary),
+        "built_node_sha256": audited_binaries["node"],
+        "icu4c_symbol_audit": audited_binaries,
         "patches": applied,
         "compiler_cache": compiler_cache,
     }

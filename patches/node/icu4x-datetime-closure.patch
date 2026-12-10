@@ -1,0 +1,2325 @@
+--- a/deps/v8/src/objects/js-date-time-format.cc
++++ b/deps/v8/src/objects/js-date-time-format.cc
+@@ -1706,41 +1706,6 @@
+   return string.findAndReplace(icu::UnicodeString(0x202f),
+                                icu::UnicodeString(0x20));
+ }
+-std::optional<icu::UnicodeString> CallICUFormat(
+-    const icu::SimpleDateFormat& date_format,
+-    int32_t explicit_components_in_options, PatternKind kind,
+-    JSDateTimeFormat::DateTimeStyle date_style,
+-    JSDateTimeFormat::DateTimeStyle time_style,
+-    bool has_to_locale_string_time_zone, double time_in_milliseconds,
+-    icu::FieldPositionIterator* fp_iter, UErrorCode& status) {
+-  if (U_FAILURE(status)) {
+-    return std::nullopt;
+-  }
+-  icu::UnicodeString result;
+-  // Use the date_format directly for Date value.
+-  if (kind == PatternKind::kDate) {
+-    date_format.format(time_in_milliseconds, result, fp_iter, status);
+-    if (U_FAILURE(status)) {
+-      return std::nullopt;
+-    }
+-    result = Replace202F(result);
+-    return result;
+-  }
+-  // For other Temporal objects, lazy generate a SimpleDateFormat for the kind.
+-  std::unique_ptr<icu::SimpleDateFormat> pattern(GetSimpleDateTimeForTemporal(
+-      date_format, explicit_components_in_options, kind, date_style, time_style,
+-      has_to_locale_string_time_zone));
+-  if (pattern == nullptr) {
+-    return std::nullopt;
+-  }
+-  pattern->format(time_in_milliseconds, result, fp_iter, status);
+-  if (U_FAILURE(status)) {
+-    return std::nullopt;
+-  }
+-  result = Replace202F(result);
+-  return result;
+-}
+-
+ using RustDateParts = std::vector<std::pair<std::string, std::string>>;
+ 
+ Maybe<std::string> RustDateLocale(const icu::SimpleDateFormat& format) {
+@@ -1932,12 +1897,11 @@
+     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kInvalidTimeValue));
+   }
+ 
+-  icu::UnicodeString result;
+-  if (auto parts = TryRustDate(date_format, x)) {
+-    result = RustDateString(*parts);
+-  } else {
+-    date_format.format(x, result);
+-  }
++  auto parts = TryRustDate(date_format, x);
++  if (!parts) {
++    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
++  }
++  auto result = RustDateString(*parts);
+ 
+   DCHECK_NE(v8_flags.icu_datetime_compat_lang, nullptr);
+   if (strcmp(v8_flags.icu_datetime_compat_lang, "*") == 0 ||
+@@ -1965,20 +1929,9 @@
+     ApplyBritishRemoveFullWeekdayComma(result, *simple);
+     return Intl::ToString(isolate, result);
+   }
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::optional<icu::UnicodeString> result = CallICUFormat(
+-      *(date_time_format->icu_simple_date_format()->raw()),
+-      date_time_format->explicit_components_in_options(), kind,
+-      date_time_format->date_style(), date_time_format->time_style(),
+-      date_time_format->has_to_locale_string_time_zone(), x, nullptr, status);
+-  if (U_FAILURE(status) || !result.has_value()) {
+-    THROW_NEW_ERROR(
+-        isolate,
+-        NewTypeError(MessageTemplate::kInvalidArgumentForTemporal, value));
+-  }
+-  icu::UnicodeString result_unwrapped = std::move(result).value();
+-  ApplyBritishRemoveFullWeekdayComma(result_unwrapped, *simple);
+-  return Intl::ToString(isolate, result_unwrapped);
++  THROW_NEW_ERROR(
++      isolate,
++      NewTypeError(MessageTemplate::kInvalidArgumentForTemporal, value));
+ }
+ 
+ MaybeDirectHandle<String> FormatDateTimeWithTemporalSupport(
+@@ -2468,57 +2421,6 @@
+       LAZY_INSTANCE_INITIALIZER;
+   return std::unique_ptr<icu::SimpleDateFormat>(
+       cache.Pointer()->Create(icu_locale, skeleton, generator, hc));
+-}
+-
+-// We treat PatternKind::kDate different than other because most of the
+-// pre-existing usage are using the formatter with Date() and Temporal is
+-// new and not yet adopted by the web yet. We try to optimize the performance
+-// and memory usage for the pre-existing code so we cache for it.
+-// We may later consider caching Temporal one also if the usage increase.
+-// Right now we want to avoid making the constructor more expensive and
+-// increasing overhead in the object.
+-std::unique_ptr<icu::DateIntervalFormat> LazyCreateDateIntervalFormat(
+-    Isolate* isolate, DirectHandle<JSDateTimeFormat> date_time_format,
+-    PatternKind kind, JSDateTimeFormat::DateTimeStyle date_style,
+-    JSDateTimeFormat::DateTimeStyle time_style,
+-    bool has_to_locale_string_time_zone) {
+-  Tagged<Managed<icu::DateIntervalFormat>> managed_format =
+-      date_time_format->icu_date_interval_format();
+-  if (kind == PatternKind::kDate && managed_format->get()) {
+-    return std::unique_ptr<icu::DateIntervalFormat>(
+-        managed_format->raw()->clone());
+-  }
+-  UErrorCode status = U_ZERO_ERROR;
+-
+-  icu::Locale loc = *(date_time_format->icu_locale()->raw());
+-  // We need to pass in the hc to DateIntervalFormat by using Unicode 'hc'
+-  // extension.
+-  std::string hcString = ToHourCycleString(date_time_format->hour_cycle());
+-  if (!hcString.empty()) {
+-    loc.setUnicodeKeywordValue("hc", hcString, status);
+-  }
+-
+-  icu::SimpleDateFormat* icu_simple_date_format =
+-      date_time_format->icu_simple_date_format()->raw();
+-
+-  icu::UnicodeString skeleton = GetSkeletonForPatternKind(
+-      SkeletonFromDateFormat(*icu_simple_date_format),
+-      date_time_format->explicit_components_in_options(), kind, date_style,
+-      time_style, has_to_locale_string_time_zone);
+-
+-  std::unique_ptr<icu::DateIntervalFormat> date_interval_format(
+-      icu::DateIntervalFormat::createInstance(skeleton, loc, status));
+-  DCHECK(U_SUCCESS(status));
+-  date_interval_format->setTimeZone(icu_simple_date_format->getTimeZone());
+-  if (kind != PatternKind::kDate) {
+-    return date_interval_format;
+-  }
+-  DirectHandle<Managed<icu::DateIntervalFormat>> managed_interval_format =
+-      Managed<icu::DateIntervalFormat>::From(isolate, 0,
+-                                             std::move(date_interval_format));
+-  date_time_format->set_icu_date_interval_format(*managed_interval_format);
+-  return std::unique_ptr<icu::DateIntervalFormat>(
+-      managed_interval_format->raw()->clone());
+ }
+ 
+ JSDateTimeFormat::HourCycle HourCycleFromPattern(
+@@ -3269,69 +3171,6 @@
+ 
+ namespace {
+ 
+-// The list comes from third_party/icu/source/i18n/unicode/udat.h.
+-// They're mapped to DateTimeFormat components listed at
+-// https://tc39.github.io/ecma402/#sec-datetimeformat-abstracts .
+-DirectHandle<String> IcuDateFieldIdToDateType(int32_t field_id,
+-                                              Isolate* isolate) {
+-  switch (field_id) {
+-    case -1:
+-      return isolate->factory()->literal_string();
+-    case UDAT_YEAR_FIELD:
+-    case UDAT_EXTENDED_YEAR_FIELD:
+-      return isolate->factory()->year_string();
+-    case UDAT_YEAR_NAME_FIELD:
+-      return isolate->factory()->yearName_string();
+-    case UDAT_MONTH_FIELD:
+-    case UDAT_STANDALONE_MONTH_FIELD:
+-      return isolate->factory()->month_string();
+-    case UDAT_DATE_FIELD:
+-      return isolate->factory()->day_string();
+-    case UDAT_HOUR_OF_DAY1_FIELD:
+-    case UDAT_HOUR_OF_DAY0_FIELD:
+-    case UDAT_HOUR1_FIELD:
+-    case UDAT_HOUR0_FIELD:
+-      return isolate->factory()->hour_string();
+-    case UDAT_MINUTE_FIELD:
+-      return isolate->factory()->minute_string();
+-    case UDAT_SECOND_FIELD:
+-      return isolate->factory()->second_string();
+-    case UDAT_DAY_OF_WEEK_FIELD:
+-    case UDAT_DOW_LOCAL_FIELD:
+-    case UDAT_STANDALONE_DAY_FIELD:
+-      return isolate->factory()->weekday_string();
+-    case UDAT_AM_PM_FIELD:
+-    case UDAT_AM_PM_MIDNIGHT_NOON_FIELD:
+-    case UDAT_FLEXIBLE_DAY_PERIOD_FIELD:
+-      return isolate->factory()->dayPeriod_string();
+-    case UDAT_TIMEZONE_FIELD:
+-    case UDAT_TIMEZONE_RFC_FIELD:
+-    case UDAT_TIMEZONE_GENERIC_FIELD:
+-    case UDAT_TIMEZONE_SPECIAL_FIELD:
+-    case UDAT_TIMEZONE_LOCALIZED_GMT_OFFSET_FIELD:
+-    case UDAT_TIMEZONE_ISO_FIELD:
+-    case UDAT_TIMEZONE_ISO_LOCAL_FIELD:
+-      return isolate->factory()->timeZoneName_string();
+-    case UDAT_ERA_FIELD:
+-      return isolate->factory()->era_string();
+-    case UDAT_FRACTIONAL_SECOND_FIELD:
+-      return isolate->factory()->fractionalSecond_string();
+-    case UDAT_RELATED_YEAR_FIELD:
+-      return isolate->factory()->relatedYear_string();
+-
+-    case UDAT_QUARTER_FIELD:
+-    case UDAT_STANDALONE_QUARTER_FIELD:
+-    default:
+-      // Other UDAT_*_FIELD's cannot show up because there is no way to specify
+-      // them via options of Intl.DateTimeFormat.
+-      UNREACHABLE();
+-  }
+-}
+-
+-MaybeDirectHandle<JSArray> FieldPositionIteratorToArray(
+-    Isolate* isolate, const icu::UnicodeString& formatted,
+-    icu::FieldPositionIterator fp_iter, bool output_source);
+-
+ MaybeDirectHandle<JSArray> RustDateArray(Isolate* isolate,
+                                        const RustDateParts& parts,
+                                        bool output_source, bool replace_space) {
+@@ -3365,30 +3204,9 @@
+           date_time_format->has_to_locale_string_time_zone(), x)) {
+     return RustDateArray(isolate, *parts, output_source, true);
+   }
+-  icu::FieldPositionIterator fp_iter;
+-  UErrorCode status = U_ZERO_ERROR;
+-  auto formatted = CallICUFormat(
+-      *(date_time_format->icu_simple_date_format()->raw()),
+-      date_time_format->explicit_components_in_options(), kind,
+-      date_time_format->date_style(), date_time_format->time_style(),
+-      date_time_format->has_to_locale_string_time_zone(), x, &fp_iter, status);
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-  if (!formatted.has_value()) {
+-    THROW_NEW_ERROR(
+-        isolate,
+-        NewTypeError(MessageTemplate::kInvalidArgumentForTemporal, value));
+-  }
+-  return FieldPositionIteratorToArray(isolate, formatted.value(), fp_iter,
+-                                      output_source);
+-}
+-
+-MaybeDirectHandle<JSArray> FormatMillisecondsByKindToArrayOutputSource(
+-    Isolate* isolate, DirectHandle<JSDateTimeFormat> date_time_format,
+-    DirectHandle<Object> value, PatternKind kind, double x) {
+-  return FormatMillisecondsByKindToArray(isolate, date_time_format, value, kind,
+-                                         x, true);
++  THROW_NEW_ERROR(
++      isolate,
++      NewTypeError(MessageTemplate::kInvalidArgumentForTemporal, value));
+ }
+ 
+ MaybeDirectHandle<JSArray> FormatToPartsWithTemporalSupport(
+@@ -3411,21 +3229,9 @@
+   if (auto parts = TryRustDate(format, value)) {
+     return RustDateArray(isolate, *parts, output_source, false);
+   }
+-  icu::UnicodeString formatted;
+-  icu::FieldPositionIterator fp_iter;
+-  UErrorCode status = U_ZERO_ERROR;
+-  format.format(value, formatted, &fp_iter, status);
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-  return FieldPositionIteratorToArray(isolate, formatted, fp_iter,
+-                                      output_source);
+-}
+-
+-MaybeDirectHandle<JSArray> FormatMillisecondsToArrayOutputSource(
+-    Isolate* isolate, const icu::SimpleDateFormat& format, double value) {
+-  return FormatMillisecondsToArray(isolate, format, value, true);
+-}
++  THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
++}
++
+ }  // namespace
+ 
+ MaybeDirectHandle<JSArray> JSDateTimeFormat::FormatToParts(
+@@ -3451,74 +3257,6 @@
+       isolate, *(date_time_format->icu_simple_date_format()->raw()), date_value,
+       output_source);
+ }
+-
+-namespace {
+-MaybeDirectHandle<JSArray> FieldPositionIteratorToArray(
+-    Isolate* isolate, const icu::UnicodeString& formatted,
+-    icu::FieldPositionIterator fp_iter, bool output_source) {
+-  Factory* factory = isolate->factory();
+-  icu::FieldPosition fp;
+-  DirectHandle<JSArray> result = factory->NewJSArray(0);
+-  int32_t length = formatted.length();
+-  if (length == 0) return result;
+-
+-  int index = 0;
+-  int32_t previous_end_pos = 0;
+-  DirectHandle<String> substring;
+-  while (fp_iter.next(fp)) {
+-    int32_t begin_pos = fp.getBeginIndex();
+-    int32_t end_pos = fp.getEndIndex();
+-
+-    if (previous_end_pos < begin_pos) {
+-      ASSIGN_RETURN_ON_EXCEPTION(
+-          isolate, substring,
+-          Intl::ToString(isolate, formatted, previous_end_pos, begin_pos));
+-      if (output_source) {
+-        Intl::AddElement(isolate, result, index,
+-                         IcuDateFieldIdToDateType(-1, isolate), substring,
+-                         isolate->factory()->source_string(),
+-                         isolate->factory()->shared_string());
+-      } else {
+-        Intl::AddElement(isolate, result, index,
+-                         IcuDateFieldIdToDateType(-1, isolate), substring);
+-      }
+-      ++index;
+-    }
+-    ASSIGN_RETURN_ON_EXCEPTION(
+-        isolate, substring,
+-        Intl::ToString(isolate, formatted, begin_pos, end_pos));
+-    if (output_source) {
+-      Intl::AddElement(isolate, result, index,
+-                       IcuDateFieldIdToDateType(fp.getField(), isolate),
+-                       substring, isolate->factory()->source_string(),
+-                       isolate->factory()->shared_string());
+-    } else {
+-      Intl::AddElement(isolate, result, index,
+-                       IcuDateFieldIdToDateType(fp.getField(), isolate),
+-                       substring);
+-    }
+-    previous_end_pos = end_pos;
+-    ++index;
+-  }
+-  if (previous_end_pos < length) {
+-    ASSIGN_RETURN_ON_EXCEPTION(
+-        isolate, substring,
+-        Intl::ToString(isolate, formatted, previous_end_pos, length));
+-    if (output_source) {
+-      Intl::AddElement(isolate, result, index,
+-                       IcuDateFieldIdToDateType(-1, isolate), substring,
+-                       isolate->factory()->source_string(),
+-                       isolate->factory()->shared_string());
+-    } else {
+-      Intl::AddElement(isolate, result, index,
+-                       IcuDateFieldIdToDateType(-1, isolate), substring);
+-    }
+-  }
+-  JSObject::ValidateElements(isolate, *result);
+-  return result;
+-}
+-
+-}  // namespace
+ 
+ const std::set<std::string>& JSDateTimeFormat::GetAvailableLocales() {
+   return Intl::GetAvailableLocalesForNumberAndDate();
+@@ -3542,103 +3280,6 @@
+ }
+ 
+ namespace {
+-
+-Maybe<bool> AddPartForFormatRange(
+-    Isolate* isolate, DirectHandle<JSArray> array,
+-    const icu::UnicodeString& string, int32_t index, int32_t field,
+-    int32_t start, int32_t end, const Intl::FormatRangeSourceTracker& tracker) {
+-  DirectHandle<String> substring;
+-  ASSIGN_RETURN_ON_EXCEPTION(isolate, substring,
+-                             Intl::ToString(isolate, string, start, end));
+-  Intl::AddElement(isolate, array, index,
+-                   IcuDateFieldIdToDateType(field, isolate), substring,
+-                   isolate->factory()->source_string(),
+-                   Intl::SourceString(isolate, tracker.GetSource(start, end)));
+-  return Just(true);
+-}
+-
+-// If this function return a value, it could be a throw of TypeError, or normal
+-// formatted string. If it return a nullopt the caller should call the fallback
+-// function.
+-std::optional<MaybeDirectHandle<String>> FormattedToString(
+-    Isolate* isolate, const icu::FormattedValue& formatted) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeString result = formatted.toString(status);
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-  icu::ConstrainedFieldPosition cfpos;
+-  while (formatted.nextPosition(cfpos, status)) {
+-    if (cfpos.getCategory() == UFIELD_CATEGORY_DATE_INTERVAL_SPAN) {
+-      return Intl::ToString(isolate, Replace202F(result));
+-    }
+-  }
+-  return std::nullopt;
+-}
+-
+-// A helper function to convert the FormattedDateInterval to a
+-// MaybeHandle<JSArray> for the implementation of formatRangeToParts.
+-// If this function return a value, it could be a throw of TypeError, or normal
+-// formatted parts in JSArray. If it return a nullopt the caller should call
+-// the fallback function.
+-std::optional<MaybeDirectHandle<JSArray>> FormattedDateIntervalToJSArray(
+-    Isolate* isolate, const icu::FormattedValue& formatted) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeString result = formatted.toString(status);
+-  result = Replace202F(result);
+-
+-  Factory* factory = isolate->factory();
+-  DirectHandle<JSArray> array = factory->NewJSArray(0);
+-  icu::ConstrainedFieldPosition cfpos;
+-  int index = 0;
+-  int32_t previous_end_pos = 0;
+-  Intl::FormatRangeSourceTracker tracker;
+-  bool output_range = false;
+-  while (formatted.nextPosition(cfpos, status)) {
+-    int32_t category = cfpos.getCategory();
+-    int32_t field = cfpos.getField();
+-    int32_t start = cfpos.getStart();
+-    int32_t limit = cfpos.getLimit();
+-
+-    if (category == UFIELD_CATEGORY_DATE_INTERVAL_SPAN) {
+-      DCHECK_LE(field, 2);
+-      output_range = true;
+-      tracker.Add(field, start, limit);
+-    } else {
+-      DCHECK(category == UFIELD_CATEGORY_DATE);
+-      if (start > previous_end_pos) {
+-        // Add "literal" from the previous end position to the start if
+-        // necessary.
+-        Maybe<bool> maybe_added =
+-            AddPartForFormatRange(isolate, array, result, index, -1,
+-                                  previous_end_pos, start, tracker);
+-        MAYBE_RETURN(maybe_added, Handle<JSArray>());
+-        previous_end_pos = start;
+-        index++;
+-      }
+-      Maybe<bool> maybe_added = AddPartForFormatRange(
+-          isolate, array, result, index, field, start, limit, tracker);
+-      MAYBE_RETURN(maybe_added, Handle<JSArray>());
+-      previous_end_pos = limit;
+-      ++index;
+-    }
+-  }
+-  int32_t end = result.length();
+-  // Add "literal" in the end if necessary.
+-  if (end > previous_end_pos) {
+-    Maybe<bool> maybe_added = AddPartForFormatRange(
+-        isolate, array, result, index, -1, previous_end_pos, end, tracker);
+-    MAYBE_RETURN(maybe_added, Handle<JSArray>());
+-  }
+-
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-
+-  JSObject::ValidateElements(isolate, *array);
+-  if (output_range) return array;
+-  return std::nullopt;
+-}
+ 
+ template <typename T>
+ MaybeDirectHandle<T> FormatRustDateRange(Isolate* isolate,
+@@ -3672,79 +3313,7 @@
+   return result;
+ }
+ 
+-// The shared code between formatRange and formatRangeToParts
+-template <typename T, std::optional<MaybeDirectHandle<T>> (*Format)(
+-                          Isolate*, const icu::FormattedValue&)>
+-std::optional<MaybeDirectHandle<T>> CallICUFormatRange(
+-    Isolate* isolate, DirectHandle<JSDateTimeFormat> date_time_format,
+-    const icu::DateIntervalFormat* format, const icu::Calendar* calendar,
+-    double x, double y);
+-
+-// #sec-partitiondatetimerangepattern
+-template <typename T, std::optional<MaybeDirectHandle<T>> (*Format)(
+-                          Isolate*, const icu::FormattedValue&)>
+-std::optional<MaybeDirectHandle<T>> PartitionDateTimeRangePattern(
+-    Isolate* isolate, DirectHandle<JSDateTimeFormat> date_time_format, double x,
+-    double y, const char* method_name) {
+-  // 1. Let x be TimeClip(x).
+-  // 2. If x is NaN, throw a RangeError exception.
+-  if (!DateCache::TryTimeClip(&x)) {
+-    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kInvalidTimeValue));
+-  }
+-  // 3. Let y be TimeClip(y).
+-  // 4. If y is NaN, throw a RangeError exception.
+-  if (!DateCache::TryTimeClip(&y)) {
+-    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kInvalidTimeValue));
+-  }
+-
+-  if (auto parts = TryRustDateRange(date_time_format, PatternKind::kDate, x, y)) {
+-    return FormatRustDateRange<T>(isolate, *parts);
+-  }
+-  std::unique_ptr<icu::DateIntervalFormat> format(LazyCreateDateIntervalFormat(
+-      isolate, date_time_format, PatternKind::kDate,
+-      date_time_format->date_style(), date_time_format->time_style(),
+-      date_time_format->has_to_locale_string_time_zone()));
+-  if (format.get() == nullptr) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-
+-  icu::SimpleDateFormat* date_format =
+-      date_time_format->icu_simple_date_format()->raw();
+-  const icu::Calendar* calendar = date_format->getCalendar();
+-
+-  return CallICUFormatRange<T, Format>(isolate, date_time_format, format.get(),
+-                                       calendar, x, y);
+-}
+-
+-template <typename T, std::optional<MaybeDirectHandle<T>> (*Format)(
+-                          Isolate*, const icu::FormattedValue&)>
+-std::optional<MaybeDirectHandle<T>> CallICUFormatRange(
+-    Isolate* isolate, DirectHandle<JSDateTimeFormat> date_time_Format,
+-    const icu::DateIntervalFormat* format, const icu::Calendar* calendar,
+-    double x, double y) {
+-  UErrorCode status = U_ZERO_ERROR;
+-
+-  std::unique_ptr<icu::Calendar> c1(calendar->clone());
+-  std::unique_ptr<icu::Calendar> c2(calendar->clone());
+-  c1->setTime(x, status);
+-  c2->setTime(y, status);
+-  // We need to format by Calendar because we need the Gregorian change
+-  // adjustment already in the SimpleDateFormat to set the correct value of date
+-  // older than Oct 15, 1582.
+-  icu::FormattedDateInterval formatted =
+-      format->formatToValue(*c1, *c2, status);
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-  return Format(isolate, formatted);
+-}
+-
+-template <
+-    typename T,
+-    std::optional<MaybeDirectHandle<T>> (*Format)(Isolate*,
+-                                                  const icu::FormattedValue&),
+-    MaybeDirectHandle<T> (*Fallback)(Isolate*, DirectHandle<JSDateTimeFormat>,
+-                                     DirectHandle<Object>, PatternKind, double)>
++template <typename T>
+ MaybeDirectHandle<T> FormatRangeCommonWithTemporalSupport(
+     Isolate* isolate, DirectHandle<JSDateTimeFormat> date_time_format,
+     DirectHandle<Object> x_obj, DirectHandle<Object> y_obj,
+@@ -3791,47 +3360,24 @@
+                                     y_record.epoch_milliseconds)) {
+     return FormatRustDateRange<T>(isolate, *parts);
+   }
+-  std::unique_ptr<icu::DateIntervalFormat> format(LazyCreateDateIntervalFormat(
+-      isolate, date_time_format, x_record.kind, date_time_format->date_style(),
+-      date_time_format->time_style(),
+-      date_time_format->has_to_locale_string_time_zone()));
+-  if (format.get() == nullptr) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-
+-  const icu::Calendar* calendar =
+-      date_time_format->icu_simple_date_format()->raw()->getCalendar();
+-
+-  std::optional<MaybeDirectHandle<T>> result = CallICUFormatRange<T, Format>(
+-      isolate, date_time_format, format.get(), calendar,
+-      x_record.epoch_milliseconds, y_record.epoch_milliseconds);
+-  if (result.has_value()) return *result;
+-  return Fallback(isolate, date_time_format, x_obj, x_record.kind,
+-                  x_record.epoch_milliseconds);
+-}
+-
+-template <typename T,
+-          std::optional<MaybeDirectHandle<T>> (*Format)(
+-              Isolate*, const icu::FormattedValue&),
+-          MaybeDirectHandle<T> (*Fallback)(
+-              Isolate*, const icu::SimpleDateFormat&, double)>
++  THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
++}
++
++template <typename T>
+ MaybeDirectHandle<T> FormatRangeCommon(
+     Isolate* isolate, DirectHandle<JSDateTimeFormat> date_time_format,
+-    DirectHandle<Object> x_obj, DirectHandle<Object> y_obj,
+-    const char* method_name) {
+-  // 4. Let x be ? ToNumber(startDate).
++    DirectHandle<Object> x_obj, DirectHandle<Object> y_obj) {
+   ASSIGN_RETURN_ON_EXCEPTION(isolate, x_obj, Object::ToNumber(isolate, x_obj));
+   double x = Object::NumberValue(*x_obj);
+-  // 5. Let y be ? ToNumber(endDate).
+   ASSIGN_RETURN_ON_EXCEPTION(isolate, y_obj, Object::ToNumber(isolate, y_obj));
+   double y = Object::NumberValue(*y_obj);
+-
+-  std::optional<MaybeDirectHandle<T>> result =
+-      PartitionDateTimeRangePattern<T, Format>(isolate, date_time_format, x, y,
+-                                               method_name);
+-  if (result.has_value()) return *result;
+-  return Fallback(isolate, *(date_time_format->icu_simple_date_format()->raw()),
+-                  x);
++  if (!DateCache::TryTimeClip(&x) || !DateCache::TryTimeClip(&y)) {
++    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kInvalidTimeValue));
++  }
++  if (auto parts = TryRustDateRange(date_time_format, PatternKind::kDate, x, y)) {
++    return FormatRustDateRange<T>(isolate, *parts);
++  }
++  THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+ }
+ 
+ }  // namespace
+@@ -3843,13 +3389,11 @@
+   isolate->CountUsage(v8::Isolate::UseCounterFeature::kDateTimeFormatRange);
+   if (v8_flags.harmony_temporal) {
+     // For Temporal enable support.
+-    return FormatRangeCommonWithTemporalSupport<
+-        String, FormattedToString, FormatMillisecondsByKindToString>(
++    return FormatRangeCommonWithTemporalSupport<String>(
+         isolate, date_time_format, x, y, method_name);
+   }
+   // Pre Temporal implementation.
+-  return FormatRangeCommon<String, FormattedToString, FormatDateTime>(
+-      isolate, date_time_format, x, y, method_name);
++  return FormatRangeCommon<String>(isolate, date_time_format, x, y);
+ }
+ 
+ MaybeDirectHandle<JSArray> JSDateTimeFormat::FormatRangeToParts(
+@@ -3859,15 +3403,11 @@
+   isolate->CountUsage(v8::Isolate::UseCounterFeature::kDateTimeFormatRange);
+   if (v8_flags.harmony_temporal) {
+     // For Temporal enable support.
+-    return FormatRangeCommonWithTemporalSupport<
+-        JSArray, FormattedDateIntervalToJSArray,
+-        FormatMillisecondsByKindToArrayOutputSource>(isolate, date_time_format,
+-                                                     x, y, method_name);
++    return FormatRangeCommonWithTemporalSupport<JSArray>(
++        isolate, date_time_format, x, y, method_name);
+   }
+   // Pre Temporal implementation.
+-  return FormatRangeCommon<JSArray, FormattedDateIntervalToJSArray,
+-                           FormatMillisecondsToArrayOutputSource>(
+-      isolate, date_time_format, x, y, method_name);
++  return FormatRangeCommon<JSArray>(isolate, date_time_format, x, y);
+ }
+ 
+ }  // namespace v8::internal
+--- a/deps/v8/src/objects/js-date-time-format.cc
++++ b/deps/v8/src/objects/js-date-time-format.cc
+@@ -29,19 +29,21 @@
+ #endif  // V8_TEMPORAL_SUPPORT
+ #include "src/objects/managed-inl.h"
+ #include "src/objects/option-utils.h"
+-#include "unicode/calendar.h"
+-#include "unicode/dtitvfmt.h"
+-#include "unicode/dtptngen.h"
+-#include "unicode/fieldpos.h"
+-#include "unicode/gregocal.h"
+-#include "unicode/smpdtfmt.h"
+-#include "unicode/unistr.h"
+ 
+ #ifndef V8_INTL_SUPPORT
+ #error Internationalization is expected to be enabled.
+ #endif  // V8_INTL_SUPPORT
+ 
+ namespace v8::internal {
++
++struct RustDateTimeFormat {
++  static constexpr ExternalPointerTag kManagedTag = kIcuSimpleDateFormatTag;
++  std::string locale;
++  std::string calendar;
++  std::string numbering;
++  std::string zone;
++  std::string pattern;
++};
+ 
+ namespace {
+ 
+@@ -68,49 +70,6 @@
+   if (hc == "h23") return JSDateTimeFormat::HourCycle::kH23;
+   if (hc == "h24") return JSDateTimeFormat::HourCycle::kH24;
+   return JSDateTimeFormat::HourCycle::kUndefined;
+-}
+-
+-JSDateTimeFormat::HourCycle ToHourCycle(UDateFormatHourCycle hc) {
+-  switch (hc) {
+-    case UDAT_HOUR_CYCLE_11:
+-      return JSDateTimeFormat::HourCycle::kH11;
+-    case UDAT_HOUR_CYCLE_12:
+-      return JSDateTimeFormat::HourCycle::kH12;
+-    case UDAT_HOUR_CYCLE_23:
+-      return JSDateTimeFormat::HourCycle::kH23;
+-    case UDAT_HOUR_CYCLE_24:
+-      return JSDateTimeFormat::HourCycle::kH24;
+-    default:
+-      return JSDateTimeFormat::HourCycle::kUndefined;
+-  }
+-}
+-
+-// The following two functions are hack until we add necessary API to ICU
+-// to get default hour cycle for 12 hours system (h11 or h12) or 24 hours system
+-// (h23 or h24).
+-// From timeData in third_party/icu/source/data/misc/supplementalData.txt
+-// we know the preferred values are either h or H.
+-// And all allowed values are also h or H except in JP K (h11) is listed before
+-// h (h12).
+-JSDateTimeFormat::HourCycle DefaultHourCycle12(
+-    const icu::Locale& locale, JSDateTimeFormat::HourCycle defaultHourCycle) {
+-  if (defaultHourCycle == JSDateTimeFormat::HourCycle::kH11 ||
+-      defaultHourCycle == JSDateTimeFormat::HourCycle::kH12) {
+-    return defaultHourCycle;
+-  }
+-  if (std::strcmp(locale.getCountry(), "JP") == 0) {
+-    return JSDateTimeFormat::HourCycle::kH11;
+-  }
+-  return JSDateTimeFormat::HourCycle::kH12;
+-}
+-
+-JSDateTimeFormat::HourCycle DefaultHourCycle24(
+-    const icu::Locale& locale, JSDateTimeFormat::HourCycle defaultHourCycle) {
+-  if (defaultHourCycle == JSDateTimeFormat::HourCycle::kH23 ||
+-      defaultHourCycle == JSDateTimeFormat::HourCycle::kH24) {
+-    return defaultHourCycle;
+-  }
+-  return JSDateTimeFormat::HourCycle::kH23;
+ }
+ 
+ Maybe<JSDateTimeFormat::HourCycle> GetHourCycle(
+@@ -600,68 +559,16 @@
+ }
+ }  // namespace
+ 
+-DirectHandle<Object> JSDateTimeFormat::TimeZoneId(Isolate* isolate,
+-                                                  const icu::TimeZone& tz) {
+-  Factory* factory = isolate->factory();
+-  icu::UnicodeString time_zone;
+-  tz.getID(time_zone);
+-  icu::UnicodeString canonical_time_zone;
+-  if (time_zone == u"GMT") {
+-    canonical_time_zone = u"+00:00";
+-  } else {
+-    UErrorCode status = U_ZERO_ERROR;
+-    icu::TimeZone::getCanonicalID(time_zone, canonical_time_zone, status);
+-    if (U_FAILURE(status)) {
+-      // When the time_zone is neither a known system time zone ID nor a
+-      // valid custom time zone ID, the status is a failure.
+-      return factory->undefined_value();
+-    }
+-  }
+-  DirectHandle<String> timezone_value;
+-  ASSIGN_RETURN_ON_EXCEPTION_VALUE(
+-      isolate, timezone_value,
+-      Intl::TimeZoneIdToString(isolate, canonical_time_zone),
+-      DirectHandle<Object>());
+-  return timezone_value;
+-}
+-
+-namespace {
+-DirectHandle<String> GetCalendar(
+-    Isolate* isolate, const icu::SimpleDateFormat& simple_date_format) {
+-  // getType() returns legacy calendar type name instead of LDML/BCP47 calendar
+-  // key values. intl.js maps them to BCP47 values for key "ca".
+-  // TODO(jshin): Consider doing it here, instead.
+-  std::string calendar_str = simple_date_format.getCalendar()->getType();
+-
+-  // Maps ICU calendar names to LDML/BCP47 types for key 'ca'.
+-  // See typeMap section in third_party/icu/source/data/misc/keyTypeData.txt
+-  // and
+-  // http://www.unicode.org/repos/cldr/tags/latest/common/bcp47/calendar.xml
+-  if (calendar_str == "gregorian") {
+-    calendar_str = "gregory";
+-  } else if (calendar_str == "ethiopic-amete-alem") {
+-    calendar_str = "ethioaa";
+-  }
+-  return isolate->factory()->NewStringFromAsciiChecked(calendar_str.c_str());
+-}
+-
+-DirectHandle<Object> GetTimeZone(
+-    Isolate* isolate, const icu::SimpleDateFormat& simple_date_format) {
+-  return JSDateTimeFormat::TimeZoneId(
+-      isolate, simple_date_format.getCalendar()->getTimeZone());
+-}
+-}  // namespace
+-
+ DirectHandle<String> JSDateTimeFormat::Calendar(
+     Isolate* isolate, DirectHandle<JSDateTimeFormat> date_time_format) {
+-  return GetCalendar(isolate,
+-                     *(date_time_format->icu_simple_date_format()->raw()));
++  return isolate->factory()->NewStringFromAsciiChecked(
++      date_time_format->rust_date_time_format()->raw()->calendar);
+ }
+ 
+ DirectHandle<Object> JSDateTimeFormat::TimeZone(
+     Isolate* isolate, DirectHandle<JSDateTimeFormat> date_time_format) {
+-  return GetTimeZone(isolate,
+-                     *(date_time_format->icu_simple_date_format()->raw()));
++  return isolate->factory()->NewStringFromAsciiChecked(
++      date_time_format->rust_date_time_format()->raw()->zone);
+ }
+ 
+ // ecma402 #sec-intl.datetimeformat.prototype.resolvedoptions
+@@ -675,25 +582,10 @@
+   DirectHandle<Object> resolved_obj;
+ 
+   DirectHandle<String> locale(date_time_format->locale(), isolate);
+-  DCHECK(!date_time_format->icu_locale().is_null());
+-  DCHECK_NOT_NULL(date_time_format->icu_locale()->raw());
+-  icu::Locale* icu_locale = date_time_format->icu_locale()->raw();
+-
+-  icu::SimpleDateFormat* icu_simple_date_format =
+-      date_time_format->icu_simple_date_format()->raw();
+-  DirectHandle<Object> timezone =
+-      JSDateTimeFormat::TimeZone(isolate, date_time_format);
+-
+-  // Ugly hack. ICU doesn't expose numbering system in any way, so we have
+-  // to assume that for given locale NumberingSystem constructor produces the
+-  // same digits as NumberFormat/Calendar would.
+-  // Tracked by https://unicode-org.atlassian.net/browse/ICU-13431
+-  std::string numbering_system = Intl::GetNumberingSystem(*icu_locale);
+-
+-  icu::UnicodeString pattern_unicode;
+-  icu_simple_date_format->toPattern(pattern_unicode);
+-  std::string pattern;
+-  pattern_unicode.toUTF8String(pattern);
++  const auto state = date_time_format->rust_date_time_format()->get();
++  const auto& numbering_system = state->numbering;
++  const auto& pattern = state->pattern;
++  auto timezone = JSDateTimeFormat::TimeZone(isolate, date_time_format);
+ 
+   // 5. For each row of Table 6, except the header row, in table order, do
+   // Table 6: Resolved Options of DateTimeFormat Instances
+@@ -917,17 +809,8 @@
+ #ifdef V8_TEMPORAL_SUPPORT
+ 
+ bool CalendarEquals(temporal_rs::AnyCalendarKind kind,
+-                    const icu::SimpleDateFormat& date_time_format) {
++                    std::string_view other_kind) {
+   using enum temporal_rs::AnyCalendarKind::Value;
+-  std::string_view other_kind = date_time_format.getCalendar()->getType();
+-  // Note: some calendars have aliases, and "islamic" encompasses all Islamic
+-  // calendars
+-  //
+-  // We unfortuantely have to string match against ICU4C's values. We could
+-  // potentially get away with parsing AnyCalendarKind from string, however
+-  // ICU4C has slightly different calendar name behavior from ICU4X around
+-  // islamic calendars. This works for now, and perhaps temporal_rs can add
+-  // a match_icu4c_calendar function to move this logic out of V8.
+   switch (kind) {
+     case Buddhist:
+       return other_kind == "buddhist";
+@@ -942,7 +825,7 @@
+     case EthiopianAmeteAlem:
+       return other_kind == "ethiopic-amete-alem" || other_kind == "ethioaa";
+     case Gregorian:
+-      return other_kind == "gregorian";
++      return other_kind == "gregory";
+     case Hebrew:
+       return other_kind == "hebrew";
+     case Indian:
+@@ -996,7 +879,7 @@
+   if constexpr (T::kTypeContainsCalendar) {
+     auto calendar_kind = temporal->wrapped_rust()->calendar().kind();
+     bool throw_mismatch_calendar = !CalendarEquals(
+-        calendar_kind, *(date_time_format->icu_simple_date_format()->raw()));
++        calendar_kind, date_time_format->rust_date_time_format()->raw()->calendar);
+     if (std::is_same<T, JSTemporalPlainDateTime>::value ||
+         std::is_same<T, JSTemporalPlainDate>::value) {
+       throw_mismatch_calendar &=
+@@ -1009,8 +892,7 @@
+   }
+   // 2. Let epochNs be ? GetEpochNanosecondsFor(dateTimeFormat.[[TimeZone]],
+   // isoDateTime, compatible).
+-  DirectHandle<Object> time_zone_obj = GetTimeZone(
+-      isolate, *(date_time_format->icu_simple_date_format()->raw()));
++  DirectHandle<Object> time_zone_obj = JSDateTimeFormat::TimeZone(isolate, date_time_format);
+   DirectHandle<String> time_zone_str;
+   ASSIGN_RETURN_ON_EXCEPTION(isolate, time_zone_str,
+                              Object::ToString(isolate, time_zone_obj));
+@@ -1246,8 +1128,8 @@
+   }
+ }
+ // https://tc39.es/proposal-temporal/#sec-adjustdatetimestyleformat
+-icu::UnicodeString AdjustDateTimeStyleFormat(
+-    const icu::UnicodeString& input,
++std::string AdjustDateTimeStyleFormat(
++    const std::string& input,
+     const std::set<char16_t>& allowed_options) {
+   std::set<char16_t> allowed(allowed_options);
+   for (int ch : allowed_options) {
+@@ -1257,11 +1139,11 @@
+     }
+   }
+ 
+-  icu::UnicodeString result;
+-  for (int32_t i = 0; i < input.length(); i++) {
+-    char16_t ch = input.charAt(i);
++  std::string result;
++  for (size_t i = 0; i < input.length(); i++) {
++    char16_t ch = input[i];
+     if (allowed.count(ch) > 0) {
+-      result.append(ch);
++      result.push_back(ch);
+     }
+   }
+   return result;
+@@ -1280,14 +1162,14 @@
+ enum Inherit { kAll, kRelevant };
+ enum EraOp { kCopyEra, kIgnoreEra };
+ enum HourCycleOp { kCopyHourCycle, kIgnoreHourCycle };
+-icu::UnicodeString GetDateTimeFormat(const icu::UnicodeString& options,
++std::string GetDateTimeFormat(const std::string& options,
+                                      int32_t explicit_components_in_options,
+                                      const std::set<char16_t>& required_options,
+                                      const std::set<char16_t>& defaults_options,
+                                      Inherit inherit, EraOp era_op,
+                                      HourCycleOp hour_cycle_op,
+                                      bool defaults_is_zone_date_time = false) {
+-  icu::UnicodeString format_options;
++  std::string format_options;
+   // 11. If inherit is all, then
+   if (inherit == Inherit::kAll) {
+     // a. Let formatOptions be a copy of options.
+@@ -1297,20 +1179,20 @@
+     // b. If required is one of date, year-month, or any, then
+     if (era_op == EraOp::kCopyEra) {
+       //    i. Set formatOptions.[[era]] to options.[[era]].
+-      for (int32_t i = 0; i < options.length(); i++) {
+-        char16_t ch = options.charAt(i);
++      for (size_t i = 0; i < options.length(); i++) {
++        char16_t ch = options[i];
+         if (ch == 'G') {
+-          format_options.append(ch);
++          format_options.push_back(ch);
+         }
+       }
+     }
+     // c. If required is time or any, then
+     if (hour_cycle_op == HourCycleOp::kCopyHourCycle) {
+       //    i. Set formatOptions.[[hourCycle]] to options.[[hourCycle]].
+-      for (int32_t i = 0; i < options.length(); i++) {
+-        char16_t ch = options.charAt(i);
++      for (size_t i = 0; i < options.length(); i++) {
++        char16_t ch = options[i];
+         if (ch == 'h' || ch == 'H' || ch == 'k' || ch == 'K') {
+-          format_options.append(ch);
++          format_options.push_back(ch);
+         }
+       }
+     }
+@@ -1331,7 +1213,7 @@
+       Second::decode(explicit_components_in_options) ||
+       FractionalSecondDigits::decode(explicit_components_in_options);
+ 
+-  icu::UnicodeString result;
++  std::string result;
+   // 15. Let needDefaults be true.
+   bool need_defaults = true;
+   std::set<char16_t> to_be_added(defaults_options);
+@@ -1339,8 +1221,8 @@
+   //  a. Let value be options.[[<prop>]].
+   //  b. If value is not undefined, then
+   char16_t last_ch = '\0';
+-  for (int32_t i = 0; i < options.length(); i++) {
+-    char16_t ch = options.charAt(i);
++  for (size_t i = 0; i < options.length(); i++) {
++    char16_t ch = options[i];
+     if (required_options.find(ch) != required_options.end()) {
+       to_be_added.erase(ch);
+       auto also = EqualventSkeletonchar(ch);
+@@ -1349,12 +1231,9 @@
+       }
+       //     i. Set formatOptions.[[<prop>]] to value.
+       if (last_ch != ch) {
+-        int32_t found = -1;
+-        while ((found = format_options.indexOf(ch)) >= 0) {
+-          format_options.remove(found, 1);
+-        }
++        std::erase(format_options, ch);
+       }
+-      format_options.append(ch);
++      format_options.push_back(ch);
+       //     ii. Set needDefaults to false.
+       need_defaults = false;
+     }
+@@ -1369,15 +1248,15 @@
+     // b. For each property name prop of defaultOptions, do
+     // i. Set formatOptions.[[<prop>]] to "numeric".
+     for (auto it = to_be_added.begin(); it != to_be_added.end(); ++it) {
+-      format_options.append(*it);
++      format_options.push_back(*it);
+     }
+     // c. If defaults is zoned-date-time and formatOptions.[[timeZoneName]] is
+     // undefined, then
+     if (defaults_is_zone_date_time &&
+-        (format_options.indexOf('z') < 0 && format_options.indexOf('O') < 0 &&
+-         format_options.indexOf('v') < 0)) {
++        (format_options.find('z') == std::string::npos && format_options.find('O') == std::string::npos &&
++         format_options.find('v') == std::string::npos)) {
+       // i. Set formatOptions.[[timeZoneName]] to "short".
+-      format_options.append('z');
++      format_options.push_back('z');
+     }
+   }
+   return format_options;
+@@ -1429,16 +1308,16 @@
+   return result;
+ }
+ 
+-const icu::UnicodeString OrigionalOptions(
+-    const icu::UnicodeString& best_format,
++const std::string OrigionalOptions(
++    const std::string& best_format,
+     int32_t explicit_components_in_options) {
+   std::set<char16_t> keep =
+       ExplicitComponentsSet(explicit_components_in_options);
+-  icu::UnicodeString result;
+-  for (int32_t i = 0; i < best_format.length(); i++) {
+-    char16_t ch = best_format.charAt(i);
++  std::string result;
++  for (size_t i = 0; i < best_format.length(); i++) {
++    char16_t ch = best_format[i];
+     if (keep.find(ch) != keep.end()) {
+-      result.append(ch);
++      result.push_back(ch);
+     }
+   }
+   return result;
+@@ -1450,8 +1329,8 @@
+ // https://tc39.es/proposal-temporal/#sec-getdatetimeformat
+ // and step 45 and 46 of
+ // https://tc39.es/proposal-temporal/#sec-createdatetimeformat
+-icu::UnicodeString GetSkeletonForPatternKind(
+-    const icu::UnicodeString& best_format,
++std::string GetSkeletonForPatternKind(
++    const std::string& best_format,
+     int32_t explicit_components_in_options, PatternKind kind,
+     JSDateTimeFormat::DateTimeStyle date_style,
+     JSDateTimeFormat::DateTimeStyle time_style,
+@@ -1543,7 +1422,7 @@
+         FATAL("unreachable");
+     }
+   } else {
+-    const icu::UnicodeString& options =
++    const std::string& options =
+         OrigionalOptions(best_format, explicit_components_in_options);
+     // 5. Else,
+     //    a. Assert: required is any.
+@@ -1664,111 +1543,102 @@
+   }
+ }
+ 
+-icu::UnicodeString SkeletonFromDateFormat(
+-    const icu::SimpleDateFormat& icu_date_format) {
+-  icu::UnicodeString pattern;
+-  pattern = icu_date_format.toPattern(pattern);
+-
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeString skeleton =
+-      icu::DateTimePatternGenerator::staticGetSkeleton(pattern, status);
+-  DCHECK(U_SUCCESS(status));
++std::string PatternSkeleton(std::string_view pattern) {
++  std::string skeleton;
++  bool quoted = false;
++  for (char ch : pattern) {
++    if (ch == '\'') {
++      quoted = !quoted;
++    } else if (!quoted && ((ch >= 'a' && ch <= 'z') ||
++                           (ch >= 'A' && ch <= 'Z'))) {
++      skeleton.push_back(ch);
++    }
++  }
+   return skeleton;
+ }
+ 
+-std::unique_ptr<icu::SimpleDateFormat> GetSimpleDateTimeForTemporal(
+-    const icu::SimpleDateFormat& date_format,
+-    int32_t explicit_components_in_options, PatternKind kind,
++std::string SelectPattern(
++    std::string_view locale, std::string_view skeleton,
+     JSDateTimeFormat::DateTimeStyle date_style,
+-    JSDateTimeFormat::DateTimeStyle time_style,
+-    bool has_to_locale_string_time_zone) {
+-  DCHECK_NE(kind, PatternKind::kDate);
+-  icu::UnicodeString skeleton = GetSkeletonForPatternKind(
+-      SkeletonFromDateFormat(date_format), explicit_components_in_options, kind,
+-      date_style, time_style, has_to_locale_string_time_zone);
+-  if (skeleton.length() == 0) {
+-    return nullptr;
+-  }
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::unique_ptr<icu::SimpleDateFormat> result(
+-      static_cast<icu::SimpleDateFormat*>(
+-          icu::DateFormat::createInstanceForSkeleton(
+-              skeleton, date_format.getSmpFmtLocale(), status)));
+-  DCHECK(result);
+-  DCHECK(U_SUCCESS(status));
+-  result->setTimeZone(date_format.getTimeZone());
+-  return result;
+-}
+-
+-icu::UnicodeString Replace202F(icu::UnicodeString& string) {
+-  // Revert ICU 72 change that introduced U+202F instead of U+0020
+-  // to separate time from AM/PM. See https://crbug.com/1414292.
+-  return string.findAndReplace(icu::UnicodeString(0x202f),
+-                               icu::UnicodeString(0x20));
+-}
++    JSDateTimeFormat::DateTimeStyle time_style, JSDateTimeFormat::HourCycle hc) {
++  const auto* tag = reinterpret_cast<const uint8_t*>(locale.data());
++  const auto* fields = reinterpret_cast<const uint8_t*>(skeleton.data());
++  auto select = [&](uint8_t* output, size_t capacity) {
++    return node_icu4x_datetime_pattern(tag, locale.size(), fields,
++        skeleton.size(), static_cast<uint8_t>(date_style),
++        static_cast<uint8_t>(time_style), output, capacity);
++  };
++  const auto length = select(nullptr, 0);
++  if (length <= 0) return {};
++  std::string pattern(length, '\0');
++  CHECK_EQ(select(reinterpret_cast<uint8_t*>(pattern.data()), pattern.size()),
++           length);
++  using HC = JSDateTimeFormat::HourCycle;
++  constexpr char hours[] = {'j', 'K', 'h', 'H', 'k'};
++  const char hour = hours[static_cast<size_t>(hc)];
++  bool quoted = false;
++  for (char& ch : pattern) {
++    if (ch == '\'') {
++      quoted = !quoted;
++    } else if (!quoted && hc != HC::kUndefined &&
++               std::string_view("jKhHk").find(ch) != std::string_view::npos) {
++      ch = hour;
++    }
++  }
++  return pattern;
++}
++
++std::string Replace202F(std::string text) {
++  for (size_t pos = 0; (pos = text.find("\xe2\x80\xaf", pos)) != std::string::npos;) {
++    text.replace(pos++, 3, " ");
++  }
++  return text;
++}
++
+ using RustDateParts = std::vector<std::pair<std::string, std::string>>;
+ 
+-Maybe<std::string> RustDateLocale(const icu::SimpleDateFormat& format) {
+-  auto locale = format.getSmpFmtLocale();
+-  std::string_view calendar = format.getCalendar()->getType();
+-  if (calendar == "gregorian") {
+-    calendar = "gregory";
+-  } else if (calendar == "ethiopic-amete-alem") {
+-    calendar = "ethioaa";
+-  }
+-  UErrorCode status = U_ZERO_ERROR;
+-  locale.setUnicodeKeywordValue("ca", calendar, status);
+-  if (U_FAILURE(status)) return Nothing<std::string>();
+-  return Intl::ToLanguageTag(locale);
+-}
+-
+-std::optional<int32_t> RustDateOffset([[maybe_unused]] const icu::TimeZone& zone,
+-                                      [[maybe_unused]] std::string_view id,
+-                                      int64_t millis) {
++std::optional<int32_t> RustDateOffset(std::string_view zone, int64_t millis) {
++  if (zone == "UTC") return 0;
++  if (zone.starts_with('+') || zone.starts_with('-')) {
++    if (zone.size() != 6) return std::nullopt;
++    int hours = (zone[1] - '0') * 10 + zone[2] - '0';
++    int minutes = (zone[4] - '0') * 10 + zone[5] - '0';
++    return (zone[0] == '-' ? -1 : 1) * (3600 * hours + 60 * minutes);
++  }
+ #ifdef V8_TEMPORAL_SUPPORT
+-  if (id == "GMT") return 0;
+-  if (id.starts_with("GMT+") || id.starts_with("GMT-")) {
+-    auto fixed = temporal_rs::TimeZone::try_from_offset_str(id.substr(3)).ok();
+-    if (!fixed) return std::nullopt;
+-    return fixed->offset_minutes * 60;
+-  }
+-  int64_t seconds = millis / 1000 - (millis % 1000 < 0);
+-  return NamedTimeZoneOffset(id, seconds, false).first;
++  const int64_t seconds = millis / 1000 - (millis % 1000 < 0);
++  return NamedTimeZoneOffset(zone, seconds, false).first;
+ #else
+-  int32_t raw;
+-  int32_t dst;
+-  UErrorCode status = U_ZERO_ERROR;
+-  zone.getOffset(millis, false, raw, dst, status);
+-  if (U_FAILURE(status)) return std::nullopt;
+-  return (raw + dst) / 1000;
++  return std::nullopt;
+ #endif
+ }
+ 
++std::string RustDatePattern(DirectHandle<JSDateTimeFormat> format,
++                            const RustDateTimeFormat& state, PatternKind kind) {
++  if (kind == PatternKind::kDate) return state.pattern;
++  auto skeleton = GetSkeletonForPatternKind(PatternSkeleton(state.pattern),
++      format->explicit_components_in_options(), kind, format->date_style(),
++      format->time_style(), format->has_to_locale_string_time_zone());
++  if (skeleton.empty()) return {};
++  using Style = JSDateTimeFormat::DateTimeStyle;
++  return SelectPattern(state.locale, skeleton, Style::kUndefined,
++                       Style::kUndefined, format->hour_cycle());
++}
++
+ std::optional<RustDateParts> TryRustDate(
+-    const icu::SimpleDateFormat& format, double milliseconds) {
+-  if (!DateCache::TryTimeClip(&milliseconds)) return std::nullopt;
+-  auto tag = RustDateLocale(format);
+-  if (tag.IsNothing()) return std::nullopt;
+-  icu::UnicodeString icu_pattern;
+-  format.toPattern(icu_pattern);
+-  std::string pattern;
+-  icu_pattern.toUTF8String(pattern);
+-
+-  const auto& zone = format.getCalendar()->getTimeZone();
+-  icu::UnicodeString icu_zone;
+-  zone.getID(icu_zone);
+-  std::string zone_id;
+-  icu_zone.toUTF8String(zone_id);
++    const RustDateTimeFormat& format, std::string_view pattern,
++    double milliseconds) {
++  if (pattern.empty() || !DateCache::TryTimeClip(&milliseconds)) {
++    return std::nullopt;
++  }
+   const auto millis = static_cast<int64_t>(milliseconds);
+-  auto offset = RustDateOffset(zone, zone_id, millis);
++  auto offset = RustDateOffset(format.zone, millis);
+   if (!offset) return std::nullopt;
+-  if (zone_id.starts_with("GMT+") || zone_id.starts_with("GMT-") ||
+-      zone_id == "GMT") {
+-    zone_id.clear();
+-  }
++  const auto zone_id = format.zone.starts_with('+') || format.zone.starts_with('-')
++      ? std::string_view("") : std::string_view(format.zone);
+ 
+   RustDateParts parts;
+-  const auto& locale_tag = tag.FromJust();
++  const auto& locale_tag = format.locale;
+   if (!node_icu4x_format_datetime(
+           locale_tag.data(), locale_tag.size(), pattern.data(), pattern.size(),
+           zone_id.data(), zone_id.size(), *offset, millis,
+@@ -1784,15 +1654,9 @@
+ }
+ 
+ std::optional<RustDateParts> TryRustDateByKind(
+-    const icu::SimpleDateFormat& format, int32_t explicit_components,
+-    PatternKind kind, JSDateTimeFormat::DateTimeStyle date_style,
+-    JSDateTimeFormat::DateTimeStyle time_style, bool explicit_zone,
+-    double milliseconds) {
+-  if (kind == PatternKind::kDate) return TryRustDate(format, milliseconds);
+-  std::unique_ptr<icu::SimpleDateFormat> temporal(GetSimpleDateTimeForTemporal(
+-      format, explicit_components, kind, date_style, time_style, explicit_zone));
+-  if (!temporal) return std::nullopt;
+-  return TryRustDate(*temporal, milliseconds);
++    DirectHandle<JSDateTimeFormat> format, PatternKind kind, double millis) {
++  const auto state = format->rust_date_time_format()->get();
++  return TryRustDate(*state, RustDatePattern(format, *state, kind), millis);
+ }
+ 
+ using RustDateRangeParts =
+@@ -1804,40 +1668,19 @@
+   if (!DateCache::TryTimeClip(&x) || !DateCache::TryTimeClip(&y)) {
+     return std::nullopt;
+   }
+-  const auto* format = date_time_format->icu_simple_date_format()->raw();
+-  std::unique_ptr<icu::SimpleDateFormat> temporal;
+-  if (kind != PatternKind::kDate) {
+-    temporal = GetSimpleDateTimeForTemporal(
+-        *format, date_time_format->explicit_components_in_options(), kind,
+-        date_time_format->date_style(), date_time_format->time_style(),
+-        date_time_format->has_to_locale_string_time_zone());
+-    if (!temporal) return std::nullopt;
+-    format = temporal.get();
+-  }
+-  auto tag = RustDateLocale(*format);
+-  if (tag.IsNothing()) return std::nullopt;
+-  icu::UnicodeString icu_pattern;
+-  format->toPattern(icu_pattern);
+-  std::string pattern;
+-  icu_pattern.toUTF8String(pattern);
+-
+-  const auto& zone = format->getTimeZone();
+-  icu::UnicodeString icu_zone;
+-  zone.getID(icu_zone);
+-  std::string zone_id;
+-  icu_zone.toUTF8String(zone_id);
++  const auto format = date_time_format->rust_date_time_format()->get();
++  auto pattern = RustDatePattern(date_time_format, *format, kind);
++  if (pattern.empty()) return std::nullopt;
+   const auto start = static_cast<int64_t>(x);
+   const auto end = static_cast<int64_t>(y);
+-  auto start_offset = RustDateOffset(zone, zone_id, start);
+-  auto end_offset = RustDateOffset(zone, zone_id, end);
++  auto start_offset = RustDateOffset(format->zone, start);
++  auto end_offset = RustDateOffset(format->zone, end);
+   if (!start_offset || !end_offset) return std::nullopt;
+-  if (zone_id.starts_with("GMT+") || zone_id.starts_with("GMT-") ||
+-      zone_id == "GMT") {
+-    zone_id.clear();
+-  }
++  const auto zone_id = format->zone.starts_with('+') || format->zone.starts_with('-')
++      ? std::string_view("") : std::string_view(format->zone);
+ 
+   RustDateRangeParts parts;
+-  const auto& locale = tag.FromJust();
++  const auto& locale = format->locale;
+   if (!node_icu4x_format_datetime_range(
+           locale.data(), locale.size(), pattern.data(), pattern.size(),
+           zone_id.data(), zone_id.size(), *start_offset, start, *end_offset, end,
+@@ -1857,47 +1700,21 @@
+   return parts;
+ }
+ 
+-icu::UnicodeString RustDateString(const RustDateParts& parts) {
++std::string RustDateString(const RustDateParts& parts) {
+   std::string text;
+   for (const auto& part : parts) text.append(part.second);
+-  return icu::UnicodeString::fromUTF8(text);
+-}
+-
+-// Apply transformation requested by --icu-british-remove-full-weekday-comma
+-void ApplyBritishRemoveFullWeekdayComma(
+-    icu::UnicodeString& result, const icu::SimpleDateFormat& date_format) {
+-  if (v8_flags.icu_british_remove_full_weekday_comma) {
+-    // Revert ICU 76 adding a comma after a full weekday for en-AU/GB/IN.
+-    int32_t found = result.indexOf(',');
+-    if (found != -1) {
+-      const icu::Locale& locale = date_format.getSmpFmtLocale();
+-      if (strcmp(locale.getLanguage(), "en") == 0 &&
+-          (strcmp(locale.getCountry(), "AU") == 0 ||
+-           strcmp(locale.getCountry(), "GB") == 0 ||
+-           strcmp(locale.getCountry(), "IN") == 0)) {
+-        // https://github.com/unicode-org/cldr/pull/3879 changed formats like
+-        // "EEEE d MMM y" to "EEEE, d MMM y", adding a comma. Check if the
+-        // format begins with "EEEE," and if so remove the first comma. This is
+-        // the last check because toPattern() allocates a new string.
+-        icu::UnicodeString pattern;
+-        date_format.toPattern(pattern);
+-        if (pattern.startsWith("EEEE,")) {
+-          result = result.remove(found, 1);
+-        }
+-      }
+-    }
+-  }
++  return text;
+ }
+ 
+ // ecma402/#sec-formatdatetime
+ // FormatDateTime( dateTimeFormat, x )
+ MaybeDirectHandle<String> FormatDateTime(
+-    Isolate* isolate, const icu::SimpleDateFormat& date_format, double x) {
++    Isolate* isolate, const RustDateTimeFormat& date_format, double x) {
+   if (!DateCache::TryTimeClip(&x)) {
+     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kInvalidTimeValue));
+   }
+ 
+-  auto parts = TryRustDate(date_format, x);
++  auto parts = TryRustDate(date_format, date_format.pattern, x);
+   if (!parts) {
+     THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+   }
+@@ -1905,29 +1722,22 @@
+ 
+   DCHECK_NE(v8_flags.icu_datetime_compat_lang, nullptr);
+   if (strcmp(v8_flags.icu_datetime_compat_lang, "*") == 0 ||
+-      strcmp(v8_flags.icu_datetime_compat_lang,
+-             date_format.getSmpFmtLocale().getLanguage()) == 0) {
++      date_format.locale.substr(0, date_format.locale.find('-')) ==
++          v8_flags.icu_datetime_compat_lang.value()) {
+     // Revert ICU 72 change that introduced U+202F instead of U+0020
+     // to separate time from AM/PM. See https://crbug.com/1414292.
+     result = Replace202F(result);
+   }
+-  ApplyBritishRemoveFullWeekdayComma(result, date_format);
+-
+-  return Intl::ToString(isolate, result);
++
++  return isolate->factory()->NewStringFromUtf8(result);
+ }
+ 
+ MaybeDirectHandle<String> FormatMillisecondsByKindToString(
+     Isolate* isolate, DirectHandle<JSDateTimeFormat> date_time_format,
+     DirectHandle<Object> value, PatternKind kind, double x) {
+-  auto simple = date_time_format->icu_simple_date_format()->raw();
+-  if (auto parts = TryRustDateByKind(
+-          *simple, date_time_format->explicit_components_in_options(), kind,
+-          date_time_format->date_style(), date_time_format->time_style(),
+-          date_time_format->has_to_locale_string_time_zone(), x)) {
+-    auto result = RustDateString(*parts);
+-    result = Replace202F(result);
+-    ApplyBritishRemoveFullWeekdayComma(result, *simple);
+-    return Intl::ToString(isolate, result);
++  if (auto parts = TryRustDateByKind(date_time_format, kind, x)) {
++    return isolate->factory()->NewStringFromUtf8(
++        Replace202F(RustDateString(*parts)));
+   }
+   THROW_NEW_ERROR(
+       isolate,
+@@ -1972,32 +1782,14 @@
+     x = Object::NumberValue(*date);
+   }
+   // 5. Return FormatDateTime(dtf, x).
+-  icu::SimpleDateFormat* format =
+-      date_time_format->icu_simple_date_format()->raw();
++  const auto format = date_time_format->rust_date_time_format()->get();
+   return FormatDateTime(isolate, *format, x);
+ }
+-
+-namespace {
+-Isolate::ICUObjectCacheType ConvertToCacheType(
+-    JSDateTimeFormat::DefaultsOption type) {
+-  switch (type) {
+-    case JSDateTimeFormat::DefaultsOption::kDate:
+-      return Isolate::ICUObjectCacheType::kDefaultSimpleDateFormatForDate;
+-    case JSDateTimeFormat::DefaultsOption::kTime:
+-      return Isolate::ICUObjectCacheType::kDefaultSimpleDateFormatForTime;
+-    case JSDateTimeFormat::DefaultsOption::kAll:
+-      return Isolate::ICUObjectCacheType::kDefaultSimpleDateFormat;
+-  }
+-}
+-
+-}  // namespace
+ 
+ MaybeDirectHandle<String> JSDateTimeFormat::ToLocaleDateTime(
+     Isolate* isolate, DirectHandle<Object> date, DirectHandle<Object> locales,
+     DirectHandle<Object> options, RequiredOption required,
+     DefaultsOption defaults, const char* method_name) {
+-  Isolate::ICUObjectCacheType cache_type = ConvertToCacheType(defaults);
+-
+   Factory* factory = isolate->factory();
+   // 1. Let x be ? thisTimeValue(this value);
+   if (!IsJSDate(*date)) {
+@@ -2011,20 +1803,6 @@
+     return factory->Invalid_Date_string();
+   }
+ 
+-  // We only cache the instance when locales is a string/undefined and
+-  // options is undefined, as that is the only case when the specified
+-  // side-effects of examining those arguments are unobservable.
+-  bool can_cache = (IsString(*locales) || IsUndefined(*locales, isolate)) &&
+-                   IsUndefined(*options, isolate);
+-  if (can_cache) {
+-    // Both locales and options are undefined, check the cache.
+-    icu::SimpleDateFormat* cached_icu_simple_date_format =
+-        static_cast<icu::SimpleDateFormat*>(
+-            isolate->get_cached_icu_object(cache_type, locales));
+-    if (cached_icu_simple_date_format != nullptr) {
+-      return FormatDateTime(isolate, *cached_icu_simple_date_format, x);
+-    }
+-  }
+   // 4. Let dateFormat be ? Construct(%DateTimeFormat%, « locales, options »).
+   DirectHandle<JSFunction> constructor(
+       Cast<JSFunction>(isolate->context()
+@@ -2041,16 +1819,8 @@
+       JSDateTimeFormat::CreateDateTimeFormat(
+           isolate, map, locales, options, required, defaults, {}, method_name));
+ 
+-  if (can_cache) {
+-    isolate->set_icu_object_in_cache(
+-        cache_type, locales,
+-        std::static_pointer_cast<icu::UMemory>(
+-            date_time_format->icu_simple_date_format()->get()));
+-  }
+-  // 5. Return FormatDateTime(dateFormat, x).
+-  icu::SimpleDateFormat* format =
+-      date_time_format->icu_simple_date_format()->raw();
+-  return FormatDateTime(isolate, *format, x);
++  return FormatDateTime(isolate,
++      *date_time_format->rust_date_time_format()->raw(), x);
+ }
+ 
+ #ifdef V8_TEMPORAL_SUPPORT
+@@ -2114,7 +1884,7 @@
+   auto calendar_kind = zdt->wrapped_rust()->calendar().kind();
+   if (calendar_kind != temporal_rs::AnyCalendarKind::Value::Iso &&
+       !CalendarEquals(calendar_kind,
+-                      *(date_time_format->icu_simple_date_format()->raw()))) {
++                      date_time_format->rust_date_time_format()->raw()->calendar)) {
+     // a. Throw a RangeError exception.
+     THROW_NEW_ERROR(isolate,
+                     NewRangeError(MessageTemplate::kMismatchedCalendars));
+@@ -2170,7 +1940,7 @@
+     // Error
+     return std::nullopt;
+   }
+-  std::string tz("GMT");
++  std::string tz;
+   switch (flat.Get(0)) {
+     case 0x2212:
+     case '-':
+@@ -2196,7 +1966,7 @@
+     return std::nullopt;
+   }
+   if (len == 3) {
+-    return tz;
++    return tz + ":00";
+   }
+   int32_t p = 3;
+   uint16_t m0 = flat.Get(p);
+@@ -2215,6 +1985,7 @@
+   }
+   uint16_t m1 = flat.Get(p + 1);
+   if (m0 >= '0' && m0 <= '5' && m1 >= '0' && m1 <= '9') {
++    tz += ':';
+     tz += m0;
+     tz += m1;
+     return tz;
+@@ -2222,416 +1993,24 @@
+   // Error
+   return std::nullopt;
+ }
+-std::unique_ptr<icu::TimeZone> JSDateTimeFormat::CreateTimeZone(
+-    Isolate* isolate, DirectHandle<String> time_zone_string) {
+-  // Create time zone as specified by the user. We have to re-create time zone
+-  // since calendar takes ownership.
+-  std::optional<std::string> offsetTimeZone =
+-      GetOffsetTimeZone(isolate, time_zone_string);
+-  if (offsetTimeZone.has_value()) {
+-    std::unique_ptr<icu::TimeZone> tz(
+-        icu::TimeZone::createTimeZone(offsetTimeZone->c_str()));
+-    return tz;
+-  }
+-  std::string time_zone = time_zone_string->ToStdString();
+-  std::string canonicalized = CanonicalizeTimeZoneID(time_zone);
+-  if (canonicalized.empty()) return std::unique_ptr<icu::TimeZone>();
+-  std::unique_ptr<icu::TimeZone> tz(
+-      icu::TimeZone::createTimeZone(canonicalized.c_str()));
+-  // 18.b If the result of IsValidTimeZoneName(timeZone) is false, then
+-  // i. Throw a RangeError exception.
+-  if (!Intl::IsValidTimeZoneName(*tz)) return std::unique_ptr<icu::TimeZone>();
+-  return tz;
+-}
+-
+-namespace {
+-
+-class CalendarCache {
+- public:
+-  icu::Calendar* CreateCalendar(const icu::Locale& locale, icu::TimeZone* tz) {
+-    icu::UnicodeString tz_id;
+-    tz->getID(tz_id);
+-    std::string key;
+-    tz_id.toUTF8String<std::string>(key);
+-    key += ":";
+-    key += locale.getName();
+-
+-    base::MutexGuard guard(&mutex_);
+-    auto it = map_.find(key);
+-    if (it != map_.end()) {
+-      delete tz;
+-      return it->second->clone();
+-    }
+-    // Create a calendar using locale, and apply time zone to it.
+-    UErrorCode status = U_ZERO_ERROR;
+-    std::unique_ptr<icu::Calendar> calendar(
+-        icu::Calendar::createInstance(tz, locale, status));
+-    DCHECK(U_SUCCESS(status));
+-    DCHECK_NOT_NULL(calendar.get());
+-
+-    if (calendar->getDynamicClassID() ==
+-            icu::GregorianCalendar::getStaticClassID() ||
+-        strcmp(calendar->getType(), "iso8601") == 0) {
+-      icu::GregorianCalendar* gc =
+-          static_cast<icu::GregorianCalendar*>(calendar.get());
+-      status = U_ZERO_ERROR;
+-      // The beginning of ECMAScript time, namely -(2**53)
+-      const double start_of_time = -9007199254740992;
+-      gc->setGregorianChange(start_of_time, status);
+-      DCHECK(U_SUCCESS(status));
+-    }
+-
+-    if (map_.size() > 8) {  // Cache at most 8 calendars.
+-      map_.clear();
+-    }
+-    map_[key] = std::move(calendar);
+-    return map_[key]->clone();
+-  }
+-
+- private:
+-  std::map<std::string, std::unique_ptr<icu::Calendar>> map_;
+-  base::Mutex mutex_;
+-};
+-
+-icu::Calendar* CreateCalendar(Isolate* isolate, const icu::Locale& icu_locale,
+-                              icu::TimeZone* tz) {
+-  static base::LazyInstance<CalendarCache>::type calendar_cache =
+-      LAZY_INSTANCE_INITIALIZER;
+-  return calendar_cache.Pointer()->CreateCalendar(icu_locale, tz);
+-}
+-
+-icu::UnicodeString ReplaceHourCycleInPattern(icu::UnicodeString pattern,
+-                                             JSDateTimeFormat::HourCycle hc) {
+-  char16_t replacement;
+-  switch (hc) {
+-    case JSDateTimeFormat::HourCycle::kUndefined:
+-      return pattern;
+-    case JSDateTimeFormat::HourCycle::kH11:
+-      replacement = 'K';
+-      break;
+-    case JSDateTimeFormat::HourCycle::kH12:
+-      replacement = 'h';
+-      break;
+-    case JSDateTimeFormat::HourCycle::kH23:
+-      replacement = 'H';
+-      break;
+-    case JSDateTimeFormat::HourCycle::kH24:
+-      replacement = 'k';
+-      break;
+-  }
+-  bool replace = true;
+-  icu::UnicodeString result;
+-  char16_t last = u'\0';
+-  for (int32_t i = 0; i < pattern.length(); i++) {
+-    char16_t ch = pattern.charAt(i);
+-    switch (ch) {
+-      case '\'':
+-        replace = !replace;
+-        result.append(ch);
+-        break;
+-      case 'H':
+-        [[fallthrough]];
+-      case 'h':
+-        [[fallthrough]];
+-      case 'K':
+-        [[fallthrough]];
+-      case 'k':
+-        // If the previous field is a day, add a space before the hour.
+-        if (replace && last == u'd') {
+-          result.append(' ');
+-        }
+-        result.append(replace ? replacement : ch);
+-        break;
+-      default:
+-        result.append(ch);
+-        break;
+-    }
+-    last = ch;
+-  }
+-  return result;
+-}
+-
+-std::unique_ptr<icu::SimpleDateFormat> CreateICUDateFormat(
+-    const icu::Locale& icu_locale, const icu::UnicodeString& skeleton,
+-    icu::DateTimePatternGenerator* generator, JSDateTimeFormat::HourCycle hc) {
+-  // See https://github.com/tc39/ecma402/issues/225 . The best pattern
+-  // generation needs to be done in the base locale according to the
+-  // current spec however odd it may be. See also crbug.com/826549 .
+-  // This is a temporary work-around to get v8's external behavior to match
+-  // the current spec, but does not follow the spec provisions mentioned
+-  // in the above Ecma 402 issue.
+-  // TODO(jshin): The spec may need to be revised because using the base
+-  // locale for the pattern match is not quite right. Moreover, what to
+-  // do with 'related year' part when 'chinese/dangi' calendar is specified
+-  // has to be discussed. Revisit once the spec is clarified/revised.
+-  icu::UnicodeString pattern;
+-  UErrorCode status = U_ZERO_ERROR;
+-  pattern = generator->getBestPattern(skeleton, UDATPG_MATCH_HOUR_FIELD_LENGTH,
+-                                      status);
+-  pattern = ReplaceHourCycleInPattern(pattern, hc);
+-  DCHECK(U_SUCCESS(status));
+-
+-  // Make formatter from skeleton. Calendar and numbering system are added
+-  // to the locale as Unicode extension (if they were specified at all).
+-  status = U_ZERO_ERROR;
+-  std::unique_ptr<icu::SimpleDateFormat> date_format(
+-      new icu::SimpleDateFormat(pattern, icu_locale, status));
+-  if (U_FAILURE(status)) return std::unique_ptr<icu::SimpleDateFormat>();
+-
+-  DCHECK_NOT_NULL(date_format.get());
+-  return date_format;
+-}
+-
+-class DateFormatCache {
+- public:
+-  icu::SimpleDateFormat* Create(const icu::Locale& icu_locale,
+-                                const icu::UnicodeString& skeleton,
+-                                icu::DateTimePatternGenerator* generator,
+-                                JSDateTimeFormat::HourCycle hc) {
+-    std::string key;
+-    skeleton.toUTF8String<std::string>(key);
+-    key += ":";
+-    key += icu_locale.getName();
+-
+-    base::MutexGuard guard(&mutex_);
+-    auto it = map_.find(key);
+-    if (it != map_.end()) {
+-      return static_cast<icu::SimpleDateFormat*>(it->second->clone());
+-    }
+-
+-    if (map_.size() > 8) {  // Cache at most 8 DateFormats.
+-      map_.clear();
+-    }
+-    std::unique_ptr<icu::SimpleDateFormat> instance(
+-        CreateICUDateFormat(icu_locale, skeleton, generator, hc));
+-    if (instance == nullptr) return nullptr;
+-    map_[key] = std::move(instance);
+-    return static_cast<icu::SimpleDateFormat*>(map_[key]->clone());
+-  }
+-
+- private:
+-  std::map<std::string, std::unique_ptr<icu::SimpleDateFormat>> map_;
+-  base::Mutex mutex_;
+-};
+-
+-std::unique_ptr<icu::SimpleDateFormat> CreateICUDateFormatFromCache(
+-    const icu::Locale& icu_locale, const icu::UnicodeString& skeleton,
+-    icu::DateTimePatternGenerator* generator, JSDateTimeFormat::HourCycle hc) {
+-  static base::LazyInstance<DateFormatCache>::type cache =
+-      LAZY_INSTANCE_INITIALIZER;
+-  return std::unique_ptr<icu::SimpleDateFormat>(
+-      cache.Pointer()->Create(icu_locale, skeleton, generator, hc));
+-}
+-
+-JSDateTimeFormat::HourCycle HourCycleFromPattern(
+-    const icu::UnicodeString pattern) {
+-  bool in_quote = false;
+-  for (int32_t i = 0; i < pattern.length(); i++) {
+-    char16_t ch = pattern[i];
+-    switch (ch) {
+-      case '\'':
+-        in_quote = !in_quote;
+-        break;
+-      case 'K':
+-        if (!in_quote) return JSDateTimeFormat::HourCycle::kH11;
+-        break;
+-      case 'h':
+-        if (!in_quote) return JSDateTimeFormat::HourCycle::kH12;
+-        break;
+-      case 'H':
+-        if (!in_quote) return JSDateTimeFormat::HourCycle::kH23;
+-        break;
+-      case 'k':
+-        if (!in_quote) return JSDateTimeFormat::HourCycle::kH24;
+-        break;
+-    }
+-  }
+-  return JSDateTimeFormat::HourCycle::kUndefined;
+-}
+-
+-icu::DateFormat::EStyle DateTimeStyleToEStyle(
+-    JSDateTimeFormat::DateTimeStyle style) {
+-  switch (style) {
+-    case JSDateTimeFormat::DateTimeStyle::kFull:
+-      return icu::DateFormat::EStyle::kFull;
+-    case JSDateTimeFormat::DateTimeStyle::kLong:
+-      return icu::DateFormat::EStyle::kLong;
+-    case JSDateTimeFormat::DateTimeStyle::kMedium:
+-      return icu::DateFormat::EStyle::kMedium;
+-    case JSDateTimeFormat::DateTimeStyle::kShort:
+-      return icu::DateFormat::EStyle::kShort;
+-    case JSDateTimeFormat::DateTimeStyle::kUndefined:
+-      UNREACHABLE();
+-  }
+-}
+-
+-icu::UnicodeString ReplaceSkeleton(const icu::UnicodeString input,
+-                                   JSDateTimeFormat::HourCycle hc) {
+-  icu::UnicodeString result;
+-  char16_t to;
+-  switch (hc) {
+-    case JSDateTimeFormat::HourCycle::kH11:
+-      to = 'K';
+-      break;
+-    case JSDateTimeFormat::HourCycle::kH12:
+-      to = 'h';
+-      break;
+-    case JSDateTimeFormat::HourCycle::kH23:
+-      to = 'H';
+-      break;
+-    case JSDateTimeFormat::HourCycle::kH24:
+-      to = 'k';
+-      break;
+-    case JSDateTimeFormat::HourCycle::kUndefined:
+-      UNREACHABLE();
+-  }
+-  for (int32_t i = 0; i < input.length(); i++) {
+-    switch (input[i]) {
+-      // We need to skip 'a', 'b', 'B' here due to
+-      // https://unicode-org.atlassian.net/browse/ICU-20437
+-      case 'a':
+-        [[fallthrough]];
+-      case 'b':
+-        [[fallthrough]];
+-      case 'B':
+-        // ignore
+-        break;
+-      case 'h':
+-        [[fallthrough]];
+-      case 'H':
+-        [[fallthrough]];
+-      case 'K':
+-        [[fallthrough]];
+-      case 'k':
+-        result += to;
+-        break;
+-      default:
+-        result += input[i];
+-        break;
+-    }
+-  }
+-  return result;
+-}
+-
+-std::unique_ptr<icu::SimpleDateFormat> DateTimeStylePattern(
+-    JSDateTimeFormat::DateTimeStyle date_style,
+-    JSDateTimeFormat::DateTimeStyle time_style, icu::Locale& icu_locale,
+-    JSDateTimeFormat::HourCycle hc, icu::DateTimePatternGenerator* generator) {
+-  std::unique_ptr<icu::SimpleDateFormat> result;
+-  if (date_style != JSDateTimeFormat::DateTimeStyle::kUndefined) {
+-    if (time_style != JSDateTimeFormat::DateTimeStyle::kUndefined) {
+-      result.reset(reinterpret_cast<icu::SimpleDateFormat*>(
+-          icu::DateFormat::createDateTimeInstance(
+-              DateTimeStyleToEStyle(date_style),
+-              DateTimeStyleToEStyle(time_style), icu_locale)));
+-    } else {
+-      result.reset(reinterpret_cast<icu::SimpleDateFormat*>(
+-          icu::DateFormat::createDateInstance(DateTimeStyleToEStyle(date_style),
+-                                              icu_locale)));
+-      // For instance without time, we do not need to worry about the hour cycle
+-      // impact so we can return directly.
+-      if (result != nullptr) {
+-        return result;
+-      }
+-    }
+-  } else {
+-    if (time_style != JSDateTimeFormat::DateTimeStyle::kUndefined) {
+-      result.reset(reinterpret_cast<icu::SimpleDateFormat*>(
+-          icu::DateFormat::createTimeInstance(DateTimeStyleToEStyle(time_style),
+-                                              icu_locale)));
+-    } else {
+-      UNREACHABLE();
+-    }
+-  }
+-
+-  UErrorCode status = U_ZERO_ERROR;
+-  // Somehow we fail to create the instance.
+-  if (result.get() == nullptr) {
+-    // Fallback to the locale without "nu".
+-    if (!icu_locale.getUnicodeKeywordValue<std::string>("nu", status).empty()) {
+-      status = U_ZERO_ERROR;
+-      icu_locale.setUnicodeKeywordValue("nu", nullptr, status);
+-      return DateTimeStylePattern(date_style, time_style, icu_locale, hc,
+-                                  generator);
+-    }
+-    status = U_ZERO_ERROR;
+-    // Fallback to the locale without "hc".
+-    if (!icu_locale.getUnicodeKeywordValue<std::string>("hc", status).empty()) {
+-      status = U_ZERO_ERROR;
+-      icu_locale.setUnicodeKeywordValue("hc", nullptr, status);
+-      return DateTimeStylePattern(date_style, time_style, icu_locale, hc,
+-                                  generator);
+-    }
+-    status = U_ZERO_ERROR;
+-    // Fallback to the locale without "ca".
+-    if (!icu_locale.getUnicodeKeywordValue<std::string>("ca", status).empty()) {
+-      status = U_ZERO_ERROR;
+-      icu_locale.setUnicodeKeywordValue("ca", nullptr, status);
+-      return DateTimeStylePattern(date_style, time_style, icu_locale, hc,
+-                                  generator);
+-    }
+-    return nullptr;
+-  }
+-  icu::UnicodeString pattern;
+-  pattern = result->toPattern(pattern);
+-
+-  status = U_ZERO_ERROR;
+-  icu::UnicodeString skeleton =
+-      icu::DateTimePatternGenerator::staticGetSkeleton(pattern, status);
+-  DCHECK(U_SUCCESS(status));
+-
+-  // If the skeleton match the HourCycle, we just return it.
+-  if (hc == HourCycleFromPattern(pattern)) {
+-    return result;
+-  }
+-
+-  return CreateICUDateFormatFromCache(icu_locale, ReplaceSkeleton(skeleton, hc),
+-                                      generator, hc);
+-}
+-
+-class DateTimePatternGeneratorCache {
+- public:
+-  // Return a clone copy that the caller have to free.
+-  icu::DateTimePatternGenerator* CreateGenerator(Isolate* isolate,
+-                                                 const icu::Locale& locale) {
+-    std::string key(locale.getName());
+-    base::MutexGuard guard(&mutex_);
+-    auto it = map_.find(key);
+-    icu::DateTimePatternGenerator* orig;
+-    if (it != map_.end()) {
+-      DCHECK(it->second != nullptr);
+-      orig = it->second.get();
+-    } else {
+-      UErrorCode status = U_ZERO_ERROR;
+-      orig = icu::DateTimePatternGenerator::createInstance(locale, status);
+-      // It may not be an U_MEMORY_ALLOCATION_ERROR.
+-      // Fallback to use "root".
+-      if (U_FAILURE(status)) {
+-        status = U_ZERO_ERROR;
+-        orig = icu::DateTimePatternGenerator::createInstance("root", status);
+-      }
+-      if (U_SUCCESS(status) && orig != nullptr) {
+-        map_[key].reset(orig);
+-      } else {
+-        DCHECK(status == U_MEMORY_ALLOCATION_ERROR);
+-        V8::FatalProcessOutOfMemory(
+-            isolate, "DateTimePatternGeneratorCache::CreateGenerator");
+-      }
+-    }
+-    icu::DateTimePatternGenerator* clone = orig ? orig->clone() : nullptr;
+-    if (clone == nullptr) {
+-      V8::FatalProcessOutOfMemory(
+-          isolate, "DateTimePatternGeneratorCache::CreateGenerator");
+-    }
+-    return clone;
+-  }
+-
+- private:
+-  std::map<std::string, std::unique_ptr<icu::DateTimePatternGenerator>> map_;
+-  base::Mutex mutex_;
+-};
+-
+-}  // namespace
++std::optional<std::string> ResolveTimeZone(
++    Isolate* isolate, DirectHandle<String> input) {
++  if (auto offset = GetOffsetTimeZone(isolate, input)) return offset;
++  auto name = JSDateTimeFormat::CanonicalizeTimeZoneID(input->ToStdString());
++  if (name == "UTC") return name;
++#ifdef V8_TEMPORAL_SUPPORT
++  auto& provider = ZoneInfo64Provider::Singleton().Provider();
++  auto zone = temporal_rs::TimeZone::try_from_identifier_str_with_provider(
++      name, provider).ok();
++  if (!zone) return std::nullopt;
++  auto primary = zone->primary_identifier_with_provider(provider).ok();
++  auto id = primary.value_or(*zone).identifier_with_provider(provider).ok();
++  if (id && (*id == "Etc/UTC" || *id == "Etc/GMT")) return "UTC";
++  return id;
++#else
++  return std::nullopt;
++#endif
++}
+ 
+ enum FormatMatcherOption { kBestFit, kBasic };
+ 
+@@ -2681,7 +2060,6 @@
+   std::string calendar_stdstr;
+   if (maybe_calendar.FromJust()) {
+     calendar_stdstr = calendar_str->ToStdString();
+-    icu::Locale default_locale;
+     if (!Intl::IsWellFormedCalendar(calendar_stdstr)) {
+       THROW_NEW_ERROR(isolate,
+                       NewRangeError(MessageTemplate::kInvalid,
+@@ -2732,54 +2110,20 @@
+     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+   }
+ 
+-  icu::Locale icu_locale = r.LegacyLocale();
+-  DCHECK(!icu_locale.isBogus());
+-
+-  UErrorCode status = U_ZERO_ERROR;
+-  if (maybe_calendar.FromJust()) {
+-    auto ca_extension_it = r.extensions.find("ca");
+-    if (ca_extension_it != r.extensions.end() &&
+-        ca_extension_it->second != calendar_stdstr &&
+-        Intl::IsValidCalendar(calendar_stdstr)) {
+-      icu_locale.setUnicodeKeywordValue("ca", nullptr, status);
+-      DCHECK(U_SUCCESS(status));
+-    }
+-  }
+-  if (maybe_numberingSystem.FromJust()) {
+-    auto nu_extension_it = r.extensions.find("nu");
+-    if (nu_extension_it != r.extensions.end() &&
+-        nu_extension_it->second != numbering_system_str &&
+-        Intl::IsValidNumberingSystem(numbering_system_str)) {
+-      icu_locale.setUnicodeKeywordValue("nu", nullptr, status);
+-      DCHECK(U_SUCCESS(status));
+-    }
+-  }
+-
+-  // Need to keep a copy of icu_locale which not changing "ca", "nu", "hc"
+-  // by option.
+-  icu::Locale resolved_locale(icu_locale);
+-
+-  if (maybe_calendar.FromJust() &&
+-      Intl::IsValidCalendar(calendar_stdstr)) {
+-    icu_locale.setUnicodeKeywordValue("ca", calendar_stdstr, status);
+-    DCHECK(U_SUCCESS(status));
+-  }
+-
+-  if (maybe_numberingSystem.FromJust() &&
+-      Intl::IsValidNumberingSystem(numbering_system_str)) {
+-    icu_locale.setUnicodeKeywordValue("nu", numbering_system_str, status);
+-    DCHECK(U_SUCCESS(status));
+-  }
+-
+-  static base::LazyInstance<DateTimePatternGeneratorCache>::type
+-      generator_cache = LAZY_INSTANCE_INITIALIZER;
+-
+-  std::unique_ptr<icu::DateTimePatternGenerator> generator(
+-      generator_cache.Pointer()->CreateGenerator(isolate, icu_locale));
+-
+-  // 15.Let hcDefault be dataLocaleData.[[hourCycle]].
+-  HourCycle hc_default = ToHourCycle(generator->getDefaultHourCycle(status));
+-  DCHECK(U_SUCCESS(status));
++  auto data = r;
++  auto set_option = [&](const char* key, bool valid, const std::string& value) {
++    if (!valid) return;
++    auto it = r.extensions.find(key);
++    if (it != r.extensions.end() && it->second != value) r.extensions.erase(it);
++    data.extensions[key] = value;
++  };
++  set_option("ca", maybe_calendar.FromJust() &&
++      Intl::IsValidCalendar(calendar_stdstr), calendar_stdstr);
++  set_option("nu", maybe_numberingSystem.FromJust() &&
++      Intl::IsValidNumberingSystem(numbering_system_str), numbering_system_str);
++  auto& calendar = data.extensions.try_emplace("ca", "gregory").first->second;
++  auto& numbering = data.extensions.try_emplace("nu", "latn").first->second;
++  HourCycle hc_default = HourCycle::kH12;
+ 
+   // 16.Let hc be r.[[hc]].
+   HourCycle hc = HourCycle::kUndefined;
+@@ -2796,11 +2140,11 @@
+   if (maybe_get_hour12.FromJust()) {
+     if (hour12) {
+       // a. Let hc be dataLocaleData.[[hourCycle12]].
+-      hc = DefaultHourCycle12(icu_locale, hc_default);
++      hc = HourCycle::kH12;
+       // 26. Else if hour12 is false, then
+     } else {
+       // a. Let hc be dataLocaleData.[[hourCycle24]].
+-      hc = DefaultHourCycle24(icu_locale, hc_default);
++      hc = HourCycle::kH23;
+     }
+   } else {
+     // 27. Else,
+@@ -2819,23 +2163,18 @@
+       Object::GetPropertyOrElement(isolate, options,
+                                    isolate->factory()->timeZone_string()));
+ 
+-  std::unique_ptr<icu::TimeZone> tz;
++  std::optional<std::string> tz;
+   // 28. If timeZone is undefined, then
+   if (IsUndefined(*time_zone_obj, isolate)) {
+     // a. If toLocaleStringTimeZone is present, then
+     if (!toLocaleStringTimeZone.IsEmpty()) {
+       //    i. Set timeZone to toLocaleStringTimeZone.
+-      tz = JSDateTimeFormat::CreateTimeZone(
++      tz = ResolveTimeZone(
+           isolate, toLocaleStringTimeZone.ToHandleChecked());
+       // b. Else
+     } else {
+       //    i. Set timeZone to SystemTimeZoneIdentifier().
+-      const auto id = Intl::DefaultTimeZone();
+-      auto icu_id = icu::UnicodeString::fromUTF8(id);
+-      if (id.starts_with('+') || id.starts_with('-')) {
+-        icu_id.insert(0, UNICODE_STRING_SIMPLE("GMT"));
+-      }
+-      tz.reset(icu::TimeZone::createTimeZone(icu_id));
++      tz = Intl::DefaultTimeZone();
+     }
+   } else {
+     // a. If toLocaleStringTimeZone is present, throw a TypeError exception.
+@@ -2848,27 +2187,16 @@
+     DirectHandle<String> time_zone;
+     ASSIGN_RETURN_ON_EXCEPTION(isolate, time_zone,
+                                Object::ToString(isolate, time_zone_obj));
+-    tz = JSDateTimeFormat::CreateTimeZone(isolate, time_zone);
+-  }
+-
+-  if (tz.get() == nullptr) {
++    tz = ResolveTimeZone(isolate, time_zone);
++  }
++
++  if (!tz) {
+     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kInvalidTimeZone,
+                                            time_zone_obj));
+   }
+ 
+-  std::unique_ptr<icu::Calendar> calendar(
+-      CreateCalendar(isolate, icu_locale, tz.release()));
+-
+-  // 18.b If the result of IsValidTimeZoneName(timeZone) is false, then
+-  // i. Throw a RangeError exception.
+-  if (calendar.get() == nullptr) {
+-    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kInvalidTimeZone,
+-                                           time_zone_obj));
+-  }
+-
+   DateTimeStyle date_style = DateTimeStyle::kUndefined;
+   DateTimeStyle time_style = DateTimeStyle::kUndefined;
+-  std::unique_ptr<icu::SimpleDateFormat> icu_date_format;
+ 
+   // 35. Let hasExplicitFormatComponents be false.
+   int32_t explicit_format_components =
+@@ -3006,12 +2334,6 @@
+     isolate->CountUsage(
+         v8::Isolate::UseCounterFeature::kDateTimeFormatDateTimeStyle);
+ 
+-    icu_date_format =
+-        DateTimeStylePattern(date_style, time_style, icu_locale,
+-                             dateTimeFormatHourCycle, generator.get());
+-    if (icu_date_format.get() == nullptr) {
+-      THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+-    }
+   } else {
+     // a. Let needDefaults be *true*.
+     bool needDefaults = true;
+@@ -3082,24 +2404,13 @@
+       // Set dateTimeFormat.[[HourCycle]] to undefined.
+       dateTimeFormatHourCycle = HourCycle::kUndefined;
+     }
+-    icu::UnicodeString skeleton_ustr(skeleton.c_str());
+-    icu_date_format = CreateICUDateFormatFromCache(
+-        icu_locale, skeleton_ustr, generator.get(), dateTimeFormatHourCycle);
+-    if (icu_date_format.get() == nullptr) {
+-      // Remove extensions and try again.
+-      icu_locale = icu::Locale(icu_locale.getBaseName());
+-      icu_date_format = CreateICUDateFormatFromCache(
+-          icu_locale, skeleton_ustr, generator.get(), dateTimeFormatHourCycle);
+-      if (icu_date_format.get() == nullptr) {
+-        THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+-      }
+-    }
+-  }
+-
+-  // The creation of Calendar depends on timeZone so we have to put 13 after 17.
+-  // Also icu_date_format is not created until here.
+-  // 13. Set dateTimeFormat.[[Calendar]] to r.[[ca]].
+-  icu_date_format->adoptCalendar(calendar.release());
++  }
++
++  auto pattern = SelectPattern(data.ToTag(), skeleton, date_style, time_style,
++                               hc);
++  if (pattern.empty()) {
++    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
++  }
+ 
+   // 12.1.1 InitializeDateTimeFormat ( dateTimeFormat, locales, options )
+   //
+@@ -3121,29 +2432,15 @@
+       if (dateTimeFormatHourCycle !=
+           ToHourCycle(hc_extension_it->second.c_str())) {
+         // Remove -hc- if it does not agree with what we used.
+-        status = U_ZERO_ERROR;
+-        resolved_locale.setUnicodeKeywordValue("hc", nullptr, status);
+-        DCHECK(U_SUCCESS(status));
++        r.extensions.erase(hc_extension_it);
+       }
+     }
+   }
+ 
+-  Maybe<std::string> maybe_locale_str = Intl::ToLanguageTag(resolved_locale);
+-  MAYBE_RETURN(maybe_locale_str, {});
+-  DirectHandle<String> locale_str =
+-      isolate->factory()->NewStringFromAsciiChecked(
+-          maybe_locale_str.FromJust().c_str());
+-
+-  DirectHandle<Managed<icu::Locale>> managed_locale =
+-      Managed<icu::Locale>::From(
+-          isolate, 0, std::shared_ptr<icu::Locale>{icu_locale.clone()});
+-
+-  DirectHandle<Managed<icu::SimpleDateFormat>> managed_format =
+-      Managed<icu::SimpleDateFormat>::From(isolate, 0,
+-                                           std::move(icu_date_format));
+-
+-  DirectHandle<Managed<icu::DateIntervalFormat>> managed_interval_format =
+-      Managed<icu::DateIntervalFormat>::From(isolate, 0, nullptr);
++  auto locale_str = factory->NewStringFromAsciiChecked(r.ToTag());
++  auto managed = Managed<RustDateTimeFormat>::From(isolate, 0,
++      std::make_shared<RustDateTimeFormat>(RustDateTimeFormat{
++          data.ToTag(), calendar, numbering, std::move(*tz), std::move(pattern)}));
+ 
+   // Now all properties are ready, so we can allocate the result object.
+   DirectHandle<JSDateTimeFormat> date_time_format = Cast<JSDateTimeFormat>(
+@@ -3163,9 +2460,7 @@
+       explicit_format_components);
+ 
+   date_time_format->set_locale(*locale_str);
+-  date_time_format->set_icu_locale(*managed_locale);
+-  date_time_format->set_icu_simple_date_format(*managed_format);
+-  date_time_format->set_icu_date_interval_format(*managed_interval_format);
++  date_time_format->set_rust_date_time_format(*managed);
+   return date_time_format;
+ }
+ 
+@@ -3178,10 +2473,9 @@
+   DirectHandle<JSArray> result = factory->NewJSArray(0);
+   int index = 0;
+   for (const auto& [kind, text] : parts) {
+-    auto value = icu::UnicodeString::fromUTF8(text);
+-    if (replace_space) value = Replace202F(value);
+     DirectHandle<String> part;
+-    ASSIGN_RETURN_ON_EXCEPTION(isolate, part, Intl::ToString(isolate, value));
++    ASSIGN_RETURN_ON_EXCEPTION(isolate, part, factory->NewStringFromUtf8(
++        replace_space ? Replace202F(text) : text));
+     auto type = factory->NewStringFromAsciiChecked(kind.c_str());
+     if (output_source) {
+       Intl::AddElement(isolate, result, index++, type, part,
+@@ -3197,11 +2491,7 @@
+     Isolate* isolate, DirectHandle<JSDateTimeFormat> date_time_format,
+     DirectHandle<Object> value, PatternKind kind, double x,
+     bool output_source) {
+-  if (auto parts = TryRustDateByKind(
+-          *date_time_format->icu_simple_date_format()->raw(),
+-          date_time_format->explicit_components_in_options(), kind,
+-          date_time_format->date_style(), date_time_format->time_style(),
+-          date_time_format->has_to_locale_string_time_zone(), x)) {
++  if (auto parts = TryRustDateByKind(date_time_format, kind, x)) {
+     return RustDateArray(isolate, *parts, output_source, true);
+   }
+   THROW_NEW_ERROR(
+@@ -3224,9 +2514,9 @@
+ }
+ 
+ MaybeDirectHandle<JSArray> FormatMillisecondsToArray(
+-    Isolate* isolate, const icu::SimpleDateFormat& format, double value,
++    Isolate* isolate, const RustDateTimeFormat& format, double value,
+     bool output_source) {
+-  if (auto parts = TryRustDate(format, value)) {
++  if (auto parts = TryRustDate(format, format.pattern, value)) {
+     return RustDateArray(isolate, *parts, output_source, false);
+   }
+   THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+@@ -3254,7 +2544,7 @@
+     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kInvalidTimeValue));
+   }
+   return FormatMillisecondsToArray(
+-      isolate, *(date_time_format->icu_simple_date_format()->raw()), date_value,
++      isolate, *date_time_format->rust_date_time_format()->raw(), date_value,
+       output_source);
+ }
+ 
+@@ -3290,8 +2580,7 @@
+     Isolate* isolate, const RustDateRangeParts& parts) {
+   std::string result;
+   for (const auto& part : parts) result.append(std::get<2>(part));
+-  auto text = icu::UnicodeString::fromUTF8(result);
+-  return Intl::ToString(isolate, Replace202F(text));
++  return isolate->factory()->NewStringFromUtf8(Replace202F(result));
+ }
+ 
+ template <>
+@@ -3301,10 +2590,9 @@
+   DirectHandle<JSArray> result = factory->NewJSArray(0);
+   int index = 0;
+   for (const auto& [source, kind, text] : parts) {
+-    auto formatted = icu::UnicodeString::fromUTF8(text);
+     DirectHandle<String> value;
+     ASSIGN_RETURN_ON_EXCEPTION(
+-        isolate, value, Intl::ToString(isolate, Replace202F(formatted)));
++        isolate, value, factory->NewStringFromUtf8(Replace202F(text)));
+     auto type = factory->NewStringFromAsciiChecked(kind.c_str());
+     Intl::AddElement(isolate, result, index++, type, value,
+                      factory->source_string(),
+--- a/deps/v8/src/objects/js-date-time-format.h
++++ b/deps/v8/src/objects/js-date-time-format.h
+@@ -16,20 +16,14 @@
+ #include "src/execution/isolate.h"
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/managed.h"
+-#include "unicode/uversion.h"
+ 
+ // Has to be the last include (doesn't have include guards):
+ #include "src/objects/object-macros.h"
+ 
+-namespace U_ICU_NAMESPACE {
+-class DateIntervalFormat;
+-class Locale;
+-class SimpleDateFormat;
+-class TimeZone;
+-}  // namespace U_ICU_NAMESPACE
+-
+ namespace v8 {
+ namespace internal {
++
++struct RustDateTimeFormat;
+ 
+ #include "torque-generated/src/objects/js-date-time-format-tq.inc"
+ 
+@@ -110,12 +104,6 @@
+ 
+   V8_EXPORT_PRIVATE static const std::set<std::string>& GetAvailableLocales();
+ 
+-  DirectHandle<Object> static TimeZoneId(Isolate* isolate,
+-                                         const icu::TimeZone& tz);
+-
+-  std::unique_ptr<icu::TimeZone> static CreateTimeZone(
+-      Isolate* isolate, DirectHandle<String> time_zone);
+-
+   V8_EXPORT_PRIVATE static std::string CanonicalizeTimeZoneID(
+       const std::string& input);
+ 
+@@ -161,10 +149,7 @@
+   static_assert(TimeStyleBits::is_valid(DateTimeStyle::kMedium));
+   static_assert(TimeStyleBits::is_valid(DateTimeStyle::kShort));
+ 
+-  DECL_ACCESSORS(icu_locale, Tagged<Managed<icu::Locale>>)
+-  DECL_ACCESSORS(icu_simple_date_format, Tagged<Managed<icu::SimpleDateFormat>>)
+-  DECL_ACCESSORS(icu_date_interval_format,
+-                 Tagged<Managed<icu::DateIntervalFormat>>)
++  DECL_ACCESSORS(rust_date_time_format, Tagged<Managed<RustDateTimeFormat>>)
+ 
+   // [has_to_locale_string_time_zone]: true if the timezone is set from
+   // toLocaleStringTimeZone
+--- a/deps/v8/src/objects/js-date-time-format-inl.h
++++ b/deps/v8/src/objects/js-date-time-format-inl.h
+@@ -24,13 +24,8 @@
+ 
+ TQ_OBJECT_CONSTRUCTORS_IMPL(JSDateTimeFormat)
+ 
+-ACCESSORS(JSDateTimeFormat, icu_locale, Tagged<Managed<icu::Locale>>,
+-          kIcuLocaleOffset)
+-ACCESSORS(JSDateTimeFormat, icu_simple_date_format,
+-          Tagged<Managed<icu::SimpleDateFormat>>, kIcuSimpleDateFormatOffset)
+-ACCESSORS(JSDateTimeFormat, icu_date_interval_format,
+-          Tagged<Managed<icu::DateIntervalFormat>>,
+-          kIcuDateIntervalFormatOffset)
++ACCESSORS(JSDateTimeFormat, rust_date_time_format,
++          Tagged<Managed<RustDateTimeFormat>>, kRustDateTimeFormatOffset)
+ 
+ BIT_FIELD_ACCESSORS(JSDateTimeFormat, flags, has_to_locale_string_time_zone,
+                     JSDateTimeFormat::HasToLocaleStringTimeZoneBit)
+--- a/deps/v8/src/objects/js-date-time-format.tq
++++ b/deps/v8/src/objects/js-date-time-format.tq
+@@ -18,9 +18,7 @@
+ 
+ extern class JSDateTimeFormat extends JSObject {
+   locale: String;
+-  icu_locale: Foreign;                // Managed<icu::Locale>
+-  icu_simple_date_format: Foreign;    // Managed<icu::SimpleDateFormat>
+-  icu_date_interval_format: Foreign;  // Managed<icu::DateIntervalFormat>
++  rust_date_time_format: Foreign;  // Managed<RustDateTimeFormat>
+   bound_format: JSFunction|Undefined;
+   flags: SmiTagged<JSDateTimeFormatFlags>;
+ }
+--- a/deps/v8/src/diagnostics/objects-printer.cc
++++ b/deps/v8/src/diagnostics/objects-printer.cc
+@@ -3580,9 +3580,7 @@
+ void JSDateTimeFormat::JSDateTimeFormatPrint(std::ostream& os) {
+   JSObjectPrintHeader(os, *this, "JSDateTimeFormat");
+   os << "\n - locale: " << Brief(locale());
+-  os << "\n - icu locale: " << Brief(icu_locale());
+-  os << "\n - icu simple date format: " << Brief(icu_simple_date_format());
+-  os << "\n - icu date interval format: " << Brief(icu_date_interval_format());
++  os << "\n - Rust date-time format: " << Brief(rust_date_time_format());
+   os << "\n - bound format: " << Brief(bound_format());
+   os << "\n - hour cycle: " << HourCycleAsString(Isolate::Current());
+   JSObjectPrintBody(os, *this);

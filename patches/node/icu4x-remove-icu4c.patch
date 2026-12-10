@@ -1,0 +1,3463 @@
+diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -42,44 +42,15 @@
+ #include "src/objects/smi.h"
+ #include "src/objects/string.h"
+ #include "src/strings/string-case.h"
+-#pragma GCC diagnostic push
+-#pragma GCC diagnostic ignored "-Wshadow"
+-#include "unicode/calendar.h"
+-#include "unicode/ucol.h"
+-#include "unicode/datefmt.h"
+-#include "unicode/decimfmt.h"
+-#include "unicode/localebuilder.h"
+-#include "unicode/locid.h"
+-#include "unicode/numberformatter.h"
+-#include "unicode/numfmt.h"
+-#include "unicode/numsys.h"
+-#include "unicode/timezone.h"
+-#include "unicode/uvernum.h"  // U_ICU_VERSION_MAJOR_NUM
+-#pragma GCC diagnostic pop
+-
+ #ifndef V8_INTL_SUPPORT
+ #error Internationalization is expected to be enabled.
+ #endif  // V8_INTL_SUPPORT
+ 
+-#define XSTR(s) STR(s)
+-#define STR(s) #s
+-static_assert(
+-    V8_MINIMUM_ICU_VERSION <= U_ICU_VERSION_MAJOR_NUM,
+-    "v8 is required to build with ICU " XSTR(V8_MINIMUM_ICU_VERSION) " and up");
+-#undef STR
+-#undef XSTR
+-
+ START_PROHIBIT_SIGN_CONVERSION()
+ 
+ namespace v8::internal {
+ 
+ namespace {
+-
+-// Performs a SBXCHECK-ed conversion from ICU length (int32_t) to V8 length.
+-uint32_t from_icu_length(int32_t value) {
+-  SBXCHECK_LE(0, value);
+-  return static_cast<uint32_t>(value);
+-}
+ 
+ inline constexpr uint8_t AsOneByte(uint16_t ch) {
+   DCHECK_LE(ch, kMaxUInt8);
+@@ -417,46 +388,6 @@
+   }
+ 
+   return LocaleConvertCase(isolate, s, true, NODE_ICU4X_CASE_ROOT);
+-}
+-
+-std::string Intl::GetNumberingSystem(const icu::Locale& icu_locale) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  auto system = icu_locale.getUnicodeKeywordValue<std::string>("nu", status);
+-  if (U_SUCCESS(status) && IsValidNumberingSystem(system)) return system;
+-  return "latn";
+-}
+-
+-namespace {
+-
+-Maybe<icu::Locale> CreateICULocale(const std::string& bcp47_locale) {
+-  DisallowGarbageCollection no_gc;
+-
+-  // Convert BCP47 into ICU locale format.
+-  UErrorCode status = U_ZERO_ERROR;
+-
+-  icu::Locale icu_locale = icu::Locale::forLanguageTag(bcp47_locale, status);
+-  if (U_FAILURE(status) || icu_locale.isBogus()) {
+-    return Nothing<icu::Locale>();
+-  }
+-
+-  return Just(icu_locale);
+-}
+-
+-}  // anonymous namespace
+-
+-// static
+-
+-MaybeHandle<String> Intl::ToString(Isolate* isolate,
+-                                   const icu::UnicodeString& string) {
+-  return isolate->factory()->NewStringFromTwoByte(base::Vector<const uint16_t>(
+-      reinterpret_cast<const uint16_t*>(string.getBuffer()),
+-      from_icu_length(string.length())));
+-}
+-
+-MaybeDirectHandle<String> Intl::ToString(Isolate* isolate,
+-                                         const icu::UnicodeString& string,
+-                                         int32_t begin, int32_t end) {
+-  return Intl::ToString(isolate, string.tempSubStringBetween(begin, end));
+ }
+ 
+ namespace {
+@@ -571,16 +502,6 @@
+     }
+   }
+   return locales;
+-}
+-
+-Maybe<std::string> Intl::ToLanguageTag(const icu::Locale& locale) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::string res = locale.toLanguageTag<std::string>(status);
+-  if (U_FAILURE(status)) {
+-    return Nothing<std::string>();
+-  }
+-  DCHECK(U_SUCCESS(status));
+-  return Just(res);
+ }
+ 
+ // See ecma402/#legacy-constructor.
+@@ -994,22 +915,23 @@
+ static_assert(kCollationWeightsLength == arraysize(kCollationWeightsL3));
+ // clang-format on
+ 
+-// Converts the result of lhs vs. rhs comparison to UCollationResult.
+-constexpr UCollationResult ToUCollationResult(uint32_t lhs, uint32_t rhs) {
+-  return lhs == rhs ? UCollationResult::UCOL_EQUAL
+-                    : (lhs < rhs ? UCollationResult::UCOL_LESS
+-                                 : UCollationResult::UCOL_GREATER);
++enum class CollationResult { kLess = -1, kEqual = 0, kGreater = 1 };
++
++constexpr CollationResult ToCollationResult(uint32_t lhs, uint32_t rhs) {
++  return lhs == rhs ? CollationResult::kEqual
++                    : (lhs < rhs ? CollationResult::kLess
++                                 : CollationResult::kGreater);
+ }
+ 
+ struct FastCompareStringsData {
+-  UCollationResult l1_result = UCollationResult::UCOL_EQUAL;
+-  UCollationResult l3_result = UCollationResult::UCOL_EQUAL;
++  CollationResult l1_result = CollationResult::kEqual;
++  CollationResult l3_result = CollationResult::kEqual;
+   uint32_t processed_until = 0;
+   // The first relevant diff (L1 if exists, else L3).
+   uint32_t first_diff_at = 0;
+   bool has_diff = false;
+ 
+-  std::optional<UCollationResult> FastCompareFailed(
++  std::optional<CollationResult> FastCompareFailed(
+       uint32_t* processed_until_out) const {
+     if (has_diff) {
+       // Found some difference, continue there to ensure the generic algorithm
+@@ -1040,21 +962,21 @@
+       d->processed_until = i;
+       return false;
+     }
+-    UCollationResult l1_result =
+-        ToUCollationResult(kCollationWeightsL1[l], kCollationWeightsL1[r]);
+-    if (l1_result != UCollationResult::UCOL_EQUAL) {
++    CollationResult l1_result =
++        ToCollationResult(kCollationWeightsL1[l], kCollationWeightsL1[r]);
++    if (l1_result != CollationResult::kEqual) {
+       d->has_diff = true;
+       d->first_diff_at = i;
+       d->processed_until = i;
+       d->l1_result = l1_result;
+       return true;
+     }
+-    if (l != r && d->l3_result == UCollationResult::UCOL_EQUAL) {
++    if (l != r && d->l3_result == CollationResult::kEqual) {
+       // Collapse the two-pass algorithm into one: if we find a difference in
+       // L1 weights, that is our result. If not, use the first L3 weight
+       // difference.
+-      UCollationResult l3_result =
+-          ToUCollationResult(kCollationWeightsL3[l], kCollationWeightsL3[r]);
++      CollationResult l3_result =
++          ToCollationResult(kCollationWeightsL3[l], kCollationWeightsL3[r]);
+       d->l3_result = l3_result;
+       if (!d->has_diff) {
+         d->has_diff = true;
+@@ -1150,9 +1072,9 @@
+ //     }
+ //   }
+ //
+-//   return UCOL_EQUAL;
++//   return kEqual;
+ // }
+-std::optional<UCollationResult> TryFastCompareStrings(
++std::optional<CollationResult> TryFastCompareStrings(
+     Isolate* isolate,
+     DirectHandle<String> string1, DirectHandle<String> string2,
+     uint32_t* processed_until_out) {
+@@ -1177,7 +1099,7 @@
+   const String::FlatContent& flat1 = string1->GetFlatContent(no_gc);
+   const String::FlatContent& flat2 = string2->GetFlatContent(no_gc);
+   if (!FastCompareStringFlatContent(flat1, flat2, common_length, &d)) {
+-    DCHECK_EQ(d.l1_result, UCollationResult::UCOL_EQUAL);
++    DCHECK_EQ(d.l1_result, CollationResult::kEqual);
+     return d.FastCompareFailed(processed_until_out);
+   }
+ 
+@@ -1189,13 +1111,13 @@
+     return d.FastCompareFailed(processed_until_out);
+   }
+ 
+-  if (d.l1_result != UCollationResult::UCOL_EQUAL) {
++  if (d.l1_result != CollationResult::kEqual) {
+     return d.l1_result;
+   }
+ 
+   // Strings are L1-equal up to their common length, length differences win.
+-  UCollationResult length_result = ToUCollationResult(length1, length2);
+-  if (length_result != UCollationResult::UCOL_EQUAL) {
++  CollationResult length_result = ToCollationResult(length1, length2);
++  if (length_result != CollationResult::kEqual) {
+     // Strings of different lengths may still compare as equal if the longer
+     // string has a fully ignored suffix, e.g. "a" vs. "a\u{1}".
+     if (!CharCanFastCompareOrOutOfBounds(flat1, length1, common_length) ||
+@@ -1231,7 +1153,7 @@
+                          CompareStringsOptions compare_strings_options) {
+   // Early return for identical strings.
+   if (string1.is_identical_to(string2)) {
+-    return UCollationResult::UCOL_EQUAL;
++    return 0;
+   }
+ 
+   // We cannot return early for 0-length strings because of Unicode
+@@ -1242,9 +1164,9 @@
+ 
+   uint32_t processed_until = 0;
+   if (compare_strings_options == CompareStringsOptions::kTryFastPath) {
+-    std::optional<int> maybe_result = TryFastCompareStrings(
++    auto maybe_result = TryFastCompareStrings(
+         isolate, string1, string2, &processed_until);
+-    if (maybe_result.has_value()) return maybe_result.value();
++    if (maybe_result.has_value()) return static_cast<int>(*maybe_result);
+   }
+ 
+   DisallowGarbageCollection no_gc;
+@@ -2157,10 +2079,6 @@
+   return std::string_view(base).substr(0, base.find('-'));
+ }
+ 
+-icu::Locale Intl::ResolvedLocale::LegacyLocale() const {
+-  return CreateICULocale(locale).FromJust();
+-}
+-
+ // ecma402/#sec-resolvelocale
+ Maybe<Intl::ResolvedLocale> Intl::ResolveLocale(
+     Isolate* isolate, const std::set<std::string>& available_locales,
+@@ -2431,53 +2349,6 @@
+        "year"});
+ }
+ 
+-// ecma-402/#sec-isvalidtimezonename
+-
+-namespace {
+-bool IsUnicodeStringValidTimeZoneName(const icu::UnicodeString& id) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeString canonical;
+-  icu::TimeZone::getCanonicalID(id, canonical, status);
+-  return U_SUCCESS(status) &&
+-         canonical != icu::UnicodeString("Etc/Unknown", -1, US_INV);
+-}
+-}  // namespace
+-
+-bool Intl::IsValidTimeZoneName(const icu::TimeZone& tz) {
+-  icu::UnicodeString id;
+-  tz.getID(id);
+-  return IsUnicodeStringValidTimeZoneName(id);
+-}
+-
+-Intl::FormatRangeSourceTracker::FormatRangeSourceTracker() {
+-  start_[0] = start_[1] = limit_[0] = limit_[1] = 0;
+-}
+-
+-void Intl::FormatRangeSourceTracker::Add(int32_t field, int32_t start,
+-                                         int32_t limit) {
+-  DCHECK_LT(field, 2);
+-  start_[field] = start;
+-  limit_[field] = limit;
+-}
+-
+-Intl::FormatRangeSource Intl::FormatRangeSourceTracker::GetSource(
+-    int32_t start, int32_t limit) const {
+-  FormatRangeSource source = FormatRangeSource::kShared;
+-  if (FieldContains(0, start, limit)) {
+-    source = FormatRangeSource::kStartRange;
+-  } else if (FieldContains(1, start, limit)) {
+-    source = FormatRangeSource::kEndRange;
+-  }
+-  return source;
+-}
+-
+-bool Intl::FormatRangeSourceTracker::FieldContains(int32_t field, int32_t start,
+-                                                   int32_t limit) const {
+-  DCHECK_LT(field, 2);
+-  return (start_[field] <= start) && (start <= limit_[field]) &&
+-         (start_[field] <= limit) && (limit <= limit_[field]);
+-}
+-
+ DirectHandle<String> Intl::SourceString(Isolate* isolate,
+                                         FormatRangeSource source) {
+   switch (source) {
+@@ -2490,59 +2361,11 @@
+   }
+ }
+ 
+-MaybeHandle<String> Intl::TimeZoneIdToString(Isolate* isolate,
+-                                             const icu::UnicodeString& id) {
+-  // In CLDR (http://unicode.org/cldr/trac/ticket/9943), Etc/UTC is made
+-  // a separate timezone ID from Etc/GMT even though they're still the same
+-  // timezone. We have Etc/UTC because 'UTC', 'Etc/Universal',
+-  // 'Etc/Zulu' and others are turned to 'Etc/UTC' by ICU. Etc/GMT comes
+-  // from Etc/GMT0, Etc/GMT+0, Etc/GMT-0, Etc/Greenwich.
+-  // ecma402#sec-canonicalizetimezonename step 3
+-  if (id == UNICODE_STRING_SIMPLE("Etc/UTC") ||
+-      id == UNICODE_STRING_SIMPLE("Etc/GMT")) {
+-    return isolate->factory()->UTC_string();
+-  }
+-  // If the id is in the format of GMT[+-]hh:mm, change it to
+-  // [+-]hh:mm.
+-  if (id.startsWith(u"GMT", 3)) {
+-    return Intl::ToString(isolate, id.tempSubString(3));
+-  }
+-  return Intl::ToString(isolate, id);
+-}
+-
+-// Same logic as above but for std::string
+-std::string Intl::TimeZoneIdToString(const icu::UnicodeString& id) {
+-  if (id == UNICODE_STRING_SIMPLE("Etc/UTC") ||
+-      id == UNICODE_STRING_SIMPLE("Etc/GMT")) {
+-    return "UTC";
+-  }
+-  std::string result;
+-  if (id.startsWith(u"GMT", 3)) {
+-    return id.tempSubString(3).toUTF8String(result);
+-  } else {
+-    id.toUTF8String(result);
+-  }
+-  return result;
+-}
+-
+ std::string Intl::DefaultTimeZone() {
+ #ifdef V8_TEMPORAL_SUPPORT
+   return DetectDefaultTimeZone();
+ #else
+-  icu::UnicodeString id;
+-  {
+-    std::unique_ptr<icu::TimeZone> tz(icu::TimeZone::createDefault());
+-    tz->getID(id);
+-  }
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeString canonical;
+-  icu::TimeZone::getCanonicalID(id, canonical, status);
+-  if (!U_SUCCESS(status)) {
+-    // System timezone APIs can't be trusted to return real, canonicalizeable
+-    // timezones, so we return UTC when we can't canonicalize it.
+-    return "UTC";
+-  }
+-  return Intl::TimeZoneIdToString(canonical);
++  return "UTC";
+ #endif
+ }
+ 
+diff --git a/deps/v8/src/objects/intl-objects.h b/deps/v8/src/objects/intl-objects.h
+--- a/deps/v8/src/objects/intl-objects.h
++++ b/deps/v8/src/objects/intl-objects.h
+@@ -15,44 +15,16 @@
+ #include "src/objects/contexts.h"
+ #include "src/objects/managed.h"
+ #include "src/objects/objects.h"
+-#include "unicode/locid.h"
+-#include "unicode/uversion.h"
+ 
+ #ifndef V8_INTL_SUPPORT
+ #error Internationalization is expected to be enabled.
+ #endif  // V8_INTL_SUPPORT
+ 
+-#define V8_MINIMUM_ICU_VERSION 73
+-
+-namespace U_ICU_NAMESPACE {
+-class Locale;
+-class ListFormatter;
+-class RelativeDateTimeFormatter;
+-class SimpleDateFormat;
+-class DateIntervalFormat;
+-class PluralRules;
+-class TimeZone;
+-class UnicodeString;
+-namespace number {
+-class Notation;
+-}  //  namespace number
+-}  // namespace U_ICU_NAMESPACE
+-
+ namespace v8::internal {
+ 
+ class RustCollator;
+ 
+-#define ICU_EXTERNAL_POINTER_TAG_LIST(V)                              \
+-  V(icu::UnicodeString, kIcuUnicodeStringTag)                         \
+-  V(icu::Locale, kIcuLocaleTag)                                       \
+-  V(icu::SimpleDateFormat, kIcuSimpleDateFormatTag)                   \
+-  V(icu::DateIntervalFormat, kIcuDateIntervalFormatTag)               \
+-  V(icu::RelativeDateTimeFormatter, kIcuRelativeDateTimeFormatterTag) \
+-  V(icu::ListFormatter, kIcuListFormatterTag)                         \
+-  V(RustCollator, kIcuCollatorTag)                                    \
+-  V(icu::PluralRules, kIcuPluralRulesTag)
+-ICU_EXTERNAL_POINTER_TAG_LIST(ASSIGN_EXTERNAL_POINTER_TAG_FOR_MANAGED)
+-#undef ICU_EXTERNAL_POINTER_TAG_LIST
++ASSIGN_EXTERNAL_POINTER_TAG_FOR_MANAGED(RustCollator, kRustCollatorTag)
+ 
+ class JSCollator;
+ 
+@@ -89,19 +61,6 @@
+ 
+   enum class FormatRangeSource { kShared, kStartRange, kEndRange };
+ 
+-  class FormatRangeSourceTracker {
+-   public:
+-    FormatRangeSourceTracker();
+-    void Add(int32_t field, int32_t start, int32_t limit);
+-    FormatRangeSource GetSource(int32_t start, int32_t limit) const;
+-
+-   private:
+-    int32_t start_[2];
+-    int32_t limit_[2];
+-
+-    bool FieldContains(int32_t field, int32_t start, int32_t limit) const;
+-  };
+-
+   static DirectHandle<String> SourceString(Isolate* isolate,
+                                            FormatRangeSource source);
+ 
+@@ -112,19 +71,11 @@
+   static std::set<std::string> BuildLocaleSet(
+       const std::vector<std::string>& locales);
+ 
+-  static Maybe<std::string> ToLanguageTag(const icu::Locale& locale);
+-
+   // Validate and canonicalize the locale.
+   // https://tc39.es/ecma402/#sec-isstructurallyvalidlanguagetag
+   // https://tc39.es/ecma402/#sec-canonicalizeunicodelocaleid
+   static Maybe<std::string> ValidateAndCanonicalizeUnicodeLocaleId(
+       Isolate* isolate, std::string_view locale);
+-
+-  // Get the name of the numbering system from locale.
+-  // ICU doesn't expose numbering system in any way, so we have to assume that
+-  // for given locale NumberingSystem constructor produces the same digits as
+-  // NumberFormat/Calendar would.
+-  static std::string GetNumberingSystem(const icu::Locale& icu_locale);
+ 
+   static V8_WARN_UNUSED_RESULT MaybeDirectHandle<JSObject> SupportedLocalesOf(
+       Isolate* isolate, const char* method_name,
+@@ -238,15 +189,6 @@
+                               int mnfd_default, int mxfd_default,
+                               bool notation_is_compact, const char* service);
+ 
+-  // Helper function to convert a UnicodeString to a Handle<String>
+-  V8_WARN_UNUSED_RESULT static MaybeHandle<String> ToString(
+-      Isolate* isolate, const icu::UnicodeString& string);
+-
+-  // Helper function to convert a substring of UnicodeString to a Handle<String>
+-  V8_WARN_UNUSED_RESULT static MaybeDirectHandle<String> ToString(
+-      Isolate* isolate, const icu::UnicodeString& string, int32_t begin,
+-      int32_t end);
+-
+   static DirectHandle<String> NumberPartType(Isolate* isolate, uint8_t kind);
+ 
+   // A helper function to implement formatToParts which add element to array as
+@@ -314,7 +256,6 @@
+ 
+     std::string ToTag() const;
+     std::string_view language() const;
+-    icu::Locale LegacyLocale() const;
+   };
+ 
+   static Maybe<ResolvedLocale> ResolveLocale(
+@@ -352,16 +293,6 @@
+   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<JSArray> AvailableTimeZones(
+       Isolate* isolate);
+ 
+-  V8_WARN_UNUSED_RESULT static bool IsValidTimeZoneName(
+-      const icu::TimeZone& tz);
+-  V8_WARN_UNUSED_RESULT static bool IsValidTimeZoneName(Isolate* isolate,
+-                                                        const std::string& id);
+-  V8_WARN_UNUSED_RESULT static bool IsValidTimeZoneName(
+-      Isolate* isolate, DirectHandle<String> id);
+-
+-  V8_WARN_UNUSED_RESULT static MaybeHandle<String> TimeZoneIdToString(
+-      Isolate* isolate, const icu::UnicodeString& id);
+-  static std::string TimeZoneIdToString(const icu::UnicodeString& id);
+   static std::string DefaultTimeZone();
+ 
+   V8_WARN_UNUSED_RESULT static DirectHandle<String> NotationAsString(
+diff --git a/deps/v8/src/execution/isolate.h b/deps/v8/src/execution/isolate.h
+--- a/deps/v8/src/execution/isolate.h
++++ b/deps/v8/src/execution/isolate.h
+@@ -59,13 +59,6 @@
+ #if V8_ENABLE_WEBASSEMBLY
+ #include "src/wasm/stacks.h"
+ #endif
+-
+-#ifdef V8_INTL_SUPPORT
+-#include "unicode/uversion.h"  // Define U_ICU_NAMESPACE.
+-namespace U_ICU_NAMESPACE {
+-class UMemory;
+-}  // namespace U_ICU_NAMESPACE
+-#endif  // V8_INTL_SUPPORT
+ 
+ #if USE_SIMULATOR
+ #include "src/execution/encoded-c-signature.h"
+@@ -1636,22 +1629,9 @@
+     default_locale_ = locale;
+   }
+ 
+-  enum class ICUObjectCacheType{
+-      kDefaultSimpleDateFormat,
+-      kDefaultSimpleDateFormatForTime, kDefaultSimpleDateFormatForDate};
+-  static constexpr int kICUObjectCacheTypeCount = 3;
+-
+   RustCollator* get_cached_rust_collator(DirectHandle<Object> locales);
+   void set_cached_rust_collator(DirectHandle<Object> locales,
+                                 std::shared_ptr<RustCollator> collator);
+-
+-  icu::UMemory* get_cached_icu_object(ICUObjectCacheType cache_type,
+-                                      DirectHandle<Object> locales);
+-  void set_icu_object_in_cache(ICUObjectCacheType cache_type,
+-                               DirectHandle<Object> locales,
+-                               std::shared_ptr<icu::UMemory> obj);
+-  void clear_cached_icu_object(ICUObjectCacheType cache_type);
+-  void clear_cached_icu_objects();
+ 
+ #endif  // V8_INTL_SUPPORT
+ 
+@@ -2669,19 +2649,6 @@
+   std::string default_locale_;
+   std::string rust_collator_locales_;
+   std::shared_ptr<RustCollator> cached_rust_collator_;
+-
+-  // The cache stores the most recently accessed {locales,obj} pair for each
+-  // cache type.
+-  struct ICUObjectCacheEntry {
+-    std::string locales;
+-    std::shared_ptr<icu::UMemory> obj;
+-
+-    ICUObjectCacheEntry() = default;
+-    ICUObjectCacheEntry(std::string locales, std::shared_ptr<icu::UMemory> obj)
+-        : locales(locales), obj(std::move(obj)) {}
+-  };
+-
+-  ICUObjectCacheEntry icu_object_cache_[kICUObjectCacheTypeCount];
+ #endif  // V8_INTL_SUPPORT
+ 
+   // Whether the isolate has been created for snapshotting.
+diff --git a/deps/v8/src/execution/isolate.cc b/deps/v8/src/execution/isolate.cc
+--- a/deps/v8/src/execution/isolate.cc
++++ b/deps/v8/src/execution/isolate.cc
+@@ -145,7 +145,6 @@
+ #ifdef V8_INTL_SUPPORT
+ #include "node-icu4x.h"
+ #include "src/objects/intl-objects.h"
+-#include "unicode/uobject.h"
+ #endif  // V8_INTL_SUPPORT
+ 
+ #if V8_ENABLE_MAGLEV
+@@ -7782,36 +7781,10 @@
+ 
+ void Isolate::ResetDefaultLocale() {
+   default_locale_.clear();
+-  clear_cached_icu_objects();
++  cached_rust_collator_.reset();
+   // We inline fast paths assuming certain locales. Since this path is rarely
+   // taken, we deoptimize everything to keep things simple.
+   Deoptimizer::DeoptimizeAll(this);
+-}
+-
+-icu::UMemory* Isolate::get_cached_icu_object(ICUObjectCacheType cache_type,
+-                                             DirectHandle<Object> locales) {
+-  const ICUObjectCacheEntry& entry =
+-      icu_object_cache_[static_cast<int>(cache_type)];
+-  return StringEqualsLocales(this, entry.locales, locales) ? entry.obj.get()
+-                                                           : nullptr;
+-}
+-
+-void Isolate::set_icu_object_in_cache(ICUObjectCacheType cache_type,
+-                                      DirectHandle<Object> locales,
+-                                      std::shared_ptr<icu::UMemory> obj) {
+-  icu_object_cache_[static_cast<int>(cache_type)] = {
+-      GetStringFromLocales(this, locales), std::move(obj)};
+-}
+-
+-void Isolate::clear_cached_icu_object(ICUObjectCacheType cache_type) {
+-  icu_object_cache_[static_cast<int>(cache_type)] = ICUObjectCacheEntry{};
+-}
+-
+-void Isolate::clear_cached_icu_objects() {
+-  cached_rust_collator_.reset();
+-  for (int i = 0; i < kICUObjectCacheTypeCount; i++) {
+-    clear_cached_icu_object(static_cast<ICUObjectCacheType>(i));
+-  }
+ }
+ 
+ RustCollator* Isolate::get_cached_rust_collator(DirectHandle<Object> locales) {
+diff --git a/deps/v8/src/api/api.cc b/deps/v8/src/api/api.cc
+--- a/deps/v8/src/api/api.cc
++++ b/deps/v8/src/api/api.cc
+@@ -76,7 +76,6 @@
+ #include "src/heap/safepoint.h"
+ #include "src/heap/visit-object.h"
+ #include "src/init/bootstrapper.h"
+-#include "src/init/icu_util.h"
+ #include "src/init/startup-data-util.h"
+ #include "src/init/v8.h"
+ #include "src/json/json-parser.h"
+@@ -6489,15 +6488,6 @@
+       bytecode_and_metadata_size_(0),
+       external_script_source_size_(0),
+       cpu_profiler_metadata_size_(0) {}
+-
+-bool v8::V8::InitializeICU(const char* icu_data_file) {
+-  return i::InitializeICU(icu_data_file);
+-}
+-
+-bool v8::V8::InitializeICUDefaultLocation(const char* exec_path,
+-                                          const char* icu_data_file) {
+-  return i::InitializeICUDefaultLocation(exec_path, icu_data_file);
+-}
+ 
+ void v8::V8::InitializeExternalStartupData(const char* directory_path) {
+   i::InitializeExternalStartupData(directory_path);
+@@ -10980,14 +10970,6 @@
+   i_isolate->date_cache()->ResetDateCache(
+       static_cast<base::TimezoneCache::TimeZoneDetection>(time_zone_detection));
+   i_isolate->IncreaseDateCacheStampAndInvalidateProtector();
+-#ifdef V8_INTL_SUPPORT
+-  i_isolate->clear_cached_icu_object(
+-      i::Isolate::ICUObjectCacheType::kDefaultSimpleDateFormat);
+-  i_isolate->clear_cached_icu_object(
+-      i::Isolate::ICUObjectCacheType::kDefaultSimpleDateFormatForTime);
+-  i_isolate->clear_cached_icu_object(
+-      i::Isolate::ICUObjectCacheType::kDefaultSimpleDateFormatForDate);
+-#endif  // V8_INTL_SUPPORT
+ }
+ 
+ void v8::Isolate::LocaleConfigurationChangeNotification() {
+diff --git a/deps/v8/include/v8-initialization.h b/deps/v8/include/v8-initialization.h
+--- a/deps/v8/include/v8-initialization.h
++++ b/deps/v8/include/v8-initialization.h
+@@ -152,18 +152,6 @@
+   static bool Dispose();
+ 
+   /**
+-   * Compatibility entry point. Internationalization data is compiled in.
+-   * Returns false if an external data file is requested.
+-   */
+-  static bool InitializeICU(const char* icu_data_file = nullptr);
+-
+-  /**
+-   * Equivalent to InitializeICU(icu_data_file). The executable path is unused.
+-   */
+-  static bool InitializeICUDefaultLocation(const char* exec_path,
+-                                           const char* icu_data_file = nullptr);
+-
+-  /**
+    * Initialize the external startup data. The embedder only needs to
+    * invoke this method when external startup data was enabled in a build.
+    *
+diff --git a/deps/v8/src/init/icu_util.cc b/deps/v8/src/init/icu_util.cc
+deleted file mode 100644
+--- a/deps/v8/src/init/icu_util.cc
++++ /dev/null
+@@ -1,15 +0,0 @@
+-// Copyright 2013 the V8 project authors. All rights reserved.
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+-#include "src/init/icu_util.h"
+-
+-namespace v8::internal {
+-
+-bool InitializeICUDefaultLocation(const char*, const char* icu_data_file) {
+-  return InitializeICU(icu_data_file);
+-}
+-
+-bool InitializeICU(const char* icu_data_file) { return !icu_data_file; }
+-
+-}  // namespace v8::internal
+diff --git a/deps/v8/src/init/icu_util.h b/deps/v8/src/init/icu_util.h
+deleted file mode 100644
+--- a/deps/v8/src/init/icu_util.h
++++ /dev/null
+@@ -1,24 +0,0 @@
+-// Copyright 2013 the V8 project authors. All rights reserved.
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+-#ifndef V8_INIT_ICU_UTIL_H_
+-#define V8_INIT_ICU_UTIL_H_
+-
+-namespace v8 {
+-
+-namespace internal {
+-
+-// Call this function to load ICU's data tables for the current process.  This
+-// function should be called before ICU is used.
+-bool InitializeICU(const char* icu_data_file);
+-
+-// Like above, but using the default icudt[lb].dat location if icu_data_file is
+-// not specified.
+-bool InitializeICUDefaultLocation(const char* exec_path,
+-                                  const char* icu_data_file);
+-
+-}  // namespace internal
+-}  // namespace v8
+-
+-#endif  // V8_INIT_ICU_UTIL_H_
+diff --git a/deps/v8/tools/wasm/module-inspector.cc b/deps/v8/tools/wasm/module-inspector.cc
+--- a/deps/v8/tools/wasm/module-inspector.cc
++++ b/deps/v8/tools/wasm/module-inspector.cc
+@@ -1468,7 +1468,6 @@
+   }
+ 
+   // Bootstrap the basics.
+-  v8::V8::InitializeICUDefaultLocation(argv[0]);
+   v8::V8::InitializeExternalStartupData(argv[0]);
+   std::unique_ptr<v8::Platform> platform = v8::platform::NewDefaultPlatform();
+   v8::V8::InitializePlatform(platform.get());
+diff --git a/deps/v8/src/objects/js-number-format.h b/deps/v8/src/objects/js-number-format.h
+--- a/deps/v8/src/objects/js-number-format.h
++++ b/deps/v8/src/objects/js-number-format.h
+@@ -21,10 +21,6 @@
+ 
+ // Has to be the last include (doesn't have include guards):
+ #include "src/objects/object-macros.h"
+-
+-namespace U_ICU_NAMESPACE {
+-class UnicodeString;
+-}
+ 
+ namespace v8 {
+ namespace internal {
+diff --git a/deps/v8/include/v8-internal.h b/deps/v8/include/v8-internal.h
+--- a/deps/v8/include/v8-internal.h
++++ b/deps/v8/include/v8-internal.h
+@@ -663,14 +663,11 @@
+   kWasmNativeModuleTag,
+   kBackingStoreTag,
+   kLegacyBreakIteratorTag,
+-  kIcuUnicodeStringTag,
+-  kIcuListFormatterTag,
+-  kIcuLocaleTag,
+-  kIcuSimpleDateFormatTag,
+-  kIcuDateIntervalFormatTag,
+-  kIcuRelativeDateTimeFormatterTag,
+-  kIcuPluralRulesTag,
+-  kIcuCollatorTag,
++  kRustListFormatterTag,
++  kRustDateTimeFormatTag,
++  kRustRelativeTimeFormatterTag,
++  kRustPluralRulesTag,
++  kRustCollatorTag,
+   kTemporalDurationTag,
+   kTemporalInstantTag,
+   kTemporalPlainDateTag,
+diff --git a/deps/v8/src/profiler/heap-snapshot-generator.cc b/deps/v8/src/profiler/heap-snapshot-generator.cc
+--- a/deps/v8/src/profiler/heap-snapshot-generator.cc
++++ b/deps/v8/src/profiler/heap-snapshot-generator.cc
+@@ -1050,31 +1050,22 @@
+       case kGraphemeBoundariesTag:
+         name = "system / Managed<GraphemeBoundaries>";
+         break;
+-      case kIcuUnicodeStringTag:
+-        name = "system / Managed<icu::UnicodeString>";
+-        break;
+-      case kIcuListFormatterTag:
++      case kRustListFormatterTag:
+         name = "system / Managed<RustListFormatter>";
+         break;
+-      case kIcuLocaleTag:
+-        name = "system / Managed<icu::Locale>";
++      case kRustDateTimeFormatTag:
++        name = "system / Managed<RustDateTimeFormat>";
+         break;
+-      case kIcuSimpleDateFormatTag:
+-        name = "system / Managed<icu::SimpleDateFormat>";
+-        break;
+-      case kIcuDateIntervalFormatTag:
+-        name = "system / Managed<icu::DateIntervalFormat>";
+-        break;
+-      case kIcuRelativeDateTimeFormatterTag:
++      case kRustRelativeTimeFormatterTag:
+         name = "system / Managed<RustRelativeTimeFormatter>";
+         break;
+       case kRustNumberFormatTag:
+         name = "system / Managed<RustNumberFormat>";
+         break;
+-      case kIcuPluralRulesTag:
++      case kRustPluralRulesTag:
+         name = "system / Managed<RustPluralRules>";
+         break;
+-      case kIcuCollatorTag:
++      case kRustCollatorTag:
+         name = "system / Managed<RustCollator>";
+         break;
+       case kDisplayNamesInternalTag:
+diff --git a/deps/v8/src/objects/js-date-time-format.cc b/deps/v8/src/objects/js-date-time-format.cc
+--- a/deps/v8/src/objects/js-date-time-format.cc
++++ b/deps/v8/src/objects/js-date-time-format.cc
+@@ -37,7 +37,7 @@
+ namespace v8::internal {
+ 
+ struct RustDateTimeFormat {
+-  static constexpr ExternalPointerTag kManagedTag = kIcuSimpleDateFormatTag;
++  static constexpr ExternalPointerTag kManagedTag = kRustDateTimeFormatTag;
+   std::string locale;
+   std::string calendar;
+   std::string numbering;
+diff --git a/deps/v8/src/objects/js-list-format.h b/deps/v8/src/objects/js-list-format.h
+--- a/deps/v8/src/objects/js-list-format.h
++++ b/deps/v8/src/objects/js-list-format.h
+@@ -102,7 +102,7 @@
+ 
+ class RustListFormatter {
+  public:
+-  static constexpr ExternalPointerTag kManagedTag = kIcuListFormatterTag;
++  static constexpr ExternalPointerTag kManagedTag = kRustListFormatterTag;
+ 
+   RustListFormatter(std::string_view locale, JSListFormat::Type type,
+                     JSListFormat::Style style)
+diff --git a/deps/v8/src/objects/js-relative-time-format.cc b/deps/v8/src/objects/js-relative-time-format.cc
+--- a/deps/v8/src/objects/js-relative-time-format.cc
++++ b/deps/v8/src/objects/js-relative-time-format.cc
+@@ -47,7 +47,7 @@
+ class RustRelativeTimeFormatter {
+  public:
+   static constexpr ExternalPointerTag kManagedTag =
+-      kIcuRelativeDateTimeFormatterTag;
++      kRustRelativeTimeFormatterTag;
+   using Handle =
+       std::unique_ptr<NodeIcu4xRelativeTime, decltype(&node_icu4x_relative_drop)>;
+ 
+diff --git a/deps/v8/src/objects/js-plural-rules.cc b/deps/v8/src/objects/js-plural-rules.cc
+--- a/deps/v8/src/objects/js-plural-rules.cc
++++ b/deps/v8/src/objects/js-plural-rules.cc
+@@ -24,7 +24,7 @@
+ namespace internal {
+ 
+ struct RustPluralRules {
+-  static constexpr ExternalPointerTag kManagedTag = kIcuPluralRulesTag;
++  static constexpr ExternalPointerTag kManagedTag = kRustPluralRulesTag;
+   std::unique_ptr<NodeIcu4xPluralRules, decltype(&node_icu4x_plural_drop)> handle;
+   Intl::NumberFormatDigitOptions options;
+   Intl::Notation notation;
+diff --git a/deps/v8/src/d8/d8.cc b/deps/v8/src/d8/d8.cc
+--- a/deps/v8/src/d8/d8.cc
++++ b/deps/v8/src/d8/d8.cc
+@@ -100,10 +100,6 @@
+ #include "src/fuzzilli/cov.h"
+ #include "src/fuzzilli/fuzzilli.h"
+ #endif  // V8_FUZZILLI
+-
+-#ifdef V8_INTL_SUPPORT
+-#include "unicode/locid.h"
+-#endif  // V8_INTL_SUPPORT
+ 
+ #ifdef V8_OS_LINUX
+ #include <sys/mman.h>  // For MultiMappedAllocator.
+@@ -6265,12 +6261,6 @@
+       options.dump_counters_nvp = true;
+     } else if (FlagMatches("--dump-system-memory-stats", &argv[i])) {
+       options.dump_system_memory_stats = true;
+-    } else if (FlagWithArgMatches("--icu-data-file", &flag_value, argc, argv,
+-                                  &i)) {
+-      options.icu_data_file = flag_value;
+-    } else if (FlagWithArgMatches("--icu-locale", &flag_value, argc, argv,
+-                                  &i)) {
+-      options.icu_locale = flag_value;
+ #ifdef V8_USE_EXTERNAL_STARTUP_DATA
+     } else if (FlagWithArgMatches("--snapshot_blob", &flag_value, argc, argv,
+                                   &i)) {
+@@ -7122,8 +7112,6 @@
+ 
+   base::FlushDenormalsScope denormals_scope(options.flush_denormals);
+ 
+-  v8::V8::InitializeICUDefaultLocation(argv[0], options.icu_data_file);
+-
+ #ifdef V8_OS_DARWIN
+   if (options.apply_priority) {
+     struct task_category_policy category = {.role =
+@@ -7133,14 +7121,6 @@
+     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+   }
+ #endif
+-
+-#ifdef V8_INTL_SUPPORT
+-  if (options.icu_locale != nullptr) {
+-    icu::Locale locale(options.icu_locale);
+-    UErrorCode error_code = U_ZERO_ERROR;
+-    icu::Locale::setDefault(locale, error_code);
+-  }
+-#endif  // V8_INTL_SUPPORT
+ 
+   v8::platform::InProcessStackDumping in_process_stack_dumping =
+       options.disable_in_process_stack_traces
+diff --git a/deps/v8/src/d8/d8.h b/deps/v8/src/d8/d8.h
+--- a/deps/v8/src/d8/d8.h
++++ b/deps/v8/src/d8/d8.h
+@@ -482,8 +482,6 @@
+   DisallowReassignment<bool> streaming_compile = {"streaming-compile", false};
+   DisallowReassignment<SourceGroup*> isolate_sources = {"isolate-sources",
+                                                         nullptr};
+-  DisallowReassignment<const char*> icu_data_file = {"icu-data-file", nullptr};
+-  DisallowReassignment<const char*> icu_locale = {"icu-locale", nullptr};
+   DisallowReassignment<const char*> snapshot_blob = {"snapshot_blob", nullptr};
+   DisallowReassignment<bool> trace_enabled = {"trace-enabled", false};
+   DisallowReassignment<const char*> trace_path = {"trace-path", nullptr};
+diff --git a/deps/v8/src/snapshot/mksnapshot.cc b/deps/v8/src/snapshot/mksnapshot.cc
+--- a/deps/v8/src/snapshot/mksnapshot.cc
++++ b/deps/v8/src/snapshot/mksnapshot.cc
+@@ -249,7 +249,6 @@
+   }
+ 
+   i::CpuFeatures::Probe(true);
+-  v8::V8::InitializeICUDefaultLocation(argv[0]);
+   std::unique_ptr<v8::Platform> platform = v8::platform::NewDefaultPlatform();
+   v8::V8::InitializePlatform(platform.get());
+   v8::V8::Initialize();
+diff --git a/configure.py b/configure.py
+--- a/configure.py
++++ b/configure.py
+@@ -53,8 +53,7 @@
+ valid_mips_arch = ('loongson', 'r1', 'r2', 'r6', 'rx')
+ valid_mips_fpu = ('fp32', 'fp64', 'fpxx')
+ valid_mips_float_abi = ('soft', 'hard')
+-valid_intl_modes = ('none', 'small-icu', 'full-icu', 'system-icu')
+-icu_versions = json.loads((tools_path / 'icu' / 'icu_versions.json').read_text(encoding='utf-8'))
++valid_intl_modes = ('none', 'icu4x')
+ maglev_enabled_architectures = ('x64', 'arm', 'arm64', 'ppc64', 's390x', 'riscv64')
+ 
+ # builtins may be removed later if they have been disabled by options
+@@ -972,7 +971,7 @@
+ intl_optgroup.add_argument('--with-intl',
+     action='store',
+     dest='with_intl',
+-    default='full-icu',
++    default='icu4x',
+     choices=valid_intl_modes,
+     help=f"Intl mode (valid choices: {', '.join(valid_intl_modes)}) [default: %(default)s]")
+ 
+@@ -981,35 +980,6 @@
+     dest='with_intl',
+     const='none',
+     help='Disable Intl, same as --with-intl=none')
+-
+-intl_optgroup.add_argument('--with-icu-path',
+-    action='store',
+-    dest='with_icu_path',
+-    help='Path to icu.gyp (ICU i18n, Chromium version only.)')
+-
+-icu_default_locales='root,en'
+-
+-intl_optgroup.add_argument('--with-icu-locales',
+-    action='store',
+-    dest='with_icu_locales',
+-    default=icu_default_locales,
+-    help='Comma-separated list of locales for "small-icu". "root" is assumed. '
+-        '[default: %(default)s]')
+-
+-intl_optgroup.add_argument('--with-icu-source',
+-    action='store',
+-    dest='with_icu_source',
+-    help='Intl mode: optional local path to icu/ dir, or path/URL of '
+-        'the icu4c source archive. '
+-        f"v{icu_versions['minimum_icu']}.x or later recommended.")
+-
+-intl_optgroup.add_argument('--with-icu-default-data-dir',
+-    action='store',
+-    dest='with_icu_default_data_dir',
+-    help='Path to the icuXXdt{lb}.dat file. If unspecified, ICU data will '
+-         'only be read if the NODE_ICU_DATA environment variable or the '
+-         '--icu-data-dir runtime argument is used. This option has effect '
+-         'only when Node.js is built with --with-intl=small-icu.')
+ 
+ parser.add_argument('--with-ltcg',
+     action='store_true',
+@@ -2571,327 +2541,6 @@
+     f.write(data)
+ 
+ do_not_edit = '# Do not edit. Generated by the configure script.\n'
+-
+-def glob_to_var(dir_base, dir_sub, patch_dir):
+-  file_list = []
+-  dir_all = f'{dir_base}/{dir_sub}'
+-  files = os.walk(dir_all)
+-  for ent in files:
+-    (_, _1, files) = ent
+-    for file in files:
+-      if file.endswith(('.cpp', '.c', '.h')):
+-        # srcfile uses "slash" as dir separator as its output is consumed by gyp
+-        srcfile = f'{dir_sub}/{file}'
+-        if patch_dir:
+-          patchfile = Path(dir_base, patch_dir, file)
+-          if patchfile.is_file():
+-            srcfile = f'{patch_dir}/{file}'
+-            info(f'Using floating patch "{patchfile}" from "{dir_base}"')
+-        file_list.append(srcfile)
+-    break
+-  return sorted(file_list)
+-
+-def configure_intl(o):
+-  def icu_download(path):
+-    depFile = tools_path / 'icu' / 'current_ver.dep'
+-    icus = json.loads(depFile.read_text(encoding='utf-8'))
+-    # download ICU, if needed
+-    if not os.access(options.download_path, os.W_OK):
+-      error('''Cannot write to desired download path.
+-        Either create it or verify permissions.''')
+-    attemptdownload = nodedownload.candownload(auto_downloads, "icu")
+-    for icu in icus:
+-      url = icu['url']
+-      (expectHash, hashAlgo, allAlgos) = nodedownload.findHash(icu)
+-      if not expectHash:
+-        error(f'''Could not find a hash to verify ICU download.
+-          {depFile} may be incorrect.
+-          For the entry {url},
+-          Expected one of these keys: {' '.join(allAlgos)}''')
+-      local = url.split('/')[-1]
+-      targetfile = Path(options.download_path, local)
+-      if not targetfile.is_file():
+-        if attemptdownload:
+-          nodedownload.retrievefile(url, targetfile)
+-      else:
+-        print(f'Re-using existing {targetfile}')
+-      if targetfile.is_file():
+-        print(f'Checking file integrity with {hashAlgo}:\r')
+-        gotHash = nodedownload.checkHash(targetfile, hashAlgo)
+-        print(f'{hashAlgo}:      {gotHash}  {targetfile}')
+-        if expectHash == gotHash:
+-          return targetfile
+-
+-        warn(f'Expected: {expectHash}      *MISMATCH*')
+-        warn(f'\n ** Corrupted ZIP? Delete {targetfile} to retry download.\n')
+-    return None
+-  icu_config = {
+-    'variables': {}
+-  }
+-  icu_config_name = 'icu_config.gypi'
+-
+-  # write an empty file to start with
+-  write(icu_config_name, do_not_edit +
+-        pprint.pformat(icu_config, indent=2, width=1024) + '\n')
+-
+-  # always set icu_small, node.gyp depends on it being defined.
+-  o['variables']['icu_small'] = b(False)
+-  o['variables']['icu_system'] = b(False)
+-  # always set this
+-  o['variables']['v8_enable_temporal_systemicu'] = 1
+-
+-  # prevent data override
+-  o['defines'] += ['ICU_NO_USER_DATA_OVERRIDE']
+-
+-  with_intl = options.with_intl
+-  with_icu_source = options.with_icu_source
+-  have_icu_path = bool(options.with_icu_path)
+-  if have_icu_path and with_intl != 'none':
+-    error('Cannot specify both --with-icu-path and --with-intl')
+-  elif have_icu_path:
+-    # Chromium .gyp mode: --with-icu-path
+-    o['variables']['v8_enable_i18n_support'] = 1
+-    # use the .gyp given
+-    o['variables']['icu_gyp_path'] = options.with_icu_path
+-    return
+-
+-  # --with-intl=<with_intl>
+-  # set the default
+-  if with_intl in (None, 'none'):
+-    o['variables']['v8_enable_i18n_support'] = 0
+-    return  # no Intl
+-
+-  if with_intl == 'small-icu':
+-    # small ICU (English only)
+-    o['variables']['v8_enable_i18n_support'] = 1
+-    o['variables']['icu_small'] = b(True)
+-    locs = set(options.with_icu_locales.split(','))
+-    locs.add('root')  # must have root
+-    o['variables']['icu_locales'] = ','.join(str(loc) for loc in sorted(locs))
+-    # We will check a bit later if we can use the canned deps/icu-small
+-    o['variables']['icu_default_data'] = options.with_icu_default_data_dir or ''
+-  elif with_intl == 'full-icu':
+-    # full ICU
+-    o['variables']['v8_enable_i18n_support'] = 1
+-  elif with_intl == 'system-icu':
+-    # ICU from pkg-config.
+-    o['variables']['icu_system'] = b(True)
+-    o['variables']['v8_enable_i18n_support'] = 1
+-    pkgicu = pkg_config(['icu-i18n', 'icu-uc'])
+-    if not pkgicu[0]:
+-      error('''Could not load pkg-config data for "icu-i18n".
+-       See above errors or the README.md.''')
+-    (libs, cflags, libpath, icuversion) = pkgicu
+-    icu_ver_major = icuversion.split('.')[0]
+-    o['variables']['icu_ver_major'] = icu_ver_major
+-    if int(icu_ver_major) < icu_versions['minimum_icu']:
+-      error(f"icu4c v{icuversion} is too old, v{icu_versions['minimum_icu']}.x or later is required.")
+-    # libpath provides linker path which may contain spaces
+-    if libpath:
+-      o['libraries'] += [libpath]
+-    # safe to split, cannot contain spaces
+-    o['libraries'] += libs.split()
+-    if cflags:
+-      stripped_flags = [flag.strip() for flag in cflags.split('-I')]
+-      o['include_dirs'] += [flag for flag in stripped_flags if flag]
+-    # use the "system" .gyp
+-    o['variables']['icu_gyp_path'] = 'tools/icu/icu-system.gyp'
+-    return
+-
+-  # this is just the 'deps' dir. Used for unpacking.
+-  icu_parent_path = 'deps'
+-
+-  # The full path to the ICU source directory. Should not include './'.
+-  icu_deps_path = 'deps/icu'
+-  icu_full_path = icu_deps_path
+-
+-  # icu-tmp is used to download and unpack the ICU tarball.
+-  icu_tmp_path = Path(icu_parent_path, 'icu-tmp')
+-
+-  # canned ICU. see tools/icu/README.md to update.
+-  canned_icu_dir = 'deps/icu-small'
+-
+-  # use the README to verify what the canned ICU is
+-  canned_icu_path = Path(canned_icu_dir)
+-  canned_is_full = (canned_icu_path / 'README-FULL-ICU.txt').is_file()
+-  canned_is_small = (canned_icu_path / 'README-SMALL-ICU.txt').is_file()
+-  if canned_is_small:
+-    warn(f'Ignoring {canned_icu_dir} - in-repo small icu is no longer supported.')
+-
+-  # We can use 'deps/icu-small' - pre-canned ICU *iff*
+-  # - canned_is_full AND
+-  # - with_icu_source is unset (i.e. no other ICU was specified)
+-  #
+-  # This is *roughly* equivalent to
+-  # $ configure --with-intl=full-icu --with-icu-source=deps/icu-small
+-  # .. Except that we avoid copying icu-small over to deps/icu.
+-  # In this default case, deps/icu is ignored, although make clean will
+-  # still harmlessly remove deps/icu.
+-
+-  if (not with_icu_source) and canned_is_full:
+-    # OK- we can use the canned ICU.
+-    icu_full_path = canned_icu_dir
+-    icu_config['variables']['icu_full_canned'] = 1
+-  # --with-icu-source processing
+-  # now, check that they didn't pass --with-icu-source=deps/icu
+-  elif with_icu_source and Path(icu_full_path).resolve() == Path(with_icu_source).resolve():
+-    warn(f'Ignoring redundant --with-icu-source={with_icu_source}')
+-    with_icu_source = None
+-  # if with_icu_source is still set, try to use it.
+-  if with_icu_source:
+-    if Path(icu_full_path).is_dir():
+-      print(f'Deleting old ICU source: {icu_full_path}')
+-      shutil.rmtree(icu_full_path)
+-    # now, what path was given?
+-    if Path(with_icu_source).is_dir():
+-      # it's a path. Copy it.
+-      print(f'{with_icu_source} -> {icu_full_path}')
+-      shutil.copytree(with_icu_source, icu_full_path)
+-    else:
+-      # could be file or URL.
+-      # Set up temporary area
+-      if Path(icu_tmp_path).is_dir():
+-        shutil.rmtree(icu_tmp_path)
+-      icu_tmp_path.mkdir()
+-      icu_tarball = None
+-      if Path(with_icu_source).is_file():
+-        # it's a file. Try to unpack it.
+-        icu_tarball = with_icu_source
+-      else:
+-        # Can we download it?
+-        local = icu_tmp_path / with_icu_source.split('/')[-1]  # local part
+-        icu_tarball = nodedownload.retrievefile(with_icu_source, local)
+-      # continue with "icu_tarball"
+-      nodedownload.unpack(icu_tarball, icu_tmp_path)
+-      # Did it unpack correctly? Should contain 'icu'
+-      tmp_icu = icu_tmp_path / 'icu'
+-      if tmp_icu.is_dir():
+-        tmp_icu.rename(icu_full_path)
+-        shutil.rmtree(icu_tmp_path)
+-      else:
+-        shutil.rmtree(icu_tmp_path)
+-        error(f'--with-icu-source={with_icu_source} did not result in an "icu" dir.')
+-
+-  # ICU mode. (icu-generic.gyp)
+-  o['variables']['icu_gyp_path'] = 'tools/icu/icu-generic.gyp'
+-  # ICU source dir relative to tools/icu (for .gyp file)
+-  o['variables']['icu_path'] = icu_full_path
+-  if not Path(icu_full_path).is_dir():
+-    # can we download (or find) a zipfile?
+-    localzip = icu_download(icu_full_path)
+-    if localzip:
+-      nodedownload.unpack(localzip, icu_parent_path)
+-    else:
+-      warn(f"* ECMA-402 (Intl) support didn't find ICU in {icu_full_path}..")
+-  if not Path(icu_full_path).is_dir():
+-    error(f'''Cannot build Intl without ICU in {icu_full_path}.
+-       Fix, or disable with "--with-intl=none"''')
+-  else:
+-    print_verbose(f'* Using ICU in {icu_full_path}')
+-  # Now, what version of ICU is it? We just need the "major", such as 54.
+-  # uvernum.h contains it as a #define.
+-  uvernum_h = Path(icu_full_path, 'source', 'common', 'unicode', 'uvernum.h')
+-  if not uvernum_h.is_file():
+-    error(f'Could not load {uvernum_h} - is ICU installed?')
+-  icu_ver_major = None
+-  matchVerExp = r'^\s*#define\s+U_ICU_VERSION_SHORT\s+"([^"]*)".*'
+-  match_version = re.compile(matchVerExp)
+-  with io.open(uvernum_h, encoding='utf8') as in_file:
+-    for line in in_file:
+-      m = match_version.match(line)
+-      if m:
+-        icu_ver_major = str(m.group(1))
+-  if not icu_ver_major:
+-    error(f'Could not read U_ICU_VERSION_SHORT version from {uvernum_h}')
+-  elif int(icu_ver_major) < icu_versions['minimum_icu']:
+-    error(f"icu4c v{icu_ver_major}.x is too old, v{icu_versions['minimum_icu']}.x or later is required.")
+-  icu_endianness = sys.byteorder[0]
+-  o['variables']['icu_ver_major'] = icu_ver_major
+-  o['variables']['icu_endianness'] = icu_endianness
+-  icu_data_file_l = f'icudt{icu_ver_major}l.dat' # LE filename
+-  icu_data_file = f'icudt{icu_ver_major}{icu_endianness}.dat'
+-  # relative to configure
+-  icu_data_path = Path(icu_full_path, 'source', 'data', 'in', icu_data_file_l) # LE
+-  compressed_data = f'{icu_data_path}.bz2'
+-  if not icu_data_path.is_file() and Path(compressed_data).is_file():
+-    # unpack. deps/icu is a temporary path
+-    if icu_tmp_path.is_dir():
+-      shutil.rmtree(icu_tmp_path)
+-    icu_tmp_path.mkdir()
+-    icu_data_path = icu_tmp_path / icu_data_file_l
+-    with icu_data_path.open(mode='wb') as outf:
+-        inf = bz2.BZ2File(compressed_data, 'rb')
+-        try:
+-          shutil.copyfileobj(inf, outf)
+-        finally:
+-          inf.close()
+-    # Now, proceed..
+-
+-  # relative to dep..
+-  icu_data_in = Path('..', '..', icu_data_path)
+-  if not icu_data_path.is_file() and icu_endianness != 'l':
+-    # use host endianness
+-    icu_data_path = Path(icu_full_path, 'source', 'data', 'in', icu_data_file) # will be generated
+-  if not icu_data_path.is_file():
+-    # .. and we're not about to build it from .gyp!
+-    error(f'''ICU prebuilt data file {icu_data_path} does not exist.
+-       See the README.md.''')
+-
+-  # this is the input '.dat' file to use .. icudt*.dat
+-  # may be little-endian if from a icu-project.org tarball
+-  o['variables']['icu_data_in'] = str(icu_data_in)
+-
+-  # map from variable name to subdirs
+-  icu_src = {
+-    'stubdata': 'stubdata',
+-    'common': 'common',
+-    'i18n': 'i18n',
+-    'tools': 'tools/toolutil',
+-    'genccode': 'tools/genccode',
+-    'genrb': 'tools/genrb',
+-    'icupkg': 'tools/icupkg',
+-  }
+-  # this creates a variable icu_src_XXX for each of the subdirs
+-  # with a list of the src files to use
+-  for key, value in icu_src.items():
+-    var  = f'icu_src_{key}'
+-    path = f'../../{icu_full_path}/source/{value}'
+-    icu_config['variables'][var] = glob_to_var('tools/icu', path, f'patches/{icu_ver_major}/source/{value}')
+-  # calculate platform-specific genccode args
+-  # print("platform %s, flavor %s" % (sys.platform, flavor))
+-  # if sys.platform == 'darwin':
+-  #   shlib_suffix = '%s.dylib'
+-  # elif sys.platform.startswith('aix'):
+-  #   shlib_suffix = '%s.a'
+-  # else:
+-  #   shlib_suffix = 'so.%s'
+-  if flavor == 'win':
+-    icu_config['variables']['icu_asm_ext'] = 'obj'
+-    icu_config['variables']['icu_asm_opts'] = [ '-o ' ]
+-  elif with_intl == 'small-icu' or options.cross_compiling:
+-    icu_config['variables']['icu_asm_ext'] = 'c'
+-    icu_config['variables']['icu_asm_opts'] = []
+-  elif flavor == 'mac':
+-    icu_config['variables']['icu_asm_ext'] = 'S'
+-    icu_config['variables']['icu_asm_opts'] = [ '-a', 'gcc-darwin' ]
+-  elif sys.platform == 'os400':
+-    icu_config['variables']['icu_asm_ext'] = 'S'
+-    icu_config['variables']['icu_asm_opts'] = [ '-a', 'xlc' ]
+-  elif sys.platform.startswith('aix'):
+-    icu_config['variables']['icu_asm_ext'] = 'S'
+-    icu_config['variables']['icu_asm_opts'] = [ '-a', 'xlc' ]
+-  elif sys.platform == 'zos':
+-    icu_config['variables']['icu_asm_ext'] = 'c'
+-    icu_config['variables']['icu_asm_opts'] = []
+-  else:
+-    # assume GCC-compatible asm is OK
+-    icu_config['variables']['icu_asm_ext'] = 'S'
+-    icu_config['variables']['icu_asm_opts'] = [ '-a', 'gcc' ]
+-
+-  # write updated icu_config.gypi with a bunch of paths
+-  write(icu_config_name, do_not_edit +
+-        pprint.pformat(icu_config, indent=2, width=1024) + '\n')
+-  return  # end of configure_intl
+ 
+ def configure_inspector(o):
+   disable_inspector = (options.without_inspector or
+@@ -3079,7 +2728,7 @@
+ configure_openssl(output)
+ configure_quic(output)
+ configure_dtls(output)
+-configure_intl(output)
++output['variables']['v8_enable_i18n_support'] = int(options.with_intl == 'icu4x')
+ configure_static(output)
+ configure_inspector(output)
+ configure_section_file(output)
+diff --git a/node.gypi b/node.gypi
+--- a/node.gypi
++++ b/node.gypi
+@@ -135,21 +135,6 @@
+     }],
+     [ 'v8_enable_i18n_support==1', {
+       'defines': [ 'NODE_HAVE_I18N_SUPPORT=1' ],
+-      'dependencies': [
+-        '<(icu_gyp_path):icui18n',
+-        '<(icu_gyp_path):icuuc',
+-      ],
+-      'conditions': [
+-        [ 'icu_small=="true"', {
+-          'defines': [ 'NODE_HAVE_SMALL_ICU=1' ],
+-          'conditions': [
+-            [ 'icu_default_data!=""', {
+-              'defines': [
+-                'NODE_ICU_DEFAULT_DATA_DIR="<(icu_default_data)"',
+-              ],
+-            }],
+-          ],
+-      }]],
+     }],
+     [ 'node_use_bundled_v8=="true" and \
+        node_enable_v8_vtunejit=="true" and (target_arch=="x64" or \
+diff --git a/common.gypi b/common.gypi
+--- a/common.gypi
++++ b/common.gypi
+@@ -45,8 +45,6 @@
+     'openssl_product': '<(STATIC_LIB_PREFIX)openssl<(STATIC_LIB_SUFFIX)',
+     'openssl_no_asm%': 0,
+ 
+-    # Don't use ICU data file (icudtl.dat) from V8, we use our own.
+-    'icu_use_data_file_flag%': 0,
+ 
+     # Reset this number to 0 on major V8 upgrades.
+     # Increment by one for each non-official patch applied to deps/v8.
+diff --git a/Makefile b/Makefile
+--- a/Makefile
++++ b/Makefile
+@@ -93,7 +93,7 @@
+ 
+ # Flags for packaging.
+ BUILD_DOWNLOAD_FLAGS ?= --download=all
+-BUILD_INTL_FLAGS ?= --with-intl=full-icu
++BUILD_INTL_FLAGS ?= --with-intl=icu4x
+ BUILD_RELEASE_FLAGS ?= $(BUILD_DOWNLOAD_FLAGS) $(BUILD_INTL_FLAGS)
+ 
+ # Default to quiet/pretty builds.
+@@ -212,7 +212,6 @@
+ 		out/$(BUILDTYPE)/node.exp
+ 	@if [ -d out ]; then $(FIND) out/ -name '*.o' -o -name '*.a' -o -name '*.d' | xargs $(RM) -r; fi
+ 	$(RM) -r node_modules
+-	@if [ -d deps/icu ]; then echo deleting deps/icu; $(RM) -r deps/icu; fi
+ 	$(RM) test.tap
+ 	$(MAKE) testclean
+ 	$(MAKE) test-addons-clean
+@@ -229,12 +228,10 @@
+ .NOTPARALLEL: distclean
+ distclean: ## Remove all build and test artifacts.
+ 	$(RM) -r out
+-	$(RM) config.gypi icu_config.gypi
++	$(RM) config.gypi
+ 	$(RM) config.mk config.status
+ 	$(RM) -r $(NODE_EXE) $(NODE_G_EXE)
+ 	$(RM) -r node_modules
+-	$(RM) -r deps/icu
+-	$(RM) -r deps/icu4c*.tgz deps/icu4c*.zip deps/icu-tmp
+ 	$(RM) tools/perfetto/trace_processor_shell
+ 	$(RM) $(BINARYTAR).* $(TARBALL).*
+ 
+@@ -405,7 +402,7 @@
+ DOC_KIT ?= tools/doc/node_modules/@node-core/doc-kit/bin/cli.mjs
+ 
+ node_use_openssl_and_icu = $(call available-node,"-p" \
+-			 "process.versions.openssl != undefined && process.versions.icu != undefined")
++			 "process.versions.openssl != undefined && process.versions.icu4x != undefined")
+ test/addons/.docbuildstamp: $(DOCBUILDSTAMP_PREREQS) tools/doc/addon-verify.mjs
+ 	@if [ "$(shell $(node_use_openssl_and_icu))" != "true" ]; then \
+ 		echo "Skipping .docbuildstamp (no crypto and/or no ICU)"; \
+@@ -1322,8 +1319,6 @@
+ 	$(RM) -r $(TARNAME)/deps/crates
+ 	$(RM) -r $(TARNAME)/deps/googletest
+ 	$(RM) -r $(TARNAME)/deps/histogram
+-	$(RM) -r $(TARNAME)/deps/icu-small
+-	$(RM) -r $(TARNAME)/deps/icu-tmp
+ 	$(RM) -r $(TARNAME)/deps/LIEF
+ 	$(RM) -r $(TARNAME)/deps/libffi
+ 	$(RM) -r $(TARNAME)/deps/llhttp
+diff --git a/tools/v8_gypfiles/features.gypi b/tools/v8_gypfiles/features.gypi
+--- a/tools/v8_gypfiles/features.gypi
++++ b/tools/v8_gypfiles/features.gypi
+@@ -299,19 +299,12 @@
+ 
+     # Variables from v8.gni
+ 
+-    # Enable ECMAScript Internationalization API. Enabling this feature will
+-    # add a dependency on the ICU library.
++    # Enable ECMAScript Internationalization API with ICU4X.
+     'v8_enable_i18n_support%': 1,
+ 
+     # Enable Temporal API. Enabling this feature will
+     # add a dependency on the temporal_rs library.
+     'v8_enable_temporal_support%': 0,
+-    # Enable Temporal even with system-icu.
+-    # This will use an improved codepath which does not
+-    # depend on internal ICU headers.
+-    # This option can be on unconditionally.
+-    'v8_enable_temporal_systemicu%': 1,
+-
+     # Lite mode disables a number of performance optimizations to reduce memory
+     # at the cost of performance.
+     # Sets --DV8_LITE_MODE.
+@@ -433,9 +426,6 @@
+       }],
+       ['v8_enable_temporal_support==1', {
+         'defines': ['V8_TEMPORAL_SUPPORT',],
+-      }],
+-       ['v8_enable_temporal_systemicu==1', {
+-        'defines': ['V8_ENABLE_TEMPORAL_SYSTEMICU',],
+       }],
+       # Refs: https://github.com/nodejs/node/pull/23801
+       # ['v8_enable_handle_zapping==1', {
+diff --git a/tools/v8_gypfiles/v8.gyp b/tools/v8_gypfiles/v8.gyp
+--- a/tools/v8_gypfiles/v8.gyp
++++ b/tools/v8_gypfiles/v8.gyp
+@@ -164,24 +164,6 @@
+       ],
+     },  # run_torque
+     {
+-      'target_name': 'v8_maybe_icu',
+-      'type': 'none',
+-      'toolsets': ['host', 'target'],
+-      'hard_dependency': 1,
+-      'conditions': [
+-        ['v8_enable_i18n_support==1', {
+-          'dependencies': [
+-            '<(icu_gyp_path):icui18n',
+-            '<(icu_gyp_path):icuuc',
+-          ],
+-          'export_dependent_settings': [
+-            '<(icu_gyp_path):icui18n',
+-            '<(icu_gyp_path):icuuc',
+-          ],
+-        }],
+-      ],
+-    },  # v8_maybe_icu
+-    {
+       'target_name': 'torque_runtime_support',
+       'type': 'none',
+       'toolsets': ['host', 'target'],
+@@ -201,7 +183,6 @@
+         'run_torque#target',
+         'v8_base_without_compiler',
+         'torque_runtime_support',
+-        'v8_maybe_icu',
+       ],
+       'direct_dependent_settings': {
+         'sources': [
+@@ -224,7 +205,6 @@
+         'run_torque#target',
+         'v8_internal_headers',
+         'v8_libbase',
+-        'v8_maybe_icu',
+       ],
+       'direct_dependent_settings': {
+         'sources': [
+@@ -291,7 +271,6 @@
+         'run_torque#target',
+         'v8_base_without_compiler',
+         'v8_initializers',
+-        'v8_maybe_icu',
+       ],
+       'sources': [
+         '<(V8_ROOT)/src/init/setup-isolate-full.cc',
+@@ -385,12 +364,7 @@
+             '<(V8_ROOT)/src/builtins/s390/builtins-s390.cc',
+           ],
+         }],
+-        ['v8_enable_i18n_support==1', {
+-          'dependencies': [
+-            '<(icu_gyp_path):icui18n',
+-            '<(icu_gyp_path):icuuc',
+-          ],
+-        }, {
++        ['v8_enable_i18n_support==0', {
+            'sources!': [
+              '<(V8_ROOT)/src/builtins/builtins-intl-gen.cc',
+            ],
+@@ -510,7 +484,6 @@
+             'generate_bytecode_builtins_list#target',
+             'run_torque#target',
+             'mksnapshot#host',
+-            'v8_maybe_icu',
+             # [GYP] added explicitly, instead of inheriting from the other deps
+             'v8_base_without_compiler',
+             'v8_compiler_for_mksnapshot',
+@@ -522,7 +495,6 @@
+             'generate_bytecode_builtins_list#target',
+             'run_torque#target',
+             'mksnapshot',
+-            'v8_maybe_icu',
+             # [GYP] added explicitly, instead of inheriting from the other deps
+             'v8_base_without_compiler',
+             'v8_compiler_for_mksnapshot',
+@@ -638,7 +610,6 @@
+         'torque_runtime_support',
+         'v8_flags',
+         'v8_headers',
+-        'v8_maybe_icu',
+         'v8_shared_internal_headers',
+         'v8_heap_base_headers',
+         'generate_bytecode_builtins_list#target',
+@@ -973,7 +944,6 @@
+       'dependencies': [
+         'generate_bytecode_builtins_list#target',
+         'run_torque#target',
+-        'v8_maybe_icu',
+         'v8_base_without_compiler',
+         'v8_internal_headers',
+         'v8_libbase',
+@@ -996,7 +966,6 @@
+         'generate_bytecode_builtins_list#target',
+         'run_torque#target',
+         'v8_internal_headers',
+-        'v8_maybe_icu',
+         'v8_base_without_compiler',
+         'v8_libbase',
+         'v8_shared_internal_headers',
+@@ -1031,7 +1000,6 @@
+       'dependencies': [
+         'generate_bytecode_builtins_list#target',
+         'run_torque#target',
+-        'v8_maybe_icu',
+       ],
+       'conditions': [
+         ['(is_component_build and not v8_optimized_debug and v8_enable_fast_mksnapshot) or v8_enable_turbofan==0', {
+@@ -1120,7 +1088,6 @@
+         'generate_bytecode_builtins_list#target',
+         'run_torque#target',
+         'v8_internal_headers',
+-        'v8_maybe_icu',
+         'v8_zlib',
+         'v8_pch',
+       ],
+@@ -1383,24 +1350,6 @@
+           'sources': [
+             '<(V8_ROOT)/src/regexp/node-regexp-special-case.cc',
+           ],
+-          'conditions': [
+-            ['icu_use_data_file_flag', {
+-              'defines': ['ICU_UTIL_DATA_IMPL=ICU_UTIL_DATA_FILE'],
+-            }, {
+-               'conditions': [
+-                 ['OS=="win"', {
+-                   'defines': ['ICU_UTIL_DATA_IMPL=ICU_UTIL_DATA_SHARED'],
+-                 }, {
+-                    'defines': ['ICU_UTIL_DATA_IMPL=ICU_UTIL_DATA_STATIC'],
+-                  }],
+-               ],
+-             }],
+-            ['OS=="win"', {
+-              'dependencies': [
+-                '<(icu_gyp_path):icudata#target',
+-              ],
+-            }],
+-          ],
+         }, {  # v8_enable_i18n_support==0
+            'sources!': [
+              '<!@pymod_do_main(GN-scraper "<(V8_ROOT)/BUILD.gn"  "\\"v8_base_without_compiler.*?v8_enable_i18n_support.*?sources -= ")',
+@@ -1870,7 +1819,6 @@
+         'v8_init',
+         'v8_libbase',
+         'v8_libplatform',
+-        'v8_maybe_icu',
+         'v8_pch',
+         # "build/win:default_exe_manifest",
+       ],
+diff --git a/tools/v8_gypfiles/d8.gyp b/tools/v8_gypfiles/d8.gyp
+--- a/tools/v8_gypfiles/d8.gyp
++++ b/tools/v8_gypfiles/d8.gyp
+@@ -51,17 +51,6 @@
+             'v8vtune.gyp:v8_vtune',
+           ],
+         }],
+-        ['v8_enable_i18n_support==1', {
+-          'dependencies': [
+-            '<(icu_gyp_path):icui18n',
+-            '<(icu_gyp_path):icuuc',
+-          ],
+-        }],
+-        ['OS=="win" and v8_enable_i18n_support==1', {
+-          'dependencies': [
+-            '<(icu_gyp_path):icudata',
+-          ],
+-        }],
+         # Avoid excessive LTO
+         ['enable_lto=="true"', {
+           'ldflags': [ '-fno-lto' ],
+diff --git a/tools/v8_gypfiles/v8_debug_helper.gyp b/tools/v8_gypfiles/v8_debug_helper.gyp
+--- a/tools/v8_gypfiles/v8_debug_helper.gyp
++++ b/tools/v8_gypfiles/v8_debug_helper.gyp
+@@ -38,7 +38,6 @@
+ 
+         'v8.gyp:generate_bytecode_builtins_list#target',
+         'v8.gyp:run_torque#target',
+-        'v8.gyp:v8_maybe_icu',
+         'v8.gyp:fp16',
+         'v8.gyp:v8_libbase',
+         'v8.gyp:v8_snapshot',
+@@ -159,7 +158,6 @@
+         'v8.gyp:v8_snapshot',
+         'v8.gyp:v8_libbase',
+         'v8.gyp:v8_libplatform',
+-        'v8.gyp:v8_maybe_icu',
+         'v8.gyp:fp16',
+         'v8.gyp:generate_bytecode_builtins_list#target',
+         'v8.gyp:run_torque#target',
+diff --git a/deps/v8/BUILD.gn b/deps/v8/BUILD.gn
+--- a/deps/v8/BUILD.gn
++++ b/deps/v8/BUILD.gn
+@@ -11,7 +11,6 @@
+ import("//build/config/riscv.gni")
+ import("//build/config/sanitizers/sanitizers.gni")
+ import("//build_overrides/build.gni")
+-import("//third_party/icu/config.gni")
+ 
+ import("gni/snapshot_toolchain.gni")
+ import("gni/v8.gni")
+@@ -472,12 +471,6 @@
+   v8_enable_undefined_double = true
+ 
+   v8_dcheck_always_on = dcheck_always_on
+-
+-  # Remote builds require an explicit dependency on icudat, but
+-  # this breaks locally building V8 with ICU support when the file
+-  # isn't present, which some embedders rely on. This option controls
+-  # the explicit dependency and allows the build to complete.
+-  v8_depend_on_icu_data_file = icu_use_data_file
+ 
+   # Experimental testing mode where various limits are artificially set lower.
+   v8_lower_limits_mode = false
+@@ -866,6 +859,7 @@
+     "include",
+     "$target_gen_dir",
+     "$target_gen_dir/include",
++    "../../node-build-icu4x",
+   ]
+ }
+ 
+@@ -1306,9 +1300,6 @@
+   }
+   if (v8_enable_temporal_support) {
+     defines += [ "V8_TEMPORAL_SUPPORT" ]
+-  }
+-  if (v8_enable_temporal_systemicu) {
+-    defines += [ "V8_ENABLE_TEMPORAL_SYSTEMICU" ]
+   }
+   if (v8_enable_local_handle_zapping) {
+     defines += [ "ENABLE_LOCAL_HANDLE_ZAPPING" ]
+@@ -2489,12 +2480,6 @@
+   }
+ }
+ 
+-group("v8_maybe_icu") {
+-  if (v8_enable_i18n_support) {
+-    public_deps = [ v8_icu_path ]
+-  }
+-}
+-
+ group("v8_maybe_temporal") {
+   if (v8_enable_temporal_support) {
+     public_deps = [ "//third_party/rust/temporal_capi" ]
+@@ -2551,7 +2536,6 @@
+   public_deps = [
+     ":torque_runtime_support",
+     ":v8_abseil",
+-    ":v8_maybe_icu",
+   ]
+ 
+   sources = [
+@@ -2606,7 +2590,6 @@
+ 
+   public_deps = [
+     ":v8_abseil",
+-    ":v8_maybe_icu",
+   ]
+ 
+   sources = [
+@@ -2678,15 +2661,6 @@
+     script = "tools/run.py"
+ 
+     sources = []
+-
+-    if (v8_depend_on_icu_data_file) {
+-      deps += [ "//third_party/icu:copy_icudata" ]
+-      if (host_byteorder == "big") {
+-        sources += [ "$root_out_dir/icudtb.dat" ]
+-      } else {
+-        sources += [ "$root_out_dir/icudtl.dat" ]
+-      }
+-    }
+ 
+     outputs = []
+ 
+@@ -3113,7 +3087,6 @@
+     v8_enable_hugepage = v8_enable_hugepage
+     v8_enable_i18n_support = v8_enable_i18n_support
+     v8_enable_temporal_support = v8_enable_temporal_support
+-    v8_enable_temporal_systemicu = v8_enable_temporal_systemicu
+     v8_enable_javascript_promise_hooks = v8_enable_javascript_promise_hooks
+     v8_enable_lite_mode = v8_enable_lite_mode
+     v8_enable_map_packing = v8_enable_map_packing
+@@ -3184,7 +3157,6 @@
+   } else {
+     public_deps += [
+       ":v8_abseil",
+-      ":v8_maybe_icu",
+     ]
+ 
+     sources += [ "$target_gen_dir/snapshot.cc" ]
+@@ -3391,7 +3363,6 @@
+ 
+   public_deps = [
+     ":v8_abseil",
+-    ":v8_maybe_icu",
+   ]
+ 
+   configs = [ ":internal_config" ]
+@@ -3575,12 +3546,9 @@
+ }
+ 
+ if (v8_enable_temporal_support) {
+-  # In cases where we aren't using ICU4C (e.g. v8_enable_i18n_support=false),
+-  # we "bake" in a zoneinfo64.res binary for Temporal
+   action("make_temporal_zoneinfo_cpp") {
+     script = "tools/include-file-as-bytes.py"
+-    inputs = [ get_label_info("//third_party/icu/", "dir") +
+-               "/tzres/zoneinfo64.res" ]
++    inputs = [ "../crates/vendor/zoneinfo64-v0_3/src/data/zoneinfo64.res" ]
+     outputs =
+         [ "$target_gen_dir/src/builtins/builtins-temporal-zoneinfo64-data.cc" ]
+     args = [
+@@ -4162,7 +4130,6 @@
+     "src/ic/stub-cache.h",
+     "src/init/bootstrapper.h",
+     "src/init/heap-symbols.h",
+-    "src/init/icu_util.h",
+     "src/init/isolate-group.h",
+     "src/init/setup-isolate.h",
+     "src/init/startup-data-util.h",
+@@ -5309,7 +5276,6 @@
+     ":torque_runtime_support",
+     ":v8_flags",
+     ":v8_headers",
+-    ":v8_maybe_icu",
+     ":v8_shared_internal_headers",
+     ":v8_simdutf",
+     "//third_party/fp16",
+@@ -5643,7 +5609,6 @@
+     ":generate_bytecode_builtins_list",
+     ":run_torque",
+     ":v8_abseil",
+-    ":v8_maybe_icu",
+     ":v8_tracing",
+   ]
+   if (v8_enable_experimental_tq_to_tsa) {
+@@ -5686,7 +5651,6 @@
+     ":run_torque",
+     ":v8_abseil",
+     ":v8_internal_headers",
+-    ":v8_maybe_icu",
+     ":v8_tracing",
+   ]
+   if (v8_enable_experimental_tq_to_tsa) {
+@@ -5966,7 +5930,6 @@
+     "src/ic/ic.cc",
+     "src/ic/stub-cache.cc",
+     "src/init/bootstrapper.cc",
+-    "src/init/icu_util.cc",
+     "src/init/isolate-group.cc",
+     "src/init/startup-data-util.cc",
+     "src/init/v8.cc",
+@@ -6729,7 +6692,6 @@
+     ":v8_abseil",
+     ":v8_headers",
+     ":v8_internal_headers",
+-    ":v8_maybe_icu",
+     ":v8_simdutf",
+   ]
+   if (v8_enable_experimental_tq_to_tsa) {
+@@ -6755,11 +6717,7 @@
+   }
+ 
+   if (v8_enable_i18n_support) {
+-    deps += [ ":run_gen-regexp-special-case" ]
+-    sources += [ "$target_gen_dir/src/regexp/special-case.cc" ]
+-    if (is_win) {
+-      deps += [ "$v8_icu_path:icudata" ]
+-    }
++    sources += [ "src/regexp/node-regexp-special-case.cc" ]
+   } else {
+     sources -= [
+       "src/builtins/builtins-intl.cc",
+@@ -6789,9 +6747,7 @@
+     ]
+   }
+ 
+-  # In i18n mode, we can use ICU4C to load ICU4C's builtin zoneinfo64.res data
+-  # In non-i18n mode, we need to copy that into the binary
+-  if (v8_enable_temporal_support && !v8_enable_i18n_support) {
++  if (v8_enable_temporal_support) {
+     sources +=
+         [ "$target_gen_dir/src/builtins/builtins-temporal-zoneinfo64-data.cc" ]
+     deps += [ ":make_temporal_zoneinfo_cpp" ]
+@@ -6803,6 +6759,9 @@
+   }
+ 
+   libs = []
++  if (v8_enable_i18n_support) {
++    libs += [ "../../out/Release/libnode_icu4x.a" ]
++  }
+ 
+   # Platforms that don't have CAS support need to link atomic library
+   # to implement atomic memory access
+@@ -7398,7 +7357,6 @@
+     ":v8",
+     ":v8_libbase",
+     ":v8_libplatform",
+-    ":v8_maybe_icu",
+   ]
+   deps = [ ":v8_maybe_temporal" ]
+ 
+@@ -7732,7 +7690,6 @@
+       ":v8_initializers",
+       ":v8_internal_headers",
+       ":v8_libbase",
+-      ":v8_maybe_icu",
+       ":v8_maybe_temporal",
+       ":v8_version",
+       ":wee8",
+@@ -7858,7 +7815,6 @@
+       ":v8_init",
+       ":v8_libbase",
+       ":v8_libplatform",
+-      ":v8_maybe_icu",
+       ":v8_maybe_temporal",
+       ":v8_shared_internal_headers",
+       ":v8_tracing",
+@@ -7937,49 +7893,6 @@
+   ]
+ }
+ 
+-if (v8_enable_i18n_support) {
+-  if (current_toolchain == v8_generator_toolchain) {
+-    v8_executable("gen-regexp-special-case") {
+-      visibility = [ ":*" ]  # Only targets in this file can depend on this.
+-
+-      sources = [
+-        "src/regexp/gen-regexp-special-case.cc",
+-        "src/regexp/special-case.h",
+-      ]
+-
+-      deps = [
+-        ":v8_libbase",
+-        ":v8_shared_internal_headers",
+-        "//build/win:default_exe_manifest",
+-        v8_icu_path,
+-      ]
+-
+-      configs = [ ":internal_config" ]
+-    }
+-  }
+-
+-  action("run_gen-regexp-special-case") {
+-    visibility = [ ":*" ]  # Only targets in this file can depend on this.
+-
+-    script = "tools/run.py"
+-
+-    deps = [ ":gen-regexp-special-case($v8_generator_toolchain)" ]
+-
+-    output_file = "$target_gen_dir/src/regexp/special-case.cc"
+-
+-    outputs = [ output_file ]
+-
+-    args = [
+-      "./" + rebase_path(
+-              get_label_info(
+-                      ":gen-regexp-special-case($v8_generator_toolchain)",
+-                      "root_out_dir") + "/gen-regexp-special-case",
+-              root_build_dir),
+-      rebase_path(output_file, root_build_dir),
+-    ]
+-  }
+-}
+-
+ ###############################################################################
+ # Public targets
+ #
+@@ -8583,7 +8496,6 @@
+ 
+     public_deps = [
+       ":v8_abseil",
+-      ":v8_maybe_icu",
+     ]
+ 
+     configs = [
+diff --git a/deps/v8/BUILD.bazel b/deps/v8/BUILD.bazel
+--- a/deps/v8/BUILD.bazel
++++ b/deps/v8/BUILD.bazel
+@@ -1954,8 +1954,6 @@
+         "src/init/bootstrapper.cc",
+         "src/init/bootstrapper.h",
+         "src/init/heap-symbols.h",
+-        "src/init/icu_util.cc",
+-        "src/init/icu_util.h",
+         "src/init/isolate-group.cc",
+         "src/init/isolate-group.h",
+         "src/init/setup-isolate.h",
+@@ -4483,15 +4481,6 @@
+     tools = [":bytecode_builtins_list_generator"],
+ )
+ 
+-genrule(
+-    name = "generated_regexp_special_case",
+-    srcs = [],
+-    outs = ["src/regexp/special-case.cc"],
+-    cmd = "$(location :regexp_special_case_generator) $@",
+-    cmd_bat = "$(location :regexp_special_case_generator) $@",
+-    tools = [":regexp_special_case_generator"],
+-)
+-
+ v8_mksnapshot(
+     name = "generated_snapshot_files",
+     args = select({
+@@ -4601,10 +4590,9 @@
+     copts = ["-Wno-implicit-fallthrough"],
+     icu_deps = [
+         ":icu/generated_torque_definitions_headers",
+-        "//external:icu",
+     ],
+     icu_srcs = [
+-        ":generated_regexp_special_case",
++        "src/regexp/node-regexp-special-case.cc",
+         ":icu/generated_torque_definitions",
+         ":icu/v8_base_without_compiler_files",
+     ],
+@@ -4704,27 +4692,6 @@
+     ],
+     copts = ["-Wno-implicit-fallthrough"],
+     deps = ["v8_libbase"],
+-)
+-
+-v8_binary(
+-    name = "regexp_special_case_generator",
+-    srcs = [
+-        "src/regexp/gen-regexp-special-case.cc",
+-        "src/regexp/special-case.h",
+-        ":v8_shared_internal_headers",
+-    ],
+-    copts = ["-Wno-implicit-fallthrough"],
+-    defines = [
+-        "V8_INTL_SUPPORT",
+-        "ICU_UTIL_DATA_IMPL=ICU_UTIL_DATA_STATIC",
+-        # src/regexp/regexp-compiler-tonode.cc uses an unsafe ICU method and
+-        # access a character implicitly.
+-        "UNISTR_FROM_CHAR_EXPLICIT=",
+-    ],
+-    deps = [
+-        ":v8_libbase",
+-        "//external:icu",
+-    ],
+ )
+ 
+ v8_binary(
+diff --git a/deps/v8/bazel/defs.bzl b/deps/v8/bazel/defs.bzl
+--- a/deps/v8/bazel/defs.bzl
++++ b/deps/v8/bazel/defs.bzl
+@@ -193,10 +193,6 @@
+ 
+ ENABLE_I18N_SUPPORT_DEFINES = [
+     "-DV8_INTL_SUPPORT",
+-    "-DICU_UTIL_DATA_IMPL=ICU_UTIL_DATA_STATIC",
+-    # src/regexp/regexp-compiler-tonode.cc uses an unsafe ICU method and
+-    # access a character implicitly.
+-    "-DUNISTR_FROM_CHAR_EXPLICIT=",
+ ]
+ 
+ def _should_emit_noicu_and_icu(noicu_srcs, noicu_deps, noicu_defines, icu_srcs, icu_deps, icu_defines):
+diff --git a/deps/v8/src/regexp/gen-regexp-special-case.cc b/deps/v8/src/regexp/gen-regexp-special-case.cc
+deleted file mode 100644
+--- a/deps/v8/src/regexp/gen-regexp-special-case.cc
++++ /dev/null
+@@ -1,218 +0,0 @@
+-// Copyright 2020 the V8 project authors. All rights reserved.
+-// Use of this source code is governed by a BSD-style license that can be
+-// found in the LICENSE file.
+-
+-#include <fstream>
+-#include <iomanip>
+-#include <iostream>
+-#include <sstream>
+-
+-#include "src/base/strings.h"
+-#include "src/regexp/special-case.h"
+-#include "unicode/locid.h"
+-#include "unicode/uchar.h"
+-#include "unicode/unistr.h"
+-
+-namespace v8 {
+-namespace internal {
+-
+-static const base::uc32 kSurrogateStart = 0xd800;
+-static const base::uc32 kSurrogateEnd = 0xdfff;
+-static const base::uc32 kNonBmpStart = 0x10000;
+-
+-// This implements ECMAScript 2020 21.2.2.8.2 (Runtime Semantics:
+-// Canonicalize) step 3, which is used to determine whether
+-// characters match when ignoreCase is true and unicode is false.
+-UChar32 Canonicalize(UChar32 ch) {
+-  // a. Assert: ch is a UTF-16 code unit.
+-  CHECK_LE(ch, 0xffff);
+-
+-  // b. Let s be the String value consisting of the single code unit ch.
+-  icu::UnicodeString s(ch);
+-
+-  // c. Let u be the same result produced as if by performing the algorithm
+-  // for String.prototype.toUpperCase using s as the this value.
+-  // d. Assert: Type(u) is String.
+-  icu::UnicodeString& u = s.toUpper(icu::Locale::getRoot());
+-
+-  // e. If u does not consist of a single code unit, return ch.
+-  if (u.length() != 1) {
+-    return ch;
+-  }
+-
+-  // f. Let cu be u's single code unit element.
+-  UChar32 cu = u.char32At(0);
+-
+-  // g. If the value of ch >= 128 and the value of cu < 128, return ch.
+-  if (ch >= 128 && cu < 128) {
+-    return ch;
+-  }
+-
+-  // h. Return cu.
+-  return cu;
+-}
+-
+-// Removes supplementary code points from |set| and returns whether any were
+-// present. Since Unicode 18, the case closure of a BMP character can contain
+-// supplementary code points (U+1DF95 LATIN SMALL LIGATURE LONG S WITH
+-// DESCENDER S case-folds to U+00DF LATIN SMALL LETTER SHARP S). Non-unicode
+-// ignoreCase matching compares UTF-16 code units, so a supplementary code
+-// point never matches a BMP character and does not take part in Canonicalize.
+-bool RemoveSupplementary(icu::UnicodeSet& set) {
+-  constexpr UChar32 kFirstSupplementary = static_cast<UChar32>(kNonBmpStart);
+-  if (!set.containsSome(kFirstSupplementary, UCHAR_MAX_VALUE)) return false;
+-  set.remove(kFirstSupplementary, UCHAR_MAX_VALUE);
+-  return true;
+-}
+-
+-// The following code generates "src/regexp/special-case.cc".
+-void PrintSet(std::ofstream& out, const char* name,
+-              const icu::UnicodeSet& set) {
+-  out << "icu::UnicodeSet Build" << name << "() {\n"
+-      << "  icu::UnicodeSet set;\n";
+-  for (int32_t i = 0; i < set.getRangeCount(); i++) {
+-    if (set.getRangeStart(i) == set.getRangeEnd(i)) {
+-      out << "  set.add(0x" << set.getRangeStart(i) << ");\n";
+-    } else {
+-      out << "  set.add(0x" << set.getRangeStart(i) << ", 0x"
+-          << set.getRangeEnd(i) << ");\n";
+-    }
+-  }
+-  out << "  set.freeze();\n"
+-      << "  return set;\n"
+-      << "}\n\n";
+-
+-  out << "struct " << name << "Data {\n"
+-      << "  " << name << "Data() : set(Build" << name << "()) {}\n"
+-      << "  const icu::UnicodeSet set;\n"
+-      << "};\n\n";
+-
+-  out << "//static\n"
+-      << "const icu::UnicodeSet& RegExpCaseFolding::" << name << "() {\n"
+-      << "  static base::LazyInstance<" << name << "Data>::type set =\n"
+-      << "      LAZY_INSTANCE_INITIALIZER;\n"
+-      << "  return set.Pointer()->set;\n"
+-      << "}\n\n";
+-}
+-
+-void PrintSpecial(std::ofstream& out) {
+-  icu::UnicodeSet current;
+-  icu::UnicodeSet special_add;
+-  icu::UnicodeSet ignore;
+-  icu::UnicodeSet supplementary_equivalents;
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeSet upper("[\\p{Lu}]", status);
+-  CHECK(U_SUCCESS(status));
+-
+-  // Iterate through all chars in BMP except surrogates.
+-  for (UChar32 i = 0; i < static_cast<UChar32>(kNonBmpStart); i++) {
+-    if (i >= static_cast<UChar32>(kSurrogateStart) &&
+-        i <= static_cast<UChar32>(kSurrogateEnd)) {
+-      continue;  // Ignore surrogate range
+-    }
+-    current.set(i, i);
+-    current.closeOver(USET_SIMPLE_CASE_INSENSITIVE);
+-    if (RemoveSupplementary(current)) supplementary_equivalents.add(i);
+-
+-    // Check to see if all characters in the case-folding equivalence
+-    // class as defined by UnicodeSet::closeOver all map to the same
+-    // canonical value.
+-    UChar32 canonical = Canonicalize(i);
+-    bool class_has_matching_canonical_char = false;
+-    bool class_has_non_matching_canonical_char = false;
+-    for (int32_t j = 0; j < current.getRangeCount(); j++) {
+-      for (UChar32 c = current.getRangeStart(j); c <= current.getRangeEnd(j);
+-           c++) {
+-        if (c == i) {
+-          continue;
+-        }
+-        UChar32 other_canonical = Canonicalize(c);
+-        if (canonical == other_canonical) {
+-          class_has_matching_canonical_char = true;
+-        } else {
+-          class_has_non_matching_canonical_char = true;
+-        }
+-      }
+-    }
+-    // If any other character in i's equivalence class has a
+-    // different canonical value, then i needs special handling.  If
+-    // no other character shares a canonical value with i, we can
+-    // ignore i when adding alternatives for case-independent
+-    // comparison.  If at least one other character shares a
+-    // canonical value, then i needs special handling.
+-    if (class_has_non_matching_canonical_char) {
+-      if (class_has_matching_canonical_char) {
+-        special_add.add(i);
+-      } else {
+-        ignore.add(i);
+-      }
+-    }
+-  }
+-
+-  // Verify that no Unicode equivalence class contains two non-trivial
+-  // JS equivalence classes. Every character in special_add has the
+-  // same canonical value as every other non-IgnoreSet character in
+-  // its Unicode equivalence class. Therefore, if we call closeOver on
+-  // a set containing no IgnoreSet characters, the only characters
+-  // that must be removed from the result are in IgnoreSet. This fact
+-  // is used in RegExpCaseFolding::CloseOver.
+-  for (int32_t i = 0; i < special_add.getRangeCount(); i++) {
+-    for (UChar32 c = special_add.getRangeStart(i);
+-         c <= special_add.getRangeEnd(i); c++) {
+-      UChar32 canonical = Canonicalize(c);
+-      current.set(c, c);
+-      current.closeOver(USET_SIMPLE_CASE_INSENSITIVE);
+-      RemoveSupplementary(current);
+-      current.removeAll(ignore);
+-      for (int32_t j = 0; j < current.getRangeCount(); j++) {
+-        for (UChar32 c2 = current.getRangeStart(j);
+-             c2 <= current.getRangeEnd(j); c2++) {
+-          CHECK_EQ(canonical, Canonicalize(c2));
+-        }
+-      }
+-    }
+-  }
+-
+-  PrintSet(out, "IgnoreSet", ignore);
+-  PrintSet(out, "SupplementaryEquivalentsSet", supplementary_equivalents);
+-}
+-
+-void WriteHeader(const char* header_filename) {
+-  std::ofstream out(header_filename);
+-  out << std::hex << std::setfill('0') << std::setw(4);
+-  out << "// Copyright 2020 the V8 project authors. All rights reserved.\n"
+-      << "// Use of this source code is governed by a BSD-style license that\n"
+-      << "// can be found in the LICENSE file.\n\n"
+-      << "// Automatically generated by regexp/gen-regexp-special-case.cc\n\n"
+-      << "// The following functions are used to build UnicodeSets\n"
+-      << "// for special cases where the case-folding algorithm used by\n"
+-      << "// UnicodeSet::closeOver(USET_SIMPLE_CASE_INSENSITIVE) does\n"
+-      << "// not match the algorithm defined in ECMAScript 2020 21.2.2.8.2\n"
+-      << "// (Runtime Semantics: Canonicalize) step 3.\n\n"
+-      << "#ifdef V8_INTL_SUPPORT\n"
+-      << "#include \"src/base/lazy-instance.h\"\n\n"
+-      << "#include \"src/regexp/special-case.h\"\n\n"
+-      << "#include \"unicode/uniset.h\"\n"
+-      << "namespace v8 {\n"
+-      << "namespace internal {\n\n";
+-
+-  PrintSpecial(out);
+-
+-  out << "\n"
+-      << "}  // namespace internal\n"
+-      << "}  // namespace v8\n"
+-      << "#endif  // V8_INTL_SUPPORT\n";
+-}
+-
+-}  // namespace internal
+-}  // namespace v8
+-
+-int main(int argc, const char** argv) {
+-  if (argc != 2) {
+-    std::cerr << "Usage: " << argv[0] << " <output filename>\n";
+-    std::exit(1);
+-  }
+-  v8::internal::WriteHeader(argv[1]);
+-
+-  return 0;
+-}
+diff --git a/deps/v8/gni/v8.gni b/deps/v8/gni/v8.gni
+--- a/deps/v8/gni/v8.gni
++++ b/deps/v8/gni/v8.gni
+@@ -62,10 +62,6 @@
+   #
+   # Furthermore, some architectures don't have Rust toolchains in Chromium
+   v8_enable_temporal_support = !(defined(build_with_node) && build_with_node)
+-
+-  # by default, don't enable compiling Temporal with a system ICU4C
+-  # (assume private headers are available)
+-  v8_enable_temporal_systemicu = false
+ 
+   # Use static libraries instead of source_sets.
+   v8_static_library = false
+@@ -220,9 +216,6 @@
+   # TODO: macros for determining endian type are clang specific.
+   v8_use_libm_trig_functions = is_clang
+ 
+-  # Location of icu.
+-  v8_icu_path = "//third_party/icu"
+-
+   # Location of zlib.
+   v8_zlib_path = "//third_party/zlib"
+ 
+diff --git a/src/node_config.cc b/src/node_config.cc
+--- a/src/node_config.cc
++++ b/src/node_config.cc
+@@ -70,10 +70,6 @@
+ 
+   READONLY_TRUE_PROPERTY(target, "hasIntl");
+ 
+-#ifdef NODE_HAVE_SMALL_ICU
+-  READONLY_TRUE_PROPERTY(target, "hasSmallICU");
+-#endif  // NODE_HAVE_SMALL_ICU
+-
+ #if NODE_USE_V8_PLATFORM
+   READONLY_TRUE_PROPERTY(target, "hasTracing");
+ #endif
+diff --git a/shell.nix b/shell.nix
+--- a/shell.nix
++++ b/shell.nix
+@@ -11,7 +11,6 @@
+   useSeparateDerivationForV8 ? false, # to help CI better managed its binary cache, not recommended outside of CI usage.
+ 
+   # Build options
+-  icu ? pkgs.icu,
+   withAmaro ? true,
+   withLief ? true,
+   withQuic ? false,
+@@ -56,7 +55,6 @@
+ ) "`sharedLibDeps` must not contain `perfetto` when `withPerfetto` is false";
+ 
+ let
+-  useSharedICU = if builtins.isString icu then icu == "system" else icu != null;
+   needsRustCompiler = withTemporal && !(builtins.hasAttr "temporal_capi" sharedLibDeps);
+ 
+   sharedV8Deps = builtins.filter (depName: builtins.hasAttr depName sharedLibDeps) ([
+@@ -74,16 +72,11 @@
+       pkgs.rustc
+     ];
+   buildInputs =
+-    pkgs.lib.optional useSharedICU icu ++ builtins.map (depName: sharedLibDeps.${depName}) sharedV8Deps;
++    builtins.map (depName: sharedLibDeps.${depName}) sharedV8Deps;
+ 
+   # Put here only the configure flags that affect the V8 build
+   configureFlags = [
+-    (
+-      if icu == null then
+-        "--without-intl"
+-      else
+-        "--with-intl=${if useSharedICU then "system" else icu}-icu"
+-    )
++    "--without-intl"
+     "--v8-${if withTemporal then "enable" else "disable"}-temporal-support"
+   ]
+   ++ builtins.map (depName: "--shared-${depName}") sharedV8Deps
+@@ -95,7 +88,7 @@
+         sharedLibsToMock = pkgs.callPackage ./tools/nix/non-v8-deps-mock.nix { };
+       in
+       pkgs.callPackage ./tools/nix/v8.nix {
+-        inherit nativeBuildInputs icu;
++        inherit nativeBuildInputs;
+ 
+         configureFlags = configureFlags ++ sharedLibsToMock.configureFlags ++ [ "--ninja" ];
+         buildInputs = buildInputs ++ [ sharedLibsToMock ];
+diff --git a/tools/nix/v8.nix b/tools/nix/v8.nix
+--- a/tools/nix/v8.nix
++++ b/tools/nix/v8.nix
+@@ -4,17 +4,8 @@
+   lib,
+   patchutils,
+   validatePkgConfig,
+-  icu,
+-
+-  buildInputs ? lib.optional (icu != null) icu,
+-  configureFlags ? [
+-    (
+-      if icu == null then
+-        "--without-intl"
+-      else
+-        "--with-intl=${if builtins.isString icu then icu else "system"}-icu"
+-    )
+-  ],
++  buildInputs ? [],
++  configureFlags ? [ "--without-intl" ],
+ 
+   nodejs-slim_latest ? null,
+   configureScript ? nodejs-slim_latest.configureScript,
+@@ -27,7 +18,6 @@
+   useSharedHighway = builtins.elem "--shared-highway" configureFlags;
+   useSharedPerfetto = builtins.elem "--shared-perfetto" configureFlags;
+   useSharedSimdutf = builtins.elem "--shared-simdutf" configureFlags;
+-  useSharedTemporal = builtins.elem "--shared-temporal_capi" configureFlags;
+ 
+   src =
+     let
+@@ -50,28 +40,10 @@
+       ++ lib.optional (!useSharedAbseil) ../../tools/v8_gypfiles/abseil.gyp
+       ++ lib.optional (!useSharedHighway) ../../tools/v8_gypfiles/highway.gyp
+       ++ lib.optional (!useSharedSimdutf) ../../tools/v8_gypfiles/simdutf.gyp
+-      ++ lib.optional (
+-        if useSharedTemporal then
+-          icu == null
+-        else
+-          !(builtins.elem "--v8-disable-temporal-support" configureFlags)
+-      ) ../../deps/crates
++      ++ lib.optional (!(builtins.elem "--v8-disable-temporal-support" configureFlags)) ../../deps/crates
+       ++ lib.optional (
+         builtins.elem "--with-perfetto" configureFlags && !useSharedPerfetto
+-      ) ../../deps/perfetto
+-      ++ lib.optionals (icu != null) [
+-        ../../tools/icu/icu_versions.json
+-        ../../tools/icu/icu-system.gyp
+-      ]
+-      ++ lib.optionals (icu == "small") [
+-        ../../deps/icu-small
+-        ../../tools/icu/current_ver.dep
+-        ../../tools/icu/icu_small.json
+-        ../../tools/icu/icu-generic.gyp
+-        ../../tools/icu/iculslocs.cc
+-        ../../tools/icu/icutrim.py
+-        ../../tools/icu/no-op.cc
+-      ];
++      ) ../../deps/perfetto;
+       potentiallyAlreadyRemovedFiles =
+         # Files that are removed in the release tarball (see Makefile $(TARBALL) target)
+         [ (fileset.difference ../../deps/v8/test ../../deps/v8/test/torque) ]
+@@ -172,12 +144,6 @@
+       ];
+     }}
+     EOF
+-  ''
+-  + lib.optionalString (icu == null) ''
+-    substituteInPlace configure.py \
+-      --replace-fail \
+-        "icu_versions = json.loads((tools_path / 'icu' / 'icu_versions.json').read_text(encoding='utf-8'))" \
+-        "icu_versions = { 'minimum_icu': 1 }"
+   '';
+ 
+   inherit
+diff --git a/deps/v8/DEPS b/deps/v8/DEPS
+--- a/deps/v8/DEPS
++++ b/deps/v8/DEPS
+@@ -265,8 +265,6 @@
+     Var('chromium_url') + '/external/github.com/google/googletest.git' + '@' + '4fe3307fb2d9f86d19777c7eb0e4809e9694dde7',
+   'third_party/highway/src':
+     Var('chromium_url') + '/external/github.com/google/highway.git' + '@' + '84379d1c73de9681b54fbe1c035a23c7bd5d272d',
+-  'third_party/icu':
+-    Var('chromium_url') + '/chromium/deps/icu.git' + '@' + 'a86a32e67b8d1384b33f8fa48c83a6079b86f8cd',
+   'third_party/instrumented_libs': {
+     'url': Var('chromium_url') + '/chromium/third_party/instrumented_libraries.git' + '@' + '69015643b3f68dbd438c010439c59adc52cac808',
+     'condition': 'checkout_instrumented_libraries',
+diff --git a/deps/v8/.gn b/deps/v8/.gn
+--- a/deps/v8/.gn
++++ b/deps/v8/.gn
+@@ -21,7 +21,6 @@
+   "//src/inspector:inspector",
+   "//test/cctest:cctest_sources",  # 15 errors
+   "//test/unittests:inspector_unittests_sources",  # 2 errors
+-  "//third_party/icu:*",
+ ]
+ 
+ default_args = {
+diff --git a/deps/v8/tools/gcmole/BUILD.gn b/deps/v8/tools/gcmole/BUILD.gn
+--- a/deps/v8/tools/gcmole/BUILD.gn
++++ b/deps/v8/tools/gcmole/BUILD.gn
+@@ -38,8 +38,6 @@
+       "../../third_party/glibc/",
+       "../../third_party/googletest/src/googletest/include/gtest/gtest_prod.h",
+       "../../third_party/highway/",
+-      "../../third_party/icu/source/common/",
+-      "../../third_party/icu/source/i18n/",
+       "../../third_party/inspector_protocol/",
+       "../../third_party/libc++/src/",
+       "../../third_party/partition_alloc/",
+@@ -72,8 +70,7 @@
+     args = [ sysroot ]
+ 
+     # We use an arbitrary v8 target as proxy for calculating globally used
+-    # gcmole plugin arguments. Should be a target that's early in the chain
+-    # and that enables icu.
++    # gcmole plugin arguments. Should be a target that's early in the chain.
+     deps = [ "../../:v8_base_without_compiler" ]
+   }
+ }
+diff --git a/vcbuild.bat b/vcbuild.bat
+--- a/vcbuild.bat
++++ b/vcbuild.bat
+@@ -151,11 +151,10 @@
+ if /i "%1"=="lint-ci"       set lint_cpp=1&set lint_js_ci=1&goto arg-ok
+ if /i "%1"=="format-md"     set format_md=1&goto arg-ok
+ if /i "%1"=="package"       set package=1&goto arg-ok
+-if /i "%1"=="msi"           set msi=1&set licensertf=1&set download_arg="--download=all"&set i18n_arg=full-icu&goto arg-ok
++if /i "%1"=="msi"           set msi=1&set licensertf=1&set download_arg="--download=all"&goto arg-ok
+ if /i "%1"=="build-release" set build_release=1&set sign=1&goto arg-ok
+ if /i "%1"=="upload"        set upload=1&goto arg-ok
+-if /i "%1"=="small-icu"     set i18n_arg=%1&goto arg-ok
+-if /i "%1"=="full-icu"      set i18n_arg=%1&goto arg-ok
++if /i "%1"=="icu4x"        set i18n_arg=icu4x&goto arg-ok
+ if /i "%1"=="intl-none"     set i18n_arg=none&goto arg-ok
+ if /i "%1"=="without-intl"  set i18n_arg=none&goto arg-ok
+ if /i "%1"=="download-all"  set download_arg="--download=all"&goto arg-ok
+@@ -197,7 +196,6 @@
+   set msi=1
+   set licensertf=1
+   set download_arg="--download=all"
+-  set i18n_arg=full-icu
+   set projgen=1
+   set cctest=1
+   set thin_lto=1
+@@ -290,10 +288,6 @@
+   exit /b 1
+ )
+ 
+-if not exist "%~dp0deps\icu" goto no-depsicu
+-if "%target%"=="Clean" echo deleting %~dp0deps\icu
+-if "%target%"=="Clean" rmdir /S /Q %~dp0deps\icu
+-:no-depsicu
+ 
+ if "%target%"=="TestClean" (
+   echo deleting test/.tmp*
+@@ -943,7 +937,7 @@
+ goto exit
+ 
+ :help
+-echo vcbuild.bat [debug/release] [msi] [doc] [test/test-all/test-addons/test-doc/test-js-native-api/test-node-api/test-internet/test-tick-processor/test-known-issues/test-node-inspect/test-check-deopts/test-npm/test-v8/test-v8-intl/test-v8-benchmarks/test-v8-all] [build-addons/build-js-native-api-tests/build-node-api-tests/build-ffi-tests] [ignore-flaky] [static/dll] [noprojgen] [projgen] [clang-cl] [ccache path-to-ccache] [small-icu/full-icu/without-intl] [nobuild] [nosnapshot] [nonpm] [ltcg] [thin-lto] [lto] [lto-jobs number-of-jobs] [pgo-generate] [pgo-use] [licensetf] [sign] [x64/arm64] [vs2022/vs2026] [download-all] [enable-vtune] [lint/lint-ci/lint-js/lint-md] [lint-md-build] [format-md] [package] [build-release] [upload] [no-NODE-OPTIONS] [link-module path-to-module] [debug-http2] [debug-nghttp2] [clean] [cctest] [no-cctest] [openssl-no-asm]
++echo vcbuild.bat [debug/release] [msi] [doc] [test/test-all/test-addons/test-doc/test-js-native-api/test-node-api/test-internet/test-tick-processor/test-known-issues/test-node-inspect/test-check-deopts/test-npm/test-v8/test-v8-intl/test-v8-benchmarks/test-v8-all] [build-addons/build-js-native-api-tests/build-node-api-tests/build-ffi-tests] [ignore-flaky] [static/dll] [noprojgen] [projgen] [clang-cl] [ccache path-to-ccache] [icu4x/without-intl] [nobuild] [nosnapshot] [nonpm] [ltcg] [thin-lto] [lto] [lto-jobs number-of-jobs] [pgo-generate] [pgo-use] [licensetf] [sign] [x64/arm64] [vs2022/vs2026] [download-all] [enable-vtune] [lint/lint-ci/lint-js/lint-md] [lint-md-build] [format-md] [package] [build-release] [upload] [no-NODE-OPTIONS] [link-module path-to-module] [debug-http2] [debug-nghttp2] [clean] [cctest] [no-cctest] [openssl-no-asm]
+ echo Examples:
+ echo   vcbuild.bat                          : builds release build
+ echo   vcbuild.bat debug                    : builds debug build
+diff --git a/unofficial.gni b/unofficial.gni
+--- a/unofficial.gni
++++ b/unofficial.gni
+@@ -201,9 +201,6 @@ template("node_gn_build") {
+       configs += [ "//build/config/gcc:symbol_visibility_default" ]
+     }
+ 
+-    if (v8_enable_i18n_support) {
+-      deps += [ "//third_party/icu" ]
+-    }
+     if (node_use_openssl) {
+       deps += [ "deps/ncrypto" ]
+       public_deps += [ "$node_openssl_path" ]
+diff --git a/deps/v8/bazel/BUILD.icu b/deps/v8/bazel/BUILD.icu
+deleted file mode 100644
+--- a/deps/v8/bazel/BUILD.icu
++++ /dev/null
+@@ -1,113 +0,0 @@
+-# Copyright 2021 the V8 project authors. All rights reserved.
+-# Use of this source code is governed by a BSD-style license that can be
+-# found in the LICENSE file.
+-
+-filegroup(
+-    name = "icudata",
+-    srcs = ["common/icudtl.dat"],
+-    visibility = ["//visibility:public"],
+-)
+-
+-cc_library(
+-    name = "icuuc",
+-    srcs = glob([
+-        "source/common/**/*.h",
+-        "source/common/**/*.cpp",
+-    ]),
+-    copts = select({
+-        "@platforms//os:windows": [
+-            "/wd4005",  # Macro redefinition.
+-            "/wd4068",  # Unknown pragmas.
+-            "/wd4267",  # Conversion from size_t on 64-bits.
+-            "/utf-8",  # ICU source files are in UTF-8.
+-        ],
+-        "//conditions:default": [
+-            "-Wno-deprecated-declarations",
+-        ],
+-    }),
+-    data = [":icudata"],
+-    defines = [
+-        "HAVE_DLOPEN=0",
+-        "UCONFIG_ONLY_HTML_CONVERSION=1",
+-        "U_CHARSET_IS_UTF8=1",
+-        "U_USING_ICU_NAMESPACE=0",
+-        "U_ENABLE_DYLOAD=0",
+-        "USE_CHROMIUM_ICU=1",
+-        "U_ENABLE_TRACING=1",
+-        "U_ENABLE_RESOURCE_TRACING=0",
+-        "UNISTR_FROM_STRING_EXPLICIT=",
+-        "UNISTR_FROM_CHAR_EXPLICIT=",
+-    ] + select({
+-        "@platforms//os:windows": [
+-            "U_STATIC_IMPLEMENTATION",
+-            "UNICODE",
+-            "_UNICODE",
+-        ],
+-        "//conditions:default": [],
+-    }),
+-    includes = [
+-        "source/common",
+-        "source/i18n",
+-    ],
+-    local_defines = [
+-        "U_COMMON_IMPLEMENTATION",
+-        "U_ICUDATAENTRY_IN_COMMON",
+-    ],
+-    tags = ["requires-rtti"],
+-    alwayslink = 1,
+-)
+-
+-cc_library(
+-    name = "icui18n",
+-    srcs = glob([
+-        "source/i18n/**/*.h",
+-        "source/i18n/**/*.cpp",
+-    ]),
+-    copts = select({
+-        "@platforms//os:windows": [
+-            "/wd4005",  # Macro redefinition.
+-            "/wd4068",  # Unknown pragmas.
+-            "/wd4267",  # Conversion from size_t on 64-bits.
+-            "/utf-8",  # ICU source files are in UTF-8.
+-        ],
+-        "//conditions:default": [
+-            "-Wno-deprecated-declarations",
+-        ],
+-    }),
+-    local_defines = [
+-        "U_I18N_IMPLEMENTATION",
+-    ],
+-    deps = [":icuuc"],
+-    alwayslink = 1,
+-)
+-
+-cc_library(
+-    name = "icu",
+-    srcs = [
+-        "source/stubdata/stubdata.cpp",
+-        "source/stubdata/stubdata.h",
+-    ],
+-    hdrs = glob([
+-        "source/common/unicode/*.h",
+-        "source/i18n/unicode/*.h",
+-    ]),
+-    copts = select({
+-        "@platforms//os:windows": [
+-            "/wd4005",  # Macro redefinition.
+-            "/wd4068",  # Unknown pragmas.
+-            "/wd4267",  # Conversion from size_t on 64-bits.
+-            "/utf-8",  # ICU source files are in UTF-8.
+-        ],
+-        "//conditions:default": [],
+-    }),
+-    include_prefix = "third_party/icu",
+-    local_defines = [
+-        "U_COMMON_IMPLEMENTATION",
+-    ],
+-    visibility = ["//visibility:public"],
+-    deps = [
+-        ":icui18n",
+-        ":icuuc",
+-    ],
+-    alwayslink = 1,
+-)
+diff --git a/tools/icu/icu-generic.gyp b/tools/icu/icu-generic.gyp
+deleted file mode 100644
+--- a/tools/icu/icu-generic.gyp
++++ /dev/null
+@@ -1,555 +0,0 @@
+-# Copyright (c) IBM Corporation and Others. All Rights Reserved.
+-# very loosely based on icu.gyp from Chromium:
+-# Copyright (c) 2012 The Chromium Authors. All rights reserved.
+-# Use of this source code is governed by a BSD-style license that can be
+-# found in the LICENSE file.
+-
+-
+-{
+-  'variables': {
+-    'icu_src_derb': [
+-      '<(icu_path)/source/tools/genrb/derb.c',
+-      '<(icu_path)/source/tools/genrb/derb.cpp'
+-    ],
+-  },
+-  'includes': [ '../../icu_config.gypi' ],
+-  'targets': [
+-    {
+-      # a target for additional uconfig defines, target only
+-      'target_name': 'icu_uconfig_target',
+-      'type': 'none',
+-      'toolsets': [ 'target' ],
+-      'direct_dependent_settings': {
+-        'defines': []
+-      },
+-    },
+-    {
+-      # a target to hold uconfig defines.
+-      # for now these are hard coded, but could be defined.
+-      'target_name': 'icu_uconfig',
+-      'type': 'none',
+-      'toolsets': [ 'host', 'target' ],
+-      'direct_dependent_settings': {
+-        'defines': [
+-          'UCONFIG_NO_SERVICE=1',
+-          'U_ENABLE_DYLOAD=0',
+-          'U_STATIC_IMPLEMENTATION=1',
+-          'U_HAVE_STD_STRING=1',
+-          # TODO(srl295): reenable following pending
+-          # https://code.google.com/p/v8/issues/detail?id=3345
+-          # (saves some space)
+-          'UCONFIG_NO_BREAK_ITERATION=0',
+-        ],
+-      }
+-    },
+-    {
+-      # a target to hold common settings.
+-      # make any target that is ICU implementation depend on this.
+-      'target_name': 'icu_implementation',
+-      'toolsets': [ 'host', 'target' ],
+-      'type': 'none',
+-      'direct_dependent_settings': {
+-        'conditions': [
+-          [ 'os_posix == 1 and OS != "mac" and OS != "ios"', {
+-            'cflags': [ '-Wno-deprecated-declarations', '-Wno-strict-aliasing' ],
+-            'cflags_cc': [ '-frtti' ],
+-            'cflags_cc!': [ '-fno-rtti' ],
+-          }],
+-          [ 'OS == "mac" or OS == "ios"', {
+-            'xcode_settings': {'GCC_ENABLE_CPP_RTTI': 'YES' },
+-          }],
+-          [ 'OS == "win"', {
+-            'msvs_settings': {
+-              'VCCLCompilerTool': {'RuntimeTypeInfo': 'true'},
+-            }
+-          }],
+-        ],
+-        'msvs_settings': {
+-          'VCCLCompilerTool': {
+-            'RuntimeTypeInfo': 'true',
+-            'ExceptionHandling': '1',
+-            'AdditionalOptions': [ '/source-charset:utf-8' ],
+-          },
+-        },
+-        'configurations': {
+-          # TODO: why does this need to be redefined for Release and Debug?
+-          # Maybe this should be pushed into common.gypi with an "if v8 i18n"?
+-          'Release': {
+-            'msvs_settings': {
+-              'VCCLCompilerTool': {
+-                'RuntimeTypeInfo': 'true',
+-                'ExceptionHandling': '1',
+-              },
+-            },
+-          },
+-          'Debug': {
+-            'msvs_settings': {
+-              'VCCLCompilerTool': {
+-                'RuntimeTypeInfo': 'true',
+-                'ExceptionHandling': '1',
+-              },
+-            },
+-          },
+-        },
+-        'defines': [
+-          'U_ATTRIBUTE_DEPRECATED=',
+-          'U_STATIC_IMPLEMENTATION=1',
+-        ],
+-      },
+-    },
+-    {
+-      'target_name': 'icui18n',
+-      'toolsets': [ 'target', 'host' ],
+-      'conditions' : [
+-        ['_toolset=="target"', {
+-          'type': '<(library)',
+-          'sources': [
+-            '<@(icu_src_i18n)'
+-          ],
+-          'include_dirs': [
+-            '<(icu_path)/source/i18n',
+-          ],
+-          'defines': [
+-            'U_I18N_IMPLEMENTATION=1',
+-          ],
+-          'dependencies': [ 'icuucx', 'icu_implementation', 'icu_uconfig', 'icu_uconfig_target' ],
+-          'direct_dependent_settings': {
+-            'include_dirs': [
+-              '<(icu_path)/source/i18n',
+-            ],
+-          },
+-          'export_dependent_settings': [ 'icuucx', 'icu_uconfig_target' ],
+-        }],
+-        ['_toolset=="host"', {
+-          'type': 'none',
+-          'dependencies': [ 'icutools#host' ],
+-          'export_dependent_settings': [ 'icutools' ],
+-        }],
+-      ],
+-    },
+-    # This exports actual ICU data
+-    {
+-      'target_name': 'icudata',
+-      'type': '<(library)',
+-      'toolsets': [ 'target' ],
+-      'conditions': [
+-        [ 'OS == "win"', {
+-          'conditions': [
+-            [ 'icu_small == "false"', { # and OS=win
+-              # full data - just build the full data file, then we are done.
+-              'sources': [ '<(SHARED_INTERMEDIATE_DIR)/icudt<(icu_ver_major)<(icu_endianness)_dat.<(icu_asm_ext)' ],
+-              'dependencies': [ 'genccode#host' ],
+-              'conditions': [
+-                [ 'clang==1', {
+-                  'actions': [
+-                    {
+-                      'action_name': 'icudata',
+-                      'msvs_quote_cmd': 0,
+-                      'inputs': [ '<(icu_data_in)' ],
+-                      'outputs': [ '<(SHARED_INTERMEDIATE_DIR)/icudt<(icu_ver_major)<(icu_endianness)_dat.<(icu_asm_ext)' ],
+-                      # on Windows, we can go directly to .obj file (-o) option.
+-                      # for Clang use "-c <(target_arch)" option
+-                      'action': [ '<(PRODUCT_DIR)/genccode<(EXECUTABLE_SUFFIX)',
+-                                  '<@(icu_asm_opts)', # -o
+-                                  '-c', '<(target_arch)',
+-                                  '-d', '<(SHARED_INTERMEDIATE_DIR)',
+-                                  '-n', 'icudata',
+-                                  '-e', 'icudt<(icu_ver_major)',
+-                                  '<@(_inputs)' ],
+-                    },
+-                  ],
+-                }, {
+-                  'actions': [
+-                    {
+-                      'action_name': 'icudata',
+-                      'msvs_quote_cmd': 0,
+-                      'inputs': [ '<(icu_data_in)' ],
+-                      'outputs': [ '<(SHARED_INTERMEDIATE_DIR)/icudt<(icu_ver_major)<(icu_endianness)_dat.<(icu_asm_ext)' ],
+-                      # on Windows, we can go directly to .obj file (-o) option.
+-                      # for MSVC do not use "-c <(target_arch)" option
+-                      'action': [ '<(PRODUCT_DIR)/genccode<(EXECUTABLE_SUFFIX)',
+-                                  '<@(icu_asm_opts)', # -o
+-                                  '-d', '<(SHARED_INTERMEDIATE_DIR)',
+-                                  '-n', 'icudata',
+-                                  '-e', 'icudt<(icu_ver_major)',
+-                                  '<@(_inputs)' ],
+-                    },
+-                  ],
+-                }]
+-              ],
+-            }, { # icu_small == TRUE and OS == win
+-              # link against stub data primarily
+-              # then, use icupkg and genccode to rebuild data
+-              'dependencies': [ 'icustubdata', 'genccode#host', 'icupkg#host', 'genrb#host', 'iculslocs#host' ],
+-              'export_dependent_settings': [ 'icustubdata' ],
+-              'actions': [
+-                {
+-                  # trim down ICU
+-                  'action_name': 'icutrim',
+-                  'msvs_quote_cmd': 0,
+-                  'inputs': [ '<(icu_data_in)', 'icu_small.json' ],
+-                  'outputs': [ '<(SHARED_INTERMEDIATE_DIR)/icutmp/icudt<(icu_ver_major)<(icu_endianness).dat' ],
+-                  'action': [ '<(python)',
+-                              'icutrim.py',
+-                              '-P', '<(PRODUCT_DIR)/.', # '.' suffix is a workaround against GYP assumptions :(
+-                              '-D', '<(icu_data_in)',
+-                              '--delete-tmp',
+-                              '-T', '<(SHARED_INTERMEDIATE_DIR)/icutmp',
+-                              '-F', 'icu_small.json',
+-                              '-O', 'icudt<(icu_ver_major)<(icu_endianness).dat',
+-                              '-v',
+-                              '-L', '<(icu_locales)'],
+-                },
+-                {
+-                  # build final .dat -> .obj
+-                  'action_name': 'genccode',
+-                  'msvs_quote_cmd': 0,
+-                  'inputs': [ '<(SHARED_INTERMEDIATE_DIR)/icutmp/icudt<(icu_ver_major)<(icu_endianness).dat' ],
+-                  'outputs': [ '<(SHARED_INTERMEDIATE_DIR)/icudt<(icu_ver_major)<(icu_endianness)_dat.<(icu_asm_ext)' ],
+-                  'action': [ '<(PRODUCT_DIR)/genccode<(EXECUTABLE_SUFFIX)',
+-                              '<@(icu_asm_opts)', # -o
+-                              '-c', '<(target_arch)',
+-                              '-d', '<(SHARED_INTERMEDIATE_DIR)/',
+-                              '-n', 'icudata',
+-                              '-e', 'icusmdt<(icu_ver_major)',
+-                              '<@(_inputs)' ],
+-                },
+-              ],
+-              # This file contains the small ICU data.
+-              'sources': [ '<(SHARED_INTERMEDIATE_DIR)/icudt<(icu_ver_major)<(icu_endianness)_dat.<(icu_asm_ext)' ],
+-            } ] ], #end of OS==win and icu_small == true
+-        }, { # OS != win
+-          'conditions': [
+-            [ 'icu_small == "false"', {
+-              # full data - no trim needed
+-              'sources': [ '<(SHARED_INTERMEDIATE_DIR)/icudt<(icu_ver_major)_dat.<(icu_asm_ext)' ],
+-              'dependencies': [ 'genccode#host', 'icupkg#host', 'icu_implementation#host', 'icu_uconfig' ],
+-              'include_dirs': [
+-                '<(icu_path)/source/common',
+-              ],
+-              'actions': [
+-                {
+-                   # Copy the .dat file, swapping endianness if needed.
+-                   'action_name': 'icupkg',
+-                   'inputs': [ '<(icu_data_in)' ],
+-                   'outputs':[ '<(SHARED_INTERMEDIATE_DIR)/icudt<(icu_ver_major)<(icu_endianness).dat' ],
+-                   'action': [ '<(PRODUCT_DIR)/icupkg<(EXECUTABLE_SUFFIX)',
+-                               '-t<(icu_endianness)',
+-                               '<@(_inputs)',
+-                               '<@(_outputs)',
+-                             ],
+-                },
+-                {
+-                   # Rename without the endianness marker (icudt64l.dat -> icudt64.dat)
+-                   'action_name': 'copy',
+-                   'inputs': [ '<(SHARED_INTERMEDIATE_DIR)/icudt<(icu_ver_major)<(icu_endianness).dat' ],
+-                   'outputs':[ '<(SHARED_INTERMEDIATE_DIR)/icudt<(icu_ver_major).dat' ],
+-                   'action': [ 'cp',
+-                               '<@(_inputs)',
+-                               '<@(_outputs)',
+-                             ],
+-                },
+-                {
+-                  # convert full ICU data file to .c, or .S, etc.
+-                  'action_name': 'icudata',
+-                  'inputs': [ '<(SHARED_INTERMEDIATE_DIR)/icudt<(icu_ver_major).dat' ],
+-                  'outputs':[ '<(SHARED_INTERMEDIATE_DIR)/icudt<(icu_ver_major)_dat.<(icu_asm_ext)' ],
+-                  'action': [ '<(PRODUCT_DIR)/genccode<(EXECUTABLE_SUFFIX)',
+-                              '-e', 'icudt<(icu_ver_major)',
+-                              '-d', '<(SHARED_INTERMEDIATE_DIR)',
+-                              '<@(icu_asm_opts)',
+-                              '-f', 'icudt<(icu_ver_major)_dat',
+-                              '<@(_inputs)' ],
+-                },
+-              ], # end actions
+-            }, { # icu_small == true ( and OS != win )
+-              # link against stub data (as primary data)
+-              # then, use icupkg and genccode to rebuild small data
+-              'dependencies': [ 'icustubdata', 'genccode#host', 'icupkg#host', 'genrb#host', 'iculslocs#host',
+-                               'icu_implementation', 'icu_uconfig' ],
+-              'export_dependent_settings': [ 'icustubdata' ],
+-              'actions': [
+-                {
+-                  # Trim down ICU.
+-                  # Note that icupkg is invoked automatically, swapping endianness if needed.
+-                  'action_name': 'icutrim',
+-                  'inputs': [ '<(icu_data_in)', 'icu_small.json' ],
+-                  'outputs': [ '<(SHARED_INTERMEDIATE_DIR)/icutmp/icudt<(icu_ver_major)<(icu_endianness).dat' ],
+-                  'action': [ '<(python)',
+-                              'icutrim.py',
+-                              '-P', '<(PRODUCT_DIR)',
+-                              '-D', '<(icu_data_in)',
+-                              '--delete-tmp',
+-                              '-T', '<(SHARED_INTERMEDIATE_DIR)/icutmp',
+-                              '-F', 'icu_small.json',
+-                              '-O', 'icudt<(icu_ver_major)<(icu_endianness).dat',
+-                              '-v',
+-                              '-L', '<(icu_locales)'],
+-                }, {
+-                  # rename to get the final entrypoint name right (icudt64l.dat -> icusmdt64.dat)
+-                   'action_name': 'rename',
+-                   'inputs': [ '<(SHARED_INTERMEDIATE_DIR)/icutmp/icudt<(icu_ver_major)<(icu_endianness).dat' ],
+-                   'outputs': [ '<(SHARED_INTERMEDIATE_DIR)/icutmp/icusmdt<(icu_ver_major).dat' ],
+-                   'action': [ 'cp',
+-                               '<@(_inputs)',
+-                               '<@(_outputs)',
+-                             ],
+-                }, {
+-                  # For icu-small, always use .c, don't try to use .S, etc.
+-                  'action_name': 'genccode',
+-                  'inputs': [ '<(SHARED_INTERMEDIATE_DIR)/icutmp/icusmdt<(icu_ver_major).dat' ],
+-                  'outputs': [ '<(SHARED_INTERMEDIATE_DIR)/icusmdt<(icu_ver_major)_dat.<(icu_asm_ext)' ],
+-                  'action': [ '<(PRODUCT_DIR)/genccode<(EXECUTABLE_SUFFIX)',
+-                              '<@(icu_asm_opts)',
+-                              '-d', '<(SHARED_INTERMEDIATE_DIR)',
+-                              '<@(_inputs)' ],
+-                },
+-              ],
+-              # This file contains the small ICU data
+-              'sources': [ '<(SHARED_INTERMEDIATE_DIR)/icusmdt<(icu_ver_major)_dat.<(icu_asm_ext)' ],
+-              # for umachine.h
+-              'include_dirs': [
+-                '<(icu_path)/source/common',
+-              ],
+-            }]], # end icu_small == true
+-        }]], # end OS != win
+-    }, # end icudata
+-    # icustubdata is a tiny (~1k) symbol with no ICU data in it.
+-    # tools must link against it as they are generating the full data.
+-    {
+-      'target_name': 'icustubdata',
+-      'type': '<(library)',
+-      'toolsets': [ 'target' ],
+-      'dependencies': [ 'icu_implementation' ],
+-      'sources': [
+-        '<@(icu_src_stubdata)'
+-      ],
+-      'include_dirs': [
+-        '<(icu_path)/source/common',
+-      ],
+-    },
+-    # this target is for v8 consumption.
+-    # it is icuuc + stubdata
+-    # it is only built for target
+-    {
+-      'target_name': 'icuuc',
+-      'type': 'none',
+-      'toolsets': [ 'target', 'host' ],
+-      'conditions' : [
+-        ['_toolset=="host"', {
+-          'dependencies': [ 'icutools#host' ],
+-          'export_dependent_settings': [ 'icutools' ],
+-        }],
+-        ['_toolset=="target"', {
+-          'dependencies': [ 'icuucx', 'icudata' ],
+-          'export_dependent_settings': [ 'icuucx', 'icudata' ],
+-        }],
+-      ],
+-    },
+-    # This is the 'real' icuuc.
+-    {
+-      'target_name': 'icuucx',
+-      'type': '<(library)',
+-      'dependencies': [ 'icu_implementation', 'icu_uconfig', 'icu_uconfig_target' ],
+-      'toolsets': [ 'target' ],
+-      'sources': [
+-        '<@(icu_src_common)',
+-      ],
+-          ## if your compiler can dead-strip, this will
+-          ## make ZERO difference to binary size.
+-          ## Made ICU-specific for future-proofing.
+-      'conditions': [
+-        [ 'OS == "solaris"', { 'defines': [
+-          '_XOPEN_SOURCE_EXTENDED=0',
+-        ]}],
+-      ],
+-      'include_dirs': [
+-        '<(icu_path)/source/common',
+-      ],
+-      'defines': [
+-        'U_COMMON_IMPLEMENTATION=1',
+-      ],
+-      'cflags_c': ['-std=c99'],
+-      'export_dependent_settings': [ 'icu_uconfig', 'icu_uconfig_target' ],
+-      'direct_dependent_settings': {
+-        'include_dirs': [
+-          '<(icu_path)/source/common',
+-        ],
+-        'conditions': [
+-          [ 'OS=="win"', {
+-            'link_settings': {
+-              'libraries': [ '-lAdvAPI32.lib', '-lUser32.lib' ],
+-            },
+-          }],
+-        ],
+-      },
+-    },
+-    # tools library. This builds all of ICU together.
+-    {
+-      'target_name': 'icutools',
+-      'type': '<(library)',
+-      'toolsets': [ 'host' ],
+-      'dependencies': [ 'icu_implementation', 'icu_uconfig' ],
+-      'sources': [
+-        '<@(icu_src_tools)',
+-        '<@(icu_src_common)',
+-        '<@(icu_src_i18n)',
+-        '<@(icu_src_stubdata)',
+-      ],
+-      'sources!': [
+-        '<(icu_path)/source/tools/toolutil/udbgutil.cpp',
+-        '<(icu_path)/source/tools/toolutil/udbgutil.h',
+-        '<(icu_path)/source/tools/toolutil/dbgutil.cpp',
+-        '<(icu_path)/source/tools/toolutil/dbgutil.h',
+-      ],
+-      'include_dirs': [
+-        '<(icu_path)/source/common',
+-        '<(icu_path)/source/i18n',
+-        '<(icu_path)/source/tools/toolutil',
+-      ],
+-      'defines': [
+-        'U_COMMON_IMPLEMENTATION=1',
+-        'U_I18N_IMPLEMENTATION=1',
+-        'U_IO_IMPLEMENTATION=1',
+-        'U_TOOLUTIL_IMPLEMENTATION=1',
+-        #'DEBUG=0', # http://bugs.icu-project.org/trac/ticket/10977
+-      ],
+-      'cflags_c': ['-std=c99'],
+-      'conditions': [
+-        ['OS == "solaris"', {
+-          'defines': [ '_XOPEN_SOURCE_EXTENDED=0' ]
+-        }]
+-      ],
+-      'direct_dependent_settings': {
+-        'include_dirs': [
+-          '<(icu_path)/source/common',
+-          '<(icu_path)/source/i18n',
+-          '<(icu_path)/source/tools/toolutil',
+-        ],
+-        'conditions': [
+-          [ 'OS=="win"', {
+-            'link_settings': {
+-              'libraries': [ '-lAdvAPI32.lib', '-lUser32.lib' ],
+-            },
+-          }],
+-        ],
+-      },
+-      'export_dependent_settings': [ 'icu_uconfig' ],
+-    },
+-    # This tool is needed to rebuild .res files from .txt,
+-    # or to build index (res_index.txt) files for small-icu
+-    {
+-      'target_name': 'genrb',
+-      'type': 'executable',
+-      'toolsets': [ 'host' ],
+-      'dependencies': [ 'icutools', 'icu_implementation' ],
+-      'sources': [
+-        '<@(icu_src_genrb)'
+-      ],
+-      # derb is a separate executable
+-      # (which is not currently built)
+-      'sources!': [
+-        '<@(icu_src_derb)',
+-        'no-op.cc',
+-      ],
+-      'conditions': [
+-        # Avoid excessive LTO
+-        ['enable_lto=="true"', {
+-          'ldflags': [ '-fno-lto' ],
+-        }],
+-        ['node_with_ltcg=="true" or enable_lto=="true" or enable_thin_lto=="true"', {
+-          'msvs_settings': {
+-            'VCCLCompilerTool': {
+-              'AdditionalOptions': ['-fno-lto'],
+-            },
+-            'VCLinkerTool': {
+-              'AdditionalOptions': ['-fno-lto'],
+-            },
+-          },
+-        }],
+-      ],
+-    },
+-    # This tool is used to rebuild res_index.res manifests
+-    {
+-      'target_name': 'iculslocs',
+-      'toolsets': [ 'host' ],
+-      'type': 'executable',
+-      'dependencies': [ 'icutools' ],
+-      'sources': [
+-        'iculslocs.cc',
+-        'no-op.cc',
+-      ],
+-      'conditions': [
+-        # Avoid excessive LTO
+-        ['enable_lto=="true"', {
+-          'ldflags': [ '-fno-lto' ],
+-        }],
+-        ['node_with_ltcg=="true" or enable_lto=="true" or enable_thin_lto=="true"', {
+-          'msvs_settings': {
+-            'VCCLCompilerTool': {
+-              'AdditionalOptions': ['-fno-lto'],
+-            },
+-            'VCLinkerTool': {
+-              'AdditionalOptions': ['-fno-lto'],
+-            },
+-          },
+-        }],
+-      ],
+-    },
+-    # This tool is used to package, unpackage, repackage .dat files
+-    # and convert endianesses
+-    {
+-      'target_name': 'icupkg',
+-      'toolsets': [ 'host' ],
+-      'type': 'executable',
+-      'dependencies': [ 'icutools' ],
+-      'sources': [
+-        '<@(icu_src_icupkg)',
+-        'no-op.cc',
+-      ],
+-      'conditions': [
+-        # Avoid excessive LTO
+-        ['enable_lto=="true"', {
+-          'ldflags': [ '-fno-lto' ],
+-        }],
+-        ['node_with_ltcg=="true" or enable_lto=="true" or enable_thin_lto=="true"', {
+-          'msvs_settings': {
+-            'VCCLCompilerTool': {
+-              'AdditionalOptions': ['-fno-lto'],
+-            },
+-            'VCLinkerTool': {
+-              'AdditionalOptions': ['-fno-lto'],
+-            },
+-          },
+-        }],
+-      ],
+-    },
+-    # this is used to convert .dat directly into .obj
+-    {
+-      'target_name': 'genccode',
+-      'toolsets': [ 'host' ],
+-      'type': 'executable',
+-      'dependencies': [ 'icutools' ],
+-      'sources': [
+-        '<@(icu_src_genccode)',
+-        'no-op.cc',
+-      ],
+-      'conditions': [
+-        # Avoid excessive LTO
+-        ['enable_lto=="true"', {
+-          'ldflags': [ '-fno-lto' ],
+-        }],
+-        ['node_with_ltcg=="true" or enable_lto=="true" or enable_thin_lto=="true"', {
+-          'msvs_settings': {
+-            'VCCLCompilerTool': {
+-              'AdditionalOptions': ['-fno-lto'],
+-            },
+-            'VCLinkerTool': {
+-              'AdditionalOptions': ['-fno-lto'],
+-            },
+-          },
+-        }],
+-      ],
+-    },
+-  ],
+-}
+diff --git a/tools/icu/icu-system.gyp b/tools/icu/icu-system.gyp
+deleted file mode 100644
+--- a/tools/icu/icu-system.gyp
++++ /dev/null
+@@ -1,20 +0,0 @@
+-# Copyright (c) 2014 IBM Corporation and Others. All Rights Reserved.
+-
+-# This variant is used for the '--with-intl=system-icu' option.
+-# 'configure' has already set 'libs' and 'cflags' - so,
+-# there's nothing to do in these targets.
+-
+-{
+-  'targets': [
+-    {
+-      'target_name': 'icuuc',
+-      'type': 'none',
+-      'toolsets': [ 'host', 'target' ],
+-    },
+-    {
+-      'target_name': 'icui18n',
+-      'type': 'none',
+-      'toolsets': [ 'host', 'target' ],
+-    },
+-  ],
+-}
+diff --git a/tools/dep_updaters/update-icu.sh b/tools/dep_updaters/update-icu.sh
+deleted file mode 100755
+--- a/tools/dep_updaters/update-icu.sh
++++ /dev/null
+@@ -1,89 +0,0 @@
+-#!/bin/sh
+-set -e
+-# Shell script to update icu in the source tree to a specific version.
+-# Pass `--update-keys` to update the local copy of the key files after verifying
+-# the upstream file history.
+-
+-BASE_DIR=$(cd "$(dirname "$0")/../.." && pwd)
+-DEPS_DIR="$BASE_DIR/deps"
+-TOOLS_DIR="$BASE_DIR/tools"
+-
+-[ -z "$NODE" ] && NODE="$BASE_DIR/out/Release/node"
+-[ -x "$NODE" ] || NODE=$(command -v node)
+-
+-# shellcheck disable=SC1091
+-. "$BASE_DIR/tools/dep_updaters/utils.sh"
+-
+-NEW_VERSION="$("$NODE" --input-type=module <<'EOF'
+-const res = await fetch('https://api.github.com/repos/unicode-org/icu/releases/latest',
+-  process.env.GITHUB_TOKEN && {
+-    headers: {
+-      "Authorization": `Bearer ${process.env.GITHUB_TOKEN}`
+-    },
+-  });
+-if (!res.ok) throw new Error(`FetchError: ${res.status} ${res.statusText}`, { cause: res });
+-const { tag_name } = await res.json();
+-console.log(tag_name.replace('release-', '').replace('-','.'));
+-EOF
+-)"
+-
+-ICU_VERSION_H="$DEPS_DIR/icu-small/source/common/unicode/uvernum.h"
+-
+-CURRENT_VERSION="$(grep "#define U_ICU_VERSION " "$ICU_VERSION_H" | cut -d'"' -f2)"
+-
+-# This function exit with 0 if new version and current version are the same
+-compare_dependency_version "icu-small" "$NEW_VERSION" "$CURRENT_VERSION"
+-
+-NEW_VERSION_TGZ="icu4c-${NEW_VERSION}-sources.tgz"
+-
+-NEW_VERSION_TGZ_URL="https://github.com/unicode-org/icu/releases/download/release-${NEW_VERSION}/${NEW_VERSION_TGZ}"
+-
+-WORKSPACE=$(mktemp -d 2> /dev/null || mktemp -d -t 'tmp')
+-NEW_VERSION_TGZ_PATH="$WORKSPACE/$NEW_VERSION_TGZ"
+-
+-cleanup () {
+-  EXIT_CODE=$?
+-  [ -d "$WORKSPACE" ] && rm -rf "$WORKSPACE"
+-  exit $EXIT_CODE
+-}
+-
+-trap cleanup INT TERM EXIT
+-
+-echo "Fetching ICU source archive"
+-curl -sSLfo "$NEW_VERSION_TGZ_PATH" "$NEW_VERSION_TGZ_URL"
+-
+-KEYRING="$BASE_DIR/tools/dep_updaters/icu.kbx"
+-if [ "$1" = "--update-keys" ]; then
+-  KEYS_FILE="$WORKSPACE/KEYS"
+-  GNUPGHOME="$WORKSPACE/gnupg"
+-  mkdir -m 700 "$GNUPGHOME"
+-  echo "Fetching the upstream KEYS file"
+-  curl -sSLfo "$KEYS_FILE" "https://github.com/unicode-org/icu/raw/refs/tags/release-${NEW_VERSION}/KEYS"
+-  GNUPGHOME="$GNUPGHOME" gpg --no-default-keyring --keyring "$WORKSPACE/icu.kbx" --batch --import --import-options import-minimal < "$KEYS_FILE"
+-  mv "$WORKSPACE/icu.kbx" "$KEYRING"
+-fi
+-
+-echo "Verifying PGP signature"
+-curl -sSLfo "$NEW_VERSION_TGZ_PATH.asc" "$NEW_VERSION_TGZ_URL.asc"
+-gpgv --keyring "$KEYRING" "$NEW_VERSION_TGZ_PATH.asc" "$NEW_VERSION_TGZ_PATH"
+-
+-CHECKSUM=$(shasum -a 256 "$NEW_VERSION_TGZ_PATH" | cut -d ' ' -f1)
+-echo "sha256: $CHECKSUM"
+-
+-./configure --with-intl=full-icu --with-icu-source="$NEW_VERSION_TGZ_PATH"
+-
+-"$TOOLS_DIR/icu/shrink-icu-src.py"
+-
+-rm -rf "$DEPS_DIR/icu"
+-
+-URL="$NEW_VERSION_TGZ_URL" SHA256="$CHECKSUM" "$NODE" -e '
+-  const { URL: url, SHA256: sha256 } = process.env;
+-  console.log(JSON.stringify([{ url, sha256 }], null, 2));
+-' > "$TOOLS_DIR/icu/current_ver.dep"
+-
+-rm -rf out "$DEPS_DIR/icu" "$DEPS_DIR/icu4c*"
+-
+-# Update the version number on maintaining-dependencies.md
+-# and print the new version as the last line of the script as we need
+-# to add it to $GITHUB_ENV variable
+-finalize_version_update "icu-small" "$NEW_VERSION" "tools/icu/current_ver.dep"
+diff --git a/tools/dep_updaters/update-timezone.mjs b/tools/dep_updaters/update-timezone.mjs
+deleted file mode 100755
+--- a/tools/dep_updaters/update-timezone.mjs
++++ /dev/null
+@@ -1,26 +0,0 @@
+-#!/usr/bin/env node
+-
+-import { execSync } from 'node:child_process';
+-import { renameSync, readdirSync, rmSync } from 'node:fs';
+-
+-const fileNames = [
+-  'zoneinfo64.res',
+-  'windowsZones.res',
+-  'timezoneTypes.res',
+-  'metaZones.res',
+-];
+-
+-const availableVersions = readdirSync('icu-data/tzdata/icunew', { withFileTypes: true })
+-.filter((dirent) => dirent.isDirectory())
+-.map((dirent) => dirent.name);
+-
+-const latestVersion = availableVersions.sort().at(-1);
+-
+-execSync('bzip2 -d deps/icu-small/source/data/in/icudt*.dat.bz2');
+-fileNames.forEach((file) => {
+-  renameSync(`icu-data/tzdata/icunew/${latestVersion}/44/le/${file}`, `deps/icu-small/source/data/in/${file}`);
+-  execSync(`icupkg -a ${file} icudt*.dat`, { cwd: 'deps/icu-small/source/data/in/' });
+-  rmSync(`deps/icu-small/source/data/in/${file}`);
+-});
+-execSync('bzip2 -z deps/icu-small/source/data/in/icudt*.dat');
+-rmSync('icu-data', { recursive: true });
+diff --git a/BUILDING.md b/BUILDING.md
+--- a/BUILDING.md
++++ b/BUILDING.md
+@@ -42,19 +42,7 @@
+       * [Using ccache](#using-ccache)
+   * [Android](#android)
+ * [`Intl` (ECMA-402) support](#intl-ecma-402-support)
+-  * [Build with full ICU support (all locales supported by ICU)](#build-with-full-icu-support-all-locales-supported-by-icu)
+-    * [Unix/macOS](#unixmacos)
+-    * [Windows](#windows-1)
+-  * [Trimmed: `small-icu` (English only) support](#trimmed-small-icu-english-only-support)
+-    * [Unix/macOS](#unixmacos-1)
+-    * [Windows](#windows-2)
+   * [Building without Intl support](#building-without-intl-support)
+-    * [Unix/macOS](#unixmacos-2)
+-    * [Windows](#windows-3)
+-  * [Use existing installed ICU (Unix/macOS only)](#use-existing-installed-icu-unixmacos-only)
+-  * [Build with a specific ICU](#build-with-a-specific-icu)
+-    * [Unix/macOS](#unixmacos-3)
+-    * [Windows](#windows-4)
+ * [Configuring OpenSSL config appname](#configure-openssl-appname)
+ * [Building Node.js with FIPS-compliant OpenSSL](#building-nodejs-with-fips-compliant-openssl)
+ * [Building Node.js with Temporal support](#building-nodejs-with-temporal-support)
+@@ -289,7 +277,7 @@
+ If you are using Nix and direnv, you can use the following to get started:
+ 
+ ```bash
+-echo 'use_nix --arg sharedLibDeps {} --argstr icu small' > .envrc
++echo 'use_nix --arg sharedLibDeps {}' > .envrc
+ direnv allow .
+ make build-ci -j12
+ ```
+@@ -325,10 +313,6 @@
+ }'
+ EOF
+ ```
+-
+-Passing the `--argstr icu small` instructs direnv and Nix to pass `--with-intl=small` in
+-the `CONFIG_FLAGS` environment variable. If you omit this, the prebuilt ICU from Nix cache
+-will be used, which should speed up greatly compilation time.
+ 
+ The use of `direnv` is completely optional, you can also use `nix-shell` directly,
+ e.g. here's a command you can use to build a binary for benchmarking purposes:
+@@ -917,42 +901,8 @@
+ 
+ ## `Intl` (ECMA-402) support
+ 
+-[Intl](doc/api/intl.md) support is
+-enabled by default.
+-
+-### Build with full ICU support (all locales supported by ICU)
+-
+-This is the default option.
+-
+-#### Unix/macOS
+-
+-```bash
+-./configure --with-intl=full-icu
+-```
+-
+-#### Windows
+-
+-```powershell
+-.\vcbuild full-icu
+-```
+-
+-### Trimmed: `small-icu` (English only) support
+-
+-In this configuration, only English data is included, but
+-the full `Intl` (ECMA-402) APIs. It does not need to download
+-any dependencies to function. You can add full data at runtime.
+-
+-#### Unix/macOS
+-
+-```bash
+-./configure --with-intl=small-icu
+-```
+-
+-#### Windows
+-
+-```powershell
+-.\vcbuild small-icu
+-```
++Intl support uses static ICU4X data. The Node build controller stages the
++ICU4X archive and generated headers, then configures with `--with-intl=icu4x`.
+ 
+ ### Building without Intl support
+ 
+@@ -969,56 +919,6 @@
+ 
+ ```powershell
+ .\vcbuild without-intl
+-```
+-
+-### Use existing installed ICU (Unix/macOS only)
+-
+-```bash
+-pkg-config --modversion icu-i18n && ./configure --with-intl=system-icu
+-```
+-
+-If you are cross-compiling, your `pkg-config` must be able to supply a path
+-that works for both your host and target environments.
+-
+-### Build with a specific ICU
+-
+-You can find other ICU releases at
+-[the ICU homepage](https://icu.unicode.org/download).
+-Download the file named something like `icu4c-**##.#**-src.tgz` (or
+-`.zip`).
+-
+-To check the minimum recommended ICU, run `./configure --help` and see
+-the help for the `--with-icu-source` option. A warning will be printed
+-during configuration if the ICU version is too old.
+-
+-#### Unix/macOS
+-
+-From an already-unpacked ICU:
+-
+-```bash
+-./configure --with-intl=[small-icu,full-icu] --with-icu-source=/path/to/icu
+-```
+-
+-From a local ICU tarball:
+-
+-```bash
+-./configure --with-intl=[small-icu,full-icu] --with-icu-source=/path/to/icu.tgz
+-```
+-
+-From a tarball URL:
+-
+-```bash
+-./configure --with-intl=full-icu --with-icu-source=http://url/to/icu.tgz
+-```
+-
+-#### Windows
+-
+-First unpack latest ICU to `deps/icu`
+-[icu4c-**##.#**-src.tgz](https://icu.unicode.org/download) (or `.zip`)
+-as `deps/icu` (You'll have: `deps/icu/source/...`)
+-
+-```powershell
+-.\vcbuild full-icu
+ ```
+ 
+ ### Configure OpenSSL appname

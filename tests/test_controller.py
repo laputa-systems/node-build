@@ -304,7 +304,7 @@ class RecipesTest(unittest.TestCase):
         recipe = recipes.recipe_for_triple("x86_64-unknown-linux-musl")
         self.assertEqual(
             node.configure_env(recipe)["LDFLAGS"],
-            "-static-libstdc++ -static-libgcc -fuse-ld=mold -Wl,--strip-all",
+            "-static-libstdc++ -static-libgcc -fuse-ld=mold",
         )
 
     def test_native_recipes_preserve_release_baselines(self):
@@ -328,7 +328,7 @@ class RecipesTest(unittest.TestCase):
                         f"--dest-os={os_name}",
                         f"--dest-cpu={cpu}",
                         "--without-npm",
-                        "--with-intl=small-icu",
+                        "--with-intl=icu4x",
                     ],
                 )
 
@@ -353,7 +353,7 @@ class RecipesTest(unittest.TestCase):
                     recipes.validate_recipe(bad)
 
     def test_missing_required_arg_rejected(self):
-        for flag in ("--without-npm", "--with-intl=small-icu"):
+        for flag in ("--without-npm", "--with-intl=icu4x"):
             with self.subTest(flag=flag):
                 bad = recipes.macos_recipe()
                 bad["configure"].remove(flag)
@@ -419,7 +419,7 @@ class PatchTest(unittest.TestCase):
         for triple in ("aarch64-apple-darwin", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"):
             with self.subTest(triple=triple):
                 probe = REPO_ROOT / ".work" / "tmp" / "patch-probe"
-                patches = node_driver.HELP_PATCHES + node_driver.ICU_PATCHES + (
+                patches = node_driver.HELP_PATCHES + (
                     node_driver.PRODUCT_PATCHES if triple == "aarch64-apple-darwin" else ()
                 )
                 for relative, old, _ in patches:
@@ -445,21 +445,6 @@ class PatchTest(unittest.TestCase):
                 shutil.rmtree(probe)
 
 
-class IcuBreakDataPatchTest(unittest.TestCase):
-    def test_small_icu_filter_restores_upstream_break_data_removal(self):
-        from buildsys import node as node_driver
-
-        (relative, old, new), = node_driver.ICU_PATCHES
-        self.assertEqual(relative, "tools/icu/icu_small.json")
-        self.assertNotIn('"brkitr/root.res"', old)
-        self.assertIn('"brkitr": "locales"', old)
-        document = json.loads('{"trees": {\n' + new.rstrip(",") + '\n]}')
-        self.assertEqual(document["trees"]["brkitr"], "none")
-        self.assertEqual(document["trees"]["brkfiles"], "none")
-        self.assertEqual(document["trees"]["brkdict"], "none")
-        self.assertIn("brkitr/root.res", document["remove"])
-
-
 class ExtractedSourceTest(unittest.TestCase):
     def test_same_version_archive_change_rejects_the_existing_tree(self):
         with tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work" / "tmp") as scratch:
@@ -476,7 +461,7 @@ class ExtractedSourceTest(unittest.TestCase):
                 with tarfile.open(archive, "w:gz") as tar:
                     for relative, data in (
                         ("configure", payload),
-                        *((name, old.encode()) for name, old, _ in node.HELP_PATCHES + node.ICU_PATCHES + node.PRODUCT_PATCHES),
+                        *((name, old.encode()) for name, old, _ in node.HELP_PATCHES + node.PRODUCT_PATCHES),
                     ):
                         info = tarfile.TarInfo(f"{source.name}/{relative}")
                         info.size = len(data)
@@ -497,7 +482,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.REGEXP_PATCH), (source, node.COLLATION_PATCH),
                     (source, node.LIST_PATCH), (source, node.PLURAL_PATCH),
                     (source, node.RELATIVE_PATCH),
-                    (source, node.NUMBER_PATCH), (source, node.ROUNDING_PATCH),
+                    (source, node.NUMBER_PATCH),
                     (source, node.DURATION_PATCH),
                     (source, node.DISPLAY_NAMES_PATCH),
                     (source, node.DISPLAY_REGION_CALENDAR_PATCH),
@@ -520,6 +505,13 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.RESOLVED_LOCALE_PATCH),
                     (source, node.RELATIVE_CLOSURE_PATCH),
                     (source, node.PLURAL_CLOSURE_PATCH),
+                    (source, node.NUMBER_CLOSURE_PATCH),
+                    (source, node.DURATION_CLOSURE_PATCH),
+                    (source, node.NODE_RUNTIME_PATCH),
+                    (source, node.LOCALE_INVENTORY_CLOSURE_PATCH),
+                    (source, node.INTL_CLEANUP_PATCH),
+                    (source, node.DATETIME_CLOSURE_PATCH),
+                    (source, node.ICU4C_REMOVAL_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -551,10 +543,11 @@ class BuildReceiptTest(unittest.TestCase):
             with (
                 patch.object(node, "ensure_extracted", return_value=source),
                 patch.object(node, "prepare_segmenter_archive"),
-                patch.object(node.temporal_data, "stage"),
                 patch.object(node, "needs_configure", return_value=False),
                 patch.object(node, "run_make") as make,
                 patch.object(node, "built_node", return_value=source / "node"),
+                patch.object(node, "audit_icu4c_links"),
+                patch.object(node, "audit_icu4c_symbols", return_value={"node": hashlib.sha256(b"node binary").hexdigest()}),
                 patch.object(node, "apply_product_patches", return_value=[]),
             ):
                 node.build(root, triple, 1, node.CompilerCache.NONE)
@@ -585,10 +578,11 @@ class BuildReceiptTest(unittest.TestCase):
             with (
                 patch.object(node, "ensure_extracted", return_value=source),
                 patch.object(node, "prepare_segmenter_archive"),
-                patch.object(node.temporal_data, "stage"),
                 patch.object(node, "needs_configure", return_value=False),
                 patch.object(node, "run_make") as make,
                 patch.object(node, "built_node", return_value=binary),
+                patch.object(node, "audit_icu4c_links"),
+                patch.object(node, "audit_icu4c_symbols", return_value={"node": hashlib.sha256(b"node binary").hexdigest()}),
                 patch.object(node, "apply_product_patches", return_value=[]),
             ):
                 node.build(root, triple, 1, node.CompilerCache.NONE)
@@ -603,6 +597,52 @@ class BuildReceiptTest(unittest.TestCase):
                 with self.assertRaisesRegex(node.BuildError, "source lock changed during build"):
                     node.build(root, triple, 1, node.CompilerCache.NONE)
                 self.assertEqual(receipt.read_text(encoding="utf-8"), original)
+
+
+class ICU4CSymbolAuditTest(unittest.TestCase):
+    def test_checks_link_records_for_all_three_executables(self):
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work" / "tmp") as scratch:
+            out = Path(scratch)
+            for name in ("node", "mksnapshot", "node_mksnapshot"):
+                executable = out / name
+                record = out / ".deps" / (str(executable).lstrip("/") + ".d")
+                record.parent.mkdir(parents=True, exist_ok=True)
+                command = f"cmd_{executable} := c++ -o {executable} libnode_icu4x.a"
+                record.write_text(command + "\n", encoding="utf-8")
+            with redirect_stdout(io.StringIO()):
+                node.audit_icu4c_links(out)
+            record.write_text(command + " -Wl,-licuucx\n", encoding="utf-8")
+            with self.assertRaisesRegex(node.BuildError, "node_mksnapshot: libicuucx.a"):
+                node.audit_icu4c_links(out)
+
+    def test_checks_all_unstripped_executables(self):
+        directory = Path("out/Release")
+        result = subprocess.CompletedProcess([], 0, "00000010 T main\n", "")
+        with (
+            patch.object(node.subprocess, "run", return_value=result) as run,
+            patch.object(node.hashing, "sha256_file", return_value="digest"),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(node.audit_icu4c_symbols(directory), {
+                "node": "digest", "mksnapshot": "digest", "node_mksnapshot": "digest",
+            })
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            ["nm", "-an", str(directory / name)]
+            for name in ("node", "mksnapshot", "node_mksnapshot")
+        ])
+
+    def test_rejects_missing_tables_and_legacy_symbols(self):
+        for output, error in (
+            ("", "no unstripped symbol table"),
+            ("00000010 T main\n00000020 T ucal_getNow_78\n", "ucal_getNow_78"),
+        ):
+            result = subprocess.CompletedProcess([], 0, output, "")
+            with (
+                self.subTest(output=output),
+                patch.object(node.subprocess, "run", return_value=result),
+                self.assertRaisesRegex(node.BuildError, error),
+            ):
+                node.audit_icu4c_symbols(Path("out/Release"))
 
 
 class ConfigureMarkerTest(unittest.TestCase):
@@ -655,7 +695,6 @@ class ConfigureMarkerTest(unittest.TestCase):
             "plural_patch_sha256": hashlib.sha256(node.PLURAL_PATCH.read_bytes()).hexdigest(),
             "relative_patch_sha256": hashlib.sha256(node.RELATIVE_PATCH.read_bytes()).hexdigest(),
             "number_patch_sha256": hashlib.sha256(node.NUMBER_PATCH.read_bytes()).hexdigest(),
-            "rounding_patch_sha256": hashlib.sha256(node.ROUNDING_PATCH.read_bytes()).hexdigest(),
             "duration_patch_sha256": hashlib.sha256(node.DURATION_PATCH.read_bytes()).hexdigest(),
             "display_names_patch_sha256": hashlib.sha256(node.DISPLAY_NAMES_PATCH.read_bytes()).hexdigest(),
             "display_region_calendar_patch_sha256": hashlib.sha256(node.DISPLAY_REGION_CALENDAR_PATCH.read_bytes()).hexdigest(),
@@ -699,6 +738,21 @@ class ConfigureMarkerTest(unittest.TestCase):
             "plural_closure_patch_sha256": hashlib.sha256(
                 node.PLURAL_CLOSURE_PATCH.read_bytes()
             ).hexdigest(),
+            "number_closure_patch_sha256": hashlib.sha256(
+                node.NUMBER_CLOSURE_PATCH.read_bytes()
+            ).hexdigest(),
+            "duration_closure_patch_sha256": hashlib.sha256(
+                node.DURATION_CLOSURE_PATCH.read_bytes()
+            ).hexdigest(),
+            "node_runtime_patch_sha256": hashlib.sha256(
+                node.NODE_RUNTIME_PATCH.read_bytes()
+            ).hexdigest(),
+            "locale_inventory_closure_patch_sha256": hashlib.sha256(
+                node.LOCALE_INVENTORY_CLOSURE_PATCH.read_bytes()
+            ).hexdigest(),
+            "intl_cleanup_patch_sha256": hashlib.sha256(node.INTL_CLEANUP_PATCH.read_bytes()).hexdigest(),
+            "datetime_closure_patch_sha256": hashlib.sha256(node.DATETIME_CLOSURE_PATCH.read_bytes()).hexdigest(),
+            "icu4c_removal_patch_sha256": hashlib.sha256(node.ICU4C_REMOVAL_PATCH.read_bytes()).hexdigest(),
             "patch_level": 5,
             "recipe": recipe,
         }, sort_keys=True).encode()

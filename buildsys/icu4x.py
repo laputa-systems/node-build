@@ -225,6 +225,40 @@ def _generate_date_range_patterns(cldr: Path, output: Path) -> None:
     )
 
 
+def _generate_date_patterns(cldr: Path, output: Path) -> None:
+    rows = {}
+    styles = ("full", "long", "medium", "short")
+    with zipfile.ZipFile(cldr) as archive:
+        for member in archive.namelist():
+            parts = member.split("/")
+            if len(parts) != 4 or parts[1] != "main" or not parts[0].startswith(("cldr-dates-full", "cldr-cal-")):
+                continue
+            _, _, locale, filename = parts
+            if locale not in {"en", "und"} or not filename.startswith("ca-") or not filename.endswith(".json"):
+                continue
+            calendars = json.loads(archive.read(member))["main"][locale]["dates"]["calendars"]
+            for calendar, data in calendars.items():
+                calendar = {"gregorian": "gregory", "ethiopic-amete-alem": "ethioaa"}.get(calendar, calendar)
+                for style in styles:
+                    for kind, section in (("date", "dateFormats"), ("time", "timeFormats"),
+                                          ("join", "dateTimeFormats")):
+                        pattern = data.get(section, {}).get(style)
+                        if isinstance(pattern, str):
+                            rows[locale, calendar, f"{kind}-{style}"] = pattern
+                for skeleton, pattern in data.get("dateTimeFormats", {}).get("availableFormats", {}).items():
+                    if skeleton.isascii() and skeleton.isalpha() and isinstance(pattern, str):
+                        rows[locale, calendar, skeleton] = pattern
+    output.write_text(
+        "const DATE_PATTERNS: &[((&str, &str, &str), &str)] = &[\n"
+        + "".join(
+            f"    (({json.dumps(locale)}, {json.dumps(calendar)}, {json.dumps(key)}), "
+            f"{json.dumps(pattern, ensure_ascii=False)}),\n"
+            for (locale, calendar, key), pattern in sorted(rows.items())
+        ) + "];\n",
+        encoding="utf-8",
+    )
+
+
 def _generate_number_units(cldr: Path, output: Path) -> None:
     rows = {}
     with zipfile.ZipFile(cldr) as archive:
@@ -350,6 +384,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             _generate_number_units(cldr[1], data / "number_units.rs")
             _generate_number_currencies(cldr[1], data / "number_currencies.rs")
             _generate_date_range_patterns(cldr[1], data / "date_range_patterns.rs")
+            _generate_date_patterns(cldr[1], data / "date_patterns.rs")
             _generate_locale_aliases(cldr[1], data / "locale_aliases.rs")
             display_fields.generate(cldr[1], data / "display_fields.rs")
             display_locale_names.generate(cldr[1], data / "display_locale_names.rs")

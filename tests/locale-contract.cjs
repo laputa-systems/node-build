@@ -1,8 +1,25 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
+
+assert.equal(process.versions.icu, undefined);
+assert.equal(process.versions.icu4x, '2.3.1');
+assert.equal(process.versions.cldr, '48.0.0');
+assert.equal(process.versions.tz, '2025c');
+assert.equal(process.versions.unicode, '17.0.0');
+assert.equal(execFileSync(process.execPath, ['-p', 'typeof Intl.DateTimeFormat'], {
+  env: { ...process.env, NODE_ICU_DATA: '/nonexistent/node-icu-data' },
+  encoding: 'utf8',
+}).trim(), 'function');
+const removedOption = spawnSync(process.execPath, ['--icu-data-dir=/nonexistent/node-icu-data'], {
+  encoding: 'utf8',
+});
+assert.notEqual(removedOption.status, 0);
+assert.match(removedOption.stderr, /bad option: --icu-data-dir=/);
+assert.doesNotMatch(execFileSync(process.execPath, ['--help'], { encoding: 'utf8' }),
+                    /NODE_ICU_DATA|--icu-data-dir/);
 
 for (const [variables, expected] of [
   [{ LANG: 'C.UTF-8' }, 'en-US'],
@@ -123,6 +140,10 @@ const collator = new Intl.Collator('en-u-foo-kf-upper-kn-nu-arab-x-bar');
 assert.equal(collator.resolvedOptions().caseFirst, 'upper');
 assert.equal(collator.resolvedOptions().numeric, true);
 assert.ok(collator.compare('2', '10') < 0);
+for (const tag of ['pa-IN', 'sr-BA', 'sr-ME', 'zh-HK']) {
+  assert.equal(new Intl.Collator(tag, { localeMatcher: 'lookup' })
+    .resolvedOptions().locale, tag);
+}
 assert.equal(new Intl.Collator('en-US-posix-u-kn').resolvedOptions().locale,
              'en-US-u-kn-va-posix');
 assert.equal(new Intl.ListFormat('en-US-u-nu-arab-va-posix').resolvedOptions().locale,

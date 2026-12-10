@@ -1,0 +1,494 @@
+diff --git a/deps/v8/src/init/icu_util.cc b/deps/v8/src/init/icu_util.cc
+index 67d3495..0e5efb2 100644
+--- a/deps/v8/src/init/icu_util.cc
++++ b/deps/v8/src/init/icu_util.cc
+@@ -5,101 +5,11 @@
+ #include "src/init/icu_util.h"
+
+-#if defined(_WIN32)
+-#include "src/base/win32-headers.h"
+-#endif
++namespace v8::internal {
+
+-#if defined(V8_INTL_SUPPORT)
+-#include <stdio.h>
+-#include <stdlib.h>
+-
+-#include "src/base/build_config.h"
+-#include "src/base/file-utils.h"
+-#include "src/base/platform/wrappers.h"
+-#include "unicode/putil.h"
+-#include "unicode/udata.h"
+-
+-#define ICU_UTIL_DATA_FILE 0
+-#define ICU_UTIL_DATA_STATIC 1
+-
+-#endif
+-
+-namespace v8 {
+-
+-namespace internal {
+-
+-#if defined(V8_INTL_SUPPORT) && (ICU_UTIL_DATA_IMPL == ICU_UTIL_DATA_FILE)
+-namespace {
+-char* g_icu_data_ptr = nullptr;
+-
+-void free_icu_data_ptr() { delete[] g_icu_data_ptr; }
+-
+-}  // namespace
+-#endif
+-
+-bool InitializeICUDefaultLocation(const char* exec_path,
+-                                  const char* icu_data_file) {
+-#if !defined(V8_INTL_SUPPORT)
+-  return true;
+-#elif ICU_UTIL_DATA_IMPL == ICU_UTIL_DATA_FILE
+-  if (icu_data_file) {
+-    return InitializeICU(icu_data_file);
+-  }
+-#if defined(V8_TARGET_LITTLE_ENDIAN)
+-  std::unique_ptr<char[]> icu_data_file_default =
+-      base::RelativePath(exec_path, "icudtl.dat");
+-#elif defined(V8_TARGET_BIG_ENDIAN)
+-  std::unique_ptr<char[]> icu_data_file_default =
+-      base::RelativePath(exec_path, "icudtb.dat");
+-#else
+-#error Unknown byte ordering
+-#endif
+-  return InitializeICU(icu_data_file_default.get());
+-#else
+-  return InitializeICU(nullptr);
+-#endif
+-}
+-
+-bool InitializeICU(const char* icu_data_file) {
+-#if !defined(V8_INTL_SUPPORT)
+-  return true;
+-#else
+-#if ICU_UTIL_DATA_IMPL == ICU_UTIL_DATA_STATIC
+-  // Use bundled ICU data.
+-  return true;
+-#elif ICU_UTIL_DATA_IMPL == ICU_UTIL_DATA_FILE
+-  if (!icu_data_file) return false;
+-
+-  if (g_icu_data_ptr) return true;
+-
+-  FILE* inf = base::Fopen(icu_data_file, "rb");
+-  if (!inf) return false;
+-
+-  fseek(inf, 0, SEEK_END);
+-  size_t size = ftell(inf);
+-  rewind(inf);
+-
+-  g_icu_data_ptr = new char[size];
+-  if (fread(g_icu_data_ptr, 1, size, inf) != size) {
+-    delete[] g_icu_data_ptr;
+-    g_icu_data_ptr = nullptr;
+-    base::Fclose(inf);
+-    return false;
+-  }
+-  base::Fclose(inf);
+-
+-  atexit(free_icu_data_ptr);
+-
+-  UErrorCode err = U_ZERO_ERROR;
+-  udata_setCommonData(reinterpret_cast<void*>(g_icu_data_ptr), &err);
+-  // Never try to load ICU data from files.
+-  udata_setFileAccess(UDATA_ONLY_PACKAGES, &err);
+-  return err == U_ZERO_ERROR;
+-#endif
+-#endif
++bool InitializeICUDefaultLocation(const char*, const char* icu_data_file) {
++  return InitializeICU(icu_data_file);
+ }
+
+-#undef ICU_UTIL_DATA_FILE
+-#undef ICU_UTIL_DATA_STATIC
++bool InitializeICU(const char* icu_data_file) { return !icu_data_file; }
+
+-}  // namespace internal
+-}  // namespace v8
++}  // namespace v8::internal
+diff --git a/lib/internal/main/print_help.js b/lib/internal/main/print_help.js
+index b1a081f..96bee88 100644
+--- a/lib/internal/main/print_help.js
++++ b/lib/internal/main/print_help.js
+@@ -38,5 +38,5 @@ function style(format, text) {
+ // Environment variables are parsed ad-hoc throughout the code base,
+ // so we gather the documentation here.
+-const { hasIntl, hasSmallICU, hasNodeOptions } = internalBinding('config');
++const { hasNodeOptions } = internalBinding('config');
+ // eslint-disable-next-line node-core/avoid-prototype-pollution
+ const envVars = new SafeMap(ArrayPrototypeConcat([
+@@ -76,8 +76,5 @@ const envVars = new SafeMap(ArrayPrototypeConcat([
+   ['UV_THREADPOOL_SIZE', { helpText: 'sets the number of threads used in ' +
+     'libuv\'s threadpool' }],
+-], hasIntl ? [
+-  ['NODE_ICU_DATA', { helpText: 'data path for ICU (Intl object) data' +
+-    hasSmallICU ? '' : ' (will extend linked-in data)' }],
+-] : []), (hasNodeOptions ? [
++]), (hasNodeOptions ? [
+   ['NODE_OPTIONS', { helpText: 'set CLI options in the environment via a ' +
+     'space-separated list' }],
+diff --git a/src/node.cc b/src/node.cc
+index 498c7f6..d99c9ac 100644
+--- a/src/node.cc
++++ b/src/node.cc
+@@ -59,5 +59,4 @@
+
+ #if defined(NODE_HAVE_I18N_SUPPORT)
+-#include "node_i18n.h"
+ #endif
+
+@@ -102,10 +101,4 @@
+ #include <sys/types.h>
+
+-#if defined(NODE_HAVE_I18N_SUPPORT)
+-#include <unicode/uvernum.h>
+-#include <unicode/utypes.h>
+-#endif
+-
+-
+ #if defined(LEAK_SANITIZER)
+ #include <sanitizer/lsan_interface.h>
+@@ -1076,46 +1069,4 @@ static ExitCode InitializeNodeWithArgsInternal(
+     uv_set_process_title(per_process::cli_options->title.c_str());
+
+-#if defined(NODE_HAVE_I18N_SUPPORT)
+-  if (!(flags & ProcessInitializationFlags::kNoICU)) {
+-    // If the parameter isn't given, use the env variable.
+-    if (per_process::cli_options->icu_data_dir.empty())
+-      credentials::SafeGetenv("NODE_ICU_DATA",
+-                              &per_process::cli_options->icu_data_dir);
+-
+-#ifdef NODE_ICU_DEFAULT_DATA_DIR
+-    // If neither the CLI option nor the environment variable was specified,
+-    // fall back to the configured default
+-    if (per_process::cli_options->icu_data_dir.empty()) {
+-      // Check whether the NODE_ICU_DEFAULT_DATA_DIR contains the right data
+-      // file and can be read.
+-      static const char full_path[] =
+-          NODE_ICU_DEFAULT_DATA_DIR "/" U_ICUDATA_NAME ".dat";
+-
+-      FILE* f = fopen(full_path, "rb");
+-
+-      if (f != nullptr) {
+-        fclose(f);
+-        per_process::cli_options->icu_data_dir = NODE_ICU_DEFAULT_DATA_DIR;
+-      }
+-    }
+-#endif  // NODE_ICU_DEFAULT_DATA_DIR
+-
+-    // Initialize ICU.
+-    // If icu_data_dir is empty here, it will load the 'minimal' data.
+-    std::string icu_error;
+-    if (!i18n::InitializeICUDirectory(per_process::cli_options->icu_data_dir,
+-                                      &icu_error)) {
+-      errors->push_back(icu_error +
+-                        ": Could not initialize ICU. "
+-                        "Check the directory specified by NODE_ICU_DATA or "
+-                        "--icu-data-dir contains " U_ICUDATA_NAME ".dat and "
+-                        "it's readable\n");
+-      return ExitCode::kInvalidCommandLineArgument;
+-    }
+-    per_process::metadata.versions.InitializeIntlVersions();
+-  }
+-
+-#endif  // defined(NODE_HAVE_I18N_SUPPORT)
+-
+   // We should set node_is_initialized here instead of in node::Start,
+   // otherwise embedders using node::Init to initialize everything will not be
+diff --git a/src/node.h b/src/node.h
+index 28f2019..ec0d7aa 100644
+--- a/src/node.h
++++ b/src/node.h
+@@ -207,5 +207,5 @@ enum Flags : uint32_t {
+   // Do not parse CLI options.
+   kDisableCLIOptions = 1 << 2,
+-  // Do not initialize ICU.
++  // Retained for source compatibility; internationalization data is static.
+   kNoICU = 1 << 3,
+   // Do not modify stdio file descriptor or TTY state.
+diff --git a/src/node_i18n.cc b/src/node_i18n.cc
+index 3149b79..c0dd122 100644
+--- a/src/node_i18n.cc
++++ b/src/node_i18n.cc
+@@ -20,25 +20,4 @@
+ // USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+-/*
+- * notes: by srl295
+- *  - When in NODE_HAVE_SMALL_ICU mode, ICU is linked against "stub" (null) data
+- *     ( stubdata/libicudata.a ) containing nothing, no data, and it's also
+- *    linked against a "small" data file which the SMALL_ICUDATA_ENTRY_POINT
+- *    macro names. That's the "english+root" data.
+- *
+- *    If icu_data_path is non-null, the user has provided a path and we assume
+- *    it goes somewhere useful. We set that path in ICU, and exit.
+- *    If icu_data_path is null, they haven't set a path and we want the
+- *    "english+root" data.  We call
+- *       udata_setCommonData(SMALL_ICUDATA_ENTRY_POINT,...)
+- *    to load up the english+root data.
+- *
+- *  - when NOT in NODE_HAVE_SMALL_ICU mode, ICU is linked directly with its full
+- *    data. All of the variables and command line options for changing data at
+- *    runtime are disabled, as they wouldn't fully override the internal data.
+- *    See:  http://bugs.icu-project.org/trac/ticket/10924
+- */
+-
+-
+ #include "node_i18n.h"
+ #include "node_external_reference.h"
+@@ -56,35 +35,7 @@
+ #include "v8.h"
+
+-#include <unicode/putil.h>
+-#include <unicode/timezone.h>
+-#include <unicode/uchar.h>
+-#include <unicode/uclean.h>
+-#include <unicode/ulocdata.h>
+-#include <unicode/urename.h>
+-#include <unicode/utf16.h>
+-#include <unicode/utypes.h>
+-#include <unicode/uvernum.h>
+-#include <unicode/uversion.h>
+-
+ #include <atomic>
+ #include <string_view>
+
+-#ifdef NODE_HAVE_SMALL_ICU
+-#include <unicode/udata.h>
+-
+-/* if this is defined, we have a 'secondary' entry point.
+-   compare following to utypes.h defs for U_ICUDATA_ENTRY_POINT */
+-#define SMALL_ICUDATA_ENTRY_POINT \
+-  SMALL_DEF2(U_ICU_VERSION_MAJOR_NUM, U_LIB_SUFFIX_C_NAME)
+-#define SMALL_DEF2(major, suff) SMALL_DEF(major, suff)
+-#ifndef U_LIB_SUFFIX_C_NAME
+-#define SMALL_DEF(major, suff) icusmdt##major##_dat
+-#else
+-#define SMALL_DEF(major, suff) icusmdt##suff##major##_dat
+-#endif
+-
+-extern "C" const char U_DATA_API SMALL_ICUDATA_ENTRY_POINT[];
+-#endif
+-
+ namespace node {
+
+@@ -335,25 +286,4 @@ ConverterObject::ConverterObject(Environment* env,
+ }
+
+-bool InitializeICUDirectory(const std::string& path, std::string* error) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  if (path.empty()) {
+-#ifdef NODE_HAVE_SMALL_ICU
+-    // install the 'small' data.
+-    udata_setCommonData(&SMALL_ICUDATA_ENTRY_POINT, &status);
+-#else  // !NODE_HAVE_SMALL_ICU
+-    // no small data, so nothing to do.
+-#endif  // !NODE_HAVE_SMALL_ICU
+-  } else {
+-    u_setDataDirectory(path.c_str());
+-    u_init(&status);
+-  }
+-  if (status == U_ZERO_ERROR) {
+-    return true;
+-  }
+-
+-  *error = u_errorName(status);
+-  return false;
+-}
+-
+ // This is similar to wcwidth except that it takes the current unicode
+ // character properties database into consideration, allowing it to
+@@ -377,5 +307,5 @@ bool InitializeICUDirectory(const std::string& path, std::string* error) {
+ // Refs: https://github.com/GNOME/glib/blob/79e4d4c6be/glib/guniprop.c#L388-L420
+ // Refs: https://github.com/KDE/konsole/blob/8c6a5d13c0/src/konsole_wcwidth.cpp#L101-L223
+-static int GetColumnWidth(UChar32 codepoint, int32_t properties,
++static int GetColumnWidth(uint32_t codepoint, int32_t properties,
+                           bool ambiguous_as_full_width = false) {
+   // UCHAR_EAST_ASIAN_WIDTH is the Unicode property that identifies a
+@@ -417,16 +347,16 @@ static void GetStringWidth(const FunctionCallbackInfo<Value>& args) {
+
+   TwoByteValue value(args.GetIsolate(), args[0]);
+-  // reinterpret_cast is required by windows to compile
+-  UChar* str = reinterpret_cast<UChar*>(*value);
+-  static_assert(sizeof(*str) == sizeof(**value),
+-                "sizeof(*str) == sizeof(**value)");
+-  UChar32 c = 0;
+-  UChar32 p;
++  const uint16_t* str = *value;
++  uint32_t c = 0;
+   size_t n = 0;
+   uint32_t width = 0;
+
+   while (n < value.length()) {
+-    p = c;
+-    U16_NEXT(str, n, value.length(), c);
++    const uint32_t p = c;
++    c = str[n++];
++    if (c >= 0xd800 && c <= 0xdbff && n < value.length() &&
++        str[n] >= 0xdc00 && str[n] <= 0xdfff) {
++      c = 0x10000 + ((c - 0xd800) << 10) + (str[n++] - 0xdc00);
++    }
+     const int32_t properties = node_icu4x_width_properties(c);
+     CHECK_GE(properties, 0);
+diff --git a/src/node_i18n.h b/src/node_i18n.h
+index ca94d61..9f223a2 100644
+--- a/src/node_i18n.h
++++ b/src/node_i18n.h
+@@ -39,7 +39,4 @@ namespace node {
+ namespace i18n {
+
+-bool InitializeICUDirectory(const std::string& path, std::string* error);
+-
+-
+ enum class idna_mode {
+   // Default mode for maximum compatibility.
+diff --git a/src/node_metadata.cc b/src/node_metadata.cc
+index 0f3a761..649211e 100644
+--- a/src/node_metadata.cc
++++ b/src/node_metadata.cc
+@@ -45,11 +45,4 @@
+ #endif  // OPENSSL_NO_QUIC
+
+-#ifdef NODE_HAVE_I18N_SUPPORT
+-#include <unicode/timezone.h>
+-#include <unicode/ulocdata.h>
+-#include <unicode/uvernum.h>
+-#include <unicode/uversion.h>
+-#endif  // NODE_HAVE_I18N_SUPPORT
+-
+ #if HAVE_LIEF
+ #include "LIEF/version.h"
+@@ -86,23 +79,4 @@ static inline std::string GetOpenSSLVersion() {
+ #endif  // HAVE_OPENSSL
+
+-#ifdef NODE_HAVE_I18N_SUPPORT
+-void Metadata::Versions::InitializeIntlVersions() {
+-  UErrorCode status = U_ZERO_ERROR;
+-
+-  const char* tz_version = icu::TimeZone::getTZDataVersion(status);
+-  if (U_SUCCESS(status)) {
+-    tz = tz_version;
+-  }
+-
+-  char buf[U_MAX_VERSION_STRING_LENGTH];
+-  UVersionInfo versionArray;
+-  ulocdata_getCLDRVersion(versionArray, &status);
+-  if (U_SUCCESS(status)) {
+-    u_versionToString(versionArray, buf);
+-    cldr = buf;
+-  }
+-}
+-#endif  // NODE_HAVE_I18N_SUPPORT
+-
+ Metadata::Versions::Versions() {
+   node = NODE_VERSION_STRING;
+@@ -159,6 +133,8 @@ Metadata::Versions::Versions() {
+
+ #ifdef NODE_HAVE_I18N_SUPPORT
+-  icu = U_ICU_VERSION;
+-  unicode = U_UNICODE_VERSION;
++  cldr = "48.0.0";
++  icu4x = "2.3.1";
++  tz = "2025c";
++  unicode = "17.0.0";
+ #endif  // NODE_HAVE_I18N_SUPPORT
+
+diff --git a/src/node_metadata.h b/src/node_metadata.h
+index 57043a0..61a2e77 100644
+--- a/src/node_metadata.h
++++ b/src/node_metadata.h
+@@ -76,5 +76,5 @@ namespace node {
+ #define NODE_VERSIONS_KEY_INTL(V)                                              \
+   V(cldr)                                                                      \
+-  V(icu)                                                                       \
++  V(icu4x)                                                                     \
+   V(tz)                                                                        \
+   V(unicode)
+@@ -124,10 +124,4 @@ class Metadata {
+     Versions();
+
+-#ifdef NODE_HAVE_I18N_SUPPORT
+-    // Must be called on the main thread after
+-    // i18n::InitializeICUDirectory()
+-    void InitializeIntlVersions();
+-#endif  // NODE_HAVE_I18N_SUPPORT
+-
+ #define V(key) std::string key;
+     NODE_VERSIONS_KEYS(V)
+diff --git a/src/node_options.cc b/src/node_options.cc
+index 0c6e2d6..d71646a 100644
+--- a/src/node_options.cc
++++ b/src/node_options.cc
+@@ -1707,15 +1707,4 @@ PerProcessOptionsParser::PerProcessOptionsParser(
+             BOOL_FIELD(report_on_process_timeout));
+
+-#ifdef NODE_HAVE_I18N_SUPPORT
+-  AddOption("--icu-data-dir",
+-            "set ICU data load path to dir (overrides NODE_ICU_DATA)"
+-#ifndef NODE_HAVE_SMALL_ICU
+-            " (note: linked-in ICU data is present)"
+-#endif
+-            ,
+-            &PerProcessOptions::icu_data_dir,
+-            kAllowedInEnvvar);
+-#endif
+-
+ #if HAVE_OPENSSL
+   AddOption("--openssl-config",
+diff --git a/src/node_options.h b/src/node_options.h
+index 18597ef..2724817 100644
+--- a/src/node_options.h
++++ b/src/node_options.h
+@@ -401,7 +401,4 @@ class PerProcessOptions : public Options {
+   std::string run;
+   std::string build_sea;
+-#ifdef NODE_HAVE_I18N_SUPPORT
+-  std::string icu_data_dir;
+-#endif
+ // Per-process because they affect singleton OpenSSL shared library state,
+ // or are used once during process initialization.
+diff --git a/deps/v8/include/v8-initialization.h b/deps/v8/include/v8-initialization.h
+index 406f1d0..b404a2b 100644
+--- a/deps/v8/include/v8-initialization.h
++++ b/deps/v8/include/v8-initialization.h
+@@ -153,23 +153,11 @@ class V8_EXPORT V8 {
+
+   /**
+-   * Initialize the ICU library bundled with V8. The embedder should only
+-   * invoke this method when using the bundled ICU. Returns true on success.
+-   *
+-   * If V8 was compiled with the ICU data in an external file, the location
+-   * of the data file has to be provided.
++   * Compatibility entry point. Internationalization data is compiled in.
++   * Returns false if an external data file is requested.
+    */
+   static bool InitializeICU(const char* icu_data_file = nullptr);
+
+   /**
+-   * Initialize the ICU library bundled with V8. The embedder should only
+-   * invoke this method when using the bundled ICU. If V8 was compiled with
+-   * the ICU data in an external file and when the default location of that
+-   * file should be used, a path to the executable must be provided.
+-   * Returns true on success.
+-   *
+-   * The default is a file called icudtl.dat side-by-side with the executable.
+-   *
+-   * Optionally, the location of the data file can be provided to override the
+-   * default.
++   * Equivalent to InitializeICU(icu_data_file). The executable path is unused.
+    */
+   static bool InitializeICUDefaultLocation(const char* exec_path,
+diff --git a/test/parallel/test-process-versions.js b/test/parallel/test-process-versions.js
+index 98b20b0..497c3fb 100644
+--- a/test/parallel/test-process-versions.js
++++ b/test/parallel/test-process-versions.js
+@@ -52,5 +52,5 @@ if (common.hasCrypto) {
+
+ if (common.hasIntl) {
+-  expected_keys.push('icu');
++  expected_keys.push('icu4x');
+   expected_keys.push('cldr');
+   expected_keys.push('tz');

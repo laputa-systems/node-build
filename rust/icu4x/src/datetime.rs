@@ -32,6 +32,173 @@ type Emit = unsafe extern "C" fn(*mut c_void, *const c_char, usize, *const c_cha
 type EmitRange = unsafe extern "C" fn(*mut c_void, u8, *const c_char, usize, *const c_char, usize);
 
 include!(concat!(env!("NODE_ICU4X_DATA"), "/date_range_patterns.rs"));
+include!(concat!(env!("NODE_ICU4X_DATA"), "/date_patterns.rs"));
+
+fn date_pattern(locale: &str, calendar: &str, key: &str) -> Option<&'static str> {
+    [(locale, calendar), ("en", calendar), ("und", calendar),
+     (locale, "gregory"), ("en", "gregory"), ("und", "gregory")]
+        .into_iter()
+        .find_map(|(locale, calendar)| {
+            DATE_PATTERNS.binary_search_by_key(&(locale, calendar, key), |&(key, _)| key)
+                .ok().map(|index| DATE_PATTERNS[index].1)
+        })
+}
+
+fn field_group(field: u8) -> u8 {
+    match field {
+        b'L' => b'M',
+        b'c' | b'e' => b'E',
+        b'K' => b'h',
+        b'k' => b'H',
+        b'b' => b'B',
+        b'O' | b'v' => b'z',
+        _ => field,
+    }
+}
+
+fn pattern_fields(text: &str) -> impl Iterator<Item = (usize, usize, u8)> + '_ {
+    let mut quoted = false;
+    let mut index = 0;
+    let bytes = text.as_bytes();
+    std::iter::from_fn(move || {
+        while let Some(&field) = bytes.get(index) {
+            let start = index;
+            index += 1;
+            if field == b'\'' {
+                quoted = !quoted;
+            } else if !quoted && field.is_ascii_alphabetic() {
+                while bytes.get(index) == Some(&field) {
+                    index += 1;
+                }
+                return Some((start, index, field));
+            }
+        }
+        None
+    })
+}
+
+fn select_components(locale: &str, calendar: &str, skeleton: &str) -> String {
+    let runs: Vec<_> = pattern_fields(skeleton).collect();
+    let find = |group| runs.iter().find(|&&(_, _, field)| field_group(field) == group);
+    let normalized = |text: &str| {
+        let mut fields: Vec<_> = pattern_fields(text)
+            .map(|(start, end, field)| (field_group(field), end - start))
+            .collect();
+        fields.sort_unstable();
+        fields
+    };
+    let wanted = normalized(skeleton);
+    let matched = [locale, "en", "und"].into_iter().filter_map(|loc| {
+        let start = DATE_PATTERNS.partition_point(|&((l, c, _), _)| (l, c) < (loc, calendar));
+        DATE_PATTERNS[start..].iter()
+            .take_while(|&&((l, c, _), _)| (l, c) == (loc, calendar))
+            .filter_map(|&((_, _, key), pattern)| {
+                if key.contains('-') { return None; }
+                let fields = normalized(key);
+                if !wanted.iter().map(|&(field, _)| field).eq(fields.iter().map(|&(field, _)| field)) {
+                    return None;
+                }
+                let cost: usize = wanted.iter().zip(fields)
+                    .map(|(&(_, a), (_, b))| a.abs_diff(b)).sum();
+                Some((cost, pattern))
+            }).min_by_key(|&(cost, _)| cost)
+    }).next();
+    if let Some((_, template)) = matched {
+        let mut output = String::new();
+        let mut tail = 0;
+        for (start, end, field) in pattern_fields(template) {
+            output.push_str(&template[tail..start]);
+            if let Some(&(a, b, requested)) = find(field_group(field)) {
+                let width = if matches!(field, b'h' | b'H' | b'k' | b'K' | b'm' | b's') {
+                    (end - start).max(b - a)
+                } else {
+                    b - a
+                };
+                let symbol = if matches!(requested, b'K' | b'k' | b'O' | b'v') {
+                    requested
+                } else {
+                    field
+                };
+                output.extend(std::iter::repeat_n(char::from(symbol), width));
+            } else {
+                output.push_str(&template[start..end]);
+            }
+            tail = end;
+        }
+        output.push_str(&template[tail..]);
+        output
+    } else {
+        runs.iter().map(|&(start, end, _)| &skeleton[start..end]).collect::<Vec<_>>().join(" ")
+    }
+}
+
+fn select_pattern(locale: &str, calendar: &str, skeleton: &str, date: u8, time: u8) -> Option<String> {
+    let calendar = match calendar {
+        "iso8601" => "gregory",
+        "islamic-rgsa" => "islamic",
+        _ => calendar,
+    };
+    let styles = ["", "full", "long", "medium", "short"];
+    let date_style = *styles.get(usize::from(date))?;
+    let time_style = *styles.get(usize::from(time))?;
+    let pattern = match (date, time) {
+        (0, 0) if skeleton.is_empty() => return None,
+        (0, 0) => select_components(locale, calendar, skeleton),
+        (0, _) => date_pattern(locale, calendar, &format!("time-{time_style}"))?.to_owned(),
+        (_, 0) => date_pattern(locale, calendar, &format!("date-{date_style}"))?.to_owned(),
+        (_, _) => {
+            let date = date_pattern(locale, calendar, &format!("date-{date_style}"))?;
+            let time = date_pattern(locale, calendar, &format!("time-{time_style}"))?;
+            date_pattern(locale, calendar, &format!("join-{date_style}"))?
+                .replace("{1}", date).replace("{0}", time)
+        }
+    };
+    Some(pattern)
+}
+
+/// Returns the number of pattern bytes, or -1 if the options are invalid.
+/// A short destination is not written.
+///
+/// # Safety
+/// The input and output must be valid for their lengths and not overlap.
+/// A null output is allowed with zero capacity to query the length.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn node_icu4x_datetime_pattern(
+    locale: *const u8, locale_len: usize, skeleton: *const u8, skeleton_len: usize,
+    date: u8, time: u8, output: *mut u8, capacity: usize,
+) -> isize {
+    if locale.is_null() || skeleton.is_null() || locale_len > isize::MAX as usize
+        || skeleton_len > isize::MAX as usize || (output.is_null() && capacity != 0)
+    {
+        return -1;
+    }
+    panic::catch_unwind(|| {
+        let Ok(locale) = Locale::try_from_utf8(unsafe {
+            slice::from_raw_parts(locale, locale_len)
+        }) else {
+            return -1;
+        };
+        let Ok(skeleton) = str::from_utf8(unsafe {
+            slice::from_raw_parts(skeleton, skeleton_len)
+        }) else {
+            return -1;
+        };
+        if !skeleton.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return -1;
+        }
+        let calendar = locale.extensions.unicode.keywords.get(&key!("ca"))
+            .map(ToString::to_string);
+        let Some(pattern) = select_pattern(
+            &locale.id.to_string(), calendar.as_deref().unwrap_or("gregory"), skeleton, date, time,
+        ) else {
+            return -1;
+        };
+        if pattern.len() <= capacity {
+            unsafe { std::ptr::copy_nonoverlapping(pattern.as_ptr(), output, pattern.len()) };
+        }
+        pattern.len() as isize
+    }).unwrap_or(-1)
+}
 
 #[derive(Default, PartialEq)]
 struct Parts {
@@ -354,6 +521,16 @@ pub unsafe extern "C" fn node_icu4x_format_datetime_range(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selects_locked_calendar_patterns() {
+        let pattern = select_pattern("en", "hebrew", "", 1, 0).unwrap();
+        let locale = "en-u-ca-hebrew".parse().unwrap();
+        assert_eq!(render(&locale, &pattern, "UTC", 0, 0).unwrap().text,
+                   "Thursday, 23 Tevet 5730");
+        assert_eq!(select_pattern("en", "iso8601", "yMd", 0, 0).as_deref(), Some("M/d/y"));
+        assert!(select_pattern("en", "gregory", "", 5, 0).is_none());
+    }
 
     #[test]
     fn gregorian_named_zone_and_fractional_seconds() {

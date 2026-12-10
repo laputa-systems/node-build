@@ -128,6 +128,11 @@ def package(repo_root: Path, triple: str, source: Path) -> dict:
     installed_node = install_root / "bin" / "node"
     if not installed_node.is_file() or hashing.sha256_file(installed_node) != binary_digest:
         raise PackageError(f"installed node does not match build receipt; rebuild: {installed_node}")
+    if wanted.is_linux:
+        try:
+            subprocess.run(["strip", "--strip-all", str(installed_node)], check=True)
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise PackageError(f"could not strip staged Node executable: {error}") from error
     shutil.copyfile(source / "LICENSE", install_root / "LICENSE")
     removed = prune_to_contract(install_root)
     report = write_hardening_report(

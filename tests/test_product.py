@@ -181,6 +181,17 @@ class QualificationReceiptTest(unittest.TestCase):
                 finding = qualify_runner.check_date_time_format_contract(self.root / "node", self.work, tests)
                 self.assertEqual(finding.ok, expected)
 
+    def test_currency_contract_requires_the_icu4x_profile(self):
+        tests = REPO_ROOT / "tests"
+        stock = (tests / "number-format-stock.json").read_text(encoding="utf-8")
+        icu4x = (tests / "number-format-icu4x.json").read_text(encoding="utf-8")
+        self.assertEqual(json.loads(icu4x)["defaultFractionDigits"], json.loads(stock)["defaultFractionDigits"])
+        for output, expected in ((icu4x, True), (stock, False)):
+            with self.subTest(icu4x=expected), patch.object(
+                smoke, "run_node", return_value=subprocess.CompletedProcess([], 0, stdout=output),
+            ):
+                self.assertEqual(qualify_runner.check_number_format_contract(self.root / "node", self.work, tests).ok, expected)
+
     def test_number_rendering_contract_requires_the_icu4x_profile(self):
         tests = REPO_ROOT / "tests"
         for baseline, expected in (("icu4x", True), ("small-icu", False), ("stock", False)):

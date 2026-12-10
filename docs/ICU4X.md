@@ -26,50 +26,47 @@ comparison use ICU4X with the locked ICU export's Unihan root and search
 tailorings. `String.prototype.localeCompare` uses the same adapter, including
 the cached collator for calls without options. V8 retains its ASCII fast path.
 Lone surrogates retain their own weights instead of being replaced by U+FFFD.
-V8 still uses ICU4C for shared locale resolution. Collation keyword lists
-come from the locked ICU export rather than ICU4C enumeration; a resource
-presence check preserves the smaller keyword inventory without external
-full ICU data. External data enables the locked inventory; it does not
-replace the keyword tables. `Intl.ListFormat` uses ICU4X list
+V8 resolves locales with static service inventories and ICU4X likely
+subtags. Collation keyword lists come from the locked ICU export, with
+the previously shipped small-ICU profile determining which keywords are
+available. External data cannot change that profile. `Intl.ListFormat` uses ICU4X list
 patterns and fallback data from locked CLDR 48.0.0. The locale inventory is
 frozen from stock Node 26.14.0: it records supported lookup results for ICU's
 locale enumeration (including legacy aliases), canonical forms and forms
 without a script. Its parts reference the
 original V8 strings by position, preserving repeated elements and lone
 surrogates. Generation uses ICU 78.3's contextual conjunction spelling for
-Hebrew and its contextual disjunction condition for Spanish. Shared locale
-negotiation still uses ICU4C. `Intl.PluralRules` uses locked CLDR cardinal,
-ordinal and range data for category selection. V8 still uses the shared ICU4C
-locale and number-formatting paths to supply rounded operands, including for
+Hebrew and its contextual disjunction condition for Spanish.
+`Intl.PluralRules` uses locked CLDR cardinal, ordinal and range data for
+category selection and derives rounded operands in Rust, including for
 range endpoints. Missing category pairs resolve to `other`, as in stock Node.
 See the [frozen PluralRules contract](../tests/plural-rules-contract.md).
 `Intl.RelativeTimeFormat` uses locked CLDR relative-time patterns and ICU4X
-decimal digits, separators, and grouping. ICU4C still provides locale
-negotiation and the rounded number and plural operands, but does not select or
-interpolate relative-time patterns. The
+decimal digits, separators, and grouping. Rust supplies the rounded number
+and plural operands and selects and interpolates relative-time patterns. The
 [frozen RelativeTimeFormat contract](../tests/relative-time-contract.md)
 checks both strings and parts.
 `Intl.NumberFormat` uses locked CLDR currency fraction digits for standard
 notation. The table preserves stock Node 26.14.0's two digits for the Serbian
 dinar (the CLDR JSON specifies zero). The
 [frozen currency precision contract](../tests/number-format-contract.md)
-covers all three-letter codes. ICU4C still selects precision and handles
-localized number rendering and ranges.
-The target build shares a Rust rounding decision kernel across NumberFormat,
-PluralRules, RelativeTimeFormat, and DurationFormat. It classifies discarded
-digits, applies the rounding mode, and requests an exact conversion at
-ambiguous floating-point boundaries. ICU4C still represents decimal
-quantities, applies carries and padding, and scales nontrivial increments
-before and after rounding. ICU build-time tools keep their original rounder.
+covers all three-letter codes. Rust renders localized numbers and ranges
+with ICU4X and locked CLDR currency, unit and compact patterns.
+NumberFormat, PluralRules, RelativeTimeFormat and DurationFormat use
+Rust decimal rounding, with V8 selecting the precision options.
 The [decimal rounding corpus](../tests/decimal-rounding-contract.md)
 covers the four Intl callers.
 `Intl.DurationFormat` composes unit lists with the same ICU4X formatter as
 `Intl.ListFormat`, retaining the original number parts and digital-time
-separators. It still uses ICU4C for locale resolution, number rendering, and
-separator data. The [DurationFormat corpus](../tests/duration-format-contract.md)
-records stock and published small-ICU behavior; qualification requires the
-latter so pre-existing locale and number differences do not mask regressions. Legacy
-`Intl.v8BreakIterator` and other unmigrated Intl features still use ICU4C.
+separators. It shares the Rust number and unit renderers. The
+[DurationFormat corpus](../tests/duration-format-contract.md) records stock
+and published small-ICU behavior separately. Raw V8's legacy break iterator
+uses static ICU4X boundaries; Node still does not expose it.
+
+`Intl.DateTimeFormat` selects patterns using the locked CLDR data and renders
+calendars, parts, ranges and zone names with ICU4X. Its offsets and ordinary
+Date's offsets use the embedded zoneinfo database. See the
+[migration notes](ICU-MIGRATION.md) for range and other compatibility differences.
 
 `Intl.DisplayNames` looks up `dateTimeField` labels in a Rust table generated
 from locked CLDR date fields, default content, likely subtags and parent
@@ -78,12 +75,11 @@ inheritance. Region, calendar, script and currency labels also come from static 
 generated from locked CLDR, with locale inheritance, legacy aliases and
 short-to-long fallback. V8 keeps code validation and the choice of whether
 to return an unknown code or `undefined`; there is no ICU4C label fallback
-for these types. Resource presence still controls the shipped profile:
-small ICU returns only codes or `undefined` for region, calendar and script,
+for these types. The frozen shipped profile returns only codes or
+`undefined` for region, calendar and script,
 and uses English currency names. Language names use static language, variant
 and display-pattern tables, with compound names for dialect display and code
-fallback when the language bundles are absent. Locale resolution and resource
-presence checks still use ICU4C.
+fallback when the shipped profile did not have a language bundle.
 See the [date-time field corpus](../tests/display-fields-contract.md)
 and the [region, calendar, script and currency corpus](../tests/display-region-calendar-contract.md).
 The [language corpus](../tests/display-language-contract.cjs) records resolved
@@ -94,8 +90,9 @@ stock ICU falls back to modern Greek (`en` in `el-polyton`).
 
 `Buffer.transcode` uses static Rust for substitution and retains the simdutf
 paths for strict UTF-8/UTF-16LE conversion. Its [byte and error contract](../tests/transcode-contract.md)
-matches stock Node and shipped small ICU. TextDecoder's streaming ICU converter
-is separate and remains in use for encodings that do not use Node's built-in paths.
+matches stock Node and shipped small ICU. TextDecoder uses Rust for streaming
+UTF-16, and retains UTF-8 and the WHATWG single-byte encodings. External ICU
+data loading and the extra multibyte encodings it previously enabled are removed.
 
 Install the Rust channel in `bootstrap.lock.json` and its standard library
 for the requested target. Put `rustup`, `kache` (with its companion

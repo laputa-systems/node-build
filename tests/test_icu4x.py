@@ -138,6 +138,13 @@ class ICU4XProducerTest(unittest.TestCase):
                 }}}}}}),
             )
             archive.writestr(
+                "cldr-cal-hebrew-full/main/en/ca-hebrew.json",
+                json.dumps({"main": {"en": {"dates": {"calendars": {"hebrew": {
+                    "dateFormats": {"long": "d MMMM y"},
+                    "dateTimeFormats": {"availableFormats": {"yMd": "d MMM y", "hm-alt-ascii": "h:mm a"}},
+                }}}}}}),
+            )
+            archive.writestr(
                 "cldr-core/supplemental/numberingSystems.json",
                 '{"supplemental":{"numberingSystems":{'
                 '"fullwide":{"_type":"numeric","_digits":"０１２３４５６７８９"},'
@@ -273,6 +280,10 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertIn('(("en", "USD", "displayName"), "US Dollar")', currencies)
         ranges = result.with_name("date_range_patterns.rs").read_text(encoding="utf-8")
         self.assertIn('("fr", "{0} au {1}")', ranges)
+        patterns = result.with_name("date_patterns.rs").read_text(encoding="utf-8")
+        self.assertIn('(("en", "hebrew", "date-long"), "d MMMM y")', patterns)
+        self.assertIn('(("en", "hebrew", "yMd"), "d MMM y")', patterns)
+        self.assertNotIn("hm-alt-ascii", patterns)
         names = result.with_name("display_locale_names.rs").read_text()
         self.assertIn('"Myanmar"', names)
         self.assertIn('"Minguo"', names)
