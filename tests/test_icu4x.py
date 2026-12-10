@@ -62,6 +62,10 @@ class ICU4XProducerTest(unittest.TestCase):
                 "cldr-core/supplemental/territoryInfo.json",
                 '{"supplemental":{"territoryInfo":{"US":{}}}}',
             )
+            archive.writestr(
+                "cldr-core/supplemental/plurals.json",
+                '{"supplemental":{"plurals-type-cardinal":{"en":{},"pt-PT":{},"und":{}}}}',
+            )
             archive.writestr("cldr-core/defaultContent.json", '{"defaultContent":[]}')
             archive.writestr(
                 "cldr-bcp47/bcp47/calendar.json",
@@ -250,6 +254,7 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertNotIn("search", keywords)
         metadata = result.with_name("node-locale-metadata.h").read_text()
         self.assertIn('kCalendarInventory = "gregory islamic-civil"', metadata)
+        self.assertIn('kPluralLocales[] = {\n  "en",\n  "pt-PT",\n};', metadata)
         self.assertIn('{"001", "gregory"}', metadata)
         self.assertIn('{"US", "767"}', metadata)
         self.assertEqual(result.with_name(icu4x.regexp_data.PROPERTY_HEADER).read_text(), "generated properties")
