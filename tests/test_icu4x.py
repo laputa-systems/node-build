@@ -48,6 +48,14 @@ class ICU4XProducerTest(unittest.TestCase):
                 '{"supplemental":{"likelySubtags":{}}}',
             )
             archive.writestr("cldr-core/defaultContent.json", '{"defaultContent":[]}')
+            archive.writestr(
+                "cldr-localenames-full/main/en-001/territories.json",
+                '{"main":{"en-001":{"localeDisplayNames":{"territories":{"MM":"Myanmar","MM-alt-short":"MM"}}}}}',
+            )
+            archive.writestr(
+                "cldr-localenames-full/main/en/localeDisplayNames.json",
+                '{"main":{"en":{"localeDisplayNames":{"types":{"calendar":{"roc":"Minguo","core":"not a calendar"}}}}}}',
+            )
             for locale, fields in (
                 ("und", {field: {"displayName": field} for field in icu4x.display_fields.FIELDS}),
                 ("en-001", {"week-short": {"displayName": "wk."}}),
@@ -164,6 +172,10 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertEqual(result.read_bytes(), b"static archive")
         self.assertEqual(result.with_name("mod.rs").read_text(), "generated data")
+        names = result.with_name("display_locale_names.rs").read_text()
+        self.assertIn('"Myanmar"', names)
+        self.assertIn('"Minguo"', names)
+        self.assertNotIn('"not a calendar"', names)
         self.assertEqual(result.with_name(icu4x.regexp_data.PROPERTY_HEADER).read_text(), "generated properties")
         self.assertEqual(list(result.parent.glob("build-*")), [])
 

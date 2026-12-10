@@ -501,6 +501,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.NUMBER_PATCH), (source, node.ROUNDING_PATCH),
                     (source, node.DURATION_PATCH),
                     (source, node.DISPLAY_NAMES_PATCH),
+                    (source, node.DISPLAY_REGION_CALENDAR_PATCH),
                     (source, node.NORMALIZATION_PATCH), (source, node.CASING_PATCH),
                     (source, node.PROPERTIES_PATCH),
                     (source, node.REGEXP_PATCH), (source, node.COLLATION_PATCH),
@@ -509,6 +510,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.NUMBER_PATCH), (source, node.ROUNDING_PATCH),
                     (source, node.DURATION_PATCH),
                     (source, node.DISPLAY_NAMES_PATCH),
+                    (source, node.DISPLAY_REGION_CALENDAR_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -644,6 +646,7 @@ class ConfigureMarkerTest(unittest.TestCase):
             "rounding_patch_sha256": hashlib.sha256(node.ROUNDING_PATCH.read_bytes()).hexdigest(),
             "duration_patch_sha256": hashlib.sha256(node.DURATION_PATCH.read_bytes()).hexdigest(),
             "display_names_patch_sha256": hashlib.sha256(node.DISPLAY_NAMES_PATCH.read_bytes()).hexdigest(),
+            "display_region_calendar_patch_sha256": hashlib.sha256(node.DISPLAY_REGION_CALENDAR_PATCH.read_bytes()).hexdigest(),
             "patch_level": 4,
             "recipe": recipe,
         }, sort_keys=True).encode()
