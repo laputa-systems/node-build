@@ -1,0 +1,20 @@
+diff --git a/src/plurals/mod.rs b/src/plurals/mod.rs
+index 1e5657a..1d9848b 100644
+--- a/src/plurals/mod.rs
++++ b/src/plurals/mod.rs
+@@ -166,14 +166,7 @@ impl From<&cldr_serde::plural_ranges::LocalePluralRanges> for PluralRanges<'stat
+             let end = convert(&range.end);
+             let result = convert(result);
+ 
+-            // <https://unicode.org/reports/tr35/tr35-numbers.html#Plural_Ranges>
+-            // "If there is no value for a <start,end> pair, the default result is end."
+-            //
+-            // We can use that to save a lot of memory by not inserting the ranges that
+-            // have end == result.
+-            if end != result {
+-                map.insert((start, end), result);
+-            }
++            map.insert((start, end), result);
+         }
+ 
+         PluralRanges {

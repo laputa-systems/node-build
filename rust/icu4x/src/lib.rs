@@ -11,6 +11,7 @@ mod casing;
 mod collation;
 mod list;
 mod normalize;
+mod plurals;
 mod properties;
 
 struct SegmenterData;

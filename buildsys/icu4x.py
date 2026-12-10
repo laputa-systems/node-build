@@ -22,6 +22,8 @@ ICU_EXPORT = "icu4x-icuexport"
 CLDR = "icu4x-cldr"
 COLLATOR_PATCH = Path(__file__).resolve().parents[1] / "patches/node/icu4x-collator-wtf16.patch"
 LIST_PATTERNS_PATCH = COLLATOR_PATCH.with_name("icu4x-list-stock-patterns.patch")
+PLURAL_OPERANDS_PATCH = COLLATOR_PATCH.with_name("icu4x-plural-operands.patch")
+PLURAL_RANGES_PATCH = COLLATOR_PATCH.with_name("icu4x-plural-ranges.patch")
 
 
 class ICU4XError(Exception):
@@ -85,8 +87,12 @@ def _vendor(crates: list[CachedInput], vendor: Path) -> None:
     for crate, path in crates:
         inputs.safe_extract(path, vendor)
         root = vendor / f"{crate.name}-{crate.version}"
-        patch = {"icu_collator": COLLATOR_PATCH, "icu_provider_source": LIST_PATTERNS_PATCH}.get(crate.name)
-        if patch is not None:
+        patches = {
+            "icu_collator": (COLLATOR_PATCH,),
+            "icu_plurals": (PLURAL_OPERANDS_PATCH,),
+            "icu_provider_source": (LIST_PATTERNS_PATCH, PLURAL_RANGES_PATCH),
+        }.get(crate.name, ())
+        for patch in patches:
             try:
                 subprocess.run(
                     ["git", "apply", "--whitespace=nowarn", patch],
