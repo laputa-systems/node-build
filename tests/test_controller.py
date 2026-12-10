@@ -502,6 +502,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.DURATION_PATCH),
                     (source, node.DISPLAY_NAMES_PATCH),
                     (source, node.DISPLAY_REGION_CALENDAR_PATCH),
+                    (source, node.TEMPORAL_ZONEINFO_PATCH), (source, node.TRACING_PATCH),
                     (source, node.NORMALIZATION_PATCH), (source, node.CASING_PATCH),
                     (source, node.PROPERTIES_PATCH),
                     (source, node.REGEXP_PATCH), (source, node.COLLATION_PATCH),
@@ -511,6 +512,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.DURATION_PATCH),
                     (source, node.DISPLAY_NAMES_PATCH),
                     (source, node.DISPLAY_REGION_CALENDAR_PATCH),
+                    (source, node.TEMPORAL_ZONEINFO_PATCH), (source, node.TRACING_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -542,6 +544,7 @@ class BuildReceiptTest(unittest.TestCase):
             with (
                 patch.object(node, "ensure_extracted", return_value=source),
                 patch.object(node, "prepare_segmenter_archive"),
+                patch.object(node.temporal_data, "stage"),
                 patch.object(node, "needs_configure", return_value=False),
                 patch.object(node, "run_make") as make,
                 patch.object(node, "built_node", return_value=source / "node"),
@@ -575,6 +578,7 @@ class BuildReceiptTest(unittest.TestCase):
             with (
                 patch.object(node, "ensure_extracted", return_value=source),
                 patch.object(node, "prepare_segmenter_archive"),
+                patch.object(node.temporal_data, "stage"),
                 patch.object(node, "needs_configure", return_value=False),
                 patch.object(node, "run_make") as make,
                 patch.object(node, "built_node", return_value=binary),
@@ -647,6 +651,8 @@ class ConfigureMarkerTest(unittest.TestCase):
             "duration_patch_sha256": hashlib.sha256(node.DURATION_PATCH.read_bytes()).hexdigest(),
             "display_names_patch_sha256": hashlib.sha256(node.DISPLAY_NAMES_PATCH.read_bytes()).hexdigest(),
             "display_region_calendar_patch_sha256": hashlib.sha256(node.DISPLAY_REGION_CALENDAR_PATCH.read_bytes()).hexdigest(),
+            "temporal_zoneinfo_patch_sha256": hashlib.sha256(node.TEMPORAL_ZONEINFO_PATCH.read_bytes()).hexdigest(),
+            "tracing_patch_sha256": hashlib.sha256(node.TRACING_PATCH.read_bytes()).hexdigest(),
             "patch_level": 4,
             "recipe": recipe,
         }, sort_keys=True).encode()

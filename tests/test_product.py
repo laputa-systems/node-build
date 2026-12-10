@@ -274,6 +274,12 @@ class QualificationReceiptTest(unittest.TestCase):
                     "display-region-calendar-contract", True, "shipped small-ICU region and calendar naming matches",
                 ),
             ) as display_region_calendar,
+            patch.object(
+                qualify_runner, "check_temporal_zoneinfo_contract",
+                return_value=smoke.SmokeFinding(
+                    "temporal-zoneinfo-contract", True, "stock Temporal time-zone conversions matches",
+                ),
+            ) as temporal,
             patch.object(relocate, "verify_relocation", return_value=[moved]) as move,
         ):
             with self.assertRaisesRegex(qualify_runner.QualifyError, "qualification failed: loopback"):
@@ -310,6 +316,7 @@ class QualificationReceiptTest(unittest.TestCase):
             display_region_calendar.assert_called_once_with(
                 extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests",
             )
+            temporal.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             move.assert_called_once_with(
                 extracted, self.work / "reloc-a", self.work / "reloc b with spaces", [stage], [source],
             )
@@ -336,10 +343,12 @@ class QualificationReceiptTest(unittest.TestCase):
                     {"name": "display-fields-contract", "ok": True, "detail": "stock date-time field naming matches"},
                     {"name": "display-region-calendar-contract", "ok": True,
                      "detail": "shipped small-ICU region and calendar naming matches"},
+                    {"name": "temporal-zoneinfo-contract", "ok": True,
+                     "detail": "stock Temporal time-zone conversions matches"},
                 ],
                 "relocation": [{"name": "run after move", "ok": True, "detail": "executed"}],
-                "smoke_passed": 15,
-                "smoke_total": 16,
+                "smoke_passed": 16,
+                "smoke_total": 17,
             })
             validate.return_value = [validate_product.ProductFinding("native image", False, "wrong platform")]
             move.return_value = [relocate.RelocationFinding("run after move", False, "missing binary")]
@@ -350,8 +359,8 @@ class QualificationReceiptTest(unittest.TestCase):
             move.return_value = [moved]
             result = qualify_runner.qualify(self.root, self.triple)
             self.assertEqual(result, json.loads(self.receipt.read_text(encoding="utf-8")))
-            self.assertEqual(result["smoke_total"], 15)
-            self.assertEqual(result["smoke_passed"], 15)
+            self.assertEqual(result["smoke_total"], 16)
+            self.assertEqual(result["smoke_passed"], 16)
 
 
 class DisplayRegionCalendarContractTest(unittest.TestCase):

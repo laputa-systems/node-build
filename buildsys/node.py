@@ -12,7 +12,7 @@ from pathlib import Path
 
 from buildlib import hashing, locks
 
-from buildsys import icu4x, inputs, recipes, regexp_data
+from buildsys import icu4x, inputs, recipes, regexp_data, temporal_data
 from buildsys.product import NODE_VERSION
 from buildsys.release import clean_build_revision
 
@@ -116,6 +116,8 @@ ROUNDING_PATCH = GRAPHEME_PATCH.with_name("icu4x-decimal-rounding.patch")
 DURATION_PATCH = GRAPHEME_PATCH.with_name("icu4x-duration-format.patch")
 DISPLAY_NAMES_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-names.patch")
 DISPLAY_REGION_CALENDAR_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-region-calendar.patch")
+TEMPORAL_ZONEINFO_PATCH = GRAPHEME_PATCH.with_name("icu4x-temporal-zoneinfo.patch")
+TRACING_PATCH = GRAPHEME_PATCH.with_name("icu4x-tracing.patch")
 REGEXP_CASE_DATA = "node-regexp-case-data.h"
 
 PRODUCT_PATCHES = (
@@ -252,6 +254,8 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, DURATION_PATCH)
     _apply_patch(target, DISPLAY_NAMES_PATCH)
     _apply_patch(target, DISPLAY_REGION_CALENDAR_PATCH)
+    _apply_patch(target, TEMPORAL_ZONEINFO_PATCH)
+    _apply_patch(target, TRACING_PATCH)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
@@ -339,6 +343,8 @@ def recipe_fingerprint(recipe: dict) -> str:
             "duration_patch_sha256": hashing.sha256_file(DURATION_PATCH),
             "display_names_patch_sha256": hashing.sha256_file(DISPLAY_NAMES_PATCH),
             "display_region_calendar_patch_sha256": hashing.sha256_file(DISPLAY_REGION_CALENDAR_PATCH),
+            "temporal_zoneinfo_patch_sha256": hashing.sha256_file(TEMPORAL_ZONEINFO_PATCH),
+            "tracing_patch_sha256": hashing.sha256_file(TRACING_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -464,6 +470,10 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
     source_revision = clean_build_revision(repo_root)
     source = ensure_extracted(repo_root, triple)
     prepare_segmenter_archive(repo_root, source, triple, jobs)
+    try:
+        temporal_data.stage(source)
+    except (OSError, ValueError) as error:
+        raise BuildError(f"could not stage Temporal time-zone data: {error}") from error
     compiler_cache = {"kind": cache.value}
     if cache is CompilerCache.KACHE:
         compiler_cache["version"] = kache_version()
@@ -477,6 +487,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         REGEXP_PATCH.name, COLLATION_PATCH.name, LIST_PATCH.name, PLURAL_PATCH.name,
         RELATIVE_PATCH.name, NUMBER_PATCH.name, ROUNDING_PATCH.name, DURATION_PATCH.name,
         DISPLAY_NAMES_PATCH.name, DISPLAY_REGION_CALENDAR_PATCH.name,
+        TEMPORAL_ZONEINFO_PATCH.name, TRACING_PATCH.name,
     ]
     details = {
         "built_node": str(binary),
