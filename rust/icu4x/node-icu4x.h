@@ -94,6 +94,17 @@ bool node_icu4x_list_format(const NodeIcu4xList* list,
                            const NodeIcu4xListElement* elements, size_t count,
                            NodeIcu4xListPart part, void* context);
 
+typedef struct NodeIcu4xPluralRules NodeIcu4xPluralRules;
+typedef double NodeIcu4xPluralOperands[7];
+
+NodeIcu4xPluralRules* node_icu4x_plural_new(const char* locale, size_t length,
+                                          bool ordinal);
+void node_icu4x_plural_drop(NodeIcu4xPluralRules* rules);
+uint32_t node_icu4x_plural_categories(const NodeIcu4xPluralRules* rules);
+uint32_t node_icu4x_plural_select(const NodeIcu4xPluralRules* rules,
+                                 const NodeIcu4xPluralOperands* first,
+                                 const NodeIcu4xPluralOperands* second);
+
 #ifdef __cplusplus
 }
 #endif

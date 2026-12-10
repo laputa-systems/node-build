@@ -1,0 +1,77 @@
+diff --git a/src/provider/rules/runtime/mod.rs b/src/provider/rules/runtime/mod.rs
+index 6176390..f7df17b 100644
+--- a/src/provider/rules/runtime/mod.rs
++++ b/src/provider/rules/runtime/mod.rs
+@@ -18,4 +18,4 @@
+ pub mod ast;
+ pub(crate) mod resolver;
+ 
+-pub use resolver::test_rule;
++pub use resolver::{test_rule, test_rule_icu4c};
+diff --git a/src/provider/rules/runtime/resolver.rs b/src/provider/rules/runtime/resolver.rs
+index 5764868..295d816 100644
+--- a/src/provider/rules/runtime/resolver.rs
++++ b/src/provider/rules/runtime/resolver.rs
+@@ -12,6 +12,40 @@ use crate::provider::rules::runtime::ast;
+ /// </div>
+ #[inline]
+ pub fn test_rule(rule: &ast::Rule, operands: &PluralOperands) -> bool {
++    test_relations(rule, |relation| test_relation(relation, operands))
++}
++
++/// Tests a rule using numeric operands as supplied by ICU4C's DecimalQuantity.
++///
++/// The order is n, i, v, w, f, t, e (also used for c).
++pub fn test_rule_icu4c(rule: &ast::Rule, operands: &[f64; 7]) -> bool {
++    test_relations(rule, |relation| {
++        let mut value = match relation.aopo.operand {
++            ast::Operand::N => operands[0],
++            ast::Operand::I => operands[1],
++            ast::Operand::V => operands[2],
++            ast::Operand::W => operands[3],
++            ast::Operand::F => operands[4],
++            ast::Operand::T => operands[5],
++            ast::Operand::C | ast::Operand::E => operands[6],
++        };
++        let result = (value.is_infinite() || value % 1.0 == 0.0) && {
++            if relation.modulo > 0 {
++                value %= f64::from(relation.modulo);
++            }
++            relation.range_list.iter().any(|range| match range {
++                ast::RangeOrValue::Value(v) => f64::from(v) == value,
++                ast::RangeOrValue::Range(min, max) => {
++                    value >= f64::from(min) && value <= f64::from(max)
++                }
++            })
++        };
++        apply_polarity(relation.aopo.polarity, result)
++    })
++}
++
++#[inline]
++fn test_relations(rule: &ast::Rule, test: impl Fn(&ast::Relation) -> bool) -> bool {
+     // This algorithm is a simple non-recursive interpreter of the
+     // [UTS #35: Language Plural Rules].
+     //
+@@ -41,7 +75,7 @@ pub fn test_rule(rule: &ast::Rule, operands: &PluralOperands) -> bool {
+             return true;
+         }
+         if left || relation.aopo.and_or == ast::AndOr::Or {
+-            left = test_relation(&relation, operands);
++            left = test(&relation);
+         }
+     }
+     left
+@@ -59,7 +93,11 @@ fn test_relation(relation: &ast::Relation, operands: &PluralOperands) -> bool {
+     } else {
+         false
+     };
+-    match relation.aopo.polarity {
++    apply_polarity(relation.aopo.polarity, result)
++}
++
++fn apply_polarity(polarity: ast::Polarity, result: bool) -> bool {
++    match polarity {
+         ast::Polarity::Negative => !result,
+         ast::Polarity::Positive => result,
+     }

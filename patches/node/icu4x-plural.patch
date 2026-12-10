@@ -1,0 +1,390 @@
+diff --git a/deps/icu-small/source/i18n/number_output.cpp b/deps/icu-small/source/i18n/number_output.cpp
+index 729a2cd..07fc9e8 100644
+--- a/deps/icu-small/source/i18n/number_output.cpp
++++ b/deps/icu-small/source/i18n/number_output.cpp
+@@ -5,6 +5,8 @@
+ 
+ #if !UCONFIG_NO_FORMATTING
+ 
++#include <limits>
++
+ #include "unicode/measunit.h"
+ #include "unicode/numberformatter.h"
+ #include "number_utypes.h"
+@@ -16,6 +18,17 @@
+ U_NAMESPACE_BEGIN
+ namespace number {
+ 
++static void copyPluralOperands(const impl::DecimalQuantity& quantity, double (&output)[7]) {
++    constexpr PluralOperand operands[] = {
++        PLURAL_OPERAND_N, PLURAL_OPERAND_I, PLURAL_OPERAND_V, PLURAL_OPERAND_W,
++        PLURAL_OPERAND_F, PLURAL_OPERAND_T, PLURAL_OPERAND_E};
++    for (int32_t i = 0; i < 7; ++i) {
++        output[i] = quantity.getPluralOperand(operands[i]);
++    }
++    if (quantity.isNaN() || quantity.isInfinite()) {
++        output[0] = std::numeric_limits<double>::quiet_NaN();
++    }
++}
+ 
+ UPRV_FORMATTED_VALUE_SUBCLASS_AUTO_IMPL(FormattedNumber)
+ 
+@@ -50,6 +63,11 @@ void FormattedNumber::getDecimalQuantity(impl::DecimalQuantity& output, UErrorCo
+     output = fData->quantity;
+ }
+ 
++void FormattedNumber::getPluralOperands(double (&output)[7], UErrorCode& status) const {
++    UPRV_FORMATTED_VALUE_METHOD_GUARD(UPRV_NOARG)
++    copyPluralOperands(fData->quantity, output);
++}
++
+ 
+ impl::UFormattedNumberData::~UFormattedNumberData() = default;
+ 
+@@ -71,6 +89,13 @@ UNumberRangeIdentityResult FormattedNumberRange::getIdentityResult(UErrorCode& s
+     return fData->identityResult;
+ }
+ 
++void FormattedNumberRange::getPluralOperands(double (&first)[7], double (&second)[7],
++                                            UErrorCode& status) const {
++    UPRV_FORMATTED_VALUE_METHOD_GUARD(UPRV_NOARG)
++    copyPluralOperands(fData->quantity1, first);
++    copyPluralOperands(fData->quantity2, second);
++}
++
+ const impl::UFormattedNumberRangeData* FormattedNumberRange::getData(UErrorCode& status) const {
+     UPRV_FORMATTED_VALUE_METHOD_GUARD(nullptr)
+     return fData;
+diff --git a/deps/icu-small/source/i18n/unicode/formattednumber.h b/deps/icu-small/source/i18n/unicode/formattednumber.h
+index 056b318..03b9954 100644
+--- a/deps/icu-small/source/i18n/unicode/formattednumber.h
++++ b/deps/icu-small/source/i18n/unicode/formattednumber.h
+@@ -158,6 +158,8 @@ class U_I18N_API FormattedNumber : public UMemory, public FormattedValue {
+      */
+     void getDecimalQuantity(impl::DecimalQuantity& output, UErrorCode& status) const;
+ 
++    void getPluralOperands(double (&output)[7], UErrorCode& status) const;
++
+     /**
+      * Populates the mutable builder type FieldPositionIteratorHandler.
+      * @internal
+@@ -211,4 +213,3 @@ U_NAMESPACE_END
+ #endif /* U_SHOW_CPLUSPLUS_API */
+ 
+ #endif // __FORMATTEDNUMBER_H__
+-
+diff --git a/deps/icu-small/source/i18n/unicode/numberrangeformatter.h b/deps/icu-small/source/i18n/unicode/numberrangeformatter.h
+index 228d8c7..d8bbae3 100644
+--- a/deps/icu-small/source/i18n/unicode/numberrangeformatter.h
++++ b/deps/icu-small/source/i18n/unicode/numberrangeformatter.h
+@@ -691,6 +691,11 @@ class U_I18N_API FormattedNumberRange : public UMemory, public FormattedValue {
+      */
+     ~FormattedNumberRange();
+ 
++#ifndef U_HIDE_INTERNAL_API
++    void getPluralOperands(double (&first)[7], double (&second)[7],
++                           UErrorCode& status) const;
++#endif
++
+   private:
+     // Can't use LocalPointer because UFormattedNumberRangeData is forward-declared
+     const impl::UFormattedNumberRangeData *fData;
+@@ -773,4 +778,3 @@ U_NAMESPACE_END
+ #endif /* U_SHOW_CPLUSPLUS_API */
+ 
+ #endif // __NUMBERRANGEFORMATTER_H__
+-
+diff --git a/deps/v8/src/diagnostics/objects-printer.cc b/deps/v8/src/diagnostics/objects-printer.cc
+index 4953d0f..06ec30e 100644
+--- a/deps/v8/src/diagnostics/objects-printer.cc
++++ b/deps/v8/src/diagnostics/objects-printer.cc
+@@ -3633,7 +3633,7 @@ void JSPluralRules::JSPluralRulesPrint(std::ostream& os) {
+   JSObjectPrintHeader(os, *this, "JSPluralRules");
+   os << "\n - locale: " << Brief(locale());
+   os << "\n - type: " << TypeAsString(Isolate::Current());
+-  os << "\n - icu plural rules: " << Brief(icu_plural_rules());
++  os << "\n - rust plural rules: " << Brief(rust_plural_rules());
+   os << "\n - icu_number_formatter: " << Brief(icu_number_formatter());
+   JSObjectPrintBody(os, *this);
+ }
+diff --git a/deps/v8/src/objects/js-plural-rules-inl.h b/deps/v8/src/objects/js-plural-rules-inl.h
+index 3417c24..8e2fb44 100644
+--- a/deps/v8/src/objects/js-plural-rules-inl.h
++++ b/deps/v8/src/objects/js-plural-rules-inl.h
+@@ -25,8 +25,8 @@ namespace internal {
+ 
+ TQ_OBJECT_CONSTRUCTORS_IMPL(JSPluralRules)
+ 
+-ACCESSORS(JSPluralRules, icu_plural_rules, Tagged<Managed<icu::PluralRules>>,
+-          kIcuPluralRulesOffset)
++ACCESSORS(JSPluralRules, rust_plural_rules, Tagged<Managed<RustPluralRules>>,
++          kRustPluralRulesOffset)
+ ACCESSORS(JSPluralRules, icu_number_formatter,
+           Tagged<Managed<icu::number::LocalizedNumberFormatter>>,
+           kIcuNumberFormatterOffset)
+diff --git a/deps/v8/src/objects/js-plural-rules.cc b/deps/v8/src/objects/js-plural-rules.cc
+index a41b6f4..cd550eb 100644
+--- a/deps/v8/src/objects/js-plural-rules.cc
++++ b/deps/v8/src/objects/js-plural-rules.cc
+@@ -8,6 +8,10 @@
+ 
+ #include "src/objects/js-plural-rules.h"
+ 
++#include <bit>
++#include <memory>
++
++#include "node-icu4x.h"
+ #include "src/execution/isolate-inl.h"
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/js-number-format.h"
+@@ -26,32 +30,15 @@
+ namespace v8 {
+ namespace internal {
+ 
+-namespace {
+-
+-bool CreateICUPluralRules(Isolate* isolate, const icu::Locale& icu_locale,
+-                          JSPluralRules::Type type,
+-                          std::unique_ptr<icu::PluralRules>* pl) {
+-  // Make formatter from options. Numbering system is added
+-  // to the locale as Unicode extension (if it was specified at all).
+-  UErrorCode status = U_ZERO_ERROR;
+-
+-  UPluralType icu_type = UPLURAL_TYPE_CARDINAL;
+-  if (type == JSPluralRules::Type::ORDINAL) {
+-    icu_type = UPLURAL_TYPE_ORDINAL;
+-  } else {
+-    DCHECK_EQ(JSPluralRules::Type::CARDINAL, type);
+-  }
++struct RustPluralRules {
++  static constexpr ExternalPointerTag kManagedTag = kIcuPluralRulesTag;
++  std::unique_ptr<NodeIcu4xPluralRules, decltype(&node_icu4x_plural_drop)> handle;
++};
+ 
+-  std::unique_ptr<icu::PluralRules> plural_rules(
+-      icu::PluralRules::forLocale(icu_locale, icu_type, status));
+-  if (U_FAILURE(status)) {
+-    return false;
+-  }
+-  DCHECK_NOT_NULL(plural_rules.get());
++namespace {
+ 
+-  *pl = std::move(plural_rules);
+-  return true;
+-}
++constexpr const char* kPluralCategories[] = {
++    "zero", "one", "two", "few", "many", "other"};
+ 
+ }  // namespace
+ 
+@@ -144,19 +131,12 @@ MaybeDirectHandle<JSPluralRules> JSPluralRules::New(
+   icu::number::UnlocalizedNumberFormatter settings =
+       icu::number::UnlocalizedNumberFormatter().roundingMode(UNUM_ROUND_HALFUP);
+ 
+-  std::unique_ptr<icu::PluralRules> icu_plural_rules;
+-  bool success =
+-      CreateICUPluralRules(isolate, r.icu_locale, type, &icu_plural_rules);
+-  if (!success || icu_plural_rules == nullptr) {
+-    // Remove extensions and try again.
+-    icu::Locale no_extension_locale(icu_locale.getBaseName());
+-    success = CreateICUPluralRules(isolate, no_extension_locale, type,
+-                                   &icu_plural_rules);
+-    icu_locale = no_extension_locale;
+-
+-    if (!success || icu_plural_rules == nullptr) {
+-      THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+-    }
++  RustPluralRules rust_rules{
++      {node_icu4x_plural_new(r.locale.data(), r.locale.size(),
++                             type == Type::ORDINAL),
++       node_icu4x_plural_drop}};
++  if (!rust_rules.handle) {
++    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+   }
+ 
+   // The default notation in ICU is Simple, which mapped from STANDARD
+@@ -179,8 +159,9 @@ MaybeDirectHandle<JSPluralRules> JSPluralRules::New(
+   icu::number::LocalizedNumberFormatter icu_number_formatter =
+       settings.locale(icu_locale);
+ 
+-  DirectHandle<Managed<icu::PluralRules>> managed_plural_rules =
+-      Managed<icu::PluralRules>::From(isolate, 0, std::move(icu_plural_rules));
++  DirectHandle<Managed<RustPluralRules>> managed_plural_rules =
++      Managed<RustPluralRules>::From(
++          isolate, 0, std::make_shared<RustPluralRules>(std::move(rust_rules)));
+ 
+   DirectHandle<Managed<icu::number::LocalizedNumberFormatter>>
+       managed_number_formatter =
+@@ -201,7 +182,7 @@ MaybeDirectHandle<JSPluralRules> JSPluralRules::New(
+   // 12. Set pluralRules.[[Locale]] to the value of r.[[locale]].
+   plural_rules->set_locale(*locale_str);
+ 
+-  plural_rules->set_icu_plural_rules(*managed_plural_rules);
++  plural_rules->set_rust_plural_rules(*managed_plural_rules);
+   plural_rules->set_icu_number_formatter(*managed_number_formatter);
+ 
+   // 13. Return pluralRules.
+@@ -210,9 +191,6 @@ MaybeDirectHandle<JSPluralRules> JSPluralRules::New(
+ 
+ MaybeDirectHandle<String> JSPluralRules::ResolvePlural(
+     Isolate* isolate, DirectHandle<JSPluralRules> plural_rules, double number) {
+-  icu::PluralRules* icu_plural_rules = plural_rules->icu_plural_rules()->raw();
+-  DCHECK_NOT_NULL(icu_plural_rules);
+-
+   icu::number::LocalizedNumberFormatter* fmt =
+       plural_rules->icu_number_formatter()->raw();
+   DCHECK_NOT_NULL(fmt);
+@@ -220,21 +198,20 @@ MaybeDirectHandle<String> JSPluralRules::ResolvePlural(
+   UErrorCode status = U_ZERO_ERROR;
+   icu::number::FormattedNumber formatted_number =
+       fmt->formatDouble(number, status);
+-  DCHECK(U_SUCCESS(status));
+-
+-  icu::UnicodeString result =
+-      icu_plural_rules->select(formatted_number, status);
+-  DCHECK(U_SUCCESS(status));
+-
+-  return Intl::ToString(isolate, result);
++  NodeIcu4xPluralOperands operands;
++  formatted_number.getPluralOperands(operands, status);
++  if (U_FAILURE(status)) {
++    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
++  }
++  uint32_t result = node_icu4x_plural_select(
++      plural_rules->rust_plural_rules()->raw()->handle.get(), &operands, nullptr);
++  CHECK_LT(result, std::size(kPluralCategories));
++  return isolate->factory()->NewStringFromAsciiChecked(kPluralCategories[result]);
+ }
+ 
+ MaybeDirectHandle<String> JSPluralRules::ResolvePluralRange(
+     Isolate* isolate, DirectHandle<JSPluralRules> plural_rules, double x,
+     double y) {
+-  icu::PluralRules* icu_plural_rules = plural_rules->icu_plural_rules()->raw();
+-  DCHECK_NOT_NULL(icu_plural_rules);
+-
+   Maybe<icu::number::LocalizedNumberRangeFormatter> maybe_range_formatter =
+       JSNumberFormat::GetRangeFormatter(
+           isolate, plural_rules->locale(),
+@@ -248,11 +225,15 @@ MaybeDirectHandle<String> JSPluralRules::ResolvePluralRange(
+   icu::number::FormattedNumberRange formatted = nrfmt.formatFormattableRange(
+       icu::Formattable(x), icu::Formattable(y), status);
+ 
+-  DCHECK(U_SUCCESS(status));
+-  icu::UnicodeString result = icu_plural_rules->select(formatted, status);
+-  DCHECK(U_SUCCESS(status));
+-
+-  return Intl::ToString(isolate, result);
++  NodeIcu4xPluralOperands start, end;
++  formatted.getPluralOperands(start, end, status);
++  if (U_FAILURE(status)) {
++    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
++  }
++  uint32_t result = node_icu4x_plural_select(
++      plural_rules->rust_plural_rules()->raw()->handle.get(), &start, &end);
++  CHECK_LT(result, std::size(kPluralCategories));
++  return isolate->factory()->NewStringFromAsciiChecked(kPluralCategories[result]);
+ }
+ 
+ namespace {
+@@ -334,35 +315,19 @@ DirectHandle<JSObject> JSPluralRules::ResolvedOptions(
+   // results of PluralRuleSelect for the selected locale pr.[[Locale]], sorted
+   // according to the following order: "zero", "one", "two", "few", "many",
+   // "other".
+-  icu::PluralRules* icu_plural_rules = plural_rules->icu_plural_rules()->raw();
+-  DCHECK_NOT_NULL(icu_plural_rules);
+-
+-  std::unique_ptr<icu::StringEnumeration> categories(
+-      icu_plural_rules->getKeywords(status));
+-  DCHECK(U_SUCCESS(status));
+-  int32_t count = categories->count(status);
+-  DCHECK(U_SUCCESS(status));
+-
++  uint32_t categories = node_icu4x_plural_categories(
++      plural_rules->rust_plural_rules()->raw()->handle.get());
++  CHECK_NE(categories, 0);
++  int32_t count = std::popcount(categories);
+   DirectHandle<FixedArray> plural_categories = factory->NewFixedArray(count);
+-  const std::vector<const char*> kCategories = {"zero", "one",  "two",
+-                                                "few",  "many", "other"};
+   int32_t index = 0;
+-  std::for_each(kCategories.cbegin(), kCategories.cend(), [&](const char* val) {
+-    categories->reset(status);
+-    DCHECK(U_SUCCESS(status));
+-    for (int32_t i = 0; i < count; i++) {
+-      int32_t len;
+-      const char* cat = categories->next(&len, status);
+-      DCHECK(U_SUCCESS(status));
+-      if (cat == nullptr) break;
+-      if (std::strcmp(val, cat) == 0) {
+-        DirectHandle<String> value_string =
+-            factory->NewStringFromAsciiChecked(val);
+-        plural_categories->set(index++, *value_string);
+-        break;
+-      }
++  for (size_t i = 0; i < std::size(kPluralCategories); ++i) {
++    if ((categories & (1u << i)) != 0) {
++      DirectHandle<String> value =
++          factory->NewStringFromAsciiChecked(kPluralCategories[i]);
++      plural_categories->set(index++, *value);
+     }
+-  });
++  }
+   DCHECK(count == index);
+ 
+   // 7. Perform ! CreateDataProperty(options, "pluralCategories",
+diff --git a/deps/v8/src/objects/js-plural-rules.h b/deps/v8/src/objects/js-plural-rules.h
+index 394ce68..b874bae 100644
+--- a/deps/v8/src/objects/js-plural-rules.h
++++ b/deps/v8/src/objects/js-plural-rules.h
+@@ -23,7 +23,6 @@
+ #include "src/objects/object-macros.h"
+ 
+ namespace U_ICU_NAMESPACE {
+-class PluralRules;
+ namespace number {
+ class LocalizedNumberFormatter;
+ class LocalizedNumberRangeFormatter;
+@@ -35,6 +34,8 @@ namespace internal {
+ 
+ #include "torque-generated/src/objects/js-plural-rules-tq.inc"
+ 
++struct RustPluralRules;
++
+ class JSPluralRules
+     : public TorqueGeneratedJSPluralRules<JSPluralRules, JSObject> {
+  public:
+@@ -71,7 +72,7 @@ class JSPluralRules
+   static_assert(TypeBit::is_valid(Type::CARDINAL));
+   static_assert(TypeBit::is_valid(Type::ORDINAL));
+ 
+-  DECL_ACCESSORS(icu_plural_rules, Tagged<Managed<icu::PluralRules>>)
++  DECL_ACCESSORS(rust_plural_rules, Tagged<Managed<RustPluralRules>>)
+   DECL_ACCESSORS(icu_number_formatter,
+                  Tagged<Managed<icu::number::LocalizedNumberFormatter>>)
+ 
+diff --git a/deps/v8/src/objects/js-plural-rules.tq b/deps/v8/src/objects/js-plural-rules.tq
+index 6971086..5394c68 100644
+--- a/deps/v8/src/objects/js-plural-rules.tq
++++ b/deps/v8/src/objects/js-plural-rules.tq
+@@ -12,7 +12,7 @@ bitfield struct JSPluralRulesFlags extends uint31 {
+ extern class JSPluralRules extends JSObject {
+   locale: String;
+   flags: SmiTagged<JSPluralRulesFlags>;
+-  icu_plural_rules: Foreign;  // Managed<icu::PluralRules>
++  rust_plural_rules: Foreign;  // Managed<RustPluralRules>
+   icu_number_formatter:
+       Foreign;  // Managed<icu::number::LocalizedNumberFormatter>
+ }
+diff --git a/deps/v8/src/profiler/heap-snapshot-generator.cc b/deps/v8/src/profiler/heap-snapshot-generator.cc
+index ffc5602..6ef7c72 100644
+--- a/deps/v8/src/profiler/heap-snapshot-generator.cc
++++ b/deps/v8/src/profiler/heap-snapshot-generator.cc
+@@ -1072,7 +1072,7 @@ HeapEntry* V8HeapExplorer::AddEntry(Tagged<HeapObject> object) {
+         name = "system / Managed<icu::LocalizedNumberFormatter>";
+         break;
+       case kIcuPluralRulesTag:
+-        name = "system / Managed<icu::PluralRules>";
++        name = "system / Managed<RustPluralRules>";
+         break;
+       case kIcuCollatorTag:
+         name = "system / Managed<RustCollator>";

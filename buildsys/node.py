@@ -109,6 +109,7 @@ PROPERTIES_PATCH = GRAPHEME_PATCH.with_name("icu4x-properties.patch")
 REGEXP_PATCH = GRAPHEME_PATCH.with_name("icu4x-regexp.patch")
 COLLATION_PATCH = GRAPHEME_PATCH.with_name("icu4x-collation.patch")
 LIST_PATCH = GRAPHEME_PATCH.with_name("icu4x-list.patch")
+PLURAL_PATCH = GRAPHEME_PATCH.with_name("icu4x-plural.patch")
 REGEXP_CASE_DATA = "node-regexp-case-data.h"
 
 PRODUCT_PATCHES = (
@@ -238,6 +239,7 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, REGEXP_PATCH)
     _apply_patch(target, COLLATION_PATCH)
     _apply_patch(target, LIST_PATCH)
+    _apply_patch(target, PLURAL_PATCH)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
@@ -318,6 +320,7 @@ def recipe_fingerprint(recipe: dict) -> str:
             "regexp_patch_sha256": hashing.sha256_file(REGEXP_PATCH),
             "collation_patch_sha256": hashing.sha256_file(COLLATION_PATCH),
             "list_patch_sha256": hashing.sha256_file(LIST_PATCH),
+            "plural_patch_sha256": hashing.sha256_file(PLURAL_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -453,7 +456,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
     applied = [
         *apply_product_patches(source, triple), GRAPHEME_PATCH.name, SEGMENTER_PATCH.name,
         NORMALIZATION_PATCH.name, CASING_PATCH.name, PROPERTIES_PATCH.name,
-        REGEXP_PATCH.name, COLLATION_PATCH.name, LIST_PATCH.name,
+        REGEXP_PATCH.name, COLLATION_PATCH.name, LIST_PATCH.name, PLURAL_PATCH.name,
     ]
     details = {
         "built_node": str(binary),

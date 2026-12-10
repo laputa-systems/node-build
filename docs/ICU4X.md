@@ -36,7 +36,12 @@ without a script. Its parts reference the
 original V8 strings by position, preserving repeated elements and lone
 surrogates. Generation uses ICU 78.3's contextual conjunction spelling for
 Hebrew and its contextual disjunction condition for Spanish. Shared locale
-negotiation still uses ICU4C. `Intl.DurationFormat` still uses ICU4C for
+negotiation still uses ICU4C. `Intl.PluralRules` uses locked CLDR cardinal,
+ordinal and range data for category selection. V8 still uses the shared ICU4C
+locale and number-formatting paths to supply rounded operands, including for
+range endpoints. Missing category pairs resolve to `other`, as in stock Node.
+See the [frozen PluralRules contract](../tests/plural-rules-contract.md).
+`Intl.DurationFormat` still uses ICU4C for
 numbers and unit lists; it is a separate consumer. Legacy
 `Intl.v8BreakIterator` and other unmigrated Intl features still use ICU4C.
 

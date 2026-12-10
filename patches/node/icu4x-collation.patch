@@ -1005,9 +1005,7 @@
 +#endif  // V8_OBJECTS_NODE_ICU4X_COLLATOR_H_
 --- a/deps/v8/src/profiler/heap-snapshot-generator.cc
 +++ b/deps/v8/src/profiler/heap-snapshot-generator.cc
-@@ -1075,7 +1075,7 @@
-         name = "system / Managed<icu::PluralRules>";
-         break;
+@@ -1077,5 +1077,5 @@
        case kIcuCollatorTag:
 -        name = "system / Managed<icu::Collator>";
 +        name = "system / Managed<RustCollator>";

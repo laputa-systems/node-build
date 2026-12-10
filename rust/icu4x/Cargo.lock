@@ -241,6 +241,7 @@ dependencies = [
  "icu_list",
  "icu_locale",
  "icu_normalizer",
+ "icu_pattern",
  "icu_plurals",
  "icu_properties",
  "icu_provider",
@@ -430,6 +431,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "785f595c61ef57169a467eeed7b4b6936a66f6cacbb116a96ee86da983251bf4"
 dependencies = [
  "databake",
+ "displaydoc",
+ "either",
  "icu_collections",
  "icu_locale_core",
  "icu_locale_fallback",
@@ -437,6 +440,7 @@ dependencies = [
  "icu_provider",
  "serde",
  "tinystr",
+ "writeable",
  "zerovec",
 ]
 
@@ -608,6 +612,7 @@ dependencies = [
  "litemap",
  "log",
  "ndarray",
+ "num-traits",
  "parse-zoneinfo",
  "potential_utf",
  "serde",
@@ -773,6 +778,7 @@ dependencies = [
  "icu_locale_core",
  "icu_locale_fallback",
  "icu_normalizer",
+ "icu_plurals",
  "icu_properties",
  "icu_provider",
  "icu_segmenter",
@@ -789,6 +795,7 @@ dependencies = [
  "icu_list",
  "icu_locale_fallback",
  "icu_normalizer",
+ "icu_plurals",
  "icu_properties",
  "icu_provider",
  "icu_provider_export",

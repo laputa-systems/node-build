@@ -11,6 +11,7 @@ use icu_normalizer::provider::{
     NormalizerNfcV1, NormalizerNfdDataV1, NormalizerNfdTablesV1, NormalizerNfkdDataV1,
     NormalizerNfkdTablesV1,
 };
+use icu_plurals::provider::MARKERS as PLURAL_MARKERS;
 use icu_properties::provider::{
     PropertyBinaryCaseIgnorableV1, PropertyBinaryCasedV1, PropertyBinaryEmojiModifierV1,
     PropertyBinaryEmojiPresentationV1, PropertyBinaryIdContinueV1, PropertyBinaryIdStartV1,
@@ -75,6 +76,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .into_iter()
         .chain(COLLATION_MARKERS.iter().copied())
         .chain(LIST_MARKERS.iter().copied())
+        .chain(PLURAL_MARKERS.iter().copied())
         .chain(FALLBACK_MARKERS.iter().copied()),
     )
     .export(&provider, BakedExporter::new(output.clone(), options)?)?;
