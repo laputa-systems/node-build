@@ -9,7 +9,8 @@ use icu_plurals::provider::{
 };
 use icu_provider::{marker::ErasedMarker, prelude::*};
 
-use crate::SegmenterData;
+use crate::{SegmenterData, number::{DigitOptions, plural_decimal}};
+use fixed_decimal::Decimal;
 
 const CATEGORIES: [PluralCategory; 6] = [
     PluralCategory::Zero,
@@ -23,6 +24,7 @@ const OTHER: u32 = 5;
 
 #[derive(Debug)]
 pub struct PluralRules {
+    locale: Locale,
     rules: DataPayload<ErasedMarker<PluralRulesData<'static>>>,
     ranges: DataPayload<PluralsRangesV1>,
 }
@@ -74,11 +76,11 @@ impl PluralRules {
             Err(error) => return Err(error),
         };
         let rules = if ordinal {
-            load_rules::<PluralsOrdinalV1>(locale.id)?
+            load_rules::<PluralsOrdinalV1>(locale.id.clone())?
         } else {
-            load_rules::<PluralsCardinalV1>(locale.id)?
+            load_rules::<PluralsCardinalV1>(locale.id.clone())?
         };
-        Ok(Self { rules, ranges })
+        Ok(Self { locale, rules, ranges })
     }
 
     fn rule(&self, category: PluralCategory) -> Option<&Rule<'_>> {
@@ -114,6 +116,32 @@ impl PluralRules {
     pub(crate) fn category(&self, operands: &[f64; 7]) -> PluralCategory {
         CATEGORIES[self.select(operands) as usize]
     }
+}
+
+pub(crate) fn decimal_operands(decimal: &Decimal, exponent: i16) -> Option<[f64; 7]> {
+    let digit = |position: i16| u64::from(decimal.digit_at(position - exponent));
+    let integer = (0..=(decimal.nonzero_magnitude_start() + exponent).min(17))
+        .rev()
+        .fold(0_u64, |acc, position| 10 * acc + digit(position));
+    let width = (-*decimal.magnitude_range().start() - exponent).max(0);
+    let significant_width = (-decimal.nonzero_magnitude_end() - exponent).max(0);
+    let fraction = |width| {
+        let mut value = 0_u64;
+        for position in 1..=width {
+            if value > 1_000_000_000_000_000_000 {
+                break;
+            }
+            value = 10 * value + digit(-position);
+        }
+        value
+    };
+    let mut trimmed_fraction = fraction(significant_width);
+    while trimmed_fraction != 0 && trimmed_fraction % 10 == 0 {
+        trimmed_fraction /= 10;
+    }
+    let n = format!("{decimal}e{exponent}").parse::<f64>().ok()?.abs();
+    Some([n, integer as f64, f64::from(width), f64::from(significant_width),
+          fraction(width) as f64, trimmed_fraction as f64, f64::from(exponent)])
 }
 
 /// Returns a new rule set, or null if the input or baked data is invalid.
@@ -178,17 +206,17 @@ pub unsafe extern "C" fn node_icu4x_plural_categories(rules: *const PluralRules)
 ///
 /// # Safety
 /// Non-null aligned pointers must remain live and shared-readable for the call.
-/// Each operand vector must contain seven doubles: n, i, v, w, f, t, e.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn node_icu4x_plural_select(
     rules: *const PluralRules,
-    first: *const [f64; 7],
-    second: *const [f64; 7],
+    digits: *const DigitOptions,
+    first: f64,
+    second: *const f64,
 ) -> u32 {
     if rules.is_null()
-        || first.is_null()
+        || digits.is_null()
         || !rules.is_aligned()
-        || !first.is_aligned()
+        || !digits.is_aligned()
         || !second.is_aligned()
     {
         return u32::MAX;
@@ -196,14 +224,21 @@ pub unsafe extern "C" fn node_icu4x_plural_select(
     panic::catch_unwind(|| {
         // SAFETY: the caller keeps the rule set live and shared-readable.
         let rules = unsafe { &*rules };
-        // SAFETY: the caller keeps the first vector live and shared-readable.
-        let first = unsafe { &*first };
-        let start = rules.select(first);
+        // SAFETY: the caller keeps the options live and shared-readable.
+        let digits = unsafe { &*digits };
+        let select = |number: f64| {
+            if !number.is_finite() {
+                return Some(OTHER);
+            }
+            let (decimal, exponent) = plural_decimal(&rules.locale, digits, number)?;
+            Some(rules.select(&decimal_operands(&decimal, exponent)?))
+        };
+        let Some(start) = select(first) else { return u32::MAX };
         if second.is_null() {
             return start;
         }
-        // SAFETY: the caller keeps the optional non-null second vector readable.
-        let end = rules.select(unsafe { &*second });
+        // SAFETY: the caller keeps the optional non-null second value readable.
+        let Some(end) = select(unsafe { *second }) else { return u32::MAX };
         let pair = UnvalidatedPluralRange::from_range(
             CATEGORIES[start as usize].into(),
             CATEGORIES[end as usize].into(),

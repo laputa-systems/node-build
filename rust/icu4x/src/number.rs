@@ -457,6 +457,60 @@ fn parse_decimal(text: &str) -> Option<Decimal> {
 
 type EmitPart = unsafe extern "C" fn(*mut c_void, u8, u8, *const c_char, usize);
 
+fn round_with_notation(
+    input: Decimal, digits: &DigitOptions, compact: Option<&CompactDecimalFormatter>,
+) -> Option<(Decimal, i16)> {
+    let interval = i16::from(digits.exponent_interval);
+    let exponent_for = |magnitude: i16| {
+        if let Some(compact) = compact {
+            Some(i16::from(compact.compact_exponent_for_magnitude(magnitude)))
+        } else if interval != 0 {
+            magnitude.div_euclid(interval).checked_mul(interval)
+        } else {
+            Some(0)
+        }
+    };
+    let exponent = exponent_for(input.nonzero_magnitude_start())?;
+    let round = |exponent: i16| {
+        let mut value = input.clone();
+        value.trim_start();
+        value.trim_end();
+        value.multiply_pow10(exponent.checked_neg()?);
+        digits.round(value)
+    };
+    let value = round(exponent)?;
+    let magnitude = value.nonzero_magnitude_start().checked_add(exponent)?;
+    let rounded_exponent = exponent_for(magnitude)?;
+    if rounded_exponent > exponent && !value.is_zero() {
+        return Some((round(rounded_exponent)?, rounded_exponent));
+    }
+    Some((value, exponent))
+}
+
+fn compact_formatter(
+    locale: &Locale, compact: u8, grouping: GroupingStrategy,
+) -> Option<Option<CompactDecimalFormatter>> {
+    Some(match compact {
+        0 => None,
+        1 => Some(CompactDecimalFormatter::try_new_short_unstable(
+            &NumberData, locale.into(), grouping.into(),
+        ).ok()?),
+        2 => Some(CompactDecimalFormatter::try_new_long_unstable(
+            &NumberData, locale.into(), grouping.into(),
+        ).ok()?),
+        _ => return None,
+    })
+}
+
+pub(crate) fn plural_decimal(
+    locale: &Locale, digits: &DigitOptions, number: f64,
+) -> Option<(Decimal, i16)> {
+    let input = increment_input(number, digits.increment)
+        .or_else(|| parse_decimal(&number.to_string()))?;
+    let compact = compact_formatter(locale, digits.compact, GroupingStrategy::Never)?;
+    round_with_notation(input, digits, compact.as_ref())
+}
+
 fn render_decimal(
     locale: &Locale, digits: &DigitOptions, grouping: u8, sign: u8, text: &str,
     numeric_input: f64, measure: Option<Measure<'_>>,
@@ -531,40 +585,8 @@ fn render_decimal(
             input.multiply_pow10(2);
         }
         let interval = i16::from(digits.exponent_interval);
-        let compact = match digits.compact {
-            0 => None,
-            1 => Some(CompactDecimalFormatter::try_new_short_unstable(
-                &NumberData, locale.into(), grouping.into(),
-            ).ok()?),
-            2 => Some(CompactDecimalFormatter::try_new_long_unstable(
-                &NumberData, locale.into(), grouping.into(),
-            ).ok()?),
-            _ => return None,
-        };
-        let exponent_for = |magnitude: i16| {
-            if let Some(compact) = &compact {
-                Some(i16::from(compact.compact_exponent_for_magnitude(magnitude)))
-            } else if interval != 0 {
-                magnitude.div_euclid(interval).checked_mul(interval)
-            } else {
-                Some(0)
-            }
-        };
-        let mut exponent = exponent_for(input.nonzero_magnitude_start())?;
-        let round = |exponent: i16| {
-            let mut value = input.clone();
-            value.trim_start();
-            value.trim_end();
-            value.multiply_pow10(exponent.checked_neg()?);
-            digits.round(value)
-        };
-        let mut value = round(exponent)?;
-        let rounded_magnitude = value.nonzero_magnitude_start().checked_add(exponent)?;
-        let rounded_exponent = exponent_for(rounded_magnitude)?;
-        if rounded_exponent > exponent && !value.is_zero() {
-            exponent = rounded_exponent;
-            value = round(exponent)?;
-        }
+        let compact = compact_formatter(locale, digits.compact, grouping)?;
+        let (mut value, exponent) = round_with_notation(input, digits, compact.as_ref())?;
         output.2 = value.sign() == fixed_decimal::Sign::Negative && !value.is_zero();
         if measure.is_some() {
             let mut plural_value = value.clone();

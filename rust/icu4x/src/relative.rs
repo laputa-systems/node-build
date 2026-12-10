@@ -19,7 +19,7 @@ use icu_pattern::PatternItem;
 use icu_provider::{marker::ErasedMarker, prelude::*};
 use writeable::{Part as DecimalPart, PartsWrite, Writeable};
 
-use crate::{SegmenterData, plurals::PluralRules};
+use crate::{SegmenterData, plurals::{PluralRules, decimal_operands}};
 
 include!("relative_markers.rs");
 
@@ -265,15 +265,8 @@ fn rounded_offset(offset: f64, max_fraction: i16) -> Option<(Decimal, [f64; 7])>
         -max_fraction, SignedRoundingMode::Unsigned(UnsignedRoundingMode::HalfEven),
     );
     decimal.trim_end();
-    let integer = (0..=decimal.nonzero_magnitude_start().min(17))
-        .rev()
-        .fold(0_u64, |acc, pos| 10 * acc + u64::from(decimal.digit_at(pos)));
-    let width = -decimal.nonzero_magnitude_end().min(0);
-    let fraction = (1..=width)
-        .fold(0_u64, |acc, pos| 10 * acc + u64::from(decimal.digit_at(-pos)));
-    let n = decimal.to_string().parse().ok()?;
-    Some((decimal, [n, integer as f64, f64::from(width), f64::from(width),
-                    fraction as f64, fraction as f64, 0.0]))
+    let operands = decimal_operands(&decimal, 0)?;
+    Some((decimal, operands))
 }
 
 #[cfg(test)]

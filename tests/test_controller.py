@@ -519,6 +519,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.DISPLAY_NAMES_CLOSURE_PATCH),
                     (source, node.RESOLVED_LOCALE_PATCH),
                     (source, node.RELATIVE_CLOSURE_PATCH),
+                    (source, node.PLURAL_CLOSURE_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -694,6 +695,9 @@ class ConfigureMarkerTest(unittest.TestCase):
             ).hexdigest(),
             "relative_closure_patch_sha256": hashlib.sha256(
                 node.RELATIVE_CLOSURE_PATCH.read_bytes()
+            ).hexdigest(),
+            "plural_closure_patch_sha256": hashlib.sha256(
+                node.PLURAL_CLOSURE_PATCH.read_bytes()
             ).hexdigest(),
             "patch_level": 5,
             "recipe": recipe,

@@ -138,6 +138,7 @@ DEFAULT_LOCALE_PATCH = GRAPHEME_PATCH.with_name("icu4x-default-locale.patch")
 DISPLAY_NAMES_CLOSURE_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-names-closure.patch")
 RESOLVED_LOCALE_PATCH = GRAPHEME_PATCH.with_name("icu4x-resolved-locale.patch")
 RELATIVE_CLOSURE_PATCH = GRAPHEME_PATCH.with_name("icu4x-relative-closure.patch")
+PLURAL_CLOSURE_PATCH = GRAPHEME_PATCH.with_name("icu4x-plural-closure.patch")
 REGEXP_CASE_DATA = "node-regexp-case-data.h"
 
 PRODUCT_PATCHES = (
@@ -300,6 +301,7 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, DISPLAY_NAMES_CLOSURE_PATCH)
     _apply_patch(target, RESOLVED_LOCALE_PATCH)
     _apply_patch(target, RELATIVE_CLOSURE_PATCH)
+    _apply_patch(target, PLURAL_CLOSURE_PATCH)
     stack_marker.write_bytes(stack_fingerprint)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
@@ -412,6 +414,7 @@ def recipe_fingerprint(recipe: dict) -> str:
             "display_names_closure_patch_sha256": hashing.sha256_file(DISPLAY_NAMES_CLOSURE_PATCH),
             "resolved_locale_patch_sha256": hashing.sha256_file(RESOLVED_LOCALE_PATCH),
             "relative_closure_patch_sha256": hashing.sha256_file(RELATIVE_CLOSURE_PATCH),
+            "plural_closure_patch_sha256": hashing.sha256_file(PLURAL_CLOSURE_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -567,6 +570,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         DISPLAY_NAMES_CLOSURE_PATCH.name,
         RESOLVED_LOCALE_PATCH.name,
         RELATIVE_CLOSURE_PATCH.name,
+        PLURAL_CLOSURE_PATCH.name,
     ]
     details = {
         "built_node": str(binary),

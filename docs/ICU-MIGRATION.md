@@ -129,6 +129,10 @@ and three-digit region inputs as well as the global inventory.
 PluralRules resolves locales against the cardinal locale inventory in locked
 CLDR data rather than enumerating ICU resources at startup. The root entry
 supplies rules but is not itself an available locale.
+PluralRules and NumberFormat share Rust fixed-point rounding for fraction
+and significant digits, rounding increments, and notation. PluralRules
+selects single and range categories from the rounded decimal operands
+without an ICU4C formatter. The frozen stock corpus still matches.
 
 RelativeTimeFormat rounds the absolute offset with Rust's fixed-point decimal
 arithmetic before selecting the pattern and writing localized number parts.
