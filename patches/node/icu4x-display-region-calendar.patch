@@ -1,6 +1,6 @@
 --- a/deps/v8/src/objects/js-display-names.cc
 +++ b/deps/v8/src/objects/js-display-names.cc
-@@ -26,6 +26,8 @@
+@@ -26,8 +26,10 @@
  #include "unicode/measfmt.h"
  #include "unicode/timezone.h"
  #include "unicode/tznames.h"
@@ -9,61 +9,172 @@
  #include "unicode/unistr.h"
 +#include "unicode/ures.h"
  #include "unicode/uscript.h"
-@@ -160,28 +162,70 @@
+ 
+ namespace v8 {
+@@ -160,131 +162,125 @@
    }
  };
  
 -class RegionNames : public LocaleDisplayNamesCommon {
-+class RegionCalendarNames : public DisplayNamesInternal {
++class StaticDisplayNames : public DisplayNamesInternal {
   public:
 -  RegionNames(const icu::Locale& locale, JSDisplayNames::Style style,
 -              bool fallback, bool dialect)
 -      : LocaleDisplayNamesCommon(locale, style, fallback, dialect) {}
-+  RegionCalendarNames(const icu::Locale& locale, JSDisplayNames::Style style,
-+                      bool fallback, Type type)
+-
+-  ~RegionNames() override = default;
+-
+-  const char* type() const override { return "region"; }
+-
+-  Maybe<icu::UnicodeString> of(Isolate* isolate,
+-                               const char* code) const override {
+-    std::string code_str(code);
+-    if (!IsUnicodeRegionSubtag(code_str)) {
+-      THROW_NEW_ERROR(isolate,
+-                      NewRangeError(MessageTemplate::kInvalidArgument));
++  StaticDisplayNames(const icu::Locale& locale, JSDisplayNames::Style style,
++                     bool fallback, Type type)
 +      : locale_(locale),
 +        language_tag_(Intl::ToLanguageTag(locale).FromJust()),
 +        short_style_(style != JSDisplayNames::Style::kLong),
 +        fallback_(fallback),
-+        is_calendar_(type == Type::kCalendar),
-+        has_name_data_(HasNameData(is_calendar_)) {}
++        type_(type) {
++    switch (type_) {
++      case Type::kRegion:
++        has_name_data_ = HasNameData(
++            U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "region", "root");
++        break;
++      case Type::kCalendar:
++      case Type::kScript:
++        has_name_data_ = HasNameData(
++            U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "lang", "root");
++        break;
++      case Type::kCurrency:
++        has_name_data_ = true;
++        if (!HasNameData(U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "curr", "de")) {
++          language_tag_ = "en";
++        }
++        break;
++      default:
++        UNREACHABLE();
+     }
+-
+-    icu::UnicodeString result;
+-    locale_display_names()->regionDisplayName(code_str.c_str(), result);
+-    return Just(result);
+   }
+-};
+-
+-class ScriptNames : public LocaleDisplayNamesCommon {
+- public:
+-  ScriptNames(const icu::Locale& locale, JSDisplayNames::Style style,
+-              bool fallback, bool dialect)
+-      : LocaleDisplayNamesCommon(locale, style, fallback, dialect) {}
  
--  ~RegionNames() override = default;
+-  ~ScriptNames() override = default;
 +  const char* type() const override {
-+    return is_calendar_ ? "calendar" : "region";
++    switch (type_) {
++      case Type::kRegion: return "region";
++      case Type::kCalendar: return "calendar";
++      case Type::kScript: return "script";
++      case Type::kCurrency: return "currency";
++      default: UNREACHABLE();
++    }
 +  }
  
--  const char* type() const override { return "region"; }
+-  const char* type() const override { return "script"; }
 +  icu::Locale locale() const override { return locale_; }
  
    Maybe<icu::UnicodeString> of(Isolate* isolate,
                                 const char* code) const override {
      std::string code_str(code);
--    if (!IsUnicodeRegionSubtag(code_str)) {
-+    if (!(is_calendar_ ? Intl::IsWellFormedCalendar(code_str)
-+                       : IsUnicodeRegionSubtag(code_str))) {
+-    if (!IsUnicodeScriptSubtag(code_str)) {
++    uint32_t kind;
++    bool valid;
++    switch (type_) {
++      case Type::kRegion:
++        kind = NODE_ICU4X_DISPLAY_REGION;
++        valid = IsUnicodeRegionSubtag(code_str);
++        break;
++      case Type::kCalendar:
++        kind = NODE_ICU4X_DISPLAY_CALENDAR;
++        valid = Intl::IsWellFormedCalendar(code_str);
++        break;
++      case Type::kScript:
++        kind = NODE_ICU4X_DISPLAY_SCRIPT;
++        valid = IsUnicodeScriptSubtag(code_str);
++        break;
++      case Type::kCurrency:
++        kind = NODE_ICU4X_DISPLAY_CURRENCY;
++        valid = Intl::IsWellFormedCurrency(code_str);
++        break;
++      default:
++        UNREACHABLE();
++    }
++    if (!valid) {
        THROW_NEW_ERROR(isolate,
                        NewRangeError(MessageTemplate::kInvalidArgument));
      }
  
 -    icu::UnicodeString result;
--    locale_display_names()->regionDisplayName(code_str.c_str(), result);
+-    locale_display_names()->scriptDisplayName(code_str.c_str(), result);
 -    return Just(result);
+-  }
+-};
+-
+-class KeyValueDisplayNames : public LocaleDisplayNamesCommon {
+- public:
+-  KeyValueDisplayNames(const icu::Locale& locale, JSDisplayNames::Style style,
+-                       bool fallback, bool dialect, const char* key,
+-                       bool prevent_fallback)
+-      : LocaleDisplayNamesCommon(locale, style, fallback, dialect),
+-        key_(key),
+-        prevent_fallback_(prevent_fallback) {}
+-
+-  ~KeyValueDisplayNames() override = default;
+-
+-  const char* type() const override { return key_.c_str(); }
+-
+-  Maybe<icu::UnicodeString> of(Isolate* isolate,
+-                               const char* code) const override {
+-    std::string code_str(code);
+-    icu::UnicodeString result;
+-    locale_display_names()->keyValueDisplayName(key_.c_str(), code_str.c_str(),
+-                                                result);
+-    // Work around the issue that the keyValueDisplayNames ignore no
+-    // substitution and always fallback.
+-    if (prevent_fallback_ && (result.length() == 3) &&
+-        (code_str.length() == 3) &&
+-        (result == icu::UnicodeString(code_str.c_str(), -1, US_INV))) {
+-      result.setToBogus();
 +    std::string_view key = code_str;
-+    if (is_calendar_) {
++    std::string upper;
++    if (type_ == Type::kCalendar) {
 +      if (key == "gregory") key = "gregorian";
 +      if (key == "ethioaa") key = "ethiopic-amete-alem";
-+    }
++    } else if (type_ == Type::kCurrency) {
++      upper = code_str;
++      for (char& c : upper) {
++        if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
++      }
++      key = upper;
+     }
+-
+-    return Just(result);
 +    if (has_name_data_) {
 +      const auto name = node_icu4x_display_locale_name(
 +          language_tag_.data(), language_tag_.size(), key.data(), key.size(),
-+          is_calendar_, short_style_);
++          kind, short_style_);
 +      if (name.data) {
-+        return Just(icu::UnicodeString::fromUTF8(
-+            icu::StringPiece(name.data, static_cast<int32_t>(name.length))));
++        std::string_view label(name.data, name.length);
++        if (type_ != Type::kCurrency || label != code_str || fallback_) {
++          return Just(icu::UnicodeString::fromUTF8(
++              icu::StringPiece(name.data, static_cast<int32_t>(name.length))));
++        }
 +      }
 +    }
 +    if (fallback_) {
++      if (type_ == Type::kCurrency) key = code_str;
 +      return Just(icu::UnicodeString(
 +          key.data(), static_cast<int32_t>(key.size()), US_INV));
 +    }
@@ -71,36 +182,43 @@
 +    missing.setToBogus();
 +    return Just(missing);
    }
-+
-+ private:
-+  static bool HasNameData(bool calendar) {
-+    const char* package = calendar ? U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "lang"
-+                                   : U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "region";
+ 
+  private:
+-  std::string key_;
+-  bool prevent_fallback_;
+-};
+-
+-class CurrencyNames : public KeyValueDisplayNames {
+- public:
+-  CurrencyNames(const icu::Locale& locale, JSDisplayNames::Style style,
+-                bool fallback, bool dialect)
+-      : KeyValueDisplayNames(locale, style, fallback, dialect, "currency",
+-                             fallback == false) {}
+-
+-  ~CurrencyNames() override = default;
+-
+-  Maybe<icu::UnicodeString> of(Isolate* isolate,
+-                               const char* code) const override {
+-    std::string code_str(code);
+-    if (!Intl::IsWellFormedCurrency(code_str)) {
+-      THROW_NEW_ERROR(isolate,
+-                      NewRangeError(MessageTemplate::kInvalidArgument));
+-    }
+-    return KeyValueDisplayNames::of(isolate, code);
++  static bool HasNameData(const char* package, const char* locale) {
 +    UErrorCode status = U_ZERO_ERROR;
-+    ures_close(ures_openDirect(package, "root", &status));
++    ures_close(ures_openDirect(package, locale, &status));
 +    return U_SUCCESS(status);
-+  }
-+
-+  icu::Locale locale_;
-+  std::string language_tag_;
-+  bool short_style_;
-+  bool fallback_;
-+  bool is_calendar_;
-+  bool has_name_data_;
- };
- 
- class ScriptNames : public LocaleDisplayNamesCommon {
-@@ -263,30 +307,6 @@
    }
- };
- 
+-};
+-
 -class CalendarNames : public KeyValueDisplayNames {
 - public:
 -  CalendarNames(const icu::Locale& locale, JSDisplayNames::Style style,
 -                bool fallback, bool dialect)
 -      : KeyValueDisplayNames(locale, style, fallback, dialect, "calendar",
 -                             false) {}
--
+ 
 -  ~CalendarNames() override = default;
 -
 -  Maybe<icu::UnicodeString> of(Isolate* isolate,
@@ -116,24 +234,28 @@
 -                                                       ? "ethiopic-amete-alem"
 -                                                       : code);
 -  }
--};
--
++  icu::Locale locale_;
++  std::string language_tag_;
++  bool short_style_;
++  bool fallback_;
++  Type type_;
++  bool has_name_data_;
+ };
+ 
  class DateTimeFieldNames : public DisplayNamesInternal {
-  public:
-   DateTimeFieldNames(const icu::Locale& locale, uint32_t width)
-@@ -327,13 +347,12 @@
+@@ -327,13 +323,10 @@
      case Type::kLanguage:
        return new LanguageNames(locale, style, fallback, dialect);
      case Type::kRegion:
 -      return new RegionNames(locale, style, fallback, false);
 +    case Type::kCalendar:
-+      return new RegionCalendarNames(locale, style, fallback, type);
      case Type::kScript:
-       return new ScriptNames(locale, style, fallback, false);
+-      return new ScriptNames(locale, style, fallback, false);
      case Type::kCurrency:
-       return new CurrencyNames(locale, style, fallback, false);
+-      return new CurrencyNames(locale, style, fallback, false);
 -    case Type::kCalendar:
 -      return new CalendarNames(locale, style, fallback, false);
++      return new StaticDisplayNames(locale, style, fallback, type);
      case Type::kDateTimeField:
        static_assert(static_cast<uint32_t>(JSDisplayNames::Style::kLong) == 0);
        static_assert(static_cast<uint32_t>(JSDisplayNames::Style::kShort) == 1);

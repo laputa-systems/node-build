@@ -100,22 +100,33 @@ int main(int argc, char** argv) {
   std::cout << "Unicode properties ABI passed\n";
 
   const auto region = node_icu4x_display_locale_name(
-      "en", 2, "GB", 2, false, true);
+      "en", 2, "GB", 2, NODE_ICU4X_DISPLAY_REGION, true);
   const auto calendar = node_icu4x_display_locale_name(
-      "en", 2, "gregorian", 9, true, false);
+      "en", 2, "gregorian", 9, NODE_ICU4X_DISPLAY_CALENDAR, false);
   const auto missing = [](NodeIcu4xDisplayLocaleName name) {
     return name.data == nullptr && name.length == 0;
   };
   if (!region.data || std::string_view(region.data, region.length) != "UK" ||
       !calendar.data ||
       std::string_view(calendar.data, calendar.length) != "Gregorian Calendar" ||
-      !missing(node_icu4x_display_locale_name("en", 2, "999", 3, false, false)) ||
-      !missing(node_icu4x_display_locale_name(nullptr, 2, "GB", 2, false, true)) ||
-      !missing(node_icu4x_display_locale_name("en", 2, "\xff", 1, false, true))) {
+      !missing(node_icu4x_display_locale_name("en", 2, "999", 3, NODE_ICU4X_DISPLAY_REGION, false)) ||
+      !missing(node_icu4x_display_locale_name(nullptr, 2, "GB", 2, NODE_ICU4X_DISPLAY_REGION, true)) ||
+      !missing(node_icu4x_display_locale_name("en", 2, "\xff", 1, NODE_ICU4X_DISPLAY_REGION, true))) {
     std::cerr << "DisplayNames region/calendar ABI witness failed\n";
     return 1;
   }
   std::cout << "DisplayNames region/calendar ABI passed\n";
+
+  const auto script = node_icu4x_display_locale_name(
+      "en", 2, "Saur", 4, NODE_ICU4X_DISPLAY_SCRIPT, false);
+  const auto currency = node_icu4x_display_locale_name(
+      "en", 2, "USD", 3, NODE_ICU4X_DISPLAY_CURRENCY, true);
+  if (!script.data || std::string_view(script.data, script.length) != "Sourashtra" ||
+      !currency.data || std::string_view(currency.data, currency.length) != "US Dollar") {
+    std::cerr << "DisplayNames script/currency ABI witness failed\n";
+    return 1;
+  }
+  std::cout << "DisplayNames script/currency ABI passed\n";
 
   std::ifstream corpus(argv[1]);
   if (!corpus) return 2;

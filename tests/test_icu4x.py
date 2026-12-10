@@ -58,6 +58,14 @@ class ICU4XProducerTest(unittest.TestCase):
                 "cldr-localenames-full/main/en/localeDisplayNames.json",
                 '{"main":{"en":{"localeDisplayNames":{"types":{"calendar":{"roc":"Minguo","core":"not a calendar"}}}}}}',
             )
+            archive.writestr(
+                "cldr-localenames-full/main/en/scripts.json",
+                '{"main":{"en":{"localeDisplayNames":{"scripts":{"Saur":"Saurashtra"}}}}}',
+            )
+            archive.writestr(
+                "cldr-numbers-full/main/en/currencies.json",
+                '{"main":{"en":{"numbers":{"currencies":{"USD":{"displayName":"US Dollar"}}}}}}',
+            )
             for locale, fields in (
                 ("und", {field: {"displayName": field} for field in icu4x.display_fields.FIELDS}),
                 ("en-001", {"week-short": {"displayName": "wk."}}),
@@ -177,6 +185,8 @@ class ICU4XProducerTest(unittest.TestCase):
         names = result.with_name("display_locale_names.rs").read_text()
         self.assertIn('"Myanmar"', names)
         self.assertIn('"Minguo"', names)
+        self.assertIn('"Sourashtra"', names)
+        self.assertIn('"US Dollar"', names)
         self.assertNotIn('"not a calendar"', names)
         keywords = result.with_name("node-collation-keywords.h").read_text()
         self.assertIn('kAllCollations = "compat emoji eor phonebk"', keywords)

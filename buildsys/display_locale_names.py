@@ -64,18 +64,34 @@ def generate(cldr: Path, output: Path) -> None:
         defaults = set(read("cldr-core/defaultContent.json")["defaultContent"])
         regions: dict[str, dict[str, str]] = {}
         calendars: dict[str, dict[str, str]] = {}
+        scripts: dict[str, dict[str, str]] = {}
+        currencies: dict[str, dict[str, str]] = {}
         for path in archive.namelist():
+            if path.startswith("cldr-numbers-full/main/") and path.endswith("/currencies.json"):
+                locale = path.split("/")[2]
+                entries = read(path)["main"][locale]["numbers"]["currencies"]
+                currencies[locale] = {
+                    code: entry["displayName"]
+                    for code, entry in entries.items() if "displayName" in entry
+                }
             if not path.startswith("cldr-localenames-full/main/"):
                 continue
             locale = path.split("/")[2]
             if path.endswith("/territories.json"):
                 regions[locale] = read(path)["main"][locale]["localeDisplayNames"]["territories"]
+            elif path.endswith("/scripts.json"):
+                scripts[locale] = read(path)["main"][locale]["localeDisplayNames"]["scripts"]
+                if scripts[locale].get("Saur") == "Saurashtra":
+                    scripts[locale]["Saur"] = "Sourashtra"
             elif path.endswith("/localeDisplayNames.json"):
                 types = read(path)["main"][locale]["localeDisplayNames"].get("types", {})
                 calendars[locale] = {key: name for key, name in types.get("calendar", {}).items() if key != "core"}
 
     with output.open("w", encoding="utf-8") as rust:
-        for kind, bundles, aliases in (("region", regions, REGION_ALIASES), ("calendar", calendars, {})):
+        for kind, bundles, aliases in (
+            ("region", regions, REGION_ALIASES), ("calendar", calendars, {}),
+            ("script", scripts, {}), ("currency", currencies, {}),
+        ):
             codes, labels, rows, index = _tables(bundles, parents, likely, defaults, aliases)
             rust.write(f"mod {kind} {{\n")
             rust.write(f"pub const CODES: &[&str] = &{json.dumps(codes)};\n")

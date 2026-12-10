@@ -16,8 +16,7 @@
  #include "unicode/localebuilder.h"
  #include "unicode/locdspnm.h"
  #include "unicode/measfmt.h"
-@@ -287,66 +287,12 @@
-   }
+@@ -288,65 +288,11 @@
  };
  
 -UDateTimePGDisplayWidth StyleToUDateTimePGDisplayWidth(

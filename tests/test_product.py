@@ -275,7 +275,8 @@ class QualificationReceiptTest(unittest.TestCase):
             patch.object(
                 qualify_runner, "check_display_region_calendar_contract",
                 return_value=smoke.SmokeFinding(
-                    "display-region-calendar-contract", True, "shipped small-ICU region and calendar naming matches",
+                    "display-region-calendar-contract", True,
+                    "shipped small-ICU region, calendar, script and currency naming matches",
                 ),
             ) as display_region_calendar,
             patch.object(
@@ -348,7 +349,7 @@ class QualificationReceiptTest(unittest.TestCase):
                     {"name": "duration-format-contract", "ok": True, "detail": "shipped small-ICU duration formatting matches"},
                     {"name": "display-fields-contract", "ok": True, "detail": "stock date-time field naming matches"},
                     {"name": "display-region-calendar-contract", "ok": True,
-                     "detail": "shipped small-ICU region and calendar naming matches"},
+                     "detail": "shipped small-ICU region, calendar, script and currency naming matches"},
                     {"name": "temporal-zoneinfo-contract", "ok": True,
                      "detail": "stock Temporal time-zone conversions matches"},
                 ],

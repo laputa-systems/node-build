@@ -18,15 +18,24 @@ if (inventory) {
   calendar.push(...codes.calendar);
 }
 
+const script = ['Latn', 'latn', 'Arab', 'Cyrl', 'Hans', 'Hant', 'Saur', 'Qaaa', ''];
+const currency = ['USD', 'usd', 'EUR', 'JPY', 'MYR', 'ADP', 'XXX', 'ZZZ', 'zzz'];
+const cases = [['region', region], ['calendar', calendar]];
+if (!inventory) cases.push(['script', script], ['currency', currency]);
+const invalid = {
+  region: ['', 'USA', '12', 'éé'],
+  calendar: ['', 'ab', 'gregorian', 'bad_abc'],
+  script: ['Lat', 'Latnn', '12ab'],
+  currency: ['', 'US', 'USDD', '12a'],
+};
 let separator = '[\n';
-for (const [type, codes] of [['region', region], ['calendar', calendar]]) {
+for (const [type, codes] of cases) {
   for (const locales of requests) {
     for (const localeMatcher of ['lookup', 'best fit']) {
       for (const style of ['long', 'short', 'narrow']) {
         for (const fallback of ['code', 'none']) {
           const display = new Intl.DisplayNames(locales, { type, style, fallback, localeMatcher });
-          const invalid = type === 'region' ? ['', 'USA', '12', 'éé'] : ['', 'ab', 'gregorian', 'bad_abc'];
-          for (const code of invalid) assert.throws(() => display.of(code), RangeError);
+          for (const code of invalid[type]) assert.throws(() => display.of(code), RangeError);
           assert.equal(display.of({ toString: () => codes[0] }), display.of(codes[0]));
           process.stdout.write(separator + JSON.stringify([
             display.resolvedOptions(), codes.map(code => display.of(code)),
