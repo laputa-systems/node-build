@@ -95,6 +95,9 @@ shipped ICU 78.3 profile and no longer enumerate ICU resources at runtime.
 These lists retain legacy names such as `Asia/Katmandu`, independently of the
 primary identifier used by Temporal. The locale contract checks all two-letter
 and three-digit region inputs as well as the global inventory.
+PluralRules resolves locales against the cardinal locale inventory in locked
+CLDR data rather than enumerating ICU resources at startup. The root entry
+supplies rules but is not itself an available locale.
 
 The streaming TextDecoder contract freezes stock Node 26.14.0 and the
 published small-ICU runtime separately. Run `node tests/text-decoder-contract.cjs`

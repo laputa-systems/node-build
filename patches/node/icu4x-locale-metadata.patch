@@ -446,6 +446,65 @@
 
    // Perform ! CreateDataPropertyOrThrow(info, "firstDay", fd).
    CHECK(JSReceiver::CreateDataProperty(
+--- a/deps/v8/src/objects/js-plural-rules.cc
++++ b/deps/v8/src/objects/js-plural-rules.cc
+@@ -12,6 +12,7 @@
+ #include <memory>
+
+ #include "node-icu4x.h"
++#include "src/base/lazy-instance.h"
+ #include "src/execution/isolate-inl.h"
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/js-number-format.h"
+@@ -23,7 +24,6 @@
+ #include "unicode/locid.h"
+ #include "unicode/numberformatter.h"
+ #include "unicode/numberrangeformatter.h"
+-#include "unicode/plurrule.h"
+ #include "unicode/unumberformatter.h"
+ #pragma GCC diagnostic pop
+
+@@ -363,36 +363,14 @@
+
+ namespace {
+
+-class PluralRulesAvailableLocales {
+- public:
+-  PluralRulesAvailableLocales() {
+-    UErrorCode status = U_ZERO_ERROR;
+-    std::unique_ptr<icu::StringEnumeration> locales(
+-        icu::PluralRules::getAvailableLocales(status));
+-    DCHECK(U_SUCCESS(status));
+-    int32_t len = 0;
+-    const char* locale = nullptr;
+-    while ((locale = locales->next(&len, status)) != nullptr &&
+-           U_SUCCESS(status)) {
+-      std::string str(locale);
+-      if (len > 3) {
+-        std::replace(str.begin(), str.end(), '_', '-');
+-      }
+-      set_.insert(std::move(str));
+-    }
+-  }
+-  const std::set<std::string>& Get() const { return set_; }
+-
+- private:
+-  std::set<std::string> set_;
+-};
++#include "node-locale-metadata.h"
+
+ }  // namespace
+
+ const std::set<std::string>& JSPluralRules::GetAvailableLocales() {
+-  static base::LazyInstance<PluralRulesAvailableLocales>::type
+-      available_locales = LAZY_INSTANCE_INITIALIZER;
+-  return available_locales.Pointer()->Get();
++  static base::LeakyObject<std::set<std::string>> locales(
++      std::begin(kPluralLocales), std::end(kPluralLocales));
++  return *locales.get();
+ }
+
+ }  // namespace internal
 --- /dev/null
 +++ b/deps/v8/src/objects/node-time-zone-inventory.h
 @@ -0,0 +1,475 @@

@@ -7,12 +7,13 @@ WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 def generate(cldr: Path, output: Path) -> None:
     with ZipFile(cldr) as archive:
-        def supplemental(name: str):
-            return json.loads(archive.read(f"cldr-core/supplemental/{name}.json"))["supplemental"][name]
+        def supplemental(name: str, key: str | None = None):
+            return json.loads(archive.read(f"cldr-core/supplemental/{name}.json"))["supplemental"][key or name]
 
         preferences = supplemental("calendarPreferenceData")
         week = supplemental("weekData")
         territories = supplemental("territoryInfo")
+        plurals = supplemental("plurals", "plurals-type-cardinal")
         calendars = json.loads(archive.read("cldr-bcp47/bcp47/calendar.json"))["keyword"]["u"]["ca"]
     aliases = {name: info.get("_preferred", name)
                for name, info in calendars.items() if not name.startswith("_")}
@@ -39,3 +40,8 @@ def generate(cldr: Path, output: Path) -> None:
             header.write(f'  {{"{region}", "{data}"}},\n')
         header.write("};\nconstexpr std::string_view kTerritories = "
                      + json.dumps(" ".join(sorted(code for code in territories if len(code) == 2))) + ";\n")
+        header.write("constexpr const char* kPluralLocales[] = {\n")
+        for locale in sorted(plurals):
+            if locale != "und":
+                header.write(f"  {json.dumps(locale)},\n")
+        header.write("};\n")
