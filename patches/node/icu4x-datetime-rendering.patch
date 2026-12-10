@@ -8,7 +8,18 @@
  #include "src/base/bit-field.h"
  #include "src/date/date.h"
  #include "src/execution/isolate.h"
-@@ -1737,6 +1738,82 @@
+@@ -22,8 +23,10 @@
+ #include "src/objects/js-date-time-format-inl.h"
+ #ifdef V8_TEMPORAL_SUPPORT
+ #include "src/objects/js-temporal-objects-inl.h"
++#include "src/objects/js-temporal-zoneinfo64.h"
+ #include "temporal_rs/AnyCalendarKind.hpp"
+ #include "temporal_rs/Instant.hpp"
++#include "temporal_rs/TimeZone.hpp"
+ #endif  // V8_TEMPORAL_SUPPORT
+ #include "src/objects/managed-inl.h"
+ #include "src/objects/option-utils.h"
+@@ -1737,6 +1740,101 @@
    return result;
  }
 
@@ -28,6 +39,28 @@
 +  return Intl::ToLanguageTag(locale);
 +}
 +
++std::optional<int32_t> RustDateOffset([[maybe_unused]] const icu::TimeZone& zone,
++                                      [[maybe_unused]] std::string_view id,
++                                      int64_t millis) {
++#ifdef V8_TEMPORAL_SUPPORT
++  if (id == "GMT") return 0;
++  if (id.starts_with("GMT+") || id.starts_with("GMT-")) {
++    auto fixed = temporal_rs::TimeZone::try_from_offset_str(id.substr(3)).ok();
++    if (!fixed) return std::nullopt;
++    return fixed->offset_minutes * 60;
++  }
++  int64_t seconds = millis / 1000 - (millis % 1000 < 0);
++  return NamedTimeZoneOffset(id, seconds, false).first;
++#else
++  int32_t raw;
++  int32_t dst;
++  UErrorCode status = U_ZERO_ERROR;
++  zone.getOffset(millis, false, raw, dst, status);
++  if (U_FAILURE(status)) return std::nullopt;
++  return (raw + dst) / 1000;
++#endif
++}
++
 +std::optional<RustDateParts> TryRustDate(
 +    const icu::SimpleDateFormat& format, double milliseconds) {
 +  if (!DateCache::TryTimeClip(&milliseconds)) return std::nullopt;
@@ -43,11 +76,9 @@
 +  zone.getID(icu_zone);
 +  std::string zone_id;
 +  icu_zone.toUTF8String(zone_id);
-+  int32_t raw_offset;
-+  int32_t dst_offset;
-+  UErrorCode status = U_ZERO_ERROR;
-+  zone.getOffset(milliseconds, false, raw_offset, dst_offset, status);
-+  if (U_FAILURE(status)) return std::nullopt;
++  const auto millis = static_cast<int64_t>(milliseconds);
++  auto offset = RustDateOffset(zone, zone_id, millis);
++  if (!offset) return std::nullopt;
 +  if (zone_id.starts_with("GMT+") || zone_id.starts_with("GMT-") ||
 +      zone_id == "GMT") {
 +    zone_id.clear();
@@ -57,8 +88,7 @@
 +  const auto& locale_tag = tag.FromJust();
 +  if (!node_icu4x_format_datetime(
 +          locale_tag.data(), locale_tag.size(), pattern.data(), pattern.size(),
-+          zone_id.data(), zone_id.size(), (raw_offset + dst_offset) / 1000,
-+          static_cast<int64_t>(milliseconds),
++          zone_id.data(), zone_id.size(), *offset, millis,
 +          [](void* context, const char* kind, size_t kind_len, const char* value,
 +             size_t value_len) {
 +            static_cast<RustDateParts*>(context)->emplace_back(

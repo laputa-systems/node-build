@@ -8,7 +8,7 @@
  #include <utility>
  #include <vector>
 
-@@ -1799,6 +1800,72 @@
+@@ -1819,6 +1820,68 @@
    return TryRustDate(*temporal, milliseconds);
  }
 
@@ -43,25 +43,21 @@
 +  zone.getID(icu_zone);
 +  std::string zone_id;
 +  icu_zone.toUTF8String(zone_id);
++  const auto start = static_cast<int64_t>(x);
++  const auto end = static_cast<int64_t>(y);
++  auto start_offset = RustDateOffset(zone, zone_id, start);
++  auto end_offset = RustDateOffset(zone, zone_id, end);
++  if (!start_offset || !end_offset) return std::nullopt;
 +  if (zone_id.starts_with("GMT+") || zone_id.starts_with("GMT-") ||
 +      zone_id == "GMT") {
 +    zone_id.clear();
 +  }
-+  UErrorCode status = U_ZERO_ERROR;
-+  int32_t raw_offset, dst_offset;
-+  zone.getOffset(x, false, raw_offset, dst_offset, status);
-+  if (U_FAILURE(status)) return std::nullopt;
-+  int32_t start_offset = (raw_offset + dst_offset) / 1000;
-+  zone.getOffset(y, false, raw_offset, dst_offset, status);
-+  if (U_FAILURE(status)) return std::nullopt;
-+  int32_t end_offset = (raw_offset + dst_offset) / 1000;
 +
 +  RustDateRangeParts parts;
 +  const auto& locale = tag.FromJust();
 +  if (!node_icu4x_format_datetime_range(
 +          locale.data(), locale.size(), pattern.data(), pattern.size(),
-+          zone_id.data(), zone_id.size(), start_offset, static_cast<int64_t>(x),
-+          end_offset, static_cast<int64_t>(y),
++          zone_id.data(), zone_id.size(), *start_offset, start, *end_offset, end,
 +          [](void* context, uint8_t source, const char* kind, size_t kind_len,
 +             const char* value, size_t value_len) {
 +            using Source = Intl::FormatRangeSource;
