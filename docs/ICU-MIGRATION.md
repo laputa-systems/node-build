@@ -18,7 +18,7 @@ differences for each port; generate only the locked data markers it needs.
 | 6. Plurals and relative time | `js-plural-rules.cc`: `PluralRules` plus `NumberFormatter`/`NumberRangeFormatter` for rounded operands. `js-relative-time-format.cc`: `RelativeDateTimeFormatter`, `NumberFormat` and formatted fields. | `icu_plurals` covers cardinal/ordinal rules and plural ranges, but V8 must feed identical rounded operands. Experimental `relativetime` covers localized patterns, not the entire JS rounding/parts contract. Share the numeric adapter rather than duplicating rounding. |
 | 7. Number and duration formatting | `js-number-format.cc`: number and range formatters, skeletons, measure units, numbering systems and formatted field spans. `js-duration-format.cc`: integer/fraction number formatters, measures and date/time separators; also called by Temporal. | Currency precision, decimal rounding decisions and duration unit-list composition use Rust. `icu_decimal` formats fixed decimals; it is not a drop-in unified formatter. Audit CLDR currency, units, compact/scientific notation, ranges, grouping, sign, rounding and parts (including NaN, infinities and negative zero). Keep numerical semantics and parts extraction above the data layer. |
 | 8. Display names | `js-display-names.cc`: locale resolution and code canonicalization remain. | Locked CLDR tables back label lookup; the published small-ICU fallback policy is frozen without probing ICU resource bundles. |
-| 9. Date, time and Temporal | `js-date-time-format.cc`: `Calendar`, `GregorianCalendar`, `TimeZone`, `DateTimePatternGenerator`, `SimpleDateFormat`, `DateIntervalFormat` and field spans. `js-temporal-objects.cc` delegates locale formatting. Ordinary Date still uses ICU4C for zone display names. | Date offsets and Temporal share the embedded zoneinfo resource extracted from locked Node 26.14.0 inputs. External ICU data does not override this resource. `icu_datetime`, `icu_calendar` and `icu_time` cover parts of the remaining rendering work; test styles, ranges and parts against the frozen profiles. |
+| 9. Date, time and Temporal | `js-date-time-format.cc`: `Calendar`, `GregorianCalendar`, `TimeZone`, `DateTimePatternGenerator`, `SimpleDateFormat`, `DateIntervalFormat` and field spans. `js-temporal-objects.cc` delegates locale formatting. | Date offsets and Temporal share the embedded zoneinfo resource extracted from locked Node 26.14.0 inputs. Ordinary Date uses ICU4X zone names. External ICU data does not override the embedded resource. `icu_datetime`, `icu_calendar` and `icu_time` cover parts of the remaining rendering work; test styles, ranges and parts against the frozen profiles. |
 | 10. Locale and shared metadata | `intl-objects.cc` and `js-locale.cc`: `Locale`, `LocaleBuilder`, `uloc_*`, default numbering system, hour cycles and text direction. `execution/isolate.cc` caches the default locale. | Best fit uses ICU4X likely subtags, not ICU4C distance matching. Service locale and supported-value inventories and locale calendar preferences and week information are static. Remaining extension handling still needs migration. |
 | 11. Legacy break iteration | `js-break-iterator.cc`: shared locale resolution remains on ICU4C. Node still removes `Intl.v8BreakIterator` from its own JS contexts. | A raw V8 context uses static ICU4X for character, word, sentence and line boundaries. V8 keeps the cursor and legacy status names. The qualification addon creates a raw context and tests the cursor, exhaustion, text replacement and representative word statuses. Boundary and status parity is not exhaustive; legacy ICU4C locale-specific rules and dictionary segmentation can differ. |
 | 12. Node encodings and tracing (ported) | No ICU4C converters remain in Node's transcoding and TextDecoder bindings. `src/node_url.cc` already uses Ada for URL and IDNA. | Buffer transcoding uses Rust for substitution and simdutf for strict conversions; tracing's Intl path uses a local UTF-8 decoder. TextDecoder uses Rust for UTF-16LE/BE and retains the existing UTF-8 and single-byte paths. External ICU data no longer enables East Asian multibyte labels. |
@@ -117,7 +117,10 @@ from Node's TextDecoder binding.
 
 Ordinary Date offsets and Temporal default-zone discovery use the embedded
 zoneinfo provider. Local times in a gap or overlap use the offset before
-the transition. Date's display names still use ICU4C. The static-zone contract preserves the original
+the transition. Ordinary Date uses the English ICU4X zone label, with a
+localized GMT offset when a specific metazone name is unavailable (for example,
+`GMT+05:45` instead of `Nepal Time`). UTC keeps `Coordinated Universal Time`.
+The static-zone contract preserves the original
 stock and shipped snapshots; its only digest change is in the Date and
 default-zone rows, where Temporal reports `Asia/Kathmandu` as the primary
 identifier instead of `Asia/Katmandu`.
@@ -134,4 +137,4 @@ zone label also fall back to ICU4C. In the shipped corpus, the new snapshot
 changes zone labels, including generic UTC (`GMT+0` becomes `UTC`),
 generic names outside the metazone's historical coverage (numeric offsets
 instead of location names), and Eastern Time abbreviations at extended
-dates. The ordinary Date digest does not change.
+dates. The ordinary Date digest also records the ICU4X zone labels.

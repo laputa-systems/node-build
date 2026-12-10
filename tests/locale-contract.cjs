@@ -99,6 +99,20 @@ for (const region of [
 assert.equal(timeZoneHash.digest('hex'),
              '372a5a7a9759bd059285d6e8abea6c8fb479633de2f81e70d569428358c375cd');
 assert.equal(new Intl.Locale('en').getTimeZones(), undefined);
+const originalTZ = process.env.TZ;
+for (const [zone, date, suffix] of [
+  ['UTC', '2024-07-01', 'GMT+0000 (Coordinated Universal Time)'],
+  ['America/New_York', '2024-01-01', 'GMT-0500 (Eastern Standard Time)'],
+  ['America/New_York', '2024-07-01', 'GMT-0400 (Eastern Daylight Time)'],
+  ['Asia/Kathmandu', '2024-07-01', 'GMT+0545 (GMT+05:45)'],
+  ['+05:45', '2024-07-01', 'GMT+0545 (GMT+05:45)'],
+]) {
+  process.env.TZ = zone;
+  const actual = new Date(`${date}T12:00:00Z`).toString();
+  assert.ok(actual.endsWith(suffix), `${zone}: ${actual}`);
+}
+if (originalTZ === undefined) delete process.env.TZ;
+else process.env.TZ = originalTZ;
 assert.equal(createHash('sha256').update(currencies.join(' ')).digest('hex'),
              'dbf76baf5dea46b41d8b33bf5d0f4df1dc78a2d52aaf01aaa46f70efe80fe07f');
 const numberingSystems = Intl.supportedValuesOf('numberingSystem');

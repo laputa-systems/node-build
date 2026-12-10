@@ -1,0 +1,36 @@
+diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -2356,14 +2356,25 @@ class StaticTimezoneCache : public base::TimezoneCache {
+     auto& name = daylight ? daylight_name_ : standard_name_;
+     if (name.empty()) {
+       const auto& id = Identifier();
+-      auto icu_id = icu::UnicodeString::fromUTF8(id);
+-      if (id.starts_with('+') || id.starts_with('-')) {
+-        icu_id.insert(0, UNICODE_STRING_SIMPLE("GMT"));
++      if (id == "UTC") {
++        name = "Coordinated Universal Time";
++      } else {
++        const int32_t offset =
++            static_cast<int32_t>(Offset(time_ms, false).first / 1000);
++        const auto emit = [](void* context, const char*, size_t,
++                             const char* text, size_t length) {
++          static_cast<std::string*>(context)->append(text, length);
++        };
++        const int64_t millis = static_cast<int64_t>(time_ms);
++        const bool fixed = id.starts_with('+') || id.starts_with('-');
++        if (fixed || !node_icu4x_format_datetime(
++                         "en", 2, "zzzz", 4, id.data(), id.size(), offset,
++                         millis, emit, &name)) {
++          node_icu4x_format_datetime("en", 2, "OOOO", 4, "", 0, offset,
++                                      millis, emit, &name);
++        }
++        if (name.empty()) name = id;
+       }
+-      std::unique_ptr<icu::TimeZone> zone(icu::TimeZone::createTimeZone(icu_id));
+-      icu::UnicodeString display;
+-      zone->getDisplayName(daylight, icu::TimeZone::LONG, display);
+-      display.toUTF8String(name);
+     }
+     return name.c_str();
+   }

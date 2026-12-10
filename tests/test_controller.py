@@ -512,6 +512,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.DATETIME_RENDERING_PATCH),
                     (source, node.DATETIME_RANGE_PATCH),
                     (source, node.SERVICE_INVENTORIES_PATCH),
+                    (source, node.DATE_ZONE_NAMES_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -666,6 +667,9 @@ class ConfigureMarkerTest(unittest.TestCase):
             "datetime_range_patch_sha256": hashlib.sha256(node.DATETIME_RANGE_PATCH.read_bytes()).hexdigest(),
             "service_inventories_patch_sha256": hashlib.sha256(
                 node.SERVICE_INVENTORIES_PATCH.read_bytes()
+            ).hexdigest(),
+            "date_zone_names_patch_sha256": hashlib.sha256(
+                node.DATE_ZONE_NAMES_PATCH.read_bytes()
             ).hexdigest(),
             "patch_level": 5,
             "recipe": recipe,
