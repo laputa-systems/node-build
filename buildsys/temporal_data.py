@@ -1,5 +1,6 @@
 import bz2
 import struct
+import tempfile
 from pathlib import Path
 
 
@@ -44,5 +45,9 @@ def stage(source: Path) -> None:
         raise ValueError(f"expected one compressed ICU data package in {data_dir}")
     data = zoneinfo64(bz2.decompress(bundles[0].read_bytes()))
     dest = source / "node-build-icu4x/zoneinfo64.res"
-    if not dest.is_file() or dest.read_bytes() != data:
-        dest.write_bytes(data)
+    if not dest.is_symlink() and dest.is_file() and dest.read_bytes() == data:
+        return
+    with tempfile.TemporaryDirectory(prefix=".zoneinfo-", dir=dest.parent) as scratch:
+        staged = Path(scratch) / dest.name
+        staged.write_bytes(data)
+        staged.replace(dest)
