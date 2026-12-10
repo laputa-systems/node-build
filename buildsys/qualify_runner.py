@@ -155,7 +155,7 @@ def check_number_rendering_contract(node: Path, work: Path, tests: Path) -> smok
     env.pop("NODE_OPTIONS", None)
     return _check_contract(
         node, work, tests, "number-rendering", "number-rendering-contract",
-        "number rendering", env=env, baseline="small-icu",
+        "number rendering", env=env, baseline="icu4x",
     )
 
 

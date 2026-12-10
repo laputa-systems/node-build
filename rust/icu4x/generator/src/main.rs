@@ -6,7 +6,7 @@ use icu_calendar::provider::CalendarJapaneseModernV1;
 use icu_casemap::provider::CaseMapV1;
 use icu_collator::provider::MARKERS as COLLATION_MARKERS;
 use icu_datetime::provider::{names::*, time_zones::*};
-use icu_decimal::provider::{DecimalDigitsV1, DecimalSymbolsV1};
+use icu_decimal::provider::{DecimalCompactLongV1, DecimalCompactShortV1, DecimalDigitsV1, DecimalSymbolsV1};
 use icu_experimental::relativetime::provider::*;
 use icu_list::provider::MARKERS as LIST_MARKERS;
 use icu_locale::provider::{LocaleAliasesV1, LocaleLikelySubtagsExtendedV1, LocaleLikelySubtagsScriptRegionV1};
@@ -68,6 +68,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             CaseMapV1::INFO,
             DecimalDigitsV1::INFO,
             DecimalSymbolsV1::INFO,
+            DecimalCompactLongV1::INFO,
+            DecimalCompactShortV1::INFO,
             DatetimeNamesWeekdayV1::INFO,
             DatetimeNamesDayperiodV1::INFO,
             DatetimeNamesYearGregorianV1::INFO,

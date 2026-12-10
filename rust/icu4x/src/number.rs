@@ -3,10 +3,11 @@ use std::{ffi::{c_char, c_void}, fmt, panic, slice, str};
 use fixed_decimal::{
     Decimal, RoundingIncrement, SignDisplay, SignedRoundingMode, UnsignedRoundingMode,
 };
-use icu_decimal::{DecimalFormatter, options::GroupingStrategy, parts,
-    provider::{DecimalDigitsV1, DecimalSymbolsV1}};
+use icu_decimal::{CompactDecimalFormatter, DecimalFormatter, options::GroupingStrategy, parts,
+    provider::{DecimalCompactLongV1, DecimalCompactShortV1, DecimalDigitsV1, DecimalSymbolsV1}};
 use icu_locale_core::Locale;
 use icu_locale_core::extensions::unicode::key;
+use icu_plurals::provider::PluralsCardinalV1;
 use icu_provider::prelude::*;
 use writeable::{Part, PartsWrite, Writeable};
 
@@ -54,6 +55,18 @@ fn affixes(locale: &Locale, system: &str) -> Affixes {
 }
 
 struct NumberData;
+
+macro_rules! delegate_data {
+    ($($marker:ident),+) => {$(
+        impl DataProvider<$marker> for NumberData {
+            fn load(&self, req: DataRequest) -> Result<DataResponse<$marker>, DataError> {
+                RelativeData.load(req)
+            }
+        }
+    )+};
+}
+
+delegate_data!(DecimalCompactLongV1, DecimalCompactShortV1, PluralsCardinalV1);
 
 impl DataProvider<DecimalDigitsV1> for NumberData {
     fn load(&self, req: DataRequest) -> Result<DataResponse<DecimalDigitsV1>, DataError> {
@@ -119,6 +132,7 @@ enum NumberPart {
     Nan,
     Infinity,
     ApproximatelySign,
+    Compact,
 }
 
 struct NumberParts(Vec<(NumberPart, String)>, NumberPart, bool);
@@ -195,6 +209,7 @@ pub struct DigitOptions {
     pub increment: u16,
     pub percent: bool,
     pub exponent_interval: u8,
+    pub compact: u8,
 }
 
 impl DigitOptions {
@@ -403,11 +418,26 @@ fn render_decimal(
             input.multiply_pow10(2);
         }
         let interval = i16::from(digits.exponent_interval);
-        let mut exponent = 0;
-        if interval != 0 {
-            let magnitude = input.nonzero_magnitude_start();
-            exponent = magnitude.div_euclid(interval).checked_mul(interval)?;
-        }
+        let compact = match digits.compact {
+            0 => None,
+            1 => Some(CompactDecimalFormatter::try_new_short_unstable(
+                &NumberData, locale.into(), grouping.into(),
+            ).ok()?),
+            2 => Some(CompactDecimalFormatter::try_new_long_unstable(
+                &NumberData, locale.into(), grouping.into(),
+            ).ok()?),
+            _ => return None,
+        };
+        let exponent_for = |magnitude: i16| {
+            if let Some(compact) = &compact {
+                Some(i16::from(compact.compact_exponent_for_magnitude(magnitude)))
+            } else if interval != 0 {
+                magnitude.div_euclid(interval).checked_mul(interval)
+            } else {
+                Some(0)
+            }
+        };
+        let mut exponent = exponent_for(input.nonzero_magnitude_start())?;
         let round = |exponent: i16| {
             let mut value = input.clone();
             value.trim_start();
@@ -416,13 +446,34 @@ fn render_decimal(
             digits.round(value)
         };
         let mut value = round(exponent)?;
-        if interval != 0 && value.nonzero_magnitude_start() >= interval {
-            exponent = exponent.checked_add(interval)?;
+        let rounded_magnitude = value.nonzero_magnitude_start().checked_add(exponent)?;
+        let rounded_exponent = exponent_for(rounded_magnitude)?;
+        if rounded_exponent > exponent && !value.is_zero() {
+            exponent = rounded_exponent;
             value = round(exponent)?;
         }
         output.2 = value.sign() == fixed_decimal::Sign::Negative && !value.is_zero();
         value.apply_sign_display(sign);
-        formatter.format(&value).write_to_parts(&mut number).ok()?;
+        if let Some(compact) = compact {
+            compact.format_with_exponent(&value, u8::try_from(exponent).ok()?).ok()?
+                .write_to_parts(&mut number).ok()?;
+            let mut annotated = NumberParts(Vec::new(), NumberPart::Literal, false);
+            for (kind, text) in number.0 {
+                if kind == NumberPart::Literal {
+                    let trimmed = text.trim_start();
+                    let start = text.len() - trimmed.len();
+                    let body = trimmed.trim_end();
+                    annotated.push(kind, &text[..start]).ok()?;
+                    annotated.push(NumberPart::Compact, body).ok()?;
+                    annotated.push(kind, &text[start + body.len()..]).ok()?;
+                } else {
+                    annotated.push(kind, &text).ok()?;
+                }
+            }
+            number = annotated;
+        } else {
+            formatter.format(&value).write_to_parts(&mut number).ok()?;
+        }
         if interval != 0 {
             number.push(NumberPart::ExponentSeparator, exponential).ok()?;
             let ungrouped = DecimalFormatter::try_new_unstable(
@@ -494,7 +545,7 @@ fn render_range(
     let extents = |parts: &NumberParts| {
         let is_number = |(kind, _): &(NumberPart, String)| !matches!(
             kind, NumberPart::Literal | NumberPart::PlusSign | NumberPart::MinusSign |
-                NumberPart::PercentSign,
+                NumberPart::PercentSign | NumberPart::Compact,
         );
         Some((parts.0.iter().position(is_number)?, parts.0.iter().rposition(is_number)? + 1))
     };
@@ -613,6 +664,7 @@ mod tests {
             increment: 25,
             percent: false,
             exponent_interval: 0,
+            compact: 0,
         };
         let format = |options: &DigitOptions, input| {
             options.round(parse_decimal(input).unwrap()).unwrap().to_string()
@@ -650,6 +702,7 @@ mod tests {
             increment: 1,
             percent: true,
             exponent_interval: 0,
+            compact: 0,
         };
         let locale = "en-u-nu-arab".parse().unwrap();
         let format = |options: &DigitOptions, value: &str, sign| {
@@ -669,6 +722,42 @@ mod tests {
     }
 
     #[test]
+    fn compact_rounding_promotes_magnitude_and_annotates_parts() {
+        let mut options = DigitOptions {
+            minimum_integer_digits: 1,
+            minimum_fraction_digits: 0,
+            maximum_fraction_digits: 0,
+            minimum_significant_digits: 1,
+            maximum_significant_digits: 2,
+            rounding_type: 2,
+            rounding_mode: 6,
+            strip_if_integer: false,
+            increment: 1,
+            percent: false,
+            exponent_interval: 0,
+            compact: 1,
+        };
+        let render = |locale: &str, options: &DigitOptions, input| {
+            render_decimal(&locale.parse().unwrap(), options, 3, 0, input, f64::NAN)
+                .unwrap().0
+        };
+        let short = render("en", &options, "999500");
+        assert!(short.iter().map(|(kind, text)| (*kind, text.as_str())).eq([
+            (NumberPart::Integer, "1"),
+            (NumberPart::Compact, "M"),
+        ]));
+        options.compact = 2;
+        let long = render("en", &options, "1200");
+        assert!(long.iter().map(|(kind, text)| (*kind, text.as_str())).eq([
+            (NumberPart::Integer, "1"),
+            (NumberPart::Decimal, "."),
+            (NumberPart::Fraction, "2"),
+            (NumberPart::Literal, " "),
+            (NumberPart::Compact, "thousand"),
+        ]));
+    }
+
+    #[test]
     fn range_identity_and_shared_percent_affixes() {
         let options = DigitOptions {
             minimum_integer_digits: 1,
@@ -682,6 +771,7 @@ mod tests {
             increment: 1,
             percent: true,
             exponent_interval: 0,
+            compact: 0,
         };
         let locale = "en".parse().unwrap();
         let range = |first, last, sign| {

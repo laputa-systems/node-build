@@ -66,7 +66,7 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
    }
 
    Maybe<icu::number::LocalizedNumberRangeFormatter> maybe_range_formatter =
-@@ -2110,6 +2147,138 @@
+@@ -2110,6 +2147,139 @@
    return FormatToString(isolate, formatted);
  }
 
@@ -79,8 +79,7 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
 +  const auto skeleton = format->icu_number_formatter()->raw()->toSkeleton(status);
 +  const Style style = StyleFromSkeleton(skeleton);
 +  const Intl::Notation notation = Intl::NotationFromSkeleton(skeleton);
-+  if (U_FAILURE(status) || (style != Style::DECIMAL && style != Style::PERCENT) ||
-+      notation == Intl::Notation::COMPACT) {
++  if (U_FAILURE(status) || (style != Style::DECIMAL && style != Style::PERCENT)) {
 +    return false;
 +  }
 +  int32_t min_fraction = 0, max_fraction = 0, min_significant = 1,
@@ -135,6 +134,8 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
 +      style == Style::PERCENT,
 +      static_cast<uint8_t>(notation == Intl::Notation::SCIENTIFIC ? 1 :
 +                           notation == Intl::Notation::ENGINEERING ? 3 : 0),
++      static_cast<uint8_t>(notation != Intl::Notation::COMPACT ? 0 :
++                           skeleton.indexOf("compact-long") >= 0 ? 2 : 1),
 +  };
 +  Handle<String> input;
 +  if (!value.ToDecimalString(isolate).ToHandle(&input)) return false;
@@ -174,10 +175,10 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
 +MaybeDirectHandle<JSArray> RustNumberArray(Isolate* isolate,
 +                                         const RustNumberParts& parts,
 +                                         bool range) {
-+  constexpr std::array<const char*, 14> types{
++  constexpr std::array<const char*, 15> types{
 +      "literal", "integer", "group", "decimal", "fraction", "plusSign",
 +      "minusSign", "percentSign", "exponentSeparator", "exponentMinusSign",
-+      "exponentInteger", "nan", "infinity", "approximatelySign",
++      "exponentInteger", "nan", "infinity", "approximatelySign", "compact",
 +  };
 +  Factory* factory = isolate->factory();
 +  const std::array sources{factory->shared_string(), factory->startRange_string(),

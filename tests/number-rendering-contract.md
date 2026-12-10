@@ -13,4 +13,5 @@ reversed ranges, and part source annotations.
 Stock and small ICU already differ for 11 of the 16 locale requests.
 For example, `en-GB` resolves to `en` in small ICU and uses its number
 patterns. Compare each runtime to its own fixture to avoid mistaking these
-differences for regressions.
+differences for regressions. Qualification uses the separate ICU4X profile
+to freeze deliberate differences without replacing the shipped baseline.

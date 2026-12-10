@@ -52,8 +52,12 @@ other than 1 or 5. Percent affixes and exponent symbols come from locked
 CLDR data with ICU compatibility overrides for Arabic numbering systems.
 The decimal and percent range adapter uses locked CLDR separators and
 approximation signs, retaining start, end, and shared part annotations.
+Compact decimal and percent use ICU4X short and long patterns with ECMA-402
+rounding. Compact percent now labels its percent part `percentSign` rather
+than `unit`. A negative compact percent range can share the minus sign and
+percent suffix, e.g. `-0.1–0.2%` instead of `-0.1 – -0.2%` in English.
 ICU4C still supplies the formatter's options and locale resolution and
-handles currency, units, compact notation, and inputs or patterns not
+handles currency, units, and inputs or patterns not
 represented by the Rust adapter.
 
 The [date and time contract](../tests/date-time-format-contract.cjs) freezes

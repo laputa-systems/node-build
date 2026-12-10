@@ -42,6 +42,7 @@ typedef struct {
   uint16_t increment;
   bool percent;
   uint8_t exponent_interval;
+  uint8_t compact;
 } node_icu4x_digit_options;
 
 enum {

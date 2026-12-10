@@ -181,9 +181,9 @@ class QualificationReceiptTest(unittest.TestCase):
                 finding = qualify_runner.check_date_time_format_contract(self.root / "node", self.work, tests)
                 self.assertEqual(finding.ok, expected)
 
-    def test_number_rendering_contract_requires_the_shipped_profile(self):
+    def test_number_rendering_contract_requires_the_icu4x_profile(self):
         tests = REPO_ROOT / "tests"
-        for baseline, expected in (("small-icu", True), ("stock", False)):
+        for baseline, expected in (("icu4x", True), ("small-icu", False), ("stock", False)):
             output = (tests / f"number-rendering-{baseline}.json").read_text(encoding="utf-8")
             with self.subTest(baseline=baseline), patch.object(
                 smoke, "run_node", return_value=subprocess.CompletedProcess([], 0, stdout=output),
