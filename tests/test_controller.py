@@ -517,6 +517,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.LOCALE_CONSTRUCTION_PATCH),
                     (source, node.DEFAULT_LOCALE_PATCH),
                     (source, node.DISPLAY_NAMES_CLOSURE_PATCH),
+                    (source, node.RESOLVED_LOCALE_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -686,6 +687,9 @@ class ConfigureMarkerTest(unittest.TestCase):
             ).hexdigest(),
             "display_names_closure_patch_sha256": hashlib.sha256(
                 node.DISPLAY_NAMES_CLOSURE_PATCH.read_bytes()
+            ).hexdigest(),
+            "resolved_locale_patch_sha256": hashlib.sha256(
+                node.RESOLVED_LOCALE_PATCH.read_bytes()
             ).hexdigest(),
             "patch_level": 5,
             "recipe": recipe,

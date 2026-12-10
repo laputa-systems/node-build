@@ -1,0 +1,994 @@
+diff --git a/deps/v8/src/diagnostics/objects-printer.cc b/deps/v8/src/diagnostics/objects-printer.cc
+index 0becb3b..4cd4e3d 100644
+--- a/deps/v8/src/diagnostics/objects-printer.cc
++++ b/deps/v8/src/diagnostics/objects-printer.cc
+@@ -3616,7 +3616,7 @@ void JSListFormat::JSListFormatPrint(std::ostream& os) {
+ 
+ void JSLocale::JSLocalePrint(std::ostream& os) {
+   JSObjectPrintHeader(os, *this, "JSLocale");
+-  os << "\n - icu locale: " << Brief(icu_locale());
++  os << "\n - locale: " << Brief(locale());
+   JSObjectPrintBody(os, *this);
+ }
+ 
+diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
+index 4c97ab1..d1c4da1 100644
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -2069,13 +2069,9 @@ MaybeDirectHandle<JSObject> Intl::SupportedLocalesOf(
+                           requested_locales.FromJust(), options);
+ }
+ 
+-bool Intl::IsValidCollation(const icu::Locale& locale,
+-                            const std::string& value) {
+-  auto tag = ToLanguageTag(icu::Locale(locale.getBaseName()));
+-  if (tag.IsNothing()) return false;
+-  const auto& name = tag.FromJust();
+-  return node_icu4x_collation_valid(name.data(), name.size(), value.data(),
+-                                    value.size());
++bool Intl::IsValidCollation(std::string_view locale, std::string_view value) {
++  return node_icu4x_collation_valid(locale.data(), locale.size(), value.data(),
++                                   value.size());
+ }
+ 
+ bool Intl::IsWellFormedCalendar(std::string_view value) {
+@@ -2100,12 +2096,11 @@ bool IsWellFormedNumberingSystem(const std::string& value) {
+ }
+ 
+ std::map<std::string, std::string> LookupAndValidateUnicodeExtensions(
+-    const icu::Locale& icu_locale, const std::string& tag,
++    std::string_view base, std::string_view extension,
+     const std::set<std::string>& relevant_keys) {
+   std::map<std::string, std::string> extensions;
+ 
+-  const auto parsed = ParseBCP47Locale(tag);
+-  std::string_view subtags = parsed.extension;
++  std::string_view subtags = extension;
+   if (!subtags.empty()) subtags.remove_prefix(3);
+   auto next = [](std::string_view& remaining) {
+     auto end = remaining.find('-');
+@@ -2125,11 +2120,15 @@ std::map<std::string, std::string> LookupAndValidateUnicodeExtensions(
+       length += next(subtags).size();
+     }
+     const std::string key_string(key);
+-    if (!relevant_keys.contains(key_string)) continue;
+     const std::string value(length == 0 ? "true" : start.substr(0, length));
++    if (key == "va" && value == "posix") {
++      extensions.emplace(key_string, value);
++      continue;
++    }
++    if (!relevant_keys.contains(key_string)) continue;
+     const bool valid =
+         key == "ca" ? Intl::IsValidCalendar(value)
+-        : key == "co" ? Intl::IsValidCollation(icu_locale, value)
++        : key == "co" ? Intl::IsValidCollation(base, value)
+         : key == "hc" ? (value == "h11" || value == "h12" ||
+                          value == "h23" || value == "h24")
+         : key == "lb" ? (value == "strict" || value == "normal" || value == "loose")
+@@ -2192,6 +2191,24 @@ std::string LookupMatcher(Isolate* isolate,
+ 
+ }  // namespace
+ 
++std::string Intl::ResolvedLocale::ToTag() const {
++  std::string tag = base;
++  if (!extensions.empty()) tag += "-u";
++  for (const auto& [key, value] : extensions) {
++    tag += "-" + key;
++    if (value != "true") tag += "-" + value;
++  }
++  return tag;
++}
++
++std::string_view Intl::ResolvedLocale::language() const {
++  return std::string_view(base).substr(0, base.find('-'));
++}
++
++icu::Locale Intl::ResolvedLocale::LegacyLocale() const {
++  return CreateICULocale(locale).FromJust();
++}
++
+ // ecma402/#sec-resolvelocale
+ Maybe<Intl::ResolvedLocale> Intl::ResolveLocale(
+     Isolate* isolate, const std::set<std::string>& available_locales,
+@@ -2205,33 +2222,19 @@ Maybe<Intl::ResolvedLocale> Intl::ResolveLocale(
+     locale = LookupMatcher(isolate, available_locales, requested_locales);
+   }
+ 
+-  Maybe<icu::Locale> maybe_icu_locale = CreateICULocale(locale);
+-  MAYBE_RETURN(maybe_icu_locale, Nothing<Intl::ResolvedLocale>());
+-  icu::Locale icu_locale = maybe_icu_locale.FromJust();
+-  std::map<std::string, std::string> extensions =
+-      LookupAndValidateUnicodeExtensions(icu_locale, locale,
+-                                         relevant_extension_keys);
+-
+-  auto base = Intl::ToLanguageTag(icu::Locale(icu_locale.getBaseName()));
+-  MAYBE_RETURN(base, Nothing<Intl::ResolvedLocale>());
+-  std::string tag = base.FromJust();
+-  if (!extensions.empty()) {
+-    if (tag.find("-u-") == std::string::npos) tag += "-u";
+-    for (const auto& [key, value] : extensions) {
+-      tag += "-" + key;
+-      if (value != "true") tag += "-" + value;
++  auto [base, extension] = ParseBCP47Locale(locale);
++  for (size_t i = base.find('-'); i != std::string::npos;
++       i = base.find('-', i + 1)) {
++    if (i + 2 < base.size() && base[i + 2] == '-') {
++      base.resize(i);
++      break;
+     }
+   }
+-  maybe_icu_locale = CreateICULocale(tag);
+-  MAYBE_RETURN(maybe_icu_locale, Nothing<Intl::ResolvedLocale>());
+-  icu_locale = maybe_icu_locale.FromJust();
+-
+-  std::string canonicalized_locale = Intl::ToLanguageTag(icu_locale).FromJust();
+-
+-  // TODO(gsathya): Remove privateuse subtags from extensions.
+-
+-  return Just(
+-      Intl::ResolvedLocale{canonicalized_locale, icu_locale, extensions});
++  auto extensions = LookupAndValidateUnicodeExtensions(
++      base, extension, relevant_extension_keys);
++  ResolvedLocale result{{}, std::move(base), std::move(extensions)};
++  result.locale = result.ToTag();
++  return Just(std::move(result));
+ }
+ 
+ // ecma262 #sec-string.prototype.normalize
+@@ -2594,11 +2597,11 @@ MaybeDirectHandle<String> Intl::FormattedToString(
+   return Intl::ToString(isolate, result);
+ }
+ 
+-MaybeDirectHandle<JSArray> Intl::CollationsForLocale(Isolate* isolate,
+-                                                   const icu::Locale& locale) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  auto extension = locale.getUnicodeKeywordValue<std::string>("co", status);
+-  if (!extension.empty()) return VectorToJSArray(isolate, {extension});
++MaybeDirectHandle<JSArray> Intl::CollationsForLocale(
++    Isolate* isolate, std::string_view extension) {
++  if (!extension.empty()) {
++    return VectorToJSArray(isolate, {std::string(extension)});
++  }
+   std::set<std::string> keywords;
+   AddCollations(keywords, kRootCollations);
+   return VectorToJSArray(isolate, {keywords.begin(), keywords.end()});
+diff --git a/deps/v8/src/objects/intl-objects.h b/deps/v8/src/objects/intl-objects.h
+index 600ad52..5871cc7 100644
+--- a/deps/v8/src/objects/intl-objects.h
++++ b/deps/v8/src/objects/intl-objects.h
+@@ -327,8 +327,7 @@ class Intl {
+   static bool IsValidCalendar(const std::string& value);
+ 
+   // Check the collation is valid or not for that locale.
+-  static bool IsValidCollation(const icu::Locale& locale,
+-                               const std::string& value);
++  static bool IsValidCollation(std::string_view locale, std::string_view value);
+ 
+   // Check the numberingSystem is valid.
+   static bool IsValidNumberingSystem(const std::string& value);
+@@ -341,8 +340,12 @@ class Intl {
+ 
+   struct ResolvedLocale {
+     std::string locale;
+-    icu::Locale icu_locale;
++    std::string base;
+     std::map<std::string, std::string> extensions;
++
++    std::string ToTag() const;
++    std::string_view language() const;
++    icu::Locale LegacyLocale() const;
+   };
+ 
+   static Maybe<ResolvedLocale> ResolveLocale(
+@@ -374,8 +377,8 @@ class Intl {
+ 
+   static const std::set<std::string>& GetAvailableLocalesForNumberAndDate();
+ 
+-  static MaybeDirectHandle<JSArray> CollationsForLocale(Isolate* isolate,
+-                                                      const icu::Locale& locale);
++  static MaybeDirectHandle<JSArray> CollationsForLocale(
++      Isolate* isolate, std::string_view extension);
+ 
+   static std::set<std::string> SanctionedSimpleUnits();
+ 
+diff --git a/deps/v8/src/objects/js-break-iterator.cc b/deps/v8/src/objects/js-break-iterator.cc
+index acb136e..7620c9f 100644
+--- a/deps/v8/src/objects/js-break-iterator.cc
++++ b/deps/v8/src/objects/js-break-iterator.cc
+@@ -13,7 +13,6 @@
+ #include "src/objects/js-break-iterator-inl.h"
+ #include "src/objects/managed-inl.h"
+ #include "src/objects/option-utils.h"
+-#include "unicode/locid.h"
+ 
+ namespace v8 {
+ namespace internal {
+@@ -83,7 +82,7 @@ MaybeDirectHandle<JSV8BreakIterator> JSV8BreakIterator::New(
+   } else if (type_enum == Type::WORD) {
+     isolate->CountUsage(v8::Isolate::UseCounterFeature::kBreakIteratorTypeWord);
+   } else if (type_enum == Type::SENTENCE &&
+-             std::string_view(r.icu_locale.getLanguage()) == "el") {
++             r.language() == "el") {
+     mode = NODE_ICU4X_SENTENCE_GREEK;
+   }
+   isolate->CountUsage(v8::Isolate::UseCounterFeature::kBreakIterator);
+diff --git a/deps/v8/src/objects/js-collator.cc b/deps/v8/src/objects/js-collator.cc
+index b9a0196..d5eed12 100644
+--- a/deps/v8/src/objects/js-collator.cc
++++ b/deps/v8/src/objects/js-collator.cc
+@@ -17,8 +17,6 @@
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/option-utils.h"
+ #include "src/objects/node-icu4x-collator.h"
+-#include "unicode/locid.h"
+-#include "unicode/utypes.h"
+ 
+ namespace v8 {
+ namespace internal {
+@@ -219,18 +217,16 @@ MaybeHandle<JSCollator> JSCollator::New(Isolate* isolate, DirectHandle<Map> map,
+   }
+ 
+   // 18. Set collator.[[Locale]] to r.[[locale]].
+-  icu::Locale icu_locale = r.icu_locale;
+-  DCHECK(!icu_locale.isBogus());
++  auto resolved = r;
++  const bool valid_collation = maybe_collation.FromJust() &&
++      Intl::IsValidCollation(r.base, collation_stdstr);
+ 
+   // 19. Let collation be r.[[co]].
+-  UErrorCode status = U_ZERO_ERROR;
+-  if (maybe_collation.FromJust()) {
++  if (valid_collation) {
+     auto co_extension_it = r.extensions.find("co");
+     if (co_extension_it != r.extensions.end() &&
+-        co_extension_it->second != collation_stdstr &&
+-        Intl::IsValidCollation(icu_locale, collation_stdstr)) {
+-      icu_locale.setUnicodeKeywordValue("co", nullptr, status);
+-      DCHECK(U_SUCCESS(status));
++        co_extension_it->second != collation_stdstr) {
++      resolved.extensions.erase("co");
+     }
+   }
+ 
+@@ -250,18 +246,14 @@ MaybeHandle<JSCollator> JSCollator::New(Isolate* isolate, DirectHandle<Map> map,
+   //
+   // This will need to be filtered out when creating the
+   // resolvedOptions object.
+-  icu::Locale data_locale(icu_locale);
++  auto data_locale = resolved;
+   if (usage == Usage::SEARCH) {
+-    UErrorCode set_status = U_ZERO_ERROR;
+-    data_locale.setUnicodeKeywordValue("co", "search", set_status);
+-    DCHECK(U_SUCCESS(set_status));
++    data_locale.extensions["co"] = "search";
+   } else {
+-    if (maybe_collation.FromJust() &&
+-        Intl::IsValidCollation(icu_locale, collation_stdstr)) {
+-      data_locale.setUnicodeKeywordValue("co", collation_stdstr, status);
++    if (valid_collation) {
++      data_locale.extensions["co"] = collation_stdstr;
+       if (r.extensions.find("co") == r.extensions.end()) {
+-        icu_locale.setUnicodeKeywordValue("co", collation_stdstr, status);
+-        DCHECK(U_SUCCESS(status));
++        resolved.extensions["co"] = collation_stdstr;
+       }
+     }
+   }
+@@ -272,14 +264,12 @@ MaybeHandle<JSCollator> JSCollator::New(Isolate* isolate, DirectHandle<Map> map,
+   // If the numeric value is passed in through the options object,
+   // then we use it. Otherwise, we check if the numeric value is
+   // passed in through the unicode extensions.
+-  status = U_ZERO_ERROR;
+   auto kn_extension_it = r.extensions.find("kn");
+   if (found_numeric.FromJust()) {
+-    data_locale.setUnicodeKeywordValue("kn", numeric ? "true" : "false", status);
++    data_locale.extensions["kn"] = numeric ? "true" : "false";
+     if (kn_extension_it != r.extensions.end() &&
+         (kn_extension_it->second == "false") == numeric) {
+-      icu_locale.setUnicodeKeywordValue("kn", nullptr, status);
+-      DCHECK(U_SUCCESS(status));
++      resolved.extensions.erase("kn");
+     }
+   }
+ 
+@@ -291,13 +281,11 @@ MaybeHandle<JSCollator> JSCollator::New(Isolate* isolate, DirectHandle<Map> map,
+   // passed in through the unicode extensions.
+   auto kf_extension_it = r.extensions.find("kf");
+   if (case_first != CaseFirst::kUndefined) {
+-    data_locale.setUnicodeKeywordValue(
+-        "kf", case_first == CaseFirst::kUpper ? "upper" :
+-              case_first == CaseFirst::kLower ? "lower" : "false", status);
++    data_locale.extensions["kf"] = case_first == CaseFirst::kUpper ? "upper" :
++                                   case_first == CaseFirst::kLower ? "lower" : "false";
+     if (kf_extension_it != r.extensions.end() &&
+         case_first != ToCaseFirst(kf_extension_it->second.c_str())) {
+-      icu_locale.setUnicodeKeywordValue("kf", nullptr, status);
+-      DCHECK(U_SUCCESS(status));
++      resolved.extensions.erase("kf");
+     }
+   }
+ 
+@@ -332,23 +320,21 @@ MaybeHandle<JSCollator> JSCollator::New(Isolate* isolate, DirectHandle<Map> map,
+   // 28. Set collator.[[IgnorePunctuation]] to ignorePunctuation.
+ 
+   const bool search = usage == Usage::SEARCH;
+-  status = U_ZERO_ERROR;
+-  std::string collation = search ? "default" :
+-      data_locale.getUnicodeKeywordValue<std::string>("co", status);
+-  if (collation.empty()) {
+-    collation = "default";
+-    if (std::string_view(data_locale.getLanguage()) == "zh") {
+-      const std::string_view script(data_locale.getScript());
+-      const std::string_view region(data_locale.getCountry());
+-      collation = script == "Hant" || (script.empty() &&
+-          (region == "HK" || region == "MO" || region == "TW"))
+-          ? "stroke" : "pinyin";
+-    }
++  std::string collation = "default";
++  if (!search && data_locale.extensions.contains("co")) {
++    collation = data_locale.extensions.at("co");
++  } else if (!search && data_locale.language() == "zh") {
++    std::string_view rest(data_locale.base);
++    rest.remove_prefix(2);
++    auto first = rest.empty() ? std::string_view{} : rest.substr(1);
++    first = first.substr(0, first.find('-'));
++    collation = first == "Hant" || first == "HK" || first == "MO" ||
++                        first == "TW"
++                    ? "stroke"
++                    : "pinyin";
+   }
+-  auto data_tag = Intl::ToLanguageTag(data_locale);
+-  MAYBE_RETURN(data_tag, MaybeHandle<JSCollator>());
+   auto rust = std::make_unique<RustCollator>(
+-      data_tag.FromJust(),
++      data_locale.ToTag(),
+       sensitivity == Sensitivity::kUndefined ? 0 : static_cast<uint8_t>(sensitivity) + 1,
+       found_ignore_punctuation.FromJust() ? (ignore_punctuation ? 2 : 1) : 0,
+       std::move(collation), search);
+@@ -358,11 +344,9 @@ MaybeHandle<JSCollator> JSCollator::New(Isolate* isolate, DirectHandle<Map> map,
+   DirectHandle<Managed<RustCollator>> managed_collator =
+       Managed<RustCollator>::From(isolate, 0, std::move(rust));
+ 
+-  Maybe<std::string> maybe_locale_str = Intl::ToLanguageTag(icu_locale);
+-  MAYBE_RETURN(maybe_locale_str, MaybeHandle<JSCollator>());
+   DirectHandle<String> locale_str =
+       isolate->factory()->NewStringFromAsciiChecked(
+-          maybe_locale_str.FromJust().c_str());
++          resolved.ToTag().c_str());
+   // Now all properties are ready, so we can allocate the result object.
+   Handle<JSCollator> collator =
+       Cast<JSCollator>(isolate->factory()->NewFastOrSlowJSObjectFromMap(map));
+diff --git a/deps/v8/src/objects/js-date-time-format.cc b/deps/v8/src/objects/js-date-time-format.cc
+index 1e35584..1ab611b 100644
+--- a/deps/v8/src/objects/js-date-time-format.cc
++++ b/deps/v8/src/objects/js-date-time-format.cc
+@@ -2830,7 +2830,7 @@ MaybeDirectHandle<JSDateTimeFormat> JSDateTimeFormat::CreateDateTimeFormat(
+     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+   }
+ 
+-  icu::Locale icu_locale = r.icu_locale;
++  icu::Locale icu_locale = r.LegacyLocale();
+   DCHECK(!icu_locale.isBogus());
+ 
+   UErrorCode status = U_ZERO_ERROR;
+diff --git a/deps/v8/src/objects/js-duration-format.cc b/deps/v8/src/objects/js-duration-format.cc
+index d635a55..1ba0b03 100644
+--- a/deps/v8/src/objects/js-duration-format.cc
++++ b/deps/v8/src/objects/js-duration-format.cc
+@@ -289,7 +289,7 @@ MaybeDirectHandle<JSDurationFormat> JSDurationFormat::New(
+   }
+ 
+   // 10. Let locale be r.[[locale]].
+-  icu::Locale r_locale = r.icu_locale;
++  icu::Locale r_locale = r.LegacyLocale();
+   UErrorCode status = U_ZERO_ERROR;
+   // 11. Set durationFormat.[[Locale]] to locale.
+   // 12. Set durationFormat.[[NumberingSystem]] to r.[[nu]].
+diff --git a/deps/v8/src/objects/js-locale-inl.h b/deps/v8/src/objects/js-locale-inl.h
+index 9061b9c..c760f3f 100644
+--- a/deps/v8/src/objects/js-locale-inl.h
++++ b/deps/v8/src/objects/js-locale-inl.h
+@@ -25,8 +25,6 @@ namespace internal {
+ 
+ TQ_OBJECT_CONSTRUCTORS_IMPL(JSLocale)
+ 
+-ACCESSORS(JSLocale, icu_locale, Tagged<Managed<icu::Locale>>, kIcuLocaleOffset)
+-
+ }  // namespace internal
+ }  // namespace v8
+ 
+diff --git a/deps/v8/src/objects/js-locale.cc b/deps/v8/src/objects/js-locale.cc
+index 5a51837..e119c58 100644
+--- a/deps/v8/src/objects/js-locale.cc
++++ b/deps/v8/src/objects/js-locale.cc
+@@ -10,7 +10,6 @@
+ 
+ #include <algorithm>
+ #include <map>
+-#include <memory>
+ #include <optional>
+ #include <string>
+ #include <vector>
+@@ -21,17 +20,9 @@
+ #include "src/heap/factory.h"
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/js-locale-inl.h"
+-#include "src/objects/managed-inl.h"
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/option-utils.h"
+ #include "src/strings/char-predicates-inl.h"
+-#include "unicode/char16ptr.h"
+-#include "unicode/dtptngen.h"
+-#include "unicode/locid.h"
+-#include "unicode/ucal.h"
+-#include "unicode/uloc.h"
+-#include "unicode/ulocdata.h"
+-#include "unicode/unistr.h"
+ 
+ namespace v8 {
+ namespace internal {
+@@ -51,6 +42,32 @@ struct ValueAndType {
+ 
+ using UnicodeKeywords = std::map<std::string, std::string>;
+ 
++std::string_view Keyword(std::string_view tag, std::string_view key) {
++  size_t start = tag.find("-u-");
++  const size_t private_use = tag.find("-x-");
++  if (start == std::string_view::npos || start > private_use) return {};
++  size_t value_start = std::string_view::npos;
++  for (size_t i = start + 3; i < tag.size();) {
++    const size_t end = tag.find('-', i);
++    const auto subtag = tag.substr(i, end - i);
++    if (subtag.size() <= 2) {
++      if (value_start != std::string_view::npos) {
++        return i == value_start ? "yes"
++                                : tag.substr(value_start, i - 1 - value_start);
++      }
++      if (subtag.size() == 1) break;
++      if (subtag == key) {
++        if (end == std::string_view::npos) return "yes";
++        value_start = end + 1;
++      }
++    }
++    if (end == std::string_view::npos) break;
++    i = end + 1;
++  }
++  return value_start == std::string_view::npos ? std::string_view{}
++                                              : tag.substr(value_start);
++}
++
+ // Inserts tags from options into locale string.
+ Maybe<bool> InsertOptionsIntoLocale(Isolate* isolate,
+                                     DirectHandle<JSReceiver> options,
+@@ -146,11 +163,9 @@ Maybe<bool> InsertOptionsIntoLocale(Isolate* isolate,
+ DirectHandle<Object> UnicodeKeywordValue(Isolate* isolate,
+                                          DirectHandle<JSLocale> locale,
+                                          const char* key) {
+-  icu::Locale* icu_locale = locale->icu_locale()->raw();
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::string value =
+-      icu_locale->getUnicodeKeywordValue<std::string>(key, status);
+-  if (status == U_ILLEGAL_ARGUMENT_ERROR || value.empty()) {
++  const std::string tag = JSLocale::ToString(locale);
++  auto value = Keyword(tag, key);
++  if (value.empty()) {
+     return isolate->factory()->undefined_value();
+   }
+   if (value == "yes") {
+@@ -159,7 +174,7 @@ DirectHandle<Object> UnicodeKeywordValue(Isolate* isolate,
+   if (value == "true" && strcmp(key, "kf") == 0) {
+     return isolate->factory()->NewStringFromStaticChars("");
+   }
+-  return isolate->factory()->NewStringFromAsciiChecked(value.c_str());
++  return isolate->factory()->NewStringFromAsciiChecked(std::string(value).c_str());
+ }
+ 
+ bool IsCheckRange(std::string_view str, size_t min, size_t max,
+@@ -290,6 +305,36 @@ std::vector<std::string_view> SplitTag(std::string_view tag) {
+   }
+ }
+ 
++struct LanguageId {
++  std::string_view language;
++  std::string_view script;
++  std::string_view region;
++  std::string_view variants;
++  std::string_view base;
++};
++
++LanguageId ParseLanguageId(std::string_view tag) {
++  auto subtags = SplitTag(tag);
++  LanguageId result{subtags[0], {}, {}, {}, {}};
++  size_t i = 1;
++  if (i < subtags.size() && IsUnicodeScriptSubtag(subtags[i])) {
++    result.script = subtags[i++];
++  }
++  if (i < subtags.size() && IsUnicodeRegionSubtag(subtags[i])) {
++    result.region = subtags[i++];
++  }
++  const size_t first_variant = i;
++  while (i < subtags.size() && IsUnicodeVariantSubtag(subtags[i])) ++i;
++  const size_t base_length =
++      i == subtags.size() ? tag.size() : subtags[i].data() - tag.data() - 1;
++  result.base = tag.substr(0, base_length);
++  if (i != first_variant) {
++    result.variants = result.base.substr(subtags[first_variant].data() -
++                                         tag.data());
++  }
++  return result;
++}
++
+ std::optional<std::string> CanonicalTag(std::string_view tag) {
+   const auto* input = reinterpret_cast<const uint8_t*>(tag.data());
+   const ptrdiff_t length =
+@@ -506,34 +551,23 @@ MaybeDirectHandle<JSLocale> JSLocale::New(Isolate* isolate,
+                     NewRangeError(MessageTemplate::kLocaleBadParameters));
+   }
+ 
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::Locale icu_locale = icu::Locale::forLanguageTag(tag, status);
+-
+-  if (U_FAILURE(status) || icu_locale.isBogus()) {
+-    THROW_NEW_ERROR(isolate,
+-                    NewRangeError(MessageTemplate::kLocaleBadParameters));
+-  }
+-
+   // 31. Set locale.[[Locale]] to r.[[locale]].
+-  DirectHandle<Managed<icu::Locale>> managed_locale =
+-      Managed<icu::Locale>::From(
+-          isolate, 0, std::shared_ptr<icu::Locale>{icu_locale.clone()});
++  DirectHandle<String> stored =
++      isolate->factory()->NewStringFromAsciiChecked(tag.c_str());
+ 
+   // Now all properties are ready, so we can allocate the result object.
+   DirectHandle<JSLocale> locale =
+       Cast<JSLocale>(isolate->factory()->NewFastOrSlowJSObjectFromMap(map));
+   DisallowGarbageCollection no_gc;
+-  locale->set_icu_locale(*managed_locale);
++  locale->set_locale(*stored);
+   return locale;
+ }
+ 
+ namespace {
+ 
+-MaybeDirectHandle<JSLocale> Construct(Isolate* isolate,
+-                                      const icu::Locale& icu_locale) {
+-  DirectHandle<Managed<icu::Locale>> managed_locale =
+-      Managed<icu::Locale>::From(
+-          isolate, 0, std::shared_ptr<icu::Locale>{icu_locale.clone()});
++MaybeDirectHandle<JSLocale> Construct(Isolate* isolate, const std::string& tag) {
++  DirectHandle<String> stored =
++      isolate->factory()->NewStringFromAsciiChecked(tag.c_str());
+ 
+   DirectHandle<JSFunction> constructor(
+       isolate->native_context()->intl_locale_function(), isolate);
+@@ -546,7 +580,7 @@ MaybeDirectHandle<JSLocale> Construct(Isolate* isolate,
+   DirectHandle<JSLocale> locale =
+       Cast<JSLocale>(isolate->factory()->NewFastOrSlowJSObjectFromMap(map));
+   DisallowGarbageCollection no_gc;
+-  locale->set_icu_locale(*managed_locale);
++  locale->set_locale(*stored);
+   return locale;
+ }
+ 
+@@ -556,28 +590,17 @@ namespace {
+ 
+ MaybeDirectHandle<JSLocale> TransformLikelySubtags(
+     Isolate* isolate, DirectHandle<JSLocale> locale, bool remove) {
+-  const auto& source = *locale->icu_locale()->raw();
+-  Maybe<std::string> input = Intl::ToLanguageTag(source);
+-  if (input.IsJust()) {
+-    std::string tag = std::move(input).FromJust();
+-    std::string output(tag.size(), '\0');
+-    auto transform = [&] {
+-      return node_icu4x_locale_likely_subtags(
+-          reinterpret_cast<const uint8_t*>(tag.data()), tag.size(),
+-          reinterpret_cast<uint8_t*>(output.data()), output.size(), remove);
+-    };
+-    const ptrdiff_t length = transform();
+-    if (length >= 0) {
+-      const bool retry = static_cast<size_t>(length) > output.size();
+-      output.resize(length);
+-      if (retry) CHECK_EQ(transform(), length);
+-      if (output == tag) return Construct(isolate, source);
+-      UErrorCode status = U_ZERO_ERROR;
+-      icu::Locale result = icu::Locale::forLanguageTag(output, status);
+-      if (U_SUCCESS(status) && !result.isBogus()) {
+-        return Construct(isolate, result);
+-      }
+-    }
++  const std::string tag = JSLocale::ToString(locale);
++  const auto* input = reinterpret_cast<const uint8_t*>(tag.data());
++  const ptrdiff_t length = node_icu4x_locale_likely_subtags(
++      input, tag.size(), nullptr, 0, remove);
++  if (length >= 0) {
++    std::string output(length, '\0');
++    CHECK_EQ(node_icu4x_locale_likely_subtags(
++                 input, tag.size(), reinterpret_cast<uint8_t*>(output.data()),
++                 output.size(), remove),
++             length);
++    return Construct(isolate, output);
+   }
+   THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kLocaleBadParameters));
+ }
+@@ -608,28 +631,22 @@ namespace {
+ #include "node-locale-metadata.h"
+ #include "node-time-zone-inventory.h"
+ 
+-icu::Locale LikelyLocale(const icu::Locale& locale) {
+-  auto tag = Intl::ToLanguageTag(icu::Locale(locale.getBaseName()));
+-  if (tag.IsNothing()) return locale;
+-  const auto& input = tag.FromJust();
++std::string LikelyLocale(std::string_view input) {
+   auto* bytes = reinterpret_cast<const uint8_t*>(input.data());
+   auto length = node_icu4x_locale_likely_subtags(bytes, input.size(), nullptr,
+                                                0, false);
+-  if (length <= 0) return locale;
++  if (length <= 0) return std::string(input);
+   std::string expanded(static_cast<size_t>(length), '\0');
+   CHECK_EQ(node_icu4x_locale_likely_subtags(
+                bytes, input.size(), reinterpret_cast<uint8_t*>(expanded.data()),
+                expanded.size(), false),
+            length);
+-  UErrorCode status = U_ZERO_ERROR;
+-  auto result = icu::Locale::forLanguageTag(expanded, status);
+-  return U_SUCCESS(status) ? result : locale;
++  return expanded;
+ }
+ 
+-std::string SupplementalRegion(const icu::Locale& locale) {
++std::string SupplementalRegion(std::string_view tag) {
+   auto from_key = [&](const char* key) -> std::string {
+-    UErrorCode status = U_ZERO_ERROR;
+-    auto value = locale.getUnicodeKeywordValue<std::string>(key, status);
++    auto value = Keyword(tag, key);
+     if (value.size() < 3 || value.size() > 6) return {};
+     std::string region{static_cast<char>(ToAsciiUpper(value[0])),
+                        static_cast<char>(ToAsciiUpper(value[1]))};
+@@ -639,15 +656,17 @@ std::string SupplementalRegion(const icu::Locale& locale) {
+     return {};
+   };
+   if (auto region = from_key("rg"); !region.empty()) return region;
+-  if (*locale.getCountry()) return locale.getCountry();
++  const auto id = ParseLanguageId(tag);
++  if (!id.region.empty()) return std::string(id.region);
+   if (auto region = from_key("sd"); !region.empty()) return region;
+-  return LikelyLocale(locale).getCountry();
++  const auto expanded = LikelyLocale(id.base);
++  return std::string(ParseLanguageId(expanded).region);
+ }
+ 
+-std::string_view DefaultHourCycle(const icu::Locale& locale) {
+-  const std::string region = SupplementalRegion(locale);
++std::string_view DefaultHourCycle(std::string_view tag) {
++  const std::string region = SupplementalRegion(tag);
+   const std::string language_region =
+-      std::string(locale.getLanguage()) + "-" + region;
++      std::string(ParseLanguageId(tag).language) + "-" + region;
+   auto it = std::lower_bound(
+       std::begin(kHourCycles), std::end(kHourCycles), language_region,
+       [](const auto& row, std::string_view key) { return row[0] < key; });
+@@ -665,10 +684,11 @@ bool IsRightToLeftScript(std::string_view script) {
+   return false;
+ }
+ 
+-bool IsRightToLeft(const icu::Locale& locale) {
+-  const std::string_view script = locale.getScript();
+-  return script.empty() ? IsRightToLeftScript(LikelyLocale(locale).getScript())
+-                        : IsRightToLeftScript(script);
++bool IsRightToLeft(std::string_view tag) {
++  auto id = ParseLanguageId(tag);
++  if (!id.script.empty()) return IsRightToLeftScript(id.script);
++  const auto expanded = LikelyLocale(id.base);
++  return IsRightToLeftScript(ParseLanguageId(expanded).script);
+ }
+ 
+ DirectHandle<JSArray> SplitNameArray(Isolate* isolate, std::string_view names) {
+@@ -691,12 +711,11 @@ DirectHandle<JSArray> SplitNameArray(Isolate* isolate, std::string_view names) {
+ 
+ MaybeDirectHandle<JSArray> JSLocale::GetCalendars(
+     Isolate* isolate, DirectHandle<JSLocale> locale) {
+-  const auto& icu_locale = *locale->icu_locale()->raw();
+-  UErrorCode status = U_ZERO_ERROR;
+-  auto ext = icu_locale.getUnicodeKeywordValue<std::string>("ca", status);
++  const std::string tag = ToString(locale);
++  auto ext = Keyword(tag, "ca");
+   if (!ext.empty()) return SplitNameArray(isolate, ext);
+   return SplitNameArray(isolate, ForRegion(kCalendarPreferences,
+-                                         SupplementalRegion(icu_locale)));
++                                         SupplementalRegion(tag)));
+ }
+ 
+ MaybeDirectHandle<JSArray> Intl::AvailableCalendars(Isolate* isolate) {
+@@ -725,17 +744,15 @@ bool Intl::IsValidCalendar(const std::string& value) {
+ 
+ MaybeDirectHandle<JSArray> JSLocale::GetCollations(
+     Isolate* isolate, DirectHandle<JSLocale> locale) {
+-  icu::Locale icu_locale(*(locale->icu_locale()->raw()));
+-  return Intl::CollationsForLocale(isolate, icu_locale);
++  const std::string tag = ToString(locale);
++  return Intl::CollationsForLocale(isolate, Keyword(tag, "co"));
+ }
+ 
+ MaybeDirectHandle<JSArray> JSLocale::GetHourCycles(
+     Isolate* isolate, DirectHandle<JSLocale> locale) {
+-  const auto& icu_locale = *locale->icu_locale()->raw();
+-  UErrorCode status = U_ZERO_ERROR;
+-  auto ext = icu_locale.getUnicodeKeywordValue<std::string>("hc", status);
+-  return SplitNameArray(isolate, ext.empty() ? DefaultHourCycle(icu_locale)
+-                                              : std::string_view(ext));
++  const std::string tag = ToString(locale);
++  auto ext = Keyword(tag, "hc");
++  return SplitNameArray(isolate, ext.empty() ? DefaultHourCycle(tag) : ext);
+ }
+ 
+ MaybeDirectHandle<JSArray> JSLocale::GetNumberingSystems(
+@@ -743,7 +760,7 @@ MaybeDirectHandle<JSArray> JSLocale::GetNumberingSystems(
+   // Let preferred be loc.[[NumberingSystem]].
+ 
+   // Let locale be loc.[[Locale]].
+-  icu::Locale icu_locale(*(locale->icu_locale()->raw()));
++  const std::string tag = ToString(locale);
+   Factory* factory = isolate->factory();
+ 
+   // Assert: locale matches the unicode_locale_id production.
+@@ -754,15 +771,11 @@ MaybeDirectHandle<JSArray> JSLocale::GetNumberingSystems(
+   // use in the locale for formatting numeric values.
+ 
+   // Return CreateArrayFromListAndPreferred( list, preferred ).
+-  UErrorCode status = U_ZERO_ERROR;
+   DirectHandle<FixedArray> fixed_array = factory->NewFixedArray(1);
+-  std::string numbering_system =
+-      icu_locale.getUnicodeKeywordValue<std::string>("nu", status);
+-  if (numbering_system.empty()) {
+-    numbering_system = Intl::GetNumberingSystem(icu_locale);
+-  }
++  auto numbering_system = Keyword(tag, "nu");
++  if (numbering_system.empty()) numbering_system = "latn";
+   DirectHandle<String> str =
+-      factory->NewStringFromAsciiChecked(numbering_system.c_str());
++      factory->NewStringFromAsciiChecked(std::string(numbering_system).c_str());
+ 
+   fixed_array->set(0, *str);
+   return factory->NewJSArrayWithElements(fixed_array);
+@@ -770,7 +783,8 @@ MaybeDirectHandle<JSArray> JSLocale::GetNumberingSystems(
+ 
+ MaybeDirectHandle<Object> JSLocale::GetTimeZones(
+     Isolate* isolate, DirectHandle<JSLocale> locale) {
+-  std::string_view region = locale->icu_locale()->raw()->getCountry();
++  const std::string tag = ToString(locale);
++  const std::string_view region = ParseLanguageId(tag).region;
+   if (region.empty()) return isolate->factory()->undefined_value();
+   auto row = std::lower_bound(
+       std::begin(kRegionTimeZones), std::end(kRegionTimeZones), region,
+@@ -797,7 +811,7 @@ MaybeDirectHandle<JSObject> JSLocale::GetTextInfo(
+       factory->NewJSObject(isolate->object_function());
+ 
+   // Let dir be "ltr".
+-  DirectHandle<String> dir = IsRightToLeft(*locale->icu_locale()->raw())
++  DirectHandle<String> dir = IsRightToLeft(ToString(locale))
+                                  ? factory->rtl_string()
+                                  : factory->ltr_string();
+ 
+@@ -824,17 +838,15 @@ MaybeDirectHandle<JSObject> JSLocale::GetWeekInfo(
+   // Let info be ! ObjectCreate(%Object.prototype%).
+   DirectHandle<JSObject> info =
+       factory->NewJSObject(isolate->object_function());
+-  const auto& icu_locale = *locale->icu_locale()->raw();
+-  auto data = ForRegion(kWeekData, SupplementalRegion(icu_locale));
++  const std::string tag = ToString(locale);
++  auto data = ForRegion(kWeekData, SupplementalRegion(tag));
+ 
+   // Let fd be the weekday value indicating which day of the week is considered
+   // the 'first' day, for calendar purposes, in the locale.
+   int32_t fd = data.front() - '0';
+-  UErrorCode status = U_ZERO_ERROR;
+-  auto calendar = icu_locale.getUnicodeKeywordValue<std::string>("ca", status);
++  auto calendar = Keyword(tag, "ca");
+   if (calendar == "iso8601") fd = 1;
+-  status = U_ZERO_ERROR;
+-  auto first = icu_locale.getUnicodeKeywordValue<std::string>("fw", status);
++  auto first = Keyword(tag, "fw");
+   constexpr std::string_view weekdays[] = {
+       "mon", "tue", "wed", "thu", "fri", "sat", "sun"};
+   auto day = std::find(std::begin(weekdays), std::end(weekdays), first);
+@@ -869,50 +881,48 @@ MaybeDirectHandle<JSObject> JSLocale::GetWeekInfo(
+ DirectHandle<Object> JSLocale::Language(Isolate* isolate,
+                                         DirectHandle<JSLocale> locale) {
+   Factory* factory = isolate->factory();
+-  const char* language = locale->icu_locale()->raw()->getLanguage();
+-  constexpr const char kUnd[] = "und";
+-  if (strlen(language) == 0) {
+-    language = kUnd;
+-  }
+-  return factory->NewStringFromAsciiChecked(language);
++  const std::string tag = ToString(locale);
++  return factory->NewStringFromAsciiChecked(
++      std::string(ParseLanguageId(tag).language).c_str());
+ }
+ 
+ DirectHandle<Object> JSLocale::Script(Isolate* isolate,
+                                       DirectHandle<JSLocale> locale) {
+   Factory* factory = isolate->factory();
+-  const char* script = locale->icu_locale()->raw()->getScript();
+-  if (strlen(script) == 0) return factory->undefined_value();
+-  return factory->NewStringFromAsciiChecked(script);
++  const std::string tag = ToString(locale);
++  const auto script = ParseLanguageId(tag).script;
++  if (script.empty()) return factory->undefined_value();
++  return factory->NewStringFromAsciiChecked(std::string(script).c_str());
+ }
+ DirectHandle<Object> JSLocale::Variants(Isolate* isolate,
+                                         DirectHandle<JSLocale> locale) {
+   Factory* factory = isolate->factory();
+-  std::string variants = locale->icu_locale()->raw()->getVariant();
+-  if (variants.length() == 0) return factory->undefined_value();
+-  // icu::Locale::getVariants() return the variants in upper case characters
+-  // with '_', we need to convert it to lower case and '-' before return.
+-  std::transform(variants.begin(), variants.end(), variants.begin(),
+-                 [](unsigned char c) {
+-                   if (c == '_') return '-';
+-                   return static_cast<char>(std::tolower(c));
+-                 });
+-
+-  return factory->NewStringFromAsciiChecked(variants.c_str());
++  const std::string tag = ToString(locale);
++  const auto variants = ParseLanguageId(tag).variants;
++  if (variants.empty() && Keyword(tag, "va") == "posix") {
++    return factory->NewStringFromStaticChars("posix");
++  }
++  if (variants.empty()) return factory->undefined_value();
++  return factory->NewStringFromAsciiChecked(std::string(variants).c_str());
+ }
+ 
+ DirectHandle<Object> JSLocale::Region(Isolate* isolate,
+                                       DirectHandle<JSLocale> locale) {
+   Factory* factory = isolate->factory();
+-  const char* region = locale->icu_locale()->raw()->getCountry();
+-  if (strlen(region) == 0) return factory->undefined_value();
+-  return factory->NewStringFromAsciiChecked(region);
++  const std::string tag = ToString(locale);
++  const auto region = ParseLanguageId(tag).region;
++  if (region.empty()) return factory->undefined_value();
++  return factory->NewStringFromAsciiChecked(std::string(region).c_str());
+ }
+ 
+ DirectHandle<String> JSLocale::BaseName(Isolate* isolate,
+                                         DirectHandle<JSLocale> locale) {
+-  icu::Locale icu_locale =
+-      icu::Locale::createFromName(locale->icu_locale()->raw()->getBaseName());
+-  std::string base_name = Intl::ToLanguageTag(icu_locale).FromJust();
++  const std::string tag = ToString(locale);
++  const auto id = ParseLanguageId(tag);
++  std::string base_name(id.base);
++  if (id.variants.empty() && Keyword(tag, "va") == "posix") {
++    base_name += "-u-va-posix";
++  }
+   return isolate->factory()->NewStringFromAsciiChecked(base_name.c_str());
+ }
+ 
+@@ -943,11 +953,9 @@ DirectHandle<Object> JSLocale::HourCycle(Isolate* isolate,
+ DirectHandle<Object> JSLocale::Numeric(Isolate* isolate,
+                                        DirectHandle<JSLocale> locale) {
+   Factory* factory = isolate->factory();
+-  icu::Locale* icu_locale = locale->icu_locale()->raw();
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::string numeric =
+-      icu_locale->getUnicodeKeywordValue<std::string>("kn", status);
+-  return factory->ToBoolean(numeric == "true");
++  const std::string tag = ToString(locale);
++  const auto numeric = Keyword(tag, "kn");
++  return factory->ToBoolean(numeric == "yes" || numeric == "true");
+ }
+ 
+ DirectHandle<Object> JSLocale::NumberingSystem(Isolate* isolate,
+@@ -956,14 +964,12 @@ DirectHandle<Object> JSLocale::NumberingSystem(Isolate* isolate,
+ }
+ 
+ std::string JSLocale::ToString(DirectHandle<JSLocale> locale) {
+-  icu::Locale* icu_locale = locale->icu_locale()->raw();
+-  return Intl::ToLanguageTag(*icu_locale).FromJust();
++  return locale->locale()->ToStdString();
+ }
+ 
+ DirectHandle<String> JSLocale::ToString(Isolate* isolate,
+                                         DirectHandle<JSLocale> locale) {
+-  std::string locale_str = JSLocale::ToString(locale);
+-  return isolate->factory()->NewStringFromAsciiChecked(locale_str.c_str());
++  return DirectHandle<String>(locale->locale(), isolate);
+ }
+ 
+ }  // namespace internal
+diff --git a/deps/v8/src/objects/js-locale.h b/deps/v8/src/objects/js-locale.h
+index 0598011..32d7c54 100644
+--- a/deps/v8/src/objects/js-locale.h
++++ b/deps/v8/src/objects/js-locale.h
+@@ -12,16 +12,11 @@
+ #include "src/execution/isolate.h"
+ #include "src/handles/global-handles.h"
+ #include "src/heap/factory.h"
+-#include "src/objects/managed.h"
+ #include "src/objects/objects.h"
+ 
+ // Has to be the last include (doesn't have include guards):
+ #include "src/objects/object-macros.h"
+ 
+-namespace U_ICU_NAMESPACE {
+-class Locale;
+-}  // namespace U_ICU_NAMESPACE
+-
+ namespace v8 {
+ namespace internal {
+ 
+@@ -94,8 +89,6 @@ class JSLocale : public TorqueGeneratedJSLocale<JSLocale, JSObject> {
+   // Help function to check well-formed "3alpha"
+   static bool Is3Alpha(std::string_view value);
+ 
+-  DECL_ACCESSORS(icu_locale, Tagged<Managed<icu::Locale>>)
+-
+   DECL_PRINTER(JSLocale)
+ 
+   TQ_OBJECT_CONSTRUCTORS(JSLocale)
+diff --git a/deps/v8/src/objects/js-locale.tq b/deps/v8/src/objects/js-locale.tq
+index ef0b2de..1c24293 100644
+--- a/deps/v8/src/objects/js-locale.tq
++++ b/deps/v8/src/objects/js-locale.tq
+@@ -5,5 +5,5 @@
+ #include 'src/objects/js-locale.h'
+ 
+ extern class JSLocale extends JSObject {
+-  icu_locale: Foreign;  // Managed<icu::Locale>
++  locale: String;
+ }
+diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-number-format.cc
+index ea5d18b..2fec9c1 100644
+--- a/deps/v8/src/objects/js-number-format.cc
++++ b/deps/v8/src/objects/js-number-format.cc
+@@ -1093,7 +1093,7 @@ MaybeDirectHandle<JSNumberFormat> JSNumberFormat::New(
+     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+   }
+ 
+-  icu::Locale icu_locale = r.icu_locale;
++  icu::Locale icu_locale = r.LegacyLocale();
+   UErrorCode status = U_ZERO_ERROR;
+   if (maybe_numberingSystem.FromJust()) {
+     auto nu_extension_it = r.extensions.find("nu");
+diff --git a/deps/v8/src/objects/js-plural-rules.cc b/deps/v8/src/objects/js-plural-rules.cc
+index b53abde..f4cdc3d 100644
+--- a/deps/v8/src/objects/js-plural-rules.cc
++++ b/deps/v8/src/objects/js-plural-rules.cc
+@@ -127,7 +127,7 @@ MaybeDirectHandle<JSPluralRules> JSPluralRules::New(
+   DirectHandle<String> locale_str =
+       isolate->factory()->NewStringFromAsciiChecked(r.locale.c_str());
+ 
+-  icu::Locale icu_locale = r.icu_locale;
++  icu::Locale icu_locale = r.LegacyLocale();
+   icu::number::UnlocalizedNumberFormatter settings =
+       icu::number::UnlocalizedNumberFormatter().roundingMode(UNUM_ROUND_HALFUP);
+ 
+diff --git a/deps/v8/src/objects/js-relative-time-format.cc b/deps/v8/src/objects/js-relative-time-format.cc
+index 2d03978..d9f19ca 100644
+--- a/deps/v8/src/objects/js-relative-time-format.cc
++++ b/deps/v8/src/objects/js-relative-time-format.cc
+@@ -116,7 +116,7 @@ MaybeDirectHandle<JSRelativeTimeFormat> JSRelativeTimeFormat::New(
+ 
+   UErrorCode status = U_ZERO_ERROR;
+ 
+-  icu::Locale icu_locale = r.icu_locale;
++  icu::Locale icu_locale = r.LegacyLocale();
+   if (maybe_numberingSystem.FromJust()) {
+     auto nu_extension_it = r.extensions.find("nu");
+     if (nu_extension_it != r.extensions.end() &&
+diff --git a/deps/v8/src/objects/js-segmenter.cc b/deps/v8/src/objects/js-segmenter.cc
+index 2c8b065..9f53ecf 100644
+--- a/deps/v8/src/objects/js-segmenter.cc
++++ b/deps/v8/src/objects/js-segmenter.cc
+@@ -84,7 +84,7 @@ MaybeDirectHandle<JSSegmenter> JSSegmenter::New(
+   segmenter->set_granularity(granularity_enum);
+ 
+   segmenter->set_greek_sentence(granularity_enum == Granularity::SENTENCE &&
+-                                std::string_view(r.icu_locale.getLanguage()) == "el");
++                                r.language() == "el");
+ 
+   // 15. Return segmenter.
+   return segmenter;

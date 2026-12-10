@@ -123,6 +123,10 @@ const collator = new Intl.Collator('en-u-foo-kf-upper-kn-nu-arab-x-bar');
 assert.equal(collator.resolvedOptions().caseFirst, 'upper');
 assert.equal(collator.resolvedOptions().numeric, true);
 assert.ok(collator.compare('2', '10') < 0);
+assert.equal(new Intl.Collator('en-US-posix-u-kn').resolvedOptions().locale,
+             'en-US-u-kn-va-posix');
+assert.equal(new Intl.ListFormat('en-US-u-nu-arab-va-posix').resolvedOptions().locale,
+             'en-US-u-va-posix');
 assert.equal(new Intl.NumberFormat('en-u-ca-japanese-nu-arab-x-note')
   .resolvedOptions().locale, 'en-u-nu-arab');
 assert.equal(new Intl.Locale('en', { calendar: 'Islamicc', numeric: true })
@@ -134,6 +138,18 @@ assert.equal(new Intl.Locale('en-Latn-US-a-foo-t-en-US-h0-hybrid-u-foo-ca-gregor
 }).toString(), 'he-Latn-GB-a-foo-t-en-us-h0-hybrid-u-foo-ca-islamic-civil-fw-sun-kn-false-x-u-kn');
 assert.throws(() => new Intl.Locale('en', { script: '' }), RangeError);
 assert.throws(() => new Intl.Locale('en', { calendar: '' }), RangeError);
+const localeWithExtensions = new Intl.Locale('sl-Latn-SI-rozaj-biske-u-kn-kf-x-u-ca-gregory');
+assert.equal(localeWithExtensions.baseName, 'sl-Latn-SI-biske-rozaj');
+assert.equal(localeWithExtensions.language, 'sl');
+assert.equal(localeWithExtensions.script, 'Latn');
+assert.equal(localeWithExtensions.region, 'SI');
+assert.equal(localeWithExtensions.numeric, true);
+assert.equal(localeWithExtensions.caseFirst, '');
+assert.equal(localeWithExtensions.calendar, undefined);
+assert.equal(new Intl.Locale('en-US-posix-u-kn').baseName, 'en-US-u-va-posix');
+assert.deepEqual(new Intl.Locale('en-u-co-emoji').getCollations(), ['emoji']);
+assert.equal(new Intl.Locale('en-u-kn-x-lvariant-posix').toString(),
+             'en-u-kn-x-lvariant-posix');
 const timeZoneHash = createHash('sha256');
 timeZoneHash.update(JSON.stringify(Intl.supportedValuesOf('timeZone')));
 for (const region of [

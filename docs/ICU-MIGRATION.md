@@ -91,9 +91,12 @@ than ICU4C's `en-t-en-us-h0-foo-h0-hybrid`. `Intl.Locale.maximize()` and
 `minimize()` use ICU4X likely-subtag data, retaining variants and extensions
 and preferring the region when minimizing. `Intl.Locale` construction
 validates and merges option subtags before canonicalizing with ICU4X.
-ICU4C still stores the result and handles some metadata. The
-default locale uses the POSIX message locale or the first set variable in
-`LC_ALL`, `LC_MESSAGES`, `LANG` order and canonicalizes it with ICU4X.
+The canonical tag is stored directly, and its subtags supply the locale's
+properties and metadata lookups. The private-use `lvariant` sequence stays
+private use; for example, `en-u-kn-x-lvariant-posix` no longer becomes
+`en-u-kn-va-posix`. The default locale uses the POSIX message locale or the
+first set variable in `LC_ALL`, `LC_MESSAGES`, `LANG` order and
+canonicalizes it with ICU4X.
 Legacy locale modifiers are recognized only when they fit a single private-use
 subtag (with `nynorsk` mapped to `ny`).
 The optional V8 best-fit matcher tries the exact tag, ICU4X likely-subtag expansion and
