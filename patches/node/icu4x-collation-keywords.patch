@@ -59,10 +59,7 @@ diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-obje
 +  return VectorToJSArray(isolate, {keywords.begin(), keywords.end()});
 +}
  
-@@ -2797,8 +2805,37 @@
-   return VectorToJSArray(isolate, array);
- }
- 
+@@ -2800,5 +2808,34 @@
 -bool Intl::RemoveCollation(const char* collation) {
 -  return strcmp("standard", collation) == 0 || strcmp("search", collation) == 0;
 +MaybeDirectHandle<JSArray> Intl::CollationsForLocale(Isolate* isolate,
@@ -102,10 +99,7 @@ diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-obje
 diff --git a/deps/v8/src/objects/intl-objects.h b/deps/v8/src/objects/intl-objects.h
 --- a/deps/v8/src/objects/intl-objects.h
 +++ b/deps/v8/src/objects/intl-objects.h
-@@ -433,7 +433,8 @@
-       icu::StringEnumeration* enumeration,
-       const std::function<bool(const char*)>& removes, bool sort);
- 
+@@ -436,4 +436,5 @@
 -  static bool RemoveCollation(const char* collation);
 +  static MaybeDirectHandle<JSArray> CollationsForLocale(Isolate* isolate,
 +                                                      const icu::Locale& locale);

@@ -75,6 +75,18 @@ for (const [tag, calendars, firstDay, weekend] of [
 assert.equal(new Intl.DateTimeFormat('en', { calendar: 'Islamicc' })
   .resolvedOptions().calendar, 'islamic-civil');
 assert.equal(new Intl.DateTimeFormat('en-u-ca-foobar').resolvedOptions().calendar, 'gregory');
+const timeZoneHash = createHash('sha256');
+timeZoneHash.update(JSON.stringify(Intl.supportedValuesOf('timeZone')));
+for (const region of [
+  ...Array.from({ length: 1000 }, (_, i) => String(i).padStart(3, '0')),
+  ...Array.from({ length: 676 }, (_, i) =>
+    String.fromCharCode(65 + Math.floor(i / 26), 65 + i % 26)),
+]) {
+  timeZoneHash.update(JSON.stringify(new Intl.Locale(`und-${region}`).getTimeZones()) + '\n');
+}
+assert.equal(timeZoneHash.digest('hex'),
+             '372a5a7a9759bd059285d6e8abea6c8fb479633de2f81e70d569428358c375cd');
+assert.equal(new Intl.Locale('en').getTimeZones(), undefined);
 assert.equal(createHash('sha256').update(currencies.join(' ')).digest('hex'),
              'dbf76baf5dea46b41d8b33bf5d0f4df1dc78a2d52aaf01aaa46f70efe80fe07f');
 const numberingSystems = Intl.supportedValuesOf('numberingSystem');

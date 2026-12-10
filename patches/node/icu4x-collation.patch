@@ -374,14 +374,12 @@
  bool Intl::IsWellFormedCalendar(std::string_view value) {
 --- a/deps/v8/src/objects/intl-objects.h
 +++ b/deps/v8/src/objects/intl-objects.h
-@@ -32,7 +32,6 @@
+@@ -32,5 +32,4 @@
  class SimpleDateFormat;
  class DateIntervalFormat;
  class PluralRules;
 -class Collator;
  class FormattedValue;
- class StringEnumeration;
- class TimeZone;
 @@ -45,5 +44,7 @@
  
  namespace v8::internal {
