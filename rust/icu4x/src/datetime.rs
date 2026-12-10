@@ -17,11 +17,30 @@ use writeable::{Part, PartsWrite, TryWriteable};
 use crate::{SegmenterData, relative::RelativeData};
 
 type Emit = unsafe extern "C" fn(*mut c_void, *const c_char, usize, *const c_char, usize);
+type EmitRange = unsafe extern "C" fn(*mut c_void, u8, *const c_char, usize, *const c_char, usize);
 
-#[derive(Default)]
+include!(concat!(env!("NODE_ICU4X_DATA"), "/date_range_patterns.rs"));
+
+#[derive(Default, PartialEq)]
 struct Parts {
     text: String,
     fields: Vec<(usize, usize, &'static str)>,
+}
+
+impl Parts {
+    fn emit(self, mut send: impl FnMut(&str, &str)) {
+        let mut end = 0;
+        for (start, next, kind) in self.fields {
+            if start > end {
+                send("literal", &self.text[end..start]);
+            }
+            send(kind, &self.text[start..next]);
+            end = next;
+        }
+        if end < self.text.len() {
+            send("literal", &self.text[end..]);
+        }
+    }
 }
 
 impl fmt::Write for Parts {
@@ -157,26 +176,97 @@ pub unsafe extern "C" fn node_icu4x_format_datetime(
         })() else {
             return false;
         };
-        let mut end = 0;
-        let send = |kind: &str, value: &str| {
-            if !value.is_empty() {
-                unsafe {
-                    emit(
-                        context,
-                        kind.as_ptr().cast(),
-                        kind.len(),
-                        value.as_ptr().cast(),
-                        value.len(),
-                    )
-                }
-            }
-        };
-        for (start, next, kind) in parts.fields {
-            send("literal", &parts.text[end..start]);
-            send(kind, &parts.text[start..next]);
-            end = next;
+        parts.emit(|kind, value| unsafe {
+            emit(context, kind.as_ptr().cast(), kind.len(), value.as_ptr().cast(), value.len())
+        });
+        true
+    })
+    .unwrap_or(false)
+}
+
+fn range_pattern(locale: &Locale) -> &'static str {
+    let mut id = locale.id.clone();
+    loop {
+        let tag = id.to_string();
+        if let Ok(index) = DATE_RANGE_PATTERNS.binary_search_by_key(&tag.as_str(), |&(tag, _)| tag) {
+            return DATE_RANGE_PATTERNS[index].1;
         }
-        send("literal", &parts.text[end..]);
+        if !id.variants.is_empty() {
+            id.variants.clear();
+        } else if id.region.take().is_none() && id.script.take().is_none() {
+            return "{0} – {1}";
+        }
+    }
+}
+
+fn emit_range(locale: &Locale, start: Parts, end: Parts, mut send: impl FnMut(u8, &str, &str)) {
+    if start == end {
+        start.emit(|kind, value| send(0, kind, value));
+        return;
+    }
+    let pattern = range_pattern(locale);
+    let (start_key, end_key, first, second) = if pattern.find("{0}") < pattern.find("{1}") {
+        ("{0}", "{1}", (1, start), (2, end))
+    } else {
+        ("{1}", "{0}", (2, end), (1, start))
+    };
+    let (prefix, rest) = pattern.split_once(start_key).unwrap();
+    let (infix, suffix) = rest.split_once(end_key).unwrap();
+    let mut literal = |value: &str| {
+        if !value.is_empty() {
+            send(0, "literal", value);
+        }
+    };
+    literal(prefix);
+    first.1.emit(|kind, value| send(first.0, kind, value));
+    if !infix.is_empty() {
+        send(0, "literal", infix);
+    }
+    second.1.emit(|kind, value| send(second.0, kind, value));
+    if !suffix.is_empty() {
+        send(0, "literal", suffix);
+    }
+}
+
+/// # Safety
+/// Each input references the corresponding number of readable bytes.
+/// The callback must not retain the borrowed output.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn node_icu4x_format_datetime_range(
+    locale: *const c_char,
+    locale_len: usize,
+    pattern: *const c_char,
+    pattern_len: usize,
+    zone: *const c_char,
+    zone_len: usize,
+    start_offset: i32,
+    millis_start: i64,
+    end_offset: i32,
+    millis_end: i64,
+    emit: Option<EmitRange>,
+    context: *mut c_void,
+) -> bool {
+    let Some(emit) = emit else { return false };
+    let read = |ptr: *const c_char, len| {
+        if ptr.is_null() || len > isize::MAX as usize {
+            return None;
+        }
+        str::from_utf8(unsafe { slice::from_raw_parts(ptr.cast(), len) }).ok()
+    };
+    panic::catch_unwind(|| {
+        let Some((locale, start, end)) = (|| {
+            let locale = read(locale, locale_len)?.parse().ok()?;
+            let pattern = read(pattern, pattern_len)?;
+            let zone = read(zone, zone_len)?;
+            let start = render(&locale, pattern, zone, start_offset, millis_start)?;
+            let end = render(&locale, pattern, zone, end_offset, millis_end)?;
+            Some((locale, start, end))
+        })() else {
+            return false;
+        };
+        emit_range(&locale, start, end, |source, kind, value| unsafe {
+            emit(context, source, kind.as_ptr().cast(), kind.len(), value.as_ptr().cast(), value.len())
+        });
         true
     })
     .unwrap_or(false)
@@ -216,6 +306,28 @@ mod tests {
         assert_eq!(
             render(&locale, "'k' HH:mm", "UTC", 0, 0).unwrap().text,
             "k 00:00"
+        );
+    }
+
+    #[test]
+    fn range_tags_endpoints_and_collapses_equal_display_values() {
+        let locale = "en".parse().unwrap();
+        let day = |millis| render(&locale, "d", "UTC", 0, millis).unwrap();
+        let parts = |start, end| {
+            let mut parts = Vec::new();
+            emit_range(&locale, day(start), day(end), |source, kind, value| {
+                parts.push((source, kind.to_owned(), value.to_owned()));
+            });
+            parts
+        };
+        assert_eq!(parts(0, 1), [(0, "day".into(), "1".into())]);
+        assert_eq!(
+            parts(0, 86_400_000),
+            [
+                (1, "day".into(), "1".into()),
+                (0, "literal".into(), " – ".into()),
+                (2, "day".into(), "2".into()),
+            ]
         );
     }
 }

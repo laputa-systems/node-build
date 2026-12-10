@@ -116,6 +116,12 @@ class ICU4XProducerTest(unittest.TestCase):
                 '"CHF":{"_digits":"2","_cashRounding":"5"}}}}}',
             )
             archive.writestr(
+                "cldr-dates-full/main/fr/ca-gregorian.json",
+                json.dumps({"main": {"fr": {"dates": {"calendars": {"gregorian": {
+                    "dateTimeFormats": {"intervalFormats": {"intervalFormatFallback": "{0} au {1}"}}
+                }}}}}}),
+            )
+            archive.writestr(
                 "cldr-core/supplemental/numberingSystems.json",
                 '{"supplemental":{"numberingSystems":{'
                 '"fullwide":{"_type":"numeric","_digits":"０１２３４５６７８９"},'
@@ -243,6 +249,8 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertNotIn("roman", digits)
         affixes = result.with_name("number_affixes.rs").read_text(encoding="utf-8")
         self.assertIn('(("fr", "latn"), Affixes("#,##0 %", "%", "E", "∞", "NaN", "~", "{0}–{1}"))', affixes)
+        ranges = result.with_name("date_range_patterns.rs").read_text(encoding="utf-8")
+        self.assertIn('("fr", "{0} au {1}")', ranges)
         names = result.with_name("display_locale_names.rs").read_text()
         self.assertIn('"Myanmar"', names)
         self.assertIn('"Minguo"', names)
