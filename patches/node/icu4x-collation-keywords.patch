@@ -1,12 +1,13 @@
 diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
 --- a/deps/v8/src/objects/intl-objects.cc
 +++ b/deps/v8/src/objects/intl-objects.cc
-@@ -43,7 +43,7 @@
+@@ -43,7 +43,8 @@
  #include "unicode/basictz.h"
  #include "unicode/brkiter.h"
  #include "unicode/calendar.h"
 -#include "unicode/coll.h"
 +#include "unicode/ucol.h"
++#include "unicode/udata.h"
  #include "unicode/datefmt.h"
  #include "unicode/decimfmt.h"
  #include "unicode/formattedvalue.h"
