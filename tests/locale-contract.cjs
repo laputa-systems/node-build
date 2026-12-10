@@ -53,6 +53,18 @@ assert.equal(new Intl.NumberFormat(regional, lookup).resolvedOptions().locale,
              'en-u-nu-arab');
 assert.deepEqual(Intl.NumberFormat.supportedLocalesOf(['und', regional, 'zz'], bestFit),
                  [regional]);
+const localeInputs = ['ar', 'en', 'en-GB', 'zh-CN', 'zh-TW', 'yue-CN',
+  'ff-SN', 'ff', 'en-u-va-posix'];
+assert.deepEqual(Intl.Segmenter.supportedLocalesOf(localeInputs, lookup),
+                 ['en', 'en-GB', 'zh-CN', 'zh-TW', 'yue-CN', 'ff-SN', 'en-u-va-posix']);
+for (const service of [Intl.NumberFormat, Intl.DateTimeFormat,
+  Intl.DisplayNames, Intl.DurationFormat]) {
+  assert.deepEqual(service.supportedLocalesOf(localeInputs, lookup),
+                   ['en', 'en-GB', 'en-u-va-posix'], service.name);
+}
+assert.deepEqual(Intl.supportedValuesOf('collation'), ['emoji', 'eor']);
+assert.deepEqual(new Intl.Locale('de').getCollations(), ['emoji', 'eor']);
+assert.deepEqual(new Intl.Locale('de-u-co-phonebk').getCollations(), ['phonebk']);
 const currencies = Intl.supportedValuesOf('currency');
 assert.deepEqual(Intl.supportedValuesOf('calendar'), [
   'buddhist', 'chinese', 'coptic', 'dangi', 'ethioaa', 'ethiopic', 'gregory',

@@ -130,6 +130,7 @@ LOCALE_METADATA_PATCH = GRAPHEME_PATCH.with_name("icu4x-locale-metadata.patch")
 NUMBER_RENDERING_PATCH = GRAPHEME_PATCH.with_name("icu4x-number-rendering.patch")
 DATETIME_RENDERING_PATCH = GRAPHEME_PATCH.with_name("icu4x-datetime-rendering.patch")
 DATETIME_RANGE_PATCH = GRAPHEME_PATCH.with_name("icu4x-datetime-range.patch")
+SERVICE_INVENTORIES_PATCH = GRAPHEME_PATCH.with_name("icu4x-service-inventories.patch")
 REGEXP_CASE_DATA = "node-regexp-case-data.h"
 
 PRODUCT_PATCHES = (
@@ -244,6 +245,8 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     target = source_dir(repo_root)
     configure = target / "configure"
     archive_marker = target / ".node-build-source-sha256"
+    stack_marker = target / ".node-build-patch-stack-sha256"
+    stack_fingerprint = recipe_fingerprint({}).encode("ascii")
     fresh = not target.exists()
     if fresh:
         inputs.safe_extract(archive, repo_root / "build" / "src")
@@ -252,6 +255,8 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     if not configure.is_file():
         raise BuildError(f"extracted source has no configure script: {target}")
     apply_product_patches(target, triple)
+    if stack_marker.is_file() and stack_marker.read_bytes() == stack_fingerprint:
+        return target
     apply_segmenter_patches(target)
     _apply_patch(target, NORMALIZATION_PATCH)
     _apply_patch(target, CASING_PATCH)
@@ -280,6 +285,8 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, NUMBER_RENDERING_PATCH)
     _apply_patch(target, DATETIME_RENDERING_PATCH)
     _apply_patch(target, DATETIME_RANGE_PATCH)
+    _apply_patch(target, SERVICE_INVENTORIES_PATCH)
+    stack_marker.write_bytes(stack_fingerprint)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
@@ -383,6 +390,7 @@ def recipe_fingerprint(recipe: dict) -> str:
             "number_rendering_patch_sha256": hashing.sha256_file(NUMBER_RENDERING_PATCH),
             "datetime_rendering_patch_sha256": hashing.sha256_file(DATETIME_RENDERING_PATCH),
             "datetime_range_patch_sha256": hashing.sha256_file(DATETIME_RANGE_PATCH),
+            "service_inventories_patch_sha256": hashing.sha256_file(SERVICE_INVENTORIES_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -530,7 +538,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         LEGACY_BREAK_PATCH.name, LOCALE_PATCH.name, LOCALE_MATCH_PATCH.name,
         TEMPORAL_LEGACY_PATCH.name, DEFAULT_TIMEZONE_PATCH.name,
         LOCALE_METADATA_PATCH.name, NUMBER_RENDERING_PATCH.name, DATETIME_RENDERING_PATCH.name,
-        DATETIME_RANGE_PATCH.name,
+        DATETIME_RANGE_PATCH.name, SERVICE_INVENTORIES_PATCH.name,
     ]
     details = {
         "built_node": str(binary),
