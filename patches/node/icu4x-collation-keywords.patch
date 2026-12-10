@@ -32,10 +32,10 @@ diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-obje
  MaybeDirectHandle<JSArray> VectorToJSArray(
      Isolate* isolate, const std::vector<std::string>& array) {
    Factory* factory = isolate->factory();
-@@ -2061,6 +2046,29 @@
+@@ -2061,3 +2046,26 @@
    return factory->NewJSArrayWithElements(fixed_array);
  }
- 
++
 +bool HasFullCollationData() {
 +  UErrorCode status = U_ZERO_ERROR;
 +  ures_close(ures_openDirect(U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "coll",
@@ -58,10 +58,7 @@ diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-obje
 +                                                : kRootCollations);
 +  return VectorToJSArray(isolate, {keywords.begin(), keywords.end()});
 +}
-+
- namespace {
  
- class ResourceAvailableCurrencies {
 @@ -2797,8 +2805,37 @@
    return VectorToJSArray(isolate, array);
  }
@@ -118,9 +115,7 @@ diff --git a/deps/v8/src/objects/intl-objects.h b/deps/v8/src/objects/intl-objec
 diff --git a/deps/v8/src/objects/js-locale.cc b/deps/v8/src/objects/js-locale.cc
 --- a/deps/v8/src/objects/js-locale.cc
 +++ b/deps/v8/src/objects/js-locale.cc
-@@ -23,7 +23,6 @@
- #include "src/objects/option-utils.h"
- #include "unicode/calendar.h"
+@@ -25,5 +25,4 @@
  #include "unicode/char16ptr.h"
 -#include "unicode/coll.h"
  #include "unicode/dtptngen.h"

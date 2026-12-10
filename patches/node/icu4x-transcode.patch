@@ -1,9 +1,36 @@
 diff --git a/src/node_i18n.cc b/src/node_i18n.cc
 --- a/src/node_i18n.cc
 +++ b/src/node_i18n.cc
-@@ -106,235 +106,136 @@
+@@ -52,6 +52,6 @@
+ #include "node_errors.h"
+ #include "node_internals.h"
+-#include "string_bytes.h"
++#include "../node-build-icu4x/node-icu4x.h"
+ #include "util-inl.h"
+ #include "v8.h"
+
+@@ -60,14 +59,15 @@
+ #include <unicode/timezone.h>
+ #include <unicode/uchar.h>
+ #include <unicode/uclean.h>
+-#include <unicode/ucnv.h>
+ #include <unicode/ulocdata.h>
+ #include <unicode/urename.h>
+ #include <unicode/utf16.h>
+ #include <unicode/utypes.h>
+ #include <unicode/uvernum.h>
+ #include <unicode/uversion.h>
+-#include "nbytes.h"
++
++#include <atomic>
++#include <string_view>
+
+ #ifdef NODE_HAVE_SMALL_ICU
+ #include <unicode/udata.h>
+@@ -103,121 +103,29 @@
+ namespace i18n {
  namespace {
- 
+
 -template <typename T>
 -  requires(sizeof(T) == 1 || sizeof(T) == 2)
 -MaybeLocal<Object> ToBufferEndian(Environment* env, MaybeStackBuffer<T>* buf) {
@@ -70,24 +97,29 @@ diff --git a/src/node_i18n.cc b/src/node_i18n.cc
 -  }
 -  return ret;
 -}
--
--MaybeLocal<Object> TranscodeLatin1ToUcs2(Environment* env,
++constexpr int kInvalidEncoding = 1;
++constexpr int kInvalidCharacter = 10;
++constexpr int kOutputOverflow = 15;
+
+ MaybeLocal<Object> TranscodeLatin1ToUcs2(Environment* env,
 -                                         const char* fromEncoding,
 -                                         const char* toEncoding,
--                                         const char* source,
--                                         const size_t source_length,
+                                          const char* source,
+                                          const size_t source_length,
 -                                         UErrorCode* status) {
--  MaybeStackBuffer<char16_t> destbuf(source_length);
--  auto actual_length =
--      simdutf::convert_latin1_to_utf16le(source, source_length, destbuf.out());
--  if (actual_length == 0) {
++                                         int* status) {
+   MaybeStackBuffer<char16_t> destbuf(source_length);
+   auto actual_length =
+       simdutf::convert_latin1_to_utf16le(source, source_length, destbuf.out());
+   if (actual_length == 0) {
 -    *status = U_INVALID_CHAR_FOUND;
--    return {};
--  }
--
--  return Buffer::New(env, &destbuf);
--}
--
++    *status = kInvalidCharacter;
+     return {};
+   }
+
+   return Buffer::New(env, &destbuf);
+ }
+
 -MaybeLocal<Object> TranscodeFromUcs2(Environment* env,
 -                                     const char* fromEncoding,
 -                                     const char* toEncoding,
@@ -113,52 +145,55 @@ diff --git a/src/node_i18n.cc b/src/node_i18n.cc
 -  return ret;
 -}
 -
--MaybeLocal<Object> TranscodeUcs2FromUtf8(Environment* env,
+ MaybeLocal<Object> TranscodeUcs2FromUtf8(Environment* env,
 -                                         const char* fromEncoding,
 -                                         const char* toEncoding,
--                                         const char* source,
--                                         const size_t source_length,
+                                          const char* source,
+                                          const size_t source_length,
 -                                         UErrorCode* status) {
--  size_t expected_utf16_length =
--      simdutf::utf16_length_from_utf8(source, source_length);
--  MaybeStackBuffer<char16_t> destbuf(expected_utf16_length);
--  auto actual_length =
--      simdutf::convert_utf8_to_utf16le(source, source_length, destbuf.out());
--
--  if (actual_length == 0) {
++                                         int* status) {
+   size_t expected_utf16_length =
+       simdutf::utf16_length_from_utf8(source, source_length);
+   MaybeStackBuffer<char16_t> destbuf(expected_utf16_length);
+@@ -225,7 +133,7 @@
+       simdutf::convert_utf8_to_utf16le(source, source_length, destbuf.out());
+
+   if (actual_length == 0) {
 -    *status = U_INVALID_CHAR_FOUND;
--    return {};
--  }
--
--  return Buffer::New(env, &destbuf);
--}
--
--MaybeLocal<Object> TranscodeUtf8FromUcs2(Environment* env,
++    *status = kInvalidCharacter;
+     return {};
+   }
+
+@@ -233,12 +141,10 @@
+ }
+
+ MaybeLocal<Object> TranscodeUtf8FromUcs2(Environment* env,
 -                                         const char* fromEncoding,
 -                                         const char* toEncoding,
--                                         const char* source,
--                                         const size_t source_length,
+                                          const char* source,
+                                          const size_t source_length,
 -                                         UErrorCode* status) {
 -  const size_t length_in_chars = source_length / sizeof(UChar);
--  size_t expected_utf8_length = simdutf::utf8_length_from_utf16le(
--      reinterpret_cast<const char16_t*>(source), length_in_chars);
--
--  MaybeStackBuffer<char> destbuf(expected_utf8_length);
--  auto actual_length = simdutf::convert_utf16le_to_utf8(
--      reinterpret_cast<const char16_t*>(source),
--      length_in_chars,
--      destbuf.out());
--
--  if (actual_length == 0) {
++                                         int* status) {
++  const size_t length_in_chars = source_length / sizeof(char16_t);
+   size_t expected_utf8_length = simdutf::utf8_length_from_utf16le(
+       reinterpret_cast<const char16_t*>(source), length_in_chars);
+
+@@ -249,138 +155,88 @@
+       destbuf.out());
+
+   if (actual_length == 0) {
 -    *status = U_INVALID_CHAR_FOUND;
--    return {};
--  }
--
--  return Buffer::New(env, &destbuf);
--}
--
++    *status = kInvalidCharacter;
+     return {};
+   }
+
+   return Buffer::New(env, &destbuf);
+ }
+
 -constexpr const char* EncodingName(const enum encoding encoding) {
--  switch (encoding) {
++constexpr int TranscodeEncoding(enum encoding encoding) {
+   switch (encoding) {
 -    case ASCII: return "us-ascii";
 -    case LATIN1: return "iso8859-1";
 -    case UCS2: return "utf16le";
@@ -178,10 +213,27 @@ diff --git a/src/node_i18n.cc b/src/node_i18n.cc
 -}
 -
 -void Transcode(const FunctionCallbackInfo<Value>&args) {
--  Environment* env = Environment::GetCurrent(args);
--  Isolate* isolate = env->isolate();
++    case ASCII: return NODE_ICU4X_ASCII;
++    case LATIN1: return NODE_ICU4X_LATIN1;
++    case UTF8: return NODE_ICU4X_UTF8;
++    case UCS2: return NODE_ICU4X_UTF16LE;
++    default: return -1;
++  }
++}
++
++void Transcode(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+   Isolate* isolate = env->isolate();
 -  UErrorCode status = U_ZERO_ERROR;
--  MaybeLocal<Object> result;
++  ArrayBufferViewContents<char> input(args[0]);
++  const int from = TranscodeEncoding(ParseEncoding(isolate, args[1], BUFFER));
++  const int to = TranscodeEncoding(ParseEncoding(isolate, args[2], BUFFER));
++  if (from < 0 || to < 0) {
++    return args.GetReturnValue().Set(kInvalidEncoding);
++  }
++
++  int status = 0;
+   MaybeLocal<Object> result;
 -
 -  ArrayBufferViewContents<char> input(args[0]);
 -  const enum encoding fromEncoding = ParseEncoding(isolate, args[1], BUFFER);
@@ -213,109 +265,6 @@ diff --git a/src/node_i18n.cc b/src/node_i18n.cc
 -      default:
 -        // This should not happen because of the SupportedEncoding checks
 -        ABORT();
--    }
--
--    result = tfn(env, EncodingName(fromEncoding), EncodingName(toEncoding),
--                 input.data(), input.length(), &status);
--  } else {
--    status = U_ILLEGAL_ARGUMENT_ERROR;
--  }
--
--  Local<Object> res;
--  if (result.ToLocal(&res)) {
--    return args.GetReturnValue().Set(res);
--  }
--
--  return args.GetReturnValue().Set(status);
--}
--
--void ICUErrorName(const FunctionCallbackInfo<Value>& args) {
--  CHECK(args[0]->IsInt32());
--  UErrorCode status = static_cast<UErrorCode>(args[0].As<Int32>()->Value());
--  args.GetReturnValue().Set(
--      OneByteString(args.GetIsolate(), u_errorName(status)));
--}
-+constexpr int kInvalidEncoding = 1;
-+constexpr int kInvalidCharacter = 10;
-+constexpr int kOutputOverflow = 15;
-+
-+MaybeLocal<Object> TranscodeLatin1ToUcs2(Environment* env,
-+                                         const char* source,
-+                                         const size_t source_length,
-+                                         int* status) {
-+  MaybeStackBuffer<char16_t> destbuf(source_length);
-+  auto actual_length =
-+      simdutf::convert_latin1_to_utf16le(source, source_length, destbuf.out());
-+  if (actual_length == 0) {
-+    *status = kInvalidCharacter;
-+    return {};
-+  }
-+
-+  return Buffer::New(env, &destbuf);
-+}
-+
-+MaybeLocal<Object> TranscodeUcs2FromUtf8(Environment* env,
-+                                         const char* source,
-+                                         const size_t source_length,
-+                                         int* status) {
-+  size_t expected_utf16_length =
-+      simdutf::utf16_length_from_utf8(source, source_length);
-+  MaybeStackBuffer<char16_t> destbuf(expected_utf16_length);
-+  auto actual_length =
-+      simdutf::convert_utf8_to_utf16le(source, source_length, destbuf.out());
-+
-+  if (actual_length == 0) {
-+    *status = kInvalidCharacter;
-+    return {};
-+  }
-+
-+  return Buffer::New(env, &destbuf);
-+}
-+
-+MaybeLocal<Object> TranscodeUtf8FromUcs2(Environment* env,
-+                                         const char* source,
-+                                         const size_t source_length,
-+                                         int* status) {
-+  const size_t length_in_chars = source_length / sizeof(char16_t);
-+  size_t expected_utf8_length = simdutf::utf8_length_from_utf16le(
-+      reinterpret_cast<const char16_t*>(source), length_in_chars);
-+
-+  MaybeStackBuffer<char> destbuf(expected_utf8_length);
-+  auto actual_length = simdutf::convert_utf16le_to_utf8(
-+      reinterpret_cast<const char16_t*>(source),
-+      length_in_chars,
-+      destbuf.out());
-+
-+  if (actual_length == 0) {
-+    *status = kInvalidCharacter;
-+    return {};
-+  }
-+
-+  return Buffer::New(env, &destbuf);
-+}
-+
-+constexpr int TranscodeEncoding(enum encoding encoding) {
-+  switch (encoding) {
-+    case ASCII: return NODE_ICU4X_ASCII;
-+    case LATIN1: return NODE_ICU4X_LATIN1;
-+    case UTF8: return NODE_ICU4X_UTF8;
-+    case UCS2: return NODE_ICU4X_UTF16LE;
-+    default: return -1;
-+  }
-+}
-+
-+void Transcode(const FunctionCallbackInfo<Value>& args) {
-+  Environment* env = Environment::GetCurrent(args);
-+  Isolate* isolate = env->isolate();
-+  ArrayBufferViewContents<char> input(args[0]);
-+  const int from = TranscodeEncoding(ParseEncoding(isolate, args[1], BUFFER));
-+  const int to = TranscodeEncoding(ParseEncoding(isolate, args[2], BUFFER));
-+  if (from < 0 || to < 0) {
-+    return args.GetReturnValue().Set(kInvalidEncoding);
-+  }
-+
-+  int status = 0;
-+  MaybeLocal<Object> result;
 +  if (to == NODE_ICU4X_UTF16LE &&
 +      (from == NODE_ICU4X_ASCII || from == NODE_ICU4X_LATIN1)) {
 +    result = TranscodeLatin1ToUcs2(env, input.data(), input.length(), &status);
@@ -334,8 +283,19 @@ diff --git a/src/node_i18n.cc b/src/node_i18n.cc
 +      capacity = to == NODE_ICU4X_UTF16LE
 +                     ? capacity + (capacity % 2)
 +                     : capacity / 2;
-+    }
-+
+     }
+
+-    result = tfn(env, EncodingName(fromEncoding), EncodingName(toEncoding),
+-                 input.data(), input.length(), &status);
+-  } else {
+-    status = U_ILLEGAL_ARGUMENT_ERROR;
+-  }
+-
+-  Local<Object> res;
+-  if (result.ToLocal(&res)) {
+-    return args.GetReturnValue().Set(res);
+-  }
+-
 +    MaybeStackBuffer<char> out(capacity);
 +    const ptrdiff_t written = node_icu4x_transcode(
 +        from, to, reinterpret_cast<const uint8_t*>(input.data()),
@@ -352,11 +312,15 @@ diff --git a/src/node_i18n.cc b/src/node_i18n.cc
 +  if (result.ToLocal(&buffer)) {
 +    return args.GetReturnValue().Set(buffer);
 +  }
-+  return args.GetReturnValue().Set(status);
-+}
-+
+   return args.GetReturnValue().Set(status);
+ }
+
+-void ICUErrorName(const FunctionCallbackInfo<Value>& args) {
 +void TranscodeErrorName(const FunctionCallbackInfo<Value>& args) {
-+  CHECK(args[0]->IsInt32());
+   CHECK(args[0]->IsInt32());
+-  UErrorCode status = static_cast<UErrorCode>(args[0].As<Int32>()->Value());
+-  args.GetReturnValue().Set(
+-      OneByteString(args.GetIsolate(), u_errorName(status)));
 +  const char* name;
 +  switch (args[0].As<Int32>()->Value()) {
 +    case kInvalidEncoding: name = "U_ILLEGAL_ARGUMENT_ERROR"; break;
@@ -366,11 +330,10 @@ diff --git a/src/node_i18n.cc b/src/node_i18n.cc
 +    default: name = "[BOGUS UErrorCode]"; break;
 +  }
 +  args.GetReturnValue().Set(OneByteString(args.GetIsolate(), name));
-+}
- 
+ }
+
  }  // anonymous namespace
-@@ -339,11 +240,3 @@
- 
+-
 -Converter::Converter(const char* name, const char* sub) {
 -  UErrorCode status = U_ZERO_ERROR;
 -  UConverter* conv = ucnv_open(name, &status);
@@ -379,30 +342,250 @@ diff --git a/src/node_i18n.cc b/src/node_i18n.cc
 -  set_subst_chars(sub);
 -}
 -
- Converter::Converter(UConverter* converter, const char* sub)
-     : conv_(converter) {
-@@ -369,10 +262,5 @@
- }
- 
+-Converter::Converter(UConverter* converter, const char* sub)
+-    : conv_(converter) {
+-  set_subst_chars(sub);
+-}
+-
+-void Converter::set_subst_chars(const char* sub) {
+-  CHECK(conv_);
+-  UErrorCode status = U_ZERO_ERROR;
+-  if (sub != nullptr) {
+-    ucnv_setSubstChars(conv_.get(), sub, strlen(sub), &status);
+-    CHECK(U_SUCCESS(status));
+-  }
+-}
+-
+-void Converter::reset() {
+-  ucnv_reset(conv_.get());
+-}
+-
+-size_t Converter::min_char_size() const {
+-  CHECK(conv_);
+-  return ucnv_getMinCharSize(conv_.get());
+-}
+-
 -size_t Converter::max_char_size() const {
 -  CHECK(conv_);
 -  return ucnv_getMaxCharSize(conv_.get());
 -}
 -
- void ConverterObject::Has(const FunctionCallbackInfo<Value>& args) {
-   CHECK_GE(args.Length(), 1);
-   Utf8Value label(args.GetIsolate(), args[0]);
-@@ -688,7 +576,7 @@
+-void ConverterObject::Has(const FunctionCallbackInfo<Value>& args) {
+-  CHECK_GE(args.Length(), 1);
+-  Utf8Value label(args.GetIsolate(), args[0]);
+-
+-  UErrorCode status = U_ZERO_ERROR;
+-  ConverterPointer conv(ucnv_open(*label, &status));
+-  args.GetReturnValue().Set(!!U_SUCCESS(status));
+-}
+
+ void ConverterObject::Create(const FunctionCallbackInfo<Value>& args) {
+   Environment* env = Environment::GetCurrent(args);
+@@ -395,25 +251,10 @@
+   if (!args[1]->Uint32Value(env->context()).To(&flags)) {
+     return;
+   }
+-  bool fatal =
+-      (flags & CONVERTER_FLAGS_FATAL) == CONVERTER_FLAGS_FATAL;
+-
+-  UErrorCode status = U_ZERO_ERROR;
+-  UConverter* conv = ucnv_open(*label, &status);
+-  if (U_FAILURE(status))
+-    return;
+-
+-  if (fatal) {
+-    status = U_ZERO_ERROR;
+-    ucnv_setToUCallBack(conv, UCNV_TO_U_CALLBACK_STOP,
+-                        nullptr, nullptr, nullptr, &status);
+-  }
+-
+-  auto converter = new ConverterObject(env, obj, conv, flags);
+-  size_t sublen = ucnv_getMinCharSize(conv);
+-  std::string sub(sublen, '?');
+-  converter->set_subst_chars(sub.c_str());
+-
++  const std::string_view encoding(*label, label.length());
++  if (encoding != "utf-16le" && encoding != "utf-16be") return;
++
++  new ConverterObject(env, obj, flags, encoding == "utf-16be");
+   args.GetReturnValue().Set(obj);
+ }
+
+@@ -442,115 +283,55 @@
+   CHECK(args[3]->IsString());
+   Local<String> from_encoding = args[3].As<String>();
+
+-  UErrorCode status = U_ZERO_ERROR;
+-  MaybeStackBuffer<UChar> result;
+-
+-  UBool flush = (flags & CONVERTER_FLAGS_FLUSH) == CONVERTER_FLAGS_FLUSH;
+-
+-  // When flushing the final chunk, the limit is the maximum
+-  // of either the input buffer length or the number of pending
+-  // characters times the min char size, multiplied by 2 as unicode may
+-  // take up to 2 UChars to encode a character
+-  size_t limit = 2 * converter->min_char_size() *
+-      (!flush ?
+-          input.length() :
+-          std::max(
+-              input.length(),
+-              static_cast<size_t>(
+-                  ucnv_toUCountPending(converter->conv(), &status))));
+-  status = U_ZERO_ERROR;
+-
+-  if (limit > 0)
+-    result.AllocateSufficientStorage(limit);
+-
+-  auto cleanup = OnScopeLeave([&]() {
+-    if (flush) {
+-      // Reset the converter state.
+-      converter->set_bom_seen(false);
+-      converter->reset();
++  const bool flush = (flags & CONVERTER_FLAGS_FLUSH) != 0;
++  auto* bytes = reinterpret_cast<const uint8_t*>(input.data());
++  MaybeStackBuffer<uint8_t> copy;
++  if (args[1]->IsSharedArrayBuffer() ||
++      (args[1]->IsArrayBufferView() &&
++       args[1].As<v8::ArrayBufferView>()->Buffer()->GetBackingStore()->IsShared())) {
++    copy.AllocateSufficientStorage(input.length());
++    for (size_t i = 0; i < input.length(); ++i) {
++      copy[i] =
++          std::atomic_ref<const uint8_t>(bytes[i]).load(std::memory_order_relaxed);
+     }
+-  });
+-
+-  const char* source = input.data();
+-  size_t source_length = input.length();
+-
+-  UChar* target = *result;
+-  ucnv_toUnicode(converter->conv(),
+-                 &target,
+-                 target + limit,
+-                 &source,
+-                 source + source_length,
+-                 nullptr,
+-                 flush,
+-                 &status);
+-
+-  if (U_SUCCESS(status)) {
+-    bool omit_initial_bom = false;
+-    if (limit > 0) {
+-      result.SetLength(target - &result[0]);
+-      if (result.length() > 0 &&
+-          converter->unicode() &&
+-          !converter->ignore_bom() &&
+-          !converter->bom_seen()) {
+-        // If the very first result in the stream is a BOM, and we are not
+-        // explicitly told to ignore it, then we mark it for discarding.
+-        if (result[0] == 0xFEFF)
+-          omit_initial_bom = true;
+-        converter->set_bom_seen(true);
+-      }
+-    }
+-
+-    UChar* output = result.out();
+-    size_t beginning = 0;
+-    size_t length = result.length() * sizeof(UChar);
+-
+-    if (omit_initial_bom) {
+-      // Perform `ret = ret.slice(2)`.
+-      beginning += 2;
+-      length -= 2;
+-    }
+-
+-    char* value = reinterpret_cast<char*>(output) + beginning;
+-
+-    if constexpr (IsBigEndian()) {
+-      CHECK(nbytes::SwapBytes16(value, length));
+-    }
+-
+-    Local<Value> ret;
+-    if (StringBytes::Encode(env->isolate(), value, length, UCS2)
+-            .ToLocal(&ret)) {
+-      args.GetReturnValue().Set(ret);
++    bytes = copy.out();
++  }
++  MaybeStackBuffer<uint16_t> utf16(input.length() / 2 + 2);
++  const ptrdiff_t length = node_icu4x_decode_utf16(
++      &converter->utf16_state_,
++      bytes,
++      input.length(),
++      utf16.out(),
++      converter->big_endian_,
++      flush,
++      (converter->flags_ & CONVERTER_FLAGS_FATAL) != 0,
++      converter->ignore_bom());
++  if (length >= 0) {
++    if (length > String::kMaxLength) {
++      env->isolate()->ThrowException(node::ERR_STRING_TOO_LONG(env->isolate()));
+       return;
+     }
+-  }
+-
+-  node::THROW_ERR_ENCODING_INVALID_ENCODED_DATA(
++    Local<String> decoded;
++    if (String::NewFromTwoByte(env->isolate(),
++                               utf16.out(),
++                               v8::NewStringType::kNormal,
++                               static_cast<int>(length)).ToLocal(&decoded)) {
++      args.GetReturnValue().Set(decoded);
++    }
++    return;
++  }
++  return node::THROW_ERR_ENCODING_INVALID_ENCODED_DATA(
+       env->isolate(),
+       "The encoded data was not valid for encoding %s",
+       *node::Utf8Value(env->isolate(), from_encoding));
+ }
+
+-ConverterObject::ConverterObject(
+-    Environment* env,
+-    Local<Object> wrap,
+-    UConverter* converter,
+-    int flags,
+-    const char* sub)
+-    : BaseObject(env, wrap),
+-      Converter(converter, sub),
+-      flags_(flags) {
++ConverterObject::ConverterObject(Environment* env,
++                                 Local<Object> wrap,
++                                 int flags,
++                                 bool big_endian)
++    : BaseObject(env, wrap), flags_(flags), big_endian_(big_endian) {
+   MakeWeak();
+-
+-  switch (ucnv_getType(converter)) {
+-    case UCNV_UTF8:
+-    case UCNV_UTF16_BigEndian:
+-    case UCNV_UTF16_LittleEndian:
+-      flags_ |= CONVERTER_FLAGS_UNICODE;
+-      break;
+-    default: {
+-      // Fall through
+-    }
+-  }
+ }
+
+ bool InitializeICUDirectory(const std::string& path, std::string* error) {
+@@ -688,7 +469,7 @@
    SetMethod(isolate, target, "getStringWidth", GetStringWidth);
- 
+
    // One-shot converters
 -  SetMethod(isolate, target, "icuErrName", ICUErrorName);
 +  SetMethod(isolate, target, "icuErrName", TranscodeErrorName);
    SetMethod(isolate, target, "transcode", Transcode);
- 
+
    // ConverterObject
-@@ -715,7 +603,7 @@
- 
+@@ -704,7 +485,6 @@
+
+   SetMethod(isolate, target, "getConverter", ConverterObject::Create);
+   SetMethod(isolate, target, "decode", ConverterObject::Decode);
+-  SetMethod(isolate, target, "hasConverter", ConverterObject::Has);
+ }
+
+ void CreatePerContextProperties(Local<Object> target,
+@@ -714,11 +494,10 @@
+
  void RegisterExternalReferences(ExternalReferenceRegistry* registry) {
    registry->Register(GetStringWidth);
 -  registry->Register(ICUErrorName);
@@ -410,19 +593,101 @@ diff --git a/src/node_i18n.cc b/src/node_i18n.cc
    registry->Register(Transcode);
    registry->Register(ConverterObject::Create);
    registry->Register(ConverterObject::Decode);
+-  registry->Register(ConverterObject::Has);
+ }
+
+ }  // namespace i18n
 diff --git a/src/node_i18n.h b/src/node_i18n.h
 --- a/src/node_i18n.h
 +++ b/src/node_i18n.h
-@@ -60,11 +60,9 @@
- 
- class Converter {
-  public:
+@@ -31,7 +31,7 @@
+ #include "util.h"
+ #include "v8.h"
+
+-#include <unicode/ucnv.h>
++#include "../node-build-icu4x/node-icu4x.h"
+
+ #include <string>
+
+@@ -53,73 +53,34 @@
+   kStrict
+ };
+
+-struct ConverterDeleter {
+-  void operator()(UConverter* pointer) const { ucnv_close(pointer); }
+-};
+-using ConverterPointer = std::unique_ptr<UConverter, ConverterDeleter>;
+-
+-class Converter {
+- public:
 -  explicit Converter(const char* name, const char* sub = nullptr);
-   explicit Converter(UConverter* converter, const char* sub = nullptr);
- 
-   UConverter* conv() const { return conv_.get(); }
- 
+-  explicit Converter(UConverter* converter, const char* sub = nullptr);
+-
+-  UConverter* conv() const { return conv_.get(); }
+-
 -  size_t max_char_size() const;
-   size_t min_char_size() const;
-   void reset();
-   void set_subst_chars(const char* sub = nullptr);
+-  size_t min_char_size() const;
+-  void reset();
+-  void set_subst_chars(const char* sub = nullptr);
+-
+- private:
+-  ConverterPointer conv_;
+-};
+-
+-class ConverterObject : public BaseObject, Converter {
++class ConverterObject : public BaseObject {
+  public:
+   enum ConverterFlags {
+     CONVERTER_FLAGS_FLUSH      = 0x1,
+     CONVERTER_FLAGS_FATAL      = 0x2,
+     CONVERTER_FLAGS_IGNORE_BOM = 0x4,
+-    CONVERTER_FLAGS_UNICODE    = 0x8,
+-    CONVERTER_FLAGS_BOM_SEEN   = 0x10,
+   };
+
+   static void Create(const v8::FunctionCallbackInfo<v8::Value>& args);
+   static void Decode(const v8::FunctionCallbackInfo<v8::Value>& args);
+-  static void Has(const v8::FunctionCallbackInfo<v8::Value>& args);
+
+   SET_NO_MEMORY_INFO()
+   SET_MEMORY_INFO_NAME(ConverterObject)
+   SET_SELF_SIZE(ConverterObject)
+
+- protected:
++ private:
+   ConverterObject(Environment* env,
+                   v8::Local<v8::Object> wrap,
+-                  UConverter* converter,
+                   int flags,
+-                  const char* sub = nullptr);
++                  bool big_endian);
+
+-  void set_bom_seen(bool seen) {
+-    if (seen)
+-      flags_ |= CONVERTER_FLAGS_BOM_SEEN;
+-    else
+-      flags_ &= ~CONVERTER_FLAGS_BOM_SEEN;
++  bool ignore_bom() const {
++    return (flags_ & CONVERTER_FLAGS_IGNORE_BOM) != 0;
+   }
+
+-  bool bom_seen() const {
+-    return (flags_ & CONVERTER_FLAGS_BOM_SEEN) == CONVERTER_FLAGS_BOM_SEEN;
+-  }
+-
+-  bool unicode() const {
+-    return (flags_ & CONVERTER_FLAGS_UNICODE) == CONVERTER_FLAGS_UNICODE;
+-  }
+-
+-  bool ignore_bom() const {
+-    return (flags_ & CONVERTER_FLAGS_IGNORE_BOM) == CONVERTER_FLAGS_IGNORE_BOM;
+-  }
+-
+- private:
+-  int flags_ = 0;
++  const int flags_;
++  node_icu4x_utf16_decoder utf16_state_{0, -1, false};
++  const bool big_endian_;
+ };
+
+ }  // namespace i18n

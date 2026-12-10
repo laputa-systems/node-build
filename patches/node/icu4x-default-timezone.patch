@@ -1,0 +1,621 @@
+diff --git a/deps/crates/Cargo.lock b/deps/crates/Cargo.lock
+index 3fa6312..bf69110 100644
+--- a/deps/crates/Cargo.lock
++++ b/deps/crates/Cargo.lock
+@@ -163,12 +163,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ name = "node_crates"
+ version = "14.6.202"
+ dependencies = [
++ "calendrical_calculations",
+  "icu_locale",
+  "icu_locale_core",
+  "icu_provider",
+  "syn",
+  "temporal_capi",
+  "temporal_rs",
++ "zoneinfo64",
+ ]
+
+ [[package]]
+diff --git a/deps/crates/Cargo.toml b/deps/crates/Cargo.toml
+index 344abad..64a232d 100644
+--- a/deps/crates/Cargo.toml
++++ b/deps/crates/Cargo.toml
+@@ -34,3 +34,9 @@ features = [ "zoneinfo64" ]
+ version = "0.2.4"
+ default-features = false
+ features = [ "float64_representable_durations" ]
++
++[dependencies.zoneinfo64]
++version = "=0.3.0"
++
++[dependencies.calendrical_calculations]
++version = "=0.2.4"
+diff --git a/deps/crates/src/lib.rs b/deps/crates/src/lib.rs
+index d270580..b5ab9f4 100644
+--- a/deps/crates/src/lib.rs
++++ b/deps/crates/src/lib.rs
+@@ -5,3 +5,64 @@
+
+ #[allow(unused_imports)]
+ use temporal_capi;
++
++use calendrical_calculations::{gregorian, rata_die::RataDie};
++use std::{slice, str, sync::OnceLock};
++use zoneinfo64::{PossibleOffset, ZoneInfo64};
++
++static ZONEINFO: OnceLock<Option<ZoneInfo64<'static>>> = OnceLock::new();
++
++/// Looks up a named zone and returns its signed offset in seconds. Local
++/// lookups use the offset before a gap or overlap.
++///
++/// # Safety
++/// `data` must reference the same static aligned array for all calls;
++/// `words` is its length. `name` must be readable for `len` bytes and both
++/// output pointers must be writable, aligned and nonoverlapping.
++#[no_mangle]
++pub unsafe extern "C" fn node_zoneinfo64_offset(
++    data: *const u32,
++    words: usize,
++    name: *const u8,
++    len: usize,
++    seconds: i64,
++    local: bool,
++    offset: *mut i32,
++    daylight: *mut bool,
++) -> bool {
++    let data = ZONEINFO.get_or_init(|| {
++        // The generated C++ array is aligned and lives for the entire process.
++        let words = unsafe { slice::from_raw_parts(data, words) };
++        ZoneInfo64::try_from_u32s(words).ok()
++    });
++    let Ok(name) = str::from_utf8(unsafe { slice::from_raw_parts(name, len) }) else {
++        return false;
++    };
++    let Some(zone) = data.as_ref().and_then(|data| data.get(name)) else {
++        return false;
++    };
++    let value = if local {
++        let days = seconds.div_euclid(86_400);
++        let Some(fixed) = days.checked_add(719_163) else {
++            return false;
++        };
++        let Ok((year, month, day)) = gregorian::gregorian_from_fixed(RataDie::new(fixed)) else {
++            return false;
++        };
++        let time = seconds.rem_euclid(86_400);
++        match zone.for_date_time(year, month, day, (time / 3600) as u8,
++                                 (time / 60 % 60) as u8, (time % 60) as u8) {
++            PossibleOffset::Single(value) => value,
++            PossibleOffset::Ambiguous { before, .. } |
++            PossibleOffset::None { before, .. } => before,
++            _ => return false,
++        }
++    } else {
++        zone.for_timestamp(seconds)
++    };
++    unsafe {
++        offset.write(value.offset.seconds());
++        daylight.write(value.rule_applies);
++    }
++    true
++}
+diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
+index e7e90d7..70eff83 100644
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -5,11 +5,13 @@
+ #include "src/objects/intl-objects.h"
+
+ #include <algorithm>
++#include <cmath>
+ #include <limits>
+ #include <memory>
+ #include <optional>
+ #include <string>
+ #include <string_view>
++#include <utility>
+ #include <vector>
+
+ #include "node-icu4x.h"
+@@ -30,6 +32,8 @@
+ #include "src/objects/js-number-format-inl.h"
+ #ifdef V8_TEMPORAL_SUPPORT
+ #include "src/objects/js-temporal-objects.h"
++#include "src/objects/js-temporal-zoneinfo64.h"
++#include "temporal_rs/TimeZone.hpp"
+ #endif  // V8_TEMPORAL_SUPPORT
+ #include "src/objects/managed-inl.h"
+ #include "src/objects/objects-inl.h"
+@@ -40,7 +44,9 @@
+ #include "src/strings/string-case.h"
+ #pragma GCC diagnostic push
+ #pragma GCC diagnostic ignored "-Wshadow"
++#ifndef V8_TEMPORAL_SUPPORT
+ #include "unicode/basictz.h"
++#endif
+ #include "unicode/calendar.h"
+ #include "unicode/ucol.h"
+ #include "unicode/udata.h"
+@@ -2479,8 +2485,63 @@ MaybeDirectHandle<String> Intl::Normalize(Isolate* isolate,
+       base::Vector<const uint16_t>(output.data(), output.size()));
+ }
+
+-// ICUTimezoneCache calls out to ICU for TimezoneCache
+-// functionality in a straightforward way.
++#ifdef V8_TEMPORAL_SUPPORT
++class StaticTimezoneCache : public base::TimezoneCache {
++ public:
++  const char* LocalTimezone(double time_ms) override {
++    const bool daylight = DaylightSavingsOffset(time_ms) != 0;
++    auto& name = daylight ? daylight_name_ : standard_name_;
++    if (name.empty()) {
++      const auto& id = Identifier();
++      auto icu_id = icu::UnicodeString::fromUTF8(id);
++      if (id.starts_with('+') || id.starts_with('-')) {
++        icu_id.insert(0, UNICODE_STRING_SIMPLE("GMT"));
++      }
++      std::unique_ptr<icu::TimeZone> zone(icu::TimeZone::createTimeZone(icu_id));
++      icu::UnicodeString display;
++      zone->getDisplayName(daylight, icu::TimeZone::LONG, display);
++      display.toUTF8String(name);
++    }
++    return name.c_str();
++  }
++
++  double DaylightSavingsOffset(double time_ms) override {
++    return Offset(time_ms, false).second ? 3600000 : 0;
++  }
++
++  double LocalTimeOffset(double time_ms, bool is_utc) override {
++    return Offset(time_ms, !is_utc).first;
++  }
++
++  void Clear(TimeZoneDetection) override {
++    identifier_.clear();
++    standard_name_.clear();
++    daylight_name_.clear();
++  }
++
++ private:
++  const std::string& Identifier() {
++    if (identifier_.empty()) identifier_ = DetectDefaultTimeZone();
++    return identifier_;
++  }
++
++  std::pair<double, bool> Offset(double time_ms, bool local) {
++    const auto& id = Identifier();
++    if (id == "UTC") return {0, false};
++    if (id.starts_with('+') || id.starts_with('-')) {
++      auto zone = temporal_rs::TimeZone::try_from_offset_str(id).ok();
++      return {zone ? zone->offset_minutes * 60000.0 : 0, false};
++    }
++    auto [seconds, daylight] = NamedTimeZoneOffset(
++        id, static_cast<int64_t>(std::floor(time_ms / 1000)), local);
++    return {seconds * 1000.0, daylight};
++  }
++
++  std::string identifier_;
++  std::string standard_name_;
++  std::string daylight_name_;
++};
++#else
+ class ICUTimezoneCache : public base::TimezoneCache {
+  public:
+   ICUTimezoneCache() : timezone_(nullptr) { Clear(TimeZoneDetection::kSkip); }
+@@ -2567,10 +2628,16 @@ void ICUTimezoneCache::Clear(TimeZoneDetection time_zone_detection) {
+     icu::TimeZone::adoptDefault(icu::TimeZone::detectHostTimeZone());
+   }
+ }
++#endif
+
+ base::TimezoneCache* Intl::CreateTimeZoneCache() {
++#ifdef V8_TEMPORAL_SUPPORT
++  return v8_flags.icu_timezone_data ? new StaticTimezoneCache()
++                                    : base::OS::CreateTimezoneCache();
++#else
+   return v8_flags.icu_timezone_data ? new ICUTimezoneCache()
+                                     : base::OS::CreateTimezoneCache();
++#endif
+ }
+
+ Maybe<Intl::MatcherOption> Intl::GetLocaleMatcher(
+@@ -2863,6 +2930,9 @@ std::string Intl::TimeZoneIdToString(const icu::UnicodeString& id) {
+ }
+
+ std::string Intl::DefaultTimeZone() {
++#ifdef V8_TEMPORAL_SUPPORT
++  return DetectDefaultTimeZone();
++#else
+   icu::UnicodeString id;
+   {
+     std::unique_ptr<icu::TimeZone> tz(icu::TimeZone::createDefault());
+@@ -2877,6 +2947,7 @@ std::string Intl::DefaultTimeZone() {
+     return "UTC";
+   }
+   return Intl::TimeZoneIdToString(canonical);
++#endif
+ }
+
+ }  // namespace v8::internal
+diff --git a/deps/v8/src/objects/js-date-time-format.cc b/deps/v8/src/objects/js-date-time-format.cc
+index bac9651..5885cc9 100644
+--- a/deps/v8/src/objects/js-date-time-format.cc
++++ b/deps/v8/src/objects/js-date-time-format.cc
+@@ -2754,7 +2754,12 @@ MaybeDirectHandle<JSDateTimeFormat> JSDateTimeFormat::CreateDateTimeFormat(
+       // b. Else
+     } else {
+       //    i. Set timeZone to SystemTimeZoneIdentifier().
+-      tz.reset(icu::TimeZone::createDefault());
++      const auto id = Intl::DefaultTimeZone();
++      auto icu_id = icu::UnicodeString::fromUTF8(id);
++      if (id.starts_with('+') || id.starts_with('-')) {
++        icu_id.insert(0, UNICODE_STRING_SIMPLE("GMT"));
++      }
++      tz.reset(icu::TimeZone::createTimeZone(icu_id));
+     }
+   } else {
+     // a. If toLocaleStringTimeZone is present, throw a TypeError exception.
+diff --git a/src/node.cc b/src/node.cc
+index e6a1c7d..498c7f6 100644
+--- a/src/node.cc
++++ b/src/node.cc
+@@ -1115,13 +1115,6 @@ static ExitCode InitializeNodeWithArgsInternal(
+     per_process::metadata.versions.InitializeIntlVersions();
+   }
+
+-# ifndef __POSIX__
+-  std::string tz;
+-  if (credentials::SafeGetenv("TZ", &tz) && !tz.empty()) {
+-    i18n::SetDefaultTimeZone(tz.c_str());
+-  }
+-# endif
+-
+ #endif  // defined(NODE_HAVE_I18N_SUPPORT)
+
+   // We should set node_is_initialized here instead of in node::Start,
+diff --git a/src/node_env_var.cc b/src/node_env_var.cc
+index 8a16f9e..49cdf90 100644
+--- a/src/node_env_var.cc
++++ b/src/node_env_var.cc
+@@ -2,7 +2,6 @@
+ #include "env-inl.h"
+ #include "node_errors.h"
+ #include "node_external_reference.h"
+-#include "node_i18n.h"
+ #include "node_process-inl.h"
+ #include "util.h"
+
+@@ -79,30 +78,15 @@ std::shared_ptr<KVStore> system_environment = std::make_shared<RealEnvStore>();
+ template <typename T>
+ void DateTimeConfigurationChangeNotification(
+     Isolate* isolate,
+-    const T& key,
+-    const char* val = nullptr) {
++    const T& key) {
+   if (key.length() == 2 && key[0] == 'T' && key[1] == 'Z') {
+ #ifdef __POSIX__
+     tzset();
+-    isolate->DateTimeConfigurationChangeNotification(
+-        Isolate::TimeZoneDetection::kRedetect);
+ #else
+     _tzset();
+-
+-# if defined(NODE_HAVE_I18N_SUPPORT)
+-    isolate->DateTimeConfigurationChangeNotification(
+-        Isolate::TimeZoneDetection::kSkip);
+-
+-    // On windows, the TZ environment is not supported out of the box.
+-    // By default, v8 will only be able to detect the system configured
+-    // timezone. This supports using the TZ environment variable to set
+-    // the default timezone instead.
+-    if (val != nullptr) i18n::SetDefaultTimeZone(val);
+-# else
++#endif
+     isolate->DateTimeConfigurationChangeNotification(
+         Isolate::TimeZoneDetection::kRedetect);
+-# endif
+-#endif
+   }
+ }
+
+@@ -157,7 +141,7 @@ void RealEnvStore::Set(Isolate* isolate,
+   if (key.length() > 0 && key[0] == '=') return;
+ #endif
+   uv_os_setenv(*key, *val);
+-  DateTimeConfigurationChangeNotification(isolate, key, *val);
++  DateTimeConfigurationChangeNotification(isolate, key);
+ }
+
+ int32_t RealEnvStore::Query(const char* key) const {
+diff --git a/src/node_i18n.cc b/src/node_i18n.cc
+index 002b148..3149b79 100644
+--- a/src/node_i18n.cc
++++ b/src/node_i18n.cc
+@@ -355,16 +355,6 @@ bool InitializeICUDirectory(const std::string& path, std::string* error) {
+   return false;
+ }
+
+-void SetDefaultTimeZone(const char* tzid) {
+-  size_t tzidlen = strlen(tzid) + 1;
+-  UErrorCode status = U_ZERO_ERROR;
+-  MaybeStackBuffer<UChar, 256> id(tzidlen);
+-  u_charsToUChars(tzid, id.out(), tzidlen);
+-  // This is threadsafe:
+-  ucal_setDefaultTimeZone(id.out(), &status);
+-  CHECK(U_SUCCESS(status));
+-}
+-
+ // This is similar to wcwidth except that it takes the current unicode
+ // character properties database into consideration, allowing it to
+ // correctly calculate the column widths of things like emoji's and
+diff --git a/src/node_i18n.h b/src/node_i18n.h
+index 078d642..ca94d61 100644
+--- a/src/node_i18n.h
++++ b/src/node_i18n.h
+@@ -40,7 +40,6 @@ namespace i18n {
+
+ bool InitializeICUDirectory(const std::string& path, std::string* error);
+
+-void SetDefaultTimeZone(const char* tzid);
+
+ enum class idna_mode {
+   // Default mode for maximum compatibility.
+diff --git a/deps/v8/src/objects/js-temporal-zoneinfo64.cc b/deps/v8/src/objects/js-temporal-zoneinfo64.cc
+--- a/deps/v8/src/objects/js-temporal-zoneinfo64.cc
++++ b/deps/v8/src/objects/js-temporal-zoneinfo64.cc
+@@ -4,135 +4,79 @@
+
+ #include "src/objects/js-temporal-zoneinfo64.h"
+
+-#include <iostream>
++#include <cstdlib>
++#include <span>
++
++#include "src/base/build_config.h"
++
++#if defined(V8_OS_POSIX)
++#include <unistd.h>
++#endif
+
+ #include "src/base/logging.h"
+ #include "temporal_rs/Provider.hpp"
+ #include "temporal_rs/TimeZone.hpp"
+
+-#ifdef V8_INTL_SUPPORT
+-#if !defined(V8_ENABLE_TEMPORAL_SYSTEMICU) && !defined(USING_SYSTEM_ICU)
+-// ICU internal header file
+-#include "udatamem.h"
+-#else
+-/**
+- * Shadow definition of UDataMemory
+- * This is functionally identical to the definition in udatamem.h
+- * Irrelevant fields are marked 'ignored' and should not be used.
+- *
+- * This definition is copied here so that the result of udata_open()
+- * can be used and length-checked without needing to resort to
+- * calling internal ICU functions.
+- *
+- * Note, there is an ICU ticket,
+- * https://unicode-org.atlassian.net/browse/ICU-23400
+- * to consider whether the API surface should be changed
+- * here. If and when this is done, such an API could be used.
+- */
+-struct UDataMemoryShadow {
+-  const void* ignored1;
+-  const void* data;  //< pointer to header of data object
+-  const void* ignored2;
+-  UBool ignored3;
+-  void* ignored4;
+-  void* ignored5;
+-  int32_t
+-      length;  //< length of entire region pointed to by data if known, else -1
+-};
+-#endif
+-#else
+ // Defined in builtins-temporal-zoneinfo64-data.cc, generated by
+ // include-file-as-bytes.py
+ extern "C" uint32_t zoneinfo64_static_data[];
+ extern "C" size_t zoneinfo64_static_data_len;
+-#endif
++extern "C" bool node_zoneinfo64_offset(const uint32_t* data, size_t words,
++                                       const char* name, size_t len,
++                                       int64_t seconds, bool local,
++                                       int32_t* offset, bool* daylight);
+
+ namespace v8::internal {
+
++std::pair<int32_t, bool> NamedTimeZoneOffset(std::string_view name,
++                                           int64_t seconds, bool local) {
++  int32_t offset = 0;
++  bool daylight = false;
++  node_zoneinfo64_offset(zoneinfo64_static_data, zoneinfo64_static_data_len,
++                         name.data(), name.size(), seconds, local, &offset,
++                         &daylight);
++  return {offset, daylight};
++}
++
++std::string DetectDefaultTimeZone() {
++  std::string name;
++  if (const char* tz = std::getenv("TZ")) {
++    name = tz;
++  } else {
++#if defined(V8_OS_POSIX)
++    char path[4096];
++    const auto length = readlink("/etc/localtime", path, sizeof(path));
++    if (length > 0 && static_cast<size_t>(length) < sizeof(path)) {
++      name.assign(path, static_cast<size_t>(length));
++    }
++#endif
++  }
++  if (name.starts_with(':')) name.erase(0, 1);
++  if (const auto pos = name.find("/zoneinfo/"); pos != std::string::npos) {
++    name.erase(0, pos + sizeof("/zoneinfo/") - 1);
++  }
++  if (name.starts_with("posix/") || name.starts_with("right/")) {
++    name.erase(0, name.find('/') + 1);
++  }
++  auto& provider = ZoneInfo64Provider::Singleton().Provider();
++  if (name.starts_with("GMT+") || name.starts_with("GMT-")) {
++    const auto offset = std::string_view(name).substr(3);
++    const auto parsed = temporal_rs::TimeZone::try_from_offset_str(offset).ok();
++    if (!parsed) return "UTC";
++    return parsed->identifier_with_provider(provider).ok().value_or("UTC");
++  }
++  auto zone = temporal_rs::TimeZone::try_from_identifier_str_with_provider(
++                  name, provider).ok();
++  if (!zone.has_value()) return "UTC";
++  auto primary = zone->primary_identifier_with_provider(provider).ok();
++  auto id = primary.value_or(*zone).identifier_with_provider(provider).ok();
++  if (!id || id->empty() || *id == "Etc/UTC" || *id == "Etc/GMT") return "UTC";
++  return std::move(*id);
++}
++
+ ZoneInfo64Provider::ZoneInfo64Provider() {
+-#ifdef V8_INTL_SUPPORT
+-  UErrorCode status = U_ZERO_ERROR;
+-  memory = udata_open(0, "res", "zoneinfo64", &status);
+-  if (U_FAILURE(status)) {
+-    DCHECK_WITH_MSG(false, "Failed to open zoneinfo64.res");
+-    provider = temporal_rs::Provider::empty();
+-    return;
+-  }
+-#if !defined(V8_ENABLE_TEMPORAL_SYSTEMICU) && !defined(USING_SYSTEM_ICU)
+-  // NOT udata_getLength: this ignores the header,
+-  // and we're parsing resb files with the header
+-  auto length = memory->length;
+-  const void* data = udata_getRawMemory(memory);
+-#else
+-  // reinterpret with a local struct
+-  const UDataMemoryShadow* shadowMemory =
+-      reinterpret_cast<const UDataMemoryShadow*>(memory);
+-  // just need the length and data
+-  auto length = shadowMemory->length;
+-  auto data = shadowMemory->data;
+-#endif
+-  DCHECK_WITH_MSG(data != nullptr, "ICU4C returned nullptr");
+-  if (data == nullptr) {
+-    provider = temporal_rs::Provider::empty();
+-    return;
+-  }
+-  // ICU4C sets length = -1 for the last entry in an offset TOC (.dat) archive
+-  // (e.g. when zoneinfo64.res is the final entry in a small-icu build) and for
+-  // all entries in a pointer TOC archive. Determine the exact byte length of
+-  // the ResB bundle from its self-describing index table (see res_init() in
+-  // ICU4C's uresdata.cpp).
+-  int32_t resb_length = -1;
+-  const void* body = udata_getMemory(memory);
+-  if (body != nullptr) {
+-    ptrdiff_t header_length =
+-        static_cast<const uint8_t*>(body) - static_cast<const uint8_t*>(data);
+-    constexpr uint32_t kUresIndexBundleTop = 3;
+-    constexpr ptrdiff_t kMinResbBytes = static_cast<ptrdiff_t>(
+-        (1 + 1 + kUresIndexBundleTop) * sizeof(uint32_t));
+-    if (header_length >= 0 && header_length % 4 == 0 &&
+-        (length == -1 || length >= header_length + kMinResbBytes)) {
+-      const uint32_t* body_32 = static_cast<const uint32_t*>(body);
+-      // body_32[0] is the root resource word; body_32[1..] is indexes[].
+-      // indexes[URES_INDEX_LENGTH] & 0xff holds the length of indexes[].
+-      uint32_t index_length = body_32[1] & 0xff;
+-      if (index_length > kUresIndexBundleTop) {
+-        // indexes[URES_INDEX_BUNDLE_TOP] is the number of 32-bit words in the
+-        // bundle body.
+-        uint32_t bundle_top = body_32[1 + kUresIndexBundleTop];
+-        if (bundle_top >= 1 + index_length && bundle_top <= 0x1000000) {
+-          resb_length = static_cast<int32_t>(header_length) +
+-                        static_cast<int32_t>(bundle_top * sizeof(uint32_t));
+-        }
+-      }
+-    }
+-  }
+-  DCHECK_WITH_MSG(resb_length != -1,
+-                  "zoneinfo64.res should have a valid ResB index table");
+-  DCHECK_IMPLIES(length != -1, resb_length <= length);
+-  if (resb_length == -1 || (length != -1 && resb_length > length)) {
+-    provider = temporal_rs::Provider::empty();
+-    return;
+-  }
+-  if (length == -1) {
+-    length = resb_length;
+-  }
+-  // This really shouldn't happen: ICU4C pads these files
+-  // to 4 when baking them in
+-  DCHECK_WITH_MSG(length % 4 == 0, "ICU4C should pad udata to uint32_t");
+-  // Length may not be known. If we're not OK with that, don't proceed.
+-  DCHECK_WITH_MSG(length != -1, "ICU4C usually knows the length");
+-  if (length % 4 != 0 || length == -1) {
+-    provider = temporal_rs::Provider::empty();
+-    return;
+-  }
+-
+-  const uint32_t* data_32 = static_cast<const uint32_t*>(data);
+-  std::span<const uint32_t> data_span(data_32, length / 4);
+-
+-#else
+   std::span<const uint32_t> data_span(zoneinfo64_static_data,
+                                       zoneinfo64_static_data_len);
+-#endif
+
+   auto result = temporal_rs::Provider::new_zoneinfo64(data_span);
+   DCHECK_WITH_MSG(result.is_ok(), "Baked-in zoneinfo64 file must parse");
+@@ -151,18 +95,6 @@
+
+ // This destructor exists for completeness in case someone decides to use this
+ // as a stack value, though the default way of accessing this is via singleton.
+-ZoneInfo64Provider::~ZoneInfo64Provider() {
+-  // Release provider first since it
+-  // may reference memory
+-  provider = nullptr;
+-
+-  // Then clean up memory
+-  // This ideally is a no-op when using static data
+-#ifdef V8_INTL_SUPPORT
+-  if (memory) {
+-    udata_close(memory);
+-  }
+-#endif
+-}
++ZoneInfo64Provider::~ZoneInfo64Provider() = default;
+
+ }  // namespace v8::internal
+diff --git a/deps/v8/src/objects/js-temporal-zoneinfo64.h b/deps/v8/src/objects/js-temporal-zoneinfo64.h
+--- a/deps/v8/src/objects/js-temporal-zoneinfo64.h
++++ b/deps/v8/src/objects/js-temporal-zoneinfo64.h
+@@ -5,18 +5,19 @@
+ #ifndef V8_OBJECTS_JS_TEMPORAL_ZONEINFO64_H_
+ #define V8_OBJECTS_JS_TEMPORAL_ZONEINFO64_H_
+
++#include <string>
++#include <string_view>
++#include <utility>
++
+ #include "temporal_rs/Provider.d.hpp"
+-
+-#ifdef V8_INTL_SUPPORT
+-#include "unicode/udata.h"
+-#else
+-#include <vector>
+-#endif
+
+ namespace v8::internal {
+
+-// This class wraps timezone data, either loaded from ICU4C or static data,
+-// to be used with timezone-using temporal_rs APIs
++std::string DetectDefaultTimeZone();
++std::pair<int32_t, bool> NamedTimeZoneOffset(std::string_view name,
++                                           int64_t seconds, bool local);
++
++// This class wraps static timezone data for temporal_rs APIs.
+ //
+ // Users should typically access this via
+ // ZoneInfo64Provider::Singleton()
+@@ -37,9 +38,6 @@
+   ZoneInfo64Provider();
+   ~ZoneInfo64Provider();
+   std::unique_ptr<temporal_rs::Provider> provider;
+-#ifdef V8_INTL_SUPPORT
+-  UDataMemory* memory;
+-#endif
+ };
+
+ }  // namespace v8::internal

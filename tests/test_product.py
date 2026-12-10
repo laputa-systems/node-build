@@ -171,9 +171,9 @@ class MachOPathTest(unittest.TestCase):
 class QualificationReceiptTest(unittest.TestCase):
     triple = "aarch64-apple-darwin"
 
-    def test_date_time_format_contract_requires_the_shipped_profile(self):
+    def test_date_time_format_contract_requires_the_static_zone_profile(self):
         tests = REPO_ROOT / "tests"
-        for baseline, expected in (("small-icu", True), ("stock", False)):
+        for baseline, expected in (("static-zone", True), ("small-icu", False), ("stock", False)):
             output = (tests / f"date-time-format-{baseline}.json").read_text(encoding="utf-8")
             with self.subTest(baseline=baseline), patch.object(
                 smoke, "run_node", return_value=subprocess.CompletedProcess([], 0, stdout=output),
@@ -335,11 +335,11 @@ class QualificationReceiptTest(unittest.TestCase):
             ))
             locale = stack.enter_context(patch.object(
                 qualify_runner, "check_locale_contract",
-                return_value=smoke.SmokeFinding("locale-contract", True, "stock locale canonicalization cases match"),
+                return_value=smoke.SmokeFinding("locale-contract", True, "locale canonicalization, negotiation and supported-value inventories match"),
             ))
             date_time = stack.enter_context(patch.object(
                 qualify_runner, "check_date_time_format_contract",
-                return_value=smoke.SmokeFinding("date-time-format-contract", True, "shipped date and time formatting matches"),
+                return_value=smoke.SmokeFinding("date-time-format-contract", True, "static-zone date and time formatting matches"),
             ))
             with self.assertRaisesRegex(qualify_runner.QualifyError, "qualification failed: loopback"):
                 qualify_runner.qualify(self.root, self.triple)
@@ -403,7 +403,7 @@ class QualificationReceiptTest(unittest.TestCase):
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
                     {"name": "loopback", "ok": False, "detail": "failed"},
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
-                    {"name": "locale-contract", "ok": True, "detail": "stock locale canonicalization cases match"},
+                    {"name": "locale-contract", "ok": True, "detail": "locale canonicalization, negotiation and supported-value inventories match"},
                     {"name": "legacy-break-contract", "ok": True, "detail": "raw V8 matches"},
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
@@ -423,7 +423,7 @@ class QualificationReceiptTest(unittest.TestCase):
                      "detail": "shipped small-ICU region, calendar, script and currency naming matches"},
                     {"name": "temporal-zoneinfo-contract", "ok": True,
                      "detail": "stock Temporal time-zone conversions matches"},
-                    {"name": "date-time-format-contract", "ok": True, "detail": "shipped date and time formatting matches"},
+                    {"name": "date-time-format-contract", "ok": True, "detail": "static-zone date and time formatting matches"},
                     {"name": "transcode-contract", "ok": True, "detail": "stock Buffer transcoding matches"},
                     {"name": "text-decoder-contract", "ok": True, "detail": "shipped small-ICU streaming TextDecoder matches"},
                     {"name": "display-language-contract", "ok": True, "detail": "shipped small-ICU language naming matches"},

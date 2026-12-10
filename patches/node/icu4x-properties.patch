@@ -72,14 +72,6 @@
  static const int32_t kLetterTable0[431] = {
 --- a/src/node_i18n.cc
 +++ b/src/node_i18n.cc
-@@ -51,6 +51,7 @@
- #include "node_buffer.h"
- #include "node_errors.h"
- #include "node_internals.h"
-+#include "../node-build-icu4x/node-icu4x.h"
- #include "string_bytes.h"
- #include "util-inl.h"
- #include "v8.h"
 @@ -604,38 +605,32 @@
  // Refs: https://eev.ee/blog/2015/09/12/dark-corners-of-unicode/#combining-characters-and-character-width
  // Refs: https://github.com/GNOME/glib/blob/79e4d4c6be/glib/guniprop.c#L388-L420

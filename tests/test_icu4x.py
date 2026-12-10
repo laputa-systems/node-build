@@ -49,6 +49,19 @@ class ICU4XProducerTest(unittest.TestCase):
                 "cldr-core/supplemental/likelySubtags.json",
                 '{"supplemental":{"likelySubtags":{"de":"de-Latn-DE"}}}',
             )
+            archive.writestr(
+                "cldr-core/supplemental/calendarPreferenceData.json",
+                '{"supplemental":{"calendarPreferenceData":{"001":["gregorian"]}}}',
+            )
+            archive.writestr(
+                "cldr-core/supplemental/weekData.json",
+                '{"supplemental":{"weekData":{"firstDay":{"001":"mon","US":"sun"},'
+                '"weekendStart":{"001":"sat"},"weekendEnd":{"001":"sun"}}}}',
+            )
+            archive.writestr(
+                "cldr-core/supplemental/territoryInfo.json",
+                '{"supplemental":{"territoryInfo":{"US":{}}}}',
+            )
             archive.writestr("cldr-core/defaultContent.json", '{"defaultContent":[]}')
             archive.writestr(
                 "cldr-bcp47/bcp47/calendar.json",
@@ -218,6 +231,10 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertIn('kRootCollations = "emoji eor"', keywords)
         self.assertIn('{"de", "Latn", "phonebk"}', keywords)
         self.assertNotIn("search", keywords)
+        metadata = result.with_name("node-locale-metadata.h").read_text()
+        self.assertIn('kCalendarInventory = "gregory islamic-civil"', metadata)
+        self.assertIn('{"001", "gregory"}', metadata)
+        self.assertIn('{"US", "767"}', metadata)
         self.assertEqual(result.with_name(icu4x.regexp_data.PROPERTY_HEADER).read_text(), "generated properties")
         self.assertEqual(list(result.parent.glob("build-*")), [])
 

@@ -17,6 +17,7 @@ from buildsys import (
     display_fields,
     display_locale_names,
     inputs,
+    locale_metadata,
     regexp_data,
 )
 from buildsys.targets import target_for_triple
@@ -214,6 +215,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             display_fields.generate(cldr[1], data / "display_fields.rs")
             display_locale_names.generate(cldr[1], data / "display_locale_names.rs")
             collation_keywords.generate(export[1], cldr[1], data / "node-collation-keywords.h")
+            locale_metadata.generate(cldr[1], data / "node-locale-metadata.h")
             if target.is_linux:
                 env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f-Clink-arg=-fuse-ld=mold"
             else:
