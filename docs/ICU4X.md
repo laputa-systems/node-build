@@ -41,6 +41,12 @@ ordinal and range data for category selection. V8 still uses the shared ICU4C
 locale and number-formatting paths to supply rounded operands, including for
 range endpoints. Missing category pairs resolve to `other`, as in stock Node.
 See the [frozen PluralRules contract](../tests/plural-rules-contract.md).
+`Intl.RelativeTimeFormat` uses locked CLDR relative-time patterns and ICU4X
+decimal digits, separators, and grouping. ICU4C still provides locale
+negotiation and the rounded number and plural operands, but does not select or
+interpolate relative-time patterns. The
+[frozen RelativeTimeFormat contract](../tests/relative-time-contract.md)
+checks both strings and parts.
 `Intl.DurationFormat` still uses ICU4C for
 numbers and unit lists; it is a separate consumer. Legacy
 `Intl.v8BreakIterator` and other unmigrated Intl features still use ICU4C.

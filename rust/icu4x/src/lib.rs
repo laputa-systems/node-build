@@ -1,3 +1,5 @@
+extern crate alloc;
+
 use std::mem::MaybeUninit;
 use std::panic;
 use std::slice;
@@ -13,6 +15,7 @@ mod list;
 mod normalize;
 mod plurals;
 mod properties;
+mod relative;
 
 struct SegmenterData;
 
