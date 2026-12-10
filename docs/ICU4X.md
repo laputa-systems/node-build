@@ -47,6 +47,12 @@ negotiation and the rounded number and plural operands, but does not select or
 interpolate relative-time patterns. The
 [frozen RelativeTimeFormat contract](../tests/relative-time-contract.md)
 checks both strings and parts.
+`Intl.NumberFormat` uses locked CLDR currency fraction digits for standard
+notation. The table preserves stock Node 26.14.0's two digits for the Serbian
+dinar (the CLDR JSON specifies zero). The
+[frozen currency precision contract](../tests/number-format-contract.md)
+covers all three-letter codes. Number rounding, rendering, and ranges
+still use ICU4C.
 `Intl.DurationFormat` still uses ICU4C for
 numbers and unit lists; it is a separate consumer. Legacy
 `Intl.v8BreakIterator` and other unmigrated Intl features still use ICU4C.
