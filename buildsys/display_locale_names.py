@@ -81,7 +81,8 @@ def generate(cldr: Path, output: Path) -> None:
                 regions[locale] = read(path)["main"][locale]["localeDisplayNames"]["territories"]
             elif path.endswith("/scripts.json"):
                 scripts[locale] = read(path)["main"][locale]["localeDisplayNames"]["scripts"]
-                if scripts[locale].get("Saur") == "Saurashtra":
+                stock_spelling = locale.split("-")[0] == "en" or locale == "hi-Latn"
+                if stock_spelling and scripts[locale].get("Saur") == "Saurashtra":
                     scripts[locale]["Saur"] = "Sourashtra"
             elif path.endswith("/localeDisplayNames.json"):
                 types = read(path)["main"][locale]["localeDisplayNames"].get("types", {})
