@@ -1,0 +1,129 @@
+--- a/deps/v8/src/objects/js-display-names.cc
++++ b/deps/v8/src/objects/js-display-names.cc
+@@ -11,6 +11,7 @@
+ #include <memory>
+ #include <vector>
+ 
++#include "node-icu4x.h"
+ #include "src/execution/isolate.h"
+ #include "src/heap/factory.h"
+ #include "src/objects/intl-objects.h"
+@@ -20,7 +21,6 @@
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/option-utils.h"
+ #include "unicode/dtfmtsym.h"
+-#include "unicode/dtptngen.h"
+ #include "unicode/localebuilder.h"
+ #include "unicode/locdspnm.h"
+ #include "unicode/measfmt.h"
+@@ -287,66 +287,12 @@
+   }
+ };
+ 
+-UDateTimePGDisplayWidth StyleToUDateTimePGDisplayWidth(
+-    JSDisplayNames::Style style) {
+-  switch (style) {
+-    case JSDisplayNames::Style::kLong:
+-      return UDATPG_WIDE;
+-    case JSDisplayNames::Style::kShort:
+-      return UDATPG_ABBREVIATED;
+-    case JSDisplayNames::Style::kNarrow:
+-      return UDATPG_NARROW;
+-  }
+-}
+-
+-UDateTimePatternField StringToUDateTimePatternField(const char* code) {
+-  switch (code[0]) {
+-    case 'd':
+-      if (strcmp(code, "day") == 0) return UDATPG_DAY_FIELD;
+-      if (strcmp(code, "dayPeriod") == 0) return UDATPG_DAYPERIOD_FIELD;
+-      break;
+-    case 'e':
+-      if (strcmp(code, "era") == 0) return UDATPG_ERA_FIELD;
+-      break;
+-    case 'h':
+-      if (strcmp(code, "hour") == 0) return UDATPG_HOUR_FIELD;
+-      break;
+-    case 'm':
+-      if (strcmp(code, "minute") == 0) return UDATPG_MINUTE_FIELD;
+-      if (strcmp(code, "month") == 0) return UDATPG_MONTH_FIELD;
+-      break;
+-    case 'q':
+-      if (strcmp(code, "quarter") == 0) return UDATPG_QUARTER_FIELD;
+-      break;
+-    case 's':
+-      if (strcmp(code, "second") == 0) return UDATPG_SECOND_FIELD;
+-      break;
+-    case 't':
+-      if (strcmp(code, "timeZoneName") == 0) return UDATPG_ZONE_FIELD;
+-      break;
+-    case 'w':
+-      if (strcmp(code, "weekOfYear") == 0) return UDATPG_WEEK_OF_YEAR_FIELD;
+-      if (strcmp(code, "weekday") == 0) return UDATPG_WEEKDAY_FIELD;
+-      break;
+-    case 'y':
+-      if (strcmp(code, "year") == 0) return UDATPG_YEAR_FIELD;
+-      break;
+-    default:
+-      break;
+-  }
+-  return UDATPG_FIELD_COUNT;
+-}
+-
+ class DateTimeFieldNames : public DisplayNamesInternal {
+  public:
+-  DateTimeFieldNames(const icu::Locale& locale, JSDisplayNames::Style style,
+-                     bool fallback)
+-      : locale_(locale), width_(StyleToUDateTimePGDisplayWidth(style)) {
+-    UErrorCode status = U_ZERO_ERROR;
+-    generator_.reset(
+-        icu::DateTimePatternGenerator::createInstance(locale_, status));
+-    DCHECK(U_SUCCESS(status));
+-  }
++  DateTimeFieldNames(const icu::Locale& locale, uint32_t width)
++      : locale_(locale),
++        language_tag_(Intl::ToLanguageTag(locale).FromJust()),
++        width_(width) {}
+ 
+   ~DateTimeFieldNames() override = default;
+ 
+@@ -356,18 +302,22 @@
+ 
+   Maybe<icu::UnicodeString> of(Isolate* isolate,
+                                const char* code) const override {
+-    UDateTimePatternField field = StringToUDateTimePatternField(code);
+-    if (field == UDATPG_FIELD_COUNT) {
++    const std::string_view field(code);
++    const auto name = node_icu4x_display_field(
++        language_tag_.data(), language_tag_.size(), field.data(), field.size(),
++        width_);
++    if (!name.data) {
+       THROW_NEW_ERROR(isolate,
+                       NewRangeError(MessageTemplate::kInvalidArgument));
+     }
+-    return Just(generator_->getFieldDisplayName(field, width_));
++    return Just(icu::UnicodeString::fromUTF8(
++        icu::StringPiece(name.data, static_cast<int32_t>(name.length))));
+   }
+ 
+  private:
+   icu::Locale locale_;
+-  UDateTimePGDisplayWidth width_;
+-  std::unique_ptr<icu::DateTimePatternGenerator> generator_;
++  std::string language_tag_;
++  uint32_t width_;
+ };
+ 
+ DisplayNamesInternal* CreateInternal(const icu::Locale& locale,
+@@ -385,7 +335,10 @@
+     case Type::kCalendar:
+       return new CalendarNames(locale, style, fallback, false);
+     case Type::kDateTimeField:
+-      return new DateTimeFieldNames(locale, style, fallback);
++      static_assert(static_cast<uint32_t>(JSDisplayNames::Style::kLong) == 0);
++      static_assert(static_cast<uint32_t>(JSDisplayNames::Style::kShort) == 1);
++      static_assert(static_cast<uint32_t>(JSDisplayNames::Style::kNarrow) == 2);
++      return new DateTimeFieldNames(locale, static_cast<uint32_t>(style));
+     default:
+       UNREACHABLE();
+   }

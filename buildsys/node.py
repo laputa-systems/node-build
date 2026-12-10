@@ -114,6 +114,7 @@ RELATIVE_PATCH = GRAPHEME_PATCH.with_name("icu4x-relative-time.patch")
 NUMBER_PATCH = GRAPHEME_PATCH.with_name("icu4x-number-format.patch")
 ROUNDING_PATCH = GRAPHEME_PATCH.with_name("icu4x-decimal-rounding.patch")
 DURATION_PATCH = GRAPHEME_PATCH.with_name("icu4x-duration-format.patch")
+DISPLAY_NAMES_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-names.patch")
 REGEXP_CASE_DATA = "node-regexp-case-data.h"
 
 PRODUCT_PATCHES = (
@@ -248,6 +249,7 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, NUMBER_PATCH)
     _apply_patch(target, ROUNDING_PATCH)
     _apply_patch(target, DURATION_PATCH)
+    _apply_patch(target, DISPLAY_NAMES_PATCH)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
@@ -333,6 +335,7 @@ def recipe_fingerprint(recipe: dict) -> str:
             "number_patch_sha256": hashing.sha256_file(NUMBER_PATCH),
             "rounding_patch_sha256": hashing.sha256_file(ROUNDING_PATCH),
             "duration_patch_sha256": hashing.sha256_file(DURATION_PATCH),
+            "display_names_patch_sha256": hashing.sha256_file(DISPLAY_NAMES_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -470,6 +473,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         NORMALIZATION_PATCH.name, CASING_PATCH.name, PROPERTIES_PATCH.name,
         REGEXP_PATCH.name, COLLATION_PATCH.name, LIST_PATCH.name, PLURAL_PATCH.name,
         RELATIVE_PATCH.name, NUMBER_PATCH.name, ROUNDING_PATCH.name, DURATION_PATCH.name,
+        DISPLAY_NAMES_PATCH.name,
     ]
     details = {
         "built_node": str(binary),

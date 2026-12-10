@@ -11,7 +11,7 @@ from pathlib import Path
 
 from buildlib import hashing, locks
 
-from buildsys import bootstrap, inputs, regexp_data
+from buildsys import bootstrap, display_fields, inputs, regexp_data
 from buildsys.targets import target_for_triple
 
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
@@ -182,6 +182,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             )
             regexp_data.generate(ucd[1], export[1], data / regexp_data.PROPERTY_HEADER)
             _generate_currency_digits(cldr[1], data / "currency_digits.rs")
+            display_fields.generate(cldr[1], data / "display_fields.rs")
             if target.is_linux:
                 env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f-Clink-arg=-fuse-ld=mold"
             else:

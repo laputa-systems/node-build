@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import subprocess
 import tarfile
 import tempfile
@@ -38,6 +39,24 @@ class ICU4XProducerTest(unittest.TestCase):
         ucd = io.BytesIO()
         with zipfile.ZipFile(ucd, "w") as archive:
             archive.writestr("auxiliary/GraphemeBreakTest.txt", "test cases")
+            archive.writestr(
+                "cldr-core/supplemental/parentLocales.json",
+                '{"supplemental":{"parentLocales":{"parentLocale":{"en-GB":"en-001"}}}}',
+            )
+            archive.writestr(
+                "cldr-core/supplemental/likelySubtags.json",
+                '{"supplemental":{"likelySubtags":{}}}',
+            )
+            archive.writestr("cldr-core/defaultContent.json", '{"defaultContent":[]}')
+            for locale, fields in (
+                ("und", {field: {"displayName": field} for field in icu4x.display_fields.FIELDS}),
+                ("en-001", {"week-short": {"displayName": "wk."}}),
+                ("en-GB", {"week": {"displayName": "week (GB)"}}),
+            ):
+                archive.writestr(
+                    f"cldr-dates-full/main/{locale}/dateFields.json",
+                    json.dumps({"main": {locale: {"dates": {"fields": fields}}}}),
+                )
             archive.writestr(
                 "cldr-core/supplemental/currencyData.json",
                 '{"supplemental":{"currencyData":{"fractions":{'
@@ -115,6 +134,10 @@ class ICU4XProducerTest(unittest.TestCase):
                 self.assertIn('(*b"JPY", 0)', generated_digits)
                 self.assertNotIn('b"RSD"', generated_digits)
                 self.assertNotIn('b"CHF"', generated_digits)
+                generated_fields = (data / "display_fields.rs").read_text()
+                self.assertIn('("en-GB", 1)', generated_fields)
+                self.assertIn('"wk."', generated_fields)
+                self.assertIn('"week (GB)"', generated_fields)
                 self.assertIn(TRIPLE, argv)
                 artifact = work / "target" / TRIPLE / "release/libnode_icu4x.a"
                 artifact.parent.mkdir(parents=True)
