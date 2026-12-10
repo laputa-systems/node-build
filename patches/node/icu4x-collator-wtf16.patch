@@ -1,0 +1,165 @@
+--- a/src/comparison.rs
++++ b/src/comparison.rs
+@@ -838,6 +838,18 @@
+         latin1_chars,
+     );
+ 
++    /// Compare UTF-16 code points, assigning unpaired surrogates implicit weights.
++    /// This entry point is only intended for the ECMA-402 strengths up to quaternary.
++    pub fn compare_wtf16(&self, left: &[u16], right: &[u16]) -> Ordering {
++        fn code_points(s: &[u16]) -> impl Iterator<Item = u32> + '_ {
++            char::decode_utf16(s.iter().copied()).map(|value| match value {
++                Ok(c) => u32::from(c),
++                Err(e) => u32::from(e.unpaired_surrogate()),
++            })
++        }
++        self.compare_impl(code_points(left), code_points(right), core::iter::empty())
++    }
++
+     compare!(
+         /// Compare Latin1 slice with potentially ill-formed UTF-16
+         /// slice.
+@@ -906,8 +918,8 @@
+     /// prefix and `left_chars` and `right_chars` are iterators
+     /// _forward_ over the parts after the identical prefix.
+     fn compare_impl<
+-        L: Iterator<Item = char>,
+-        R: Iterator<Item = char>,
++        L: Iterator<Item: Into<u32>>,
++        R: Iterator<Item: Into<u32>>,
+         H: Iterator<Item = char>,
+     >(
+         &self,
+--- a/src/elements.rs
++++ b/src/elements.rs
+@@ -552,9 +552,13 @@
+ 
+     #[inline(always)]
+     pub fn new_implicit_from_char(c: char) -> Self {
++        Self::new_implicit_from_code_point(u32::from(c))
++    }
++
++    fn new_implicit_from_code_point(c: u32) -> Self {
+         // Collation::unassignedPrimaryFromCodePoint
+         // Create a gap before U+0000. Use c-1 for [first unassigned].
+-        let mut c_with_offset = u32::from(c) + 1;
++        let mut c_with_offset = c + 1;
+         // Fourth byte: 18 values, every 14th byte value (gap of 13).
+         let mut primary: u32 = 2 + (c_with_offset % 18) * 14;
+         c_with_offset /= 18;
+@@ -717,6 +721,11 @@
+ }
+ 
+ impl CharacterAndClassAndTrieValue {
++    fn from_surrogate(c: u32) -> Self {
++        debug_assert!((0xd800..=0xdfff).contains(&c));
++        Self { c_and_c: CharacterAndClass(c), trie_val: 0 }
++    }
++
+     pub fn new_with_non_decomposing_starter(c: char) -> Self {
+         CharacterAndClassAndTrieValue {
+             c_and_c: CharacterAndClass::new(c, CanonicalCombiningClass::NotReordered),
+@@ -790,7 +799,7 @@
+ // or the crate-module-qualified name of this struct
+ // without coordination.
+ #[derive(Debug, Clone)]
+-// Safety invariant: The low 24 bits are a valid char
++// The low 24 bits are a Unicode code point.
+ struct CharacterAndClass(u32);
+ 
+ impl CharacterAndClass {
+@@ -808,8 +817,10 @@
+         Self::new(c, ccc_from_trie_value(trie_value))
+     }
+     pub fn character(&self) -> char {
+-        // Safety: from the safety invariant, this extracts the low 24 bits
+-        unsafe { char::from_u32_unchecked(self.0 & 0xFF_FFFF) }
++        char::from_u32(self.code_point()).unwrap_or('\u{ffff}')
++    }
++    fn code_point(&self) -> u32 {
++        self.0 & 0xFF_FFFF
+     }
+     pub fn ccc(&self) -> CanonicalCombiningClass {
+         // Safety invariant upheld here: The argument is outside of the low 24 bits,
+@@ -845,10 +856,7 @@
+ ///    `prepend_upcoming_before_init`.
+ /// 3. `init`.
+ /// 4. Some number of calls to `next`.
+-pub(crate) struct CollationElements<'data, I>
+-where
+-    I: Iterator<Item = char>,
+-{
++pub(crate) struct CollationElements<'data, I> {
+     iter: I,
+     /// Already computed but not yet returned `CollationElement`s.
+     pending: SmallVec<[CollationElement; PENDING_CE_BUFFER_SIZE]>, // TODO(#2005): Figure out good length
+@@ -917,7 +925,8 @@
+ 
+ impl<'data, I> CollationElements<'data, I>
+ where
+-    I: Iterator<Item = char>,
++    I: Iterator,
++    I::Item: Into<u32>,
+ {
+     #[expect(clippy::too_many_arguments)]
+     pub fn new(
+@@ -1012,7 +1021,10 @@
+     }
+ 
+     fn iter_next(&mut self) -> Option<CharacterAndClassAndTrieValue> {
+-        let c = self.iter.next()?;
++        let cp = self.iter.next()?.into();
++        let Some(c) = char::from_u32(cp) else {
++            return Some(CharacterAndClassAndTrieValue::from_surrogate(cp));
++        };
+         let trie_val = self.trie.get(c);
+         Some(CharacterAndClassAndTrieValue::new_with_trie_val(
+             c, trie_val,
+@@ -1250,9 +1262,10 @@
+         {
+             // The character is its own decomposition (or Hangul syllable)
+             // Set the Canonical Combining Class to zero
+-            self.upcoming.push(
+-                CharacterAndClassAndTrieValue::new_with_non_decomposing_starter(c.character()),
+-            );
++            self.upcoming.push(CharacterAndClassAndTrieValue {
++                c_and_c: CharacterAndClass(c.c_and_c.code_point()),
++                trie_val: 0,
++            });
+         } else {
+             let high_zeros = (decomposition & HIGH_ZEROS_MASK) == 0;
+             let low_zeros = (decomposition & LOW_ZEROS_MASK) == 0;
+@@ -1482,6 +1495,7 @@
+         debug_assert_eq!(self.pending_pos, 0);
+         if let Some(c_c_tv) = self.next_internal() {
+             let mut c = c_c_tv.character();
++            let code_point = c_c_tv.c_and_c.code_point();
+             let mut ce32;
+             let mut data: &CollationData = self.tailoring;
+             let mut combining_characters: SmallVec<
+@@ -1521,6 +1535,8 @@
+                         // Index in range by construction above. Not using `get` with
+                         // `if let` in order to put the likely branch first.
+                         ce32 = CollationElement32::new_from_ule(jamo);
++                    } else if (0xd800..=0xdfff).contains(&code_point) {
++                        ce32 = CollationElement32::new(u32::MAX);
+                     } else {
+                         ce32 = data.ce32_for_char(c);
+                         if ce32 == FALLBACK_CE32 {
+@@ -2257,8 +2273,14 @@
+                                 break 'ce32loop;
+                             }
+                             Tag::Implicit => {
+-                                self.pending
+-                                    .push(CollationElement::new_implicit_from_char(c));
++                                let element = if (0xd800..=0xdfff).contains(&code_point)
++                                    && c == '\u{ffff}'
++                                {
++                                    CollationElement::new_implicit_from_code_point(code_point)
++                                } else {
++                                    CollationElement::new_implicit_from_char(c)
++                                };
++                                self.pending.push(element);
+                                 break 'ce32loop;
+                             }
+                             Tag::Fallback

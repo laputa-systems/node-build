@@ -21,8 +21,15 @@ V8. V8's identifier, whitespace, uppercase and letter predicates and Node's
 terminal width use ICU4X property data. For RegExp, the producer generates
 legacy and Unicode case-equivalence tables from the UCD and property escape
 tables from the UCD and ICU4X export. V8 compiles the tables into its RegExp
-engine; no ICU4C calls are needed for either path. Legacy
-`Intl.v8BreakIterator` and other Intl features still use ICU4C.
+engine; no ICU4C calls are needed for either path. Collator construction and
+comparison use ICU4X with the locked ICU export's Unihan root and search
+tailorings. `String.prototype.localeCompare` uses the same adapter, including
+the cached collator for calls without options. V8 retains its ASCII fast path.
+Lone surrogates retain their own weights instead of being replaced by U+FFFD.
+V8 still uses ICU4C for shared locale resolution and for
+`Intl.Locale.prototype.getCollations` and
+`Intl.supportedValuesOf("collation")`. Legacy `Intl.v8BreakIterator` and
+other unmigrated Intl features still use ICU4C.
 
 Install the Rust channel in `bootstrap.lock.json` and its standard library
 for the requested target. Put `rustup`, `kache` (with its companion
@@ -32,8 +39,9 @@ symbol table but omits debug sections and the regular symbol table to meet
 the compressed size budget. The release workflow provisions these tools
 before building. `make build` fetches the locked inputs and builds the Node
 product; `make verify` checks the packaged binary against the frozen Segmenter
-and the normalization, casing, scalar Unicode property and RegExp corpora. To build
-just the archive, run:
+and the normalization, casing, scalar Unicode property, RegExp and
+[collation](../tests/collation-contract.md) corpora. To build just the archive,
+run:
 
 ```sh
 target=x86_64-unknown-linux-musl

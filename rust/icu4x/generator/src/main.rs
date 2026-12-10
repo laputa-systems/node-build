@@ -3,6 +3,7 @@ use std::error::Error;
 use std::path::PathBuf;
 
 use icu_casemap::provider::CaseMapV1;
+use icu_collator::provider::MARKERS as COLLATION_MARKERS;
 use icu_locale_fallback::LocaleFallbacker;
 use icu_normalizer::provider::{
     NormalizerNfcV1, NormalizerNfdDataV1, NormalizerNfdTablesV1, NormalizerNfkdDataV1,
@@ -16,11 +17,11 @@ use icu_properties::provider::{
 use icu_provider::DataMarker;
 use icu_provider_export::baked_exporter::{BakedExporter, Options};
 use icu_provider_export::prelude::{DataLocaleFamily, DeduplicationStrategy, ExportDriver};
-use icu_provider_source::SourceDataProvider;
+use icu_provider_source::{CollationRootHan, SourceDataProvider};
 use icu_segmenter::provider::{
-    SegmenterBreakGraphemeClusterV1, SegmenterBreakSentenceOverrideV1,
-    SegmenterBreakSentenceV1, SegmenterBreakWordOverrideV1, SegmenterBreakWordV1,
-    SegmenterDictionaryAutoV1, SegmenterDictionaryExtendedV1,
+    SegmenterBreakGraphemeClusterV1, SegmenterBreakSentenceOverrideV1, SegmenterBreakSentenceV1,
+    SegmenterBreakWordOverrideV1, SegmenterBreakWordV1, SegmenterDictionaryAutoV1,
+    SegmenterDictionaryExtendedV1,
 };
 
 mod regexp_case;
@@ -32,7 +33,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let provider = SourceDataProvider::new_custom()
         .with_unicode_rscd(rscd)?
-        .with_icuexport(icu_export)?;
+        .with_icuexport(icu_export)?
+        .with_collation_root_han(CollationRootHan::Unihan);
     let mut options = Options::default();
     options.use_internal_fallback = false;
     options.use_separate_crates = true;
@@ -41,30 +43,35 @@ fn main() -> Result<(), Box<dyn Error>> {
         DeduplicationStrategy::None.into(),
         LocaleFallbacker::new_without_data(),
     )
-    .with_markers([
-        CaseMapV1::INFO,
-        NormalizerNfcV1::INFO,
-        NormalizerNfdDataV1::INFO,
-        NormalizerNfdTablesV1::INFO,
-        NormalizerNfkdDataV1::INFO,
-        NormalizerNfkdTablesV1::INFO,
-        PropertyBinaryCaseIgnorableV1::INFO,
-        PropertyBinaryCasedV1::INFO,
-        PropertyBinaryEmojiModifierV1::INFO,
-        PropertyBinaryEmojiPresentationV1::INFO,
-        PropertyBinaryIdContinueV1::INFO,
-        PropertyBinaryIdStartV1::INFO,
-        PropertyEnumEastAsianWidthV1::INFO,
-        PropertyEnumGeneralCategoryV1::INFO,
-        PropertyEnumWordBreakV1::INFO,
-        SegmenterBreakGraphemeClusterV1::INFO,
-        SegmenterBreakSentenceOverrideV1::INFO,
-        SegmenterBreakSentenceV1::INFO,
-        SegmenterBreakWordOverrideV1::INFO,
-        SegmenterBreakWordV1::INFO,
-        SegmenterDictionaryAutoV1::INFO,
-        SegmenterDictionaryExtendedV1::INFO,
-    ])
+    .with_additional_collations(["search*".to_owned()])
+    .with_markers(
+        [
+            CaseMapV1::INFO,
+            NormalizerNfcV1::INFO,
+            NormalizerNfdDataV1::INFO,
+            NormalizerNfdTablesV1::INFO,
+            NormalizerNfkdDataV1::INFO,
+            NormalizerNfkdTablesV1::INFO,
+            PropertyBinaryCaseIgnorableV1::INFO,
+            PropertyBinaryCasedV1::INFO,
+            PropertyBinaryEmojiModifierV1::INFO,
+            PropertyBinaryEmojiPresentationV1::INFO,
+            PropertyBinaryIdContinueV1::INFO,
+            PropertyBinaryIdStartV1::INFO,
+            PropertyEnumEastAsianWidthV1::INFO,
+            PropertyEnumGeneralCategoryV1::INFO,
+            PropertyEnumWordBreakV1::INFO,
+            SegmenterBreakGraphemeClusterV1::INFO,
+            SegmenterBreakSentenceOverrideV1::INFO,
+            SegmenterBreakSentenceV1::INFO,
+            SegmenterBreakWordOverrideV1::INFO,
+            SegmenterBreakWordV1::INFO,
+            SegmenterDictionaryAutoV1::INFO,
+            SegmenterDictionaryExtendedV1::INFO,
+        ]
+        .into_iter()
+        .chain(COLLATION_MARKERS.iter().copied()),
+    )
     .export(&provider, BakedExporter::new(output.clone(), options)?)?;
     regexp_case::generate(&rscd.join("ucd"), output)?;
     Ok(())
