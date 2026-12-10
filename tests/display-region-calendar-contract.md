@@ -1,4 +1,4 @@
-# DisplayNames region and calendar contract
+# DisplayNames region, calendar, script and currency contract
 
 The contract checks resolved options and names across both locale matchers,
 all three styles and both fallback modes. It covers locale lists and
@@ -22,9 +22,9 @@ Regenerate either fixture with its reference binary:
 Archive qualification compares against the published small-ICU snapshot.
 Stock is kept separately: for example, it resolves `fr-CA` to French
 where small ICU falls back to US English. The shipped data omit the region
-and language resource bundles: region and calendar names are absent,
-regardless of the requested locale. The small-ICU snapshot verifies both
-fallback modes in that case.
+and language resource bundles: region, calendar and script names are absent,
+regardless of the requested locale. Currency names use the English inventory
+in small ICU. The snapshot verifies both fallback modes in those cases.
 
 For a broader differential run, pass a newline-separated list of locale
 requests and a JSON object with `region` and `calendar` arrays as the two

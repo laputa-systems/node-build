@@ -149,10 +149,17 @@ typedef struct {
   size_t length;
 } NodeIcu4xDisplayLocaleName;
 
+enum {
+  NODE_ICU4X_DISPLAY_REGION,
+  NODE_ICU4X_DISPLAY_CALENDAR,
+  NODE_ICU4X_DISPLAY_SCRIPT,
+  NODE_ICU4X_DISPLAY_CURRENCY,
+};
+
 /* Returns static UTF-8, or {NULL, 0} for missing or invalid input. */
 NodeIcu4xDisplayLocaleName node_icu4x_display_locale_name(
     const char* locale, size_t locale_len, const char* code, size_t code_len,
-    bool calendar, bool short_style);
+    uint32_t kind, bool short_style);
 
 #ifdef __cplusplus
 }

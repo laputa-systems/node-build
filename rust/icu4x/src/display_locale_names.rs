@@ -40,7 +40,7 @@ fn name<const N: usize>(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn node_icu4x_display_locale_name(
     locale: *const c_char, locale_len: usize,
-    code: *const c_char, code_len: usize, calendar: bool, short: bool,
+    code: *const c_char, code_len: usize, kind: u32, short: bool,
 ) -> DisplayLocaleName {
     let missing = DisplayLocaleName { data: ptr::null(), length: 0 };
     if locale.is_null() || locale_len == 0 || locale_len > isize::MAX as usize
@@ -55,10 +55,12 @@ pub unsafe extern "C" fn node_icu4x_display_locale_name(
     let (Ok(locale), Ok(code)) = (str::from_utf8(locale), str::from_utf8(code)) else {
         return missing;
     };
-    let label = if calendar {
-        name(locale, code, short, calendar::CODES, calendar::LABELS, calendar::ROWS, calendar::LOCALES)
-    } else {
-        name(locale, code, short, region::CODES, region::LABELS, region::ROWS, region::LOCALES)
+    let label = match kind {
+        0 => name(locale, code, short, region::CODES, region::LABELS, region::ROWS, region::LOCALES),
+        1 => name(locale, code, short, calendar::CODES, calendar::LABELS, calendar::ROWS, calendar::LOCALES),
+        2 => name(locale, code, short, script::CODES, script::LABELS, script::ROWS, script::LOCALES),
+        3 => name(locale, code, false, currency::CODES, currency::LABELS, currency::ROWS, currency::LOCALES),
+        _ => None,
     };
     match label {
         Some(text) => DisplayLocaleName { data: text.as_ptr().cast(), length: text.len() },

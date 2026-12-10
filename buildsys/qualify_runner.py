@@ -150,7 +150,7 @@ def check_display_region_calendar_contract(node: Path, work: Path, tests: Path) 
     env.pop("NODE_OPTIONS", None)
     return _check_contract(
         node, work, tests, "display-region-calendar", "display-region-calendar-contract",
-        "region and calendar naming", env=env, baseline="small-icu",
+        "region, calendar, script and currency naming", env=env, baseline="small-icu",
     )
 
 
