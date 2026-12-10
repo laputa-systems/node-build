@@ -769,12 +769,14 @@ dependencies = [
  "icu_casemap",
  "icu_collator",
  "icu_collections",
+ "icu_list",
  "icu_locale_core",
  "icu_locale_fallback",
  "icu_normalizer",
  "icu_properties",
  "icu_provider",
  "icu_segmenter",
+ "writeable",
  "zerovec",
 ]
 
@@ -784,6 +786,7 @@ version = "0.1.0"
 dependencies = [
  "icu_casemap",
  "icu_collator",
+ "icu_list",
  "icu_locale_fallback",
  "icu_normalizer",
  "icu_properties",

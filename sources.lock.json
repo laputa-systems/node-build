@@ -42,6 +42,16 @@
       "purpose": "ICU 78.3 dictionaries for ICU4X word segmentation"
     },
     {
+      "name": "icu4x-cldr",
+      "version": "48.0.0",
+      "url": "https://github.com/unicode-org/cldr-json/releases/download/48.0.0/cldr-48.0.0-json-full.zip",
+      "sha256": "25ab2651a1a874dd62a727d3c213d7c6bf0fc269b09d2937f0499b82d99fa58e",
+      "size": 82544758,
+      "role": "icu4x",
+      "license": "Unicode-3.0",
+      "purpose": "CLDR 48 data for ICU4X list formatting"
+    },
+    {
       "name": "laputa-buildlib",
       "version": "0.10.0",
       "url": "https://pypi.17166969.xyz/current/wheels/laputa_buildlib-0.10.0-py3-none-any.whl",

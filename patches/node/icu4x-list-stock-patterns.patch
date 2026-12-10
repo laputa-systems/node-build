@@ -1,0 +1,25 @@
+diff --git a/src/list/mod.rs b/src/list/mod.rs
+--- a/src/list/mod.rs
++++ b/src/list/mod.rs
+@@ -91,10 +91,9 @@
+             static O_SOUND_BECOMES_U: OnceLock<SpecialCasePattern<'static>> = OnceLock::new();
+             let o_sound_becomes_u = O_SOUND_BECOMES_U.get_or_init(|| {
+                 SpecialCasePattern {
+-                    // Starts with o, ho, 8 (including 80, 800, ...), or 11 either alone or followed
+-                    // by thousand groups and/or decimals (excluding e.g. 110, 1100, ...)
++                    // ICU 78.3 only treats 11 at the end or before an ASCII space specially.
+                     condition: SerdeDFA::new(Cow::Borrowed(
+-                        r"^[oO]|[hH][oO]|8|(?:11(?:[\.  ]?[0-9]{3})*(?:,[0-9]*)?(?:[^\.,[0-9]]|$))",
++                        r"^(?:[oO]|[hH][oO]|8|11(?: |$))",
+                     ))
+                     .expect("Valid regex"),
+                     pattern: ListJoinerPattern::try_from_str("{0} u {1}", false, false)
+@@ -141,7 +140,7 @@
+                     .fold(String::new(), |a, b| a + &b)
+             )))
+             .expect("valid regex"),
+-            pattern: ListJoinerPattern::try_from_str("{0} \u{05D5}‑{1}", false, false).unwrap(), // ״{0} ו‑{1}״
++            pattern: ListJoinerPattern::try_from_str("{0} \u{05D5}-{1}", false, false).unwrap(),
+         };
+ 
+         let default = ListJoinerPattern::try_from_str("{0} \u{05D5}{1}", false, false)

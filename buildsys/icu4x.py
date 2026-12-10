@@ -19,7 +19,9 @@ WORKSPACE = Path("rust/icu4x")
 VENDOR = "icu4x-vendor"
 UCD = "unicode-ucd"
 ICU_EXPORT = "icu4x-icuexport"
+CLDR = "icu4x-cldr"
 COLLATOR_PATCH = Path(__file__).resolve().parents[1] / "patches/node/icu4x-collator-wtf16.patch"
+LIST_PATTERNS_PATCH = COLLATOR_PATCH.with_name("icu4x-list-stock-patterns.patch")
 
 
 class ICU4XError(Exception):
@@ -57,21 +59,24 @@ def _crate_inputs(lockfile: Path) -> list[locks.Input]:
 type CachedInput = tuple[locks.Input, Path]
 
 
-def _locked_files(repo_root: Path) -> tuple[CachedInput, CachedInput, list[CachedInput]]:
+def _locked_files(repo_root: Path) -> tuple[CachedInput, CachedInput, CachedInput, list[CachedInput]]:
     cache = repo_root / "build/cache/icu4x"
     sources = locks.load_sources(repo_root / "sources.lock.json")
     ucd = sources.get(UCD)
     export = sources.get(ICU_EXPORT)
+    cldr = sources.get(CLDR)
     crates = _crate_inputs(repo_root / WORKSPACE / "Cargo.lock")
-    return (ucd, cache / f"ucd-{ucd.sha256}.zip"), (export, cache / f"icuexport-{export.sha256}.zip"), [
+    return (ucd, cache / f"ucd-{ucd.sha256}.zip"), (export, cache / f"icuexport-{export.sha256}.zip"), (
+        cldr, cache / f"cldr-{cldr.sha256}.zip",
+    ), [
         (crate, cache / f"{crate.sha256}.crate") for crate in crates
     ]
 
 
 def fetch(repo_root: Path) -> list[Path]:
     try:
-        ucd, export, crates = _locked_files(repo_root)
-        return [locks.fetch_input(entry, path) for entry, path in [ucd, export, *crates]]
+        ucd, export, cldr, crates = _locked_files(repo_root)
+        return [locks.fetch_input(entry, path) for entry, path in [ucd, export, cldr, *crates]]
     except (locks.LockError, locks.FetchError, ValueError, OSError) as error:
         raise ICU4XError(str(error)) from error
 
@@ -80,17 +85,18 @@ def _vendor(crates: list[CachedInput], vendor: Path) -> None:
     for crate, path in crates:
         inputs.safe_extract(path, vendor)
         root = vendor / f"{crate.name}-{crate.version}"
-        if crate.name == "icu_collator":
+        patch = {"icu_collator": COLLATOR_PATCH, "icu_provider_source": LIST_PATTERNS_PATCH}.get(crate.name)
+        if patch is not None:
             try:
                 subprocess.run(
-                    ["git", "apply", "--whitespace=nowarn", COLLATOR_PATCH],
+                    ["git", "apply", "--whitespace=nowarn", patch],
                     cwd=root, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(vendor.resolve())},
                     capture_output=True, text=True, check=True, timeout=60,
                 )
             except subprocess.CalledProcessError as error:
-                raise ICU4XError(f"{COLLATOR_PATCH.name} failed: {error.stderr}") from error
+                raise ICU4XError(f"{patch.name} failed: {error.stderr}") from error
             except subprocess.TimeoutExpired as error:
-                raise ICU4XError(f"applying {COLLATOR_PATCH.name} timed out") from error
+                raise ICU4XError(f"applying {patch.name} timed out") from error
         inputs.render_json({
             "package": crate.sha256,
             "files": {
@@ -120,8 +126,8 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
     target = target_for_triple(triple)
     repo_root = repo_root.resolve()
     try:
-        ucd, export, crates = _locked_files(repo_root)
-        for entry, path in [ucd, export, *crates]:
+        ucd, export, cldr, crates = _locked_files(repo_root)
+        for entry, path in [ucd, export, cldr, *crates]:
             locks.verify_file(path, entry)
         channel = bootstrap.rust_channel(bootstrap.load_bootstrap_lock(repo_root / "bootstrap.lock.json"))
         dest = repo_root / "build" / triple / "icu4x"
@@ -146,7 +152,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             }
             subprocess.run(_cargo(repo_root, work, "", jobs, channel), env=env, check=True)
             subprocess.run(
-                [work / "target/release/node-icu4x-generator", rscd, export[1], data], env=env, check=True,
+                [work / "target/release/node-icu4x-generator", rscd, export[1], cldr[1], data], env=env, check=True,
             )
             regexp_data.generate(ucd[1], export[1], data / regexp_data.PROPERTY_HEADER)
             if target.is_linux:
