@@ -108,7 +108,7 @@ fn render(locale: &Locale, pattern: &str, zone: &str, offset: i32, millis: i64) 
         Some("ethiopic") => render_with!(Ethiopian::new()),
         Some("hebrew") => render_with!(Hebrew),
         Some("indian") => render_with!(Indian),
-        Some("islamic") => render_with!(Hijri::new_simulated_mecca()),
+        Some("islamic" | "islamic-rgsa") => render_with!(Hijri::new_simulated_mecca()),
         Some("islamic-civil") => render_with!(Hijri::new_tabular(
             TabularAlgorithmLeapYears::TypeII, TabularAlgorithmEpoch::Friday,
         )),
@@ -365,6 +365,14 @@ mod tests {
             assert_eq!(parts.text, year, "{calendar}");
             assert_eq!(parts.fields, [(0, year.len(), "year")]);
         }
+    }
+
+    #[test]
+    fn islamic_rgsa_uses_simulated_mecca() {
+        let render_day = |tag: &str| {
+            render(&tag.parse().unwrap(), "d", "UTC", 0, 0).unwrap().text
+        };
+        assert_eq!(render_day("en-u-ca-islamic-rgsa"), render_day("en-u-ca-islamic"));
     }
 
     #[test]

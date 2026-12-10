@@ -153,7 +153,9 @@ endpoints with ICU4X and join them with the
 locked CLDR interval fallback pattern, rather than the ICU4C compact interval
 pattern. Overlapping display fields may repeat; identical displayed endpoints
 collapse to shared parts. For example, a Buddhist range in English can repeat
-the month, year, and era instead of collapsing them. Unsupported patterns
+the month, year, and era instead of collapsing them. The `islamic-rgsa`
+calendar uses the same ICU4X simulated Mecca algorithm as `islamic`,
+which can differ from ICU4C by a day. Unsupported patterns
 (including h24), calendars without a matching ICU4X implementation, and
 patterns that cannot supply a requested zone label still fall back to ICU4C.
 In the shipped corpus, the ICU4X snapshot also
