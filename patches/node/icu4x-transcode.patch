@@ -369,7 +369,7 @@ diff --git a/src/node_i18n.cc b/src/node_i18n.cc
 +}
  
  }  // anonymous namespace
-@@ -339,12 +240,4 @@
+@@ -339,11 +240,3 @@
  
 -Converter::Converter(const char* name, const char* sub) {
 -  UErrorCode status = U_ZERO_ERROR;
@@ -381,7 +381,6 @@ diff --git a/src/node_i18n.cc b/src/node_i18n.cc
 -
  Converter::Converter(UConverter* converter, const char* sub)
      : conv_(converter) {
-   set_subst_chars(sub);
 @@ -369,10 +262,5 @@
  }
  

@@ -19,8 +19,49 @@ static bool Matches(const std::vector<uint16_t>& units,
   return actual == expected;
 }
 
+static bool CanonicalLocaleMatches(std::string_view input,
+                                   std::string_view expected) {
+  const auto* bytes = reinterpret_cast<const uint8_t*>(input.data());
+  uint8_t short_output = 99;
+  const ptrdiff_t required =
+      node_icu4x_canonicalize_locale(bytes, input.size(), &short_output, 1);
+  if (required < 0 || static_cast<size_t>(required) != expected.size() ||
+      short_output != 99) {
+    return false;
+  }
+  std::string output(required, '\0');
+  return node_icu4x_canonicalize_locale(
+             bytes, input.size(), reinterpret_cast<uint8_t*>(output.data()),
+             output.size()) == required &&
+         output == expected;
+}
+
 int main(int argc, char** argv) {
   if (argc != 2) return 2;
+  if (!CanonicalLocaleMatches("IW-il", "he-IL") ||
+      !CanonicalLocaleMatches("en-u-ca-islamicc", "en-u-ca-islamic-civil") ||
+      !CanonicalLocaleMatches("en-US-posix", "en-US-u-va-posix") ||
+      !CanonicalLocaleMatches("en-t-iw-il-h0-hybrid", "en-t-he-il-h0-hybrid") ||
+      !CanonicalLocaleMatches("en-t-en-us-m0-names", "en-t-en-us-m0-prprname") ||
+      !CanonicalLocaleMatches("en-t-en-us-h0-hybrid-h0-foo", "en-t-en-us-h0-hybrid")) {
+    std::cerr << "Locale canonicalization ABI witness failed\n";
+    return 1;
+  }
+  std::cout << "Locale canonicalization ABI passed\n";
+
+  const std::string_view zh = "zh-Hant-TW-u-kn";
+  const auto* zh_bytes = reinterpret_cast<const uint8_t*>(zh.data());
+  uint8_t minimized[16] = {};
+  const ptrdiff_t length = node_icu4x_locale_likely_subtags(
+      zh_bytes, zh.size(), minimized, sizeof(minimized), true);
+  if (length != 10 ||
+      std::string_view(reinterpret_cast<const char*>(minimized), length) !=
+          "zh-TW-u-kn") {
+    std::cerr << "Locale likely-subtags ABI witness failed\n";
+    return 1;
+  }
+  std::cout << "Locale likely-subtags ABI passed\n";
+
   const uint8_t malformed[] = {0xff};
   uint8_t transcoded[3] = {};
   if (node_icu4x_transcode(NODE_ICU4X_UTF8, NODE_ICU4X_UTF8,
@@ -67,6 +108,20 @@ int main(int argc, char** argv) {
     std::cerr << "Word/sentence ABI witness failed\n";
     return 1;
   }
+
+  const uint16_t digit = '2';
+  const uint16_t kana = 0x30ab;
+  const uint16_t ideograph = 0x4eca;
+  if (!Matches({'H', 'e', ' ', 'i', 's', '.'}, {0, 3, 6}, NODE_ICU4X_LINE) ||
+      !Matches({'a', ' ', '2'}, {0, word | 1, 2, word | 3}, NODE_ICU4X_LEGACY_WORD) ||
+      node_icu4x_legacy_word_status(&input, 1) != NODE_ICU4X_WORD_LETTER ||
+      node_icu4x_legacy_word_status(&digit, 1) != NODE_ICU4X_WORD_NUMBER ||
+      node_icu4x_legacy_word_status(&kana, 1) != NODE_ICU4X_WORD_IDEO ||
+      node_icu4x_legacy_word_status(&ideograph, 1) != NODE_ICU4X_WORD_IDEO) {
+    std::cerr << "Legacy line/word ABI witness failed\n";
+    return 1;
+  }
+  std::cout << "Legacy line/word ABI passed\n";
 
   const uint16_t decomposed[] = {'e', 0x0301, 0xd800};
   uint16_t normalized[] = {99, 99};

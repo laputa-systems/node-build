@@ -1,0 +1,193 @@
+diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -744,44 +744,16 @@
+     return Just(locale);
+   }
+ 
+-  // Because per BCP 47 2.1.1 language tags are case-insensitive, lowercase
+-  // the input before any more check.
+-  std::transform(locale.begin(), locale.end(), locale.begin(), ToAsciiLower);
+-
+-  // // ECMA 402 6.2.3
+-  // TODO(jshin): uloc_{for,to}LanguageTag can fail even for a structurally
+-  // valid language tag if it's too long (much longer than 100 chars). Even if
+-  // we allocate a longer buffer, ICU will still fail if it's too long. Either
+-  // propose to Ecma 402 to put a limit on the locale length or change ICU to
+-  // handle long locale names better. See
+-  // https://unicode-org.atlassian.net/browse/ICU-13417
+-  UErrorCode error = U_ZERO_ERROR;
+-  // uloc_forLanguageTag checks the structural validity. If the input BCP47
+-  // language tag is parsed all the way to the end, it indicates that the input
+-  // is structurally valid. Due to a couple of bugs, we can't use it
+-  // without Chromium patches or ICU 62 or earlier.
+-  icu::Locale icu_locale = icu::Locale::forLanguageTag(locale, error);
+-
+-  if (U_FAILURE(error) || icu_locale.isBogus()) {
+-    THROW_NEW_ERROR(
+-        isolate,
+-        NewRangeError(
+-            MessageTemplate::kInvalidLanguageTag,
+-            isolate->factory()->NewStringFromUtf8(locale).ToHandleChecked()));
+-  }
+-
+-  // Use LocaleBuilder to validate locale.
+-  icu_locale = icu::LocaleBuilder().setLocale(icu_locale).build(error);
+-  icu_locale.canonicalize(error);
+-  if (U_FAILURE(error) || icu_locale.isBogus()) {
+-    THROW_NEW_ERROR(
+-        isolate,
+-        NewRangeError(
+-            MessageTemplate::kInvalidLanguageTag,
+-            isolate->factory()->NewStringFromUtf8(locale).ToHandleChecked()));
+-  }
+-  Maybe<std::string> maybe_to_language_tag = Intl::ToLanguageTag(icu_locale);
+-  if (maybe_to_language_tag.IsNothing()) {
++  std::string canonical(locale.size(), '\0');
++  const auto* input = reinterpret_cast<const uint8_t*>(locale.data());
++  auto canonicalize = [&] {
++    return node_icu4x_canonicalize_locale(
++        input, locale.size(), reinterpret_cast<uint8_t*>(canonical.data()),
++        canonical.size());
++  };
++  const ptrdiff_t length = canonicalize();
++  if (length < 0) {
++    std::transform(locale.begin(), locale.end(), locale.begin(), ToAsciiLower);
+     THROW_NEW_ERROR(
+         isolate,
+         NewRangeError(
+@@ -789,7 +761,10 @@
+             isolate->factory()->NewStringFromUtf8(locale).ToHandleChecked()));
+   }
+ 
+-  return maybe_to_language_tag;
++  const bool retry = static_cast<size_t>(length) > canonical.size();
++  canonical.resize(length);
++  if (retry) CHECK_EQ(canonicalize(), length);
++  return Just(std::move(canonical));
+ }
+ 
+ Maybe<std::vector<std::string>> Intl::CanonicalizeLocaleList(
+diff --git a/deps/v8/src/objects/js-locale.cc b/deps/v8/src/objects/js-locale.cc
+--- a/deps/v8/src/objects/js-locale.cc
++++ b/deps/v8/src/objects/js-locale.cc
+@@ -13,6 +13,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "node-icu4x.h"
+ #include "src/api/api.h"
+ #include "src/execution/isolate.h"
+ #include "src/heap/factory.h"
+@@ -514,69 +515,43 @@
+-MaybeDirectHandle<JSLocale> JSLocale::Maximize(Isolate* isolate,
+-                                               DirectHandle<JSLocale> locale) {
+-  // ICU has limitation on the length of the locale while addLikelySubtags
+-  // is called. Work around the issue by only perform addLikelySubtags
+-  // on the base locale and merge the extension if needed.
+-  icu::Locale source(*(locale->icu_locale()->raw()));
+-  icu::Locale result = icu::Locale::createFromName(source.getBaseName());
+-  UErrorCode status = U_ZERO_ERROR;
+-  result.addLikelySubtags(status);
+-  if (strlen(source.getBaseName()) != strlen(result.getBaseName())) {
+-    // Base name is changed
+-    if (strlen(source.getBaseName()) != strlen(source.getName())) {
+-      // the source has extensions, get the extensions from the source.
+-      result = icu::LocaleBuilder()
+-                   .setLocale(source)
+-                   .setLanguage(result.getLanguage())
+-                   .setRegion(result.getCountry())
+-                   .setScript(result.getScript())
+-                   .setVariant(result.getVariant())
+-                   .build(status);
+-    }
+-  } else {
+-    // Base name is not changed
+-    result = source;
+-  }
+-  if (U_FAILURE(status) || result.isBogus()) {
+-    // Due to https://unicode-org.atlassian.net/browse/ICU-21639
+-    // Valid but super long locale will fail. Just throw here for now.
+-    THROW_NEW_ERROR(isolate,
+-                    NewRangeError(MessageTemplate::kLocaleBadParameters));
+-  }
+-  return Construct(isolate, result);
+-}
+-
+-MaybeDirectHandle<JSLocale> JSLocale::Minimize(Isolate* isolate,
+-                                               DirectHandle<JSLocale> locale) {
+-  // ICU has limitation on the length of the locale while minimizeSubtags
+-  // is called. Work around the issue by only perform addLikelySubtags
+-  // on the base locale and merge the extension if needed.
+-  icu::Locale source(*(locale->icu_locale()->raw()));
+-  icu::Locale result = icu::Locale::createFromName(source.getBaseName());
+-  UErrorCode status = U_ZERO_ERROR;
+-  result.minimizeSubtags(status);
+-  if (strcmp(source.getBaseName(), result.getBaseName()) != 0) {
+-    // Base name is changed
+-    if (strlen(source.getBaseName()) != strlen(source.getName())) {
+-      // the source has extensions, get the extensions from the source.
+-      result = icu::LocaleBuilder()
+-                   .setLocale(source)
+-                   .setLanguage(result.getLanguage())
+-                   .setRegion(result.getCountry())
+-                   .setScript(result.getScript())
+-                   .setVariant(result.getVariant())
+-                   .build(status);
+-    }
+-  } else {
+-    // Base name is not changed
+-    result = source;
+-  }
+-  if (U_FAILURE(status) || result.isBogus()) {
+-    // Due to https://unicode-org.atlassian.net/browse/ICU-21639
+-    // Valid but super long locale will fail. Just throw here for now.
+-    THROW_NEW_ERROR(isolate,
+-                    NewRangeError(MessageTemplate::kLocaleBadParameters));
+-  }
+-  return Construct(isolate, result);
+-}
+-
++namespace {
++
++MaybeDirectHandle<JSLocale> TransformLikelySubtags(
++    Isolate* isolate, DirectHandle<JSLocale> locale, bool remove) {
++  const auto& source = *locale->icu_locale()->raw();
++  Maybe<std::string> input = Intl::ToLanguageTag(source);
++  if (input.IsJust()) {
++    std::string tag = std::move(input).FromJust();
++    std::string output(tag.size(), '\0');
++    auto transform = [&] {
++      return node_icu4x_locale_likely_subtags(
++          reinterpret_cast<const uint8_t*>(tag.data()), tag.size(),
++          reinterpret_cast<uint8_t*>(output.data()), output.size(), remove);
++    };
++    const ptrdiff_t length = transform();
++    if (length >= 0) {
++      const bool retry = static_cast<size_t>(length) > output.size();
++      output.resize(length);
++      if (retry) CHECK_EQ(transform(), length);
++      if (output == tag) return Construct(isolate, source);
++      UErrorCode status = U_ZERO_ERROR;
++      icu::Locale result = icu::Locale::forLanguageTag(output, status);
++      if (U_SUCCESS(status) && !result.isBogus()) {
++        return Construct(isolate, result);
++      }
++    }
++  }
++  THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kLocaleBadParameters));
++}
++
++}  // namespace
++
++MaybeDirectHandle<JSLocale> JSLocale::Maximize(Isolate* isolate,
++                                               DirectHandle<JSLocale> locale) {
++  return TransformLikelySubtags(isolate, locale, false);
++}
++
++MaybeDirectHandle<JSLocale> JSLocale::Minimize(Isolate* isolate,
++                                               DirectHandle<JSLocale> locale) {
++  return TransformLikelySubtags(isolate, locale, true);
++}
++
+ template <typename T>

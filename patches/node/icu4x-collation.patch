@@ -382,7 +382,7 @@
  class FormattedValue;
  class StringEnumeration;
  class TimeZone;
-@@ -45,6 +44,8 @@
+@@ -45,5 +44,7 @@
  
  namespace v8::internal {
  
@@ -390,7 +390,6 @@
 +
  #define ICU_EXTERNAL_POINTER_TAG_LIST(V)                              \
    V(icu::UnicodeString, kIcuUnicodeStringTag)                         \
-   V(icu::BreakIterator, kIcuBreakIteratorTag)                         \
 @@ -53,7 +54,7 @@
    V(icu::DateIntervalFormat, kIcuDateIntervalFormatTag)               \
    V(icu::RelativeDateTimeFormatter, kIcuRelativeDateTimeFormatterTag) \

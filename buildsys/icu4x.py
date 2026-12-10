@@ -121,16 +121,15 @@ def _vendor(crates: list[CachedInput], vendor: Path) -> None:
 
 
 def _cargo(
-    repo_root: Path, work: Path, triple: str, jobs: int, channel: str,
+    repo_root: Path, work: Path, package: str, jobs: int, channel: str, *, triple: str | None = None,
 ) -> list[str]:
-    target_args = ["--target", triple] if triple else []
     return [
         "rustup", "run", channel, "cargo", "build", "--frozen", "--release", "--jobs", str(jobs),
         "--manifest-path", str(repo_root / WORKSPACE / "Cargo.toml"),
         "--target-dir", str(work / "target"),
         "--config", 'source.crates-io.replace-with="icu4x-vendor"',
         "--config", f"source.icu4x-vendor.directory={json.dumps(str(work / VENDOR), ensure_ascii=False)}",
-        *target_args, "-p", "node-icu4x" if triple else "node-icu4x-generator",
+        *(["--target", triple] if triple else []), "-p", package,
     ]
 
 
@@ -151,6 +150,28 @@ def _generate_currency_digits(cldr: Path, output: Path) -> None:
         f"const CURRENCY_DIGITS: &[([u8; 3], u8)] = &[\n{entries}];\n",
         encoding="ascii",
     )
+
+
+def _generate_locale_aliases(cldr: Path, output: Path) -> None:
+    aliases: dict[tuple[str, str, str], str] = {}
+    with zipfile.ZipFile(cldr) as archive:
+        for name in sorted(archive.namelist()):
+            if not name.startswith("cldr-bcp47/bcp47/") or not name.endswith(".json"):
+                continue
+            for extension, keys in json.loads(archive.read(name))["keyword"].items():
+                for key, values in keys.items():
+                    if key.startswith("_"):
+                        continue
+                    for value, data in values.items():
+                        if value.startswith("_"):
+                            continue
+                        preferred = data.get("_preferred", value)
+                        for alias in (value, *data.get("_alias", "").lower().split()):
+                            if alias != preferred and re.fullmatch(r"[a-z0-9]{3,8}(?:-[a-z0-9]{3,8})*", alias):
+                                aliases[extension, key, alias] = preferred
+    rows = "".join(f'    (("{ext}", "{key}", "{alias}"), "{value}"),\n'
+                   for (ext, key, alias), value in sorted(aliases.items()))
+    output.write_text(f"const KEYWORD_ALIASES: &[((&str, &str, &str), &str)] = &[\n{rows}];\n", encoding="ascii")
 
 
 def build(repo_root: Path, triple: str, jobs: int) -> Path:
@@ -183,12 +204,13 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
                 )),
                 "NODE_ICU4X_DATA": str(data),
             }
-            subprocess.run(_cargo(repo_root, work, "", jobs, channel), env=env, check=True)
+            subprocess.run(_cargo(repo_root, work, "node-icu4x-generator", jobs, channel), env=env, check=True)
             subprocess.run(
                 [work / "target/release/node-icu4x-generator", rscd, export[1], cldr[1], data], env=env, check=True,
             )
             regexp_data.generate(ucd[1], export[1], data / regexp_data.PROPERTY_HEADER)
             _generate_currency_digits(cldr[1], data / "currency_digits.rs")
+            _generate_locale_aliases(cldr[1], data / "locale_aliases.rs")
             display_fields.generate(cldr[1], data / "display_fields.rs")
             display_locale_names.generate(cldr[1], data / "display_locale_names.rs")
             collation_keywords.generate(export[1], cldr[1], data / "node-collation-keywords.h")
@@ -196,7 +218,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
                 env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f-Clink-arg=-fuse-ld=mold"
             else:
                 env["MACOSX_DEPLOYMENT_TARGET"] = target.deployment_target
-            subprocess.run(_cargo(repo_root, work, triple, jobs, channel), env=env, check=True)
+            subprocess.run(_cargo(repo_root, work, "node-icu4x", jobs, channel, triple=triple), env=env, check=True)
             library = dest / "libnode_icu4x.a"
             for file in sorted(data.iterdir()):
                 file.replace(dest / file.name)

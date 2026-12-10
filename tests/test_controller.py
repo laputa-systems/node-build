@@ -502,6 +502,8 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.DISPLAY_LANGUAGE_PATCH),
                     (source, node.TEMPORAL_ZONEINFO_PATCH), (source, node.TRACING_PATCH),
                     (source, node.COLLATION_KEYWORDS_PATCH), (source, node.TRANSCODE_PATCH),
+                    (source, node.TEXT_DECODER_PATCH), (source, node.LEGACY_BREAK_PATCH),
+                    (source, node.LOCALE_PATCH), (source, node.TEMPORAL_LEGACY_PATCH),
                     (source, node.NORMALIZATION_PATCH), (source, node.CASING_PATCH),
                     (source, node.PROPERTIES_PATCH),
                     (source, node.REGEXP_PATCH), (source, node.COLLATION_PATCH),
@@ -514,6 +516,8 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.DISPLAY_LANGUAGE_PATCH),
                     (source, node.TEMPORAL_ZONEINFO_PATCH), (source, node.TRACING_PATCH),
                     (source, node.COLLATION_KEYWORDS_PATCH), (source, node.TRANSCODE_PATCH),
+                    (source, node.TEXT_DECODER_PATCH), (source, node.LEGACY_BREAK_PATCH),
+                    (source, node.LOCALE_PATCH), (source, node.TEMPORAL_LEGACY_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -639,6 +643,7 @@ class ConfigureMarkerTest(unittest.TestCase):
         serialized = json.dumps({
             "grapheme_patch_sha256": hashlib.sha256(node.GRAPHEME_PATCH.read_bytes()).hexdigest(),
             "segmenter_patch_sha256": hashlib.sha256(node.SEGMENTER_PATCH.read_bytes()).hexdigest(),
+            "legacy_break_patch_sha256": hashlib.sha256(node.LEGACY_BREAK_PATCH.read_bytes()).hexdigest(),
             "normalization_patch_sha256": hashlib.sha256(node.NORMALIZATION_PATCH.read_bytes()).hexdigest(),
             "casing_patch_sha256": hashlib.sha256(node.CASING_PATCH.read_bytes()).hexdigest(),
             "properties_patch_sha256": hashlib.sha256(node.PROPERTIES_PATCH.read_bytes()).hexdigest(),
@@ -654,9 +659,12 @@ class ConfigureMarkerTest(unittest.TestCase):
             "display_region_calendar_patch_sha256": hashlib.sha256(node.DISPLAY_REGION_CALENDAR_PATCH.read_bytes()).hexdigest(),
             "display_language_patch_sha256": hashlib.sha256(node.DISPLAY_LANGUAGE_PATCH.read_bytes()).hexdigest(),
             "temporal_zoneinfo_patch_sha256": hashlib.sha256(node.TEMPORAL_ZONEINFO_PATCH.read_bytes()).hexdigest(),
+            "temporal_legacy_patch_sha256": hashlib.sha256(node.TEMPORAL_LEGACY_PATCH.read_bytes()).hexdigest(),
             "tracing_patch_sha256": hashlib.sha256(node.TRACING_PATCH.read_bytes()).hexdigest(),
             "collation_keywords_patch_sha256": hashlib.sha256(node.COLLATION_KEYWORDS_PATCH.read_bytes()).hexdigest(),
             "transcode_patch_sha256": hashlib.sha256(node.TRANSCODE_PATCH.read_bytes()).hexdigest(),
+            "text_decoder_patch_sha256": hashlib.sha256(node.TEXT_DECODER_PATCH.read_bytes()).hexdigest(),
+            "locale_patch_sha256": hashlib.sha256(node.LOCALE_PATCH.read_bytes()).hexdigest(),
             "patch_level": 5,
             "recipe": recipe,
         }, sort_keys=True).encode()
