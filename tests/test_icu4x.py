@@ -63,6 +63,10 @@ class ICU4XProducerTest(unittest.TestCase):
                 '{"main":{"en":{"localeDisplayNames":{"scripts":{"Saur":"Saurashtra"}}}}}',
             )
             archive.writestr(
+                "cldr-localenames-full/main/de/scripts.json",
+                '{"main":{"de":{"localeDisplayNames":{"scripts":{"Saur":"Saurashtra"}}}}}',
+            )
+            archive.writestr(
                 "cldr-numbers-full/main/en/currencies.json",
                 '{"main":{"en":{"numbers":{"currencies":{"USD":{"displayName":"US Dollar"}}}}}}',
             )
@@ -186,6 +190,7 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertIn('"Myanmar"', names)
         self.assertIn('"Minguo"', names)
         self.assertIn('"Sourashtra"', names)
+        self.assertIn('"Saurashtra"', names)
         self.assertIn('"US Dollar"', names)
         self.assertNotIn('"not a calendar"', names)
         keywords = result.with_name("node-collation-keywords.h").read_text()
