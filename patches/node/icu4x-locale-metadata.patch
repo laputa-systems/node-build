@@ -1,0 +1,310 @@
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -2141,35 +2141,6 @@
+                           requested_locales.FromJust(), options);
+ }
+
+-namespace {
+-
+-template <typename T>
+-bool IsValidExtension(const icu::Locale& locale, const char* key,
+-                      const std::string& value) {
+-  const char* legacy_type = uloc_toLegacyType(key, value.c_str());
+-  if (legacy_type == nullptr) {
+-    return false;
+-  }
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::unique_ptr<icu::StringEnumeration> enumeration(
+-      T::getKeywordValuesForLocale(key, icu::Locale(locale.getBaseName()),
+-                                   false, status));
+-  if (U_FAILURE(status)) {
+-    return false;
+-  }
+-  int32_t length;
+-  for (const char* item = enumeration->next(&length, status);
+-       U_SUCCESS(status) && item != nullptr;
+-       item = enumeration->next(&length, status)) {
+-    if (strcmp(legacy_type, item) == 0) {
+-      return true;
+-    }
+-  }
+-  return false;
+-}
+-
+-}  // namespace
+-
+ bool Intl::IsValidCollation(const icu::Locale& locale,
+                             const std::string& value) {
+   auto tag = ToLanguageTag(icu::Locale(locale.getBaseName()));
+@@ -2186,11 +2157,6 @@
+ // ecma402/#sec-iswellformedcurrencycode
+ bool Intl::IsWellFormedCurrency(std::string_view currency) {
+   return JSLocale::Is3Alpha(currency);
+-}
+-
+-bool Intl::IsValidCalendar(const icu::Locale& locale,
+-                           const std::string& value) {
+-  return IsValidExtension<icu::Calendar>(locale, "calendar", value);
+ }
+
+ bool Intl::IsValidNumberingSystem(const std::string& value) {
+@@ -2252,7 +2218,7 @@
+       bool is_valid_value = false;
+       // 8.h.ii.1.a If keyLocaleData contains requestedValue, then
+       if (strcmp("ca", bcp47_key) == 0) {
+-        is_valid_value = Intl::IsValidCalendar(*icu_locale, bcp47_value);
++        is_valid_value = Intl::IsValidCalendar(bcp47_value);
+       } else if (strcmp("co", bcp47_key) == 0) {
+         is_valid_value = Intl::IsValidCollation(*icu_locale, bcp47_value);
+       } else if (strcmp("hc", bcp47_key) == 0) {
+--- a/deps/v8/src/objects/intl-objects.h
++++ b/deps/v8/src/objects/intl-objects.h
+@@ -326,9 +326,7 @@
+       Isolate* isolate, DirectHandle<JSReceiver> options,
+       const char* method_name, std::string& result);
+
+-  // Check the calendar is valid or not for that locale.
+-  static bool IsValidCalendar(const icu::Locale& locale,
+-                              const std::string& value);
++  static bool IsValidCalendar(const std::string& value);
+
+   // Check the collation is valid or not for that locale.
+   static bool IsValidCollation(const icu::Locale& locale,
+--- a/deps/v8/src/objects/js-date-time-format.cc
++++ b/deps/v8/src/objects/js-date-time-format.cc
+@@ -2664,7 +2664,7 @@
+     auto ca_extension_it = r.extensions.find("ca");
+     if (ca_extension_it != r.extensions.end() &&
+         ca_extension_it->second != calendar_stdstr &&
+-        Intl::IsValidCalendar(icu_locale, calendar_stdstr)) {
++        Intl::IsValidCalendar(calendar_stdstr)) {
+       icu_locale.setUnicodeKeywordValue("ca", nullptr, status);
+       DCHECK(U_SUCCESS(status));
+     }
+@@ -2684,7 +2684,7 @@
+   icu::Locale resolved_locale(icu_locale);
+
+   if (maybe_calendar.FromJust() &&
+-      Intl::IsValidCalendar(icu_locale, calendar_stdstr)) {
++      Intl::IsValidCalendar(calendar_stdstr)) {
+     icu_locale.setUnicodeKeywordValue("ca", calendar_stdstr, status);
+     DCHECK(U_SUCCESS(status));
+   }
+--- a/deps/v8/src/objects/js-locale.cc
++++ b/deps/v8/src/objects/js-locale.cc
+@@ -8,6 +8,7 @@
+
+ #include "src/objects/js-locale.h"
+
++#include <algorithm>
+ #include <map>
+ #include <memory>
+ #include <string>
+@@ -22,7 +23,7 @@
+ #include "src/objects/managed-inl.h"
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/option-utils.h"
+-#include "unicode/calendar.h"
++#include "src/strings/char-predicates-inl.h"
+ #include "unicode/char16ptr.h"
+ #include "unicode/dtptngen.h"
+ #include "unicode/localebuilder.h"
+@@ -217,10 +218,6 @@
+   return IsAlphanum(value, 1, 1);
+ }
+
+-int32_t weekdayFromEDaysOfWeek(icu::Calendar::EDaysOfWeek eDaysOfWeek) {
+-  return (eDaysOfWeek == icu::Calendar::SUNDAY) ? 7 : eDaysOfWeek - 1;
+-}
+-
+ }  // namespace
+
+ // Implemented as iteration instead of recursion to avoid stack overflow for
+@@ -555,54 +552,93 @@
+ }
+
+ template <typename T>
+-MaybeDirectHandle<JSArray> GetKeywordValuesFromLocale(
+-    Isolate* isolate, const char* key, const char* unicode_key,
+-    const icu::Locale& locale, bool (*removes)(const char*), bool commonly_used,
+-    bool sort) {
+-  Factory* factory = isolate->factory();
++std::string_view ForRegion(const T& data, std::string_view region) {
++  auto it = std::lower_bound(std::begin(data), std::end(data), region,
++                             [](const auto& row, auto key) {
++                               return row[0] < key;
++                             });
++  return it != std::end(data) && (*it)[0] == region ? (*it)[1] : data[0][1];
++}
++
++namespace {
++
++#include "node-locale-metadata.h"
++
++std::string SupplementalRegion(const icu::Locale& locale) {
++  auto from_key = [&](const char* key) -> std::string {
++    UErrorCode status = U_ZERO_ERROR;
++    auto value = locale.getUnicodeKeywordValue<std::string>(key, status);
++    if (value.size() < 3 || value.size() > 6) return {};
++    std::string region{static_cast<char>(ToAsciiUpper(value[0])),
++                       static_cast<char>(ToAsciiUpper(value[1]))};
++    for (size_t i = 0; i < kTerritories.size(); i += 3) {
++      if (kTerritories.substr(i, 2) == region) return region;
++    }
++    return {};
++  };
++  if (auto region = from_key("rg"); !region.empty()) return region;
++  if (*locale.getCountry()) return locale.getCountry();
++  if (auto region = from_key("sd"); !region.empty()) return region;
++  auto tag = Intl::ToLanguageTag(icu::Locale(locale.getBaseName()));
++  if (tag.IsNothing()) return {};
++  const auto& input = tag.FromJust();
++  auto* bytes = reinterpret_cast<const uint8_t*>(input.data());
++  auto length = node_icu4x_locale_likely_subtags(bytes, input.size(), nullptr,
++                                               0, false);
++  if (length <= 0) return {};
++  std::string expanded(static_cast<size_t>(length), '\0');
++  CHECK_EQ(node_icu4x_locale_likely_subtags(
++               bytes, input.size(), reinterpret_cast<uint8_t*>(expanded.data()),
++               expanded.size(), false),
++           length);
+   UErrorCode status = U_ZERO_ERROR;
+-  std::string ext =
+-      locale.getUnicodeKeywordValue<std::string>(unicode_key, status);
+-  if (!ext.empty()) {
+-    DirectHandle<FixedArray> fixed_array = factory->NewFixedArray(1);
+-    DirectHandle<String> str = factory->NewStringFromAsciiChecked(ext.c_str());
+-    fixed_array->set(0, *str);
+-    return factory->NewJSArrayWithElements(fixed_array);
+-  }
+-  status = U_ZERO_ERROR;
+-  std::unique_ptr<icu::StringEnumeration> enumeration(
+-      T::getKeywordValuesForLocale(key, locale, commonly_used, status));
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+-  }
+-  return Intl::ToJSArray(
+-      isolate,
+-      [unicode_key](const char* value) {
+-        return std::string(uloc_toUnicodeLocaleType(unicode_key, value));
+-      },
+-      enumeration.get(), removes, sort);
+-}
+-
+-namespace {
+-
+-MaybeDirectHandle<JSArray> CalendarsForLocale(Isolate* isolate,
+-                                              const icu::Locale& icu_locale,
+-                                              bool commonly_used, bool sort) {
+-  return GetKeywordValuesFromLocale<icu::Calendar>(
+-      isolate, "calendar", "ca", icu_locale, nullptr, commonly_used, sort);
++  return icu::Locale::forLanguageTag(expanded, status).getCountry();
++}
++
++DirectHandle<JSArray> CalendarArray(Isolate* isolate, std::string_view names) {
++  Factory* factory = isolate->factory();
++  int size = 1 + static_cast<int>(std::count(names.begin(), names.end(), ' '));
++  DirectHandle<FixedArray> result = factory->NewFixedArray(size);
++  for (int i = 0; i < size; ++i) {
++    auto end = names.find(' ');
++    auto name = names.substr(0, end);
++    auto value = factory->NewStringFromAsciiChecked(std::string(name).c_str());
++    result->set(i, *value);
++    if (end != std::string_view::npos) names.remove_prefix(end + 1);
++  }
++  return factory->NewJSArrayWithElements(result);
+ }
+
+ }  // namespace
+
+ MaybeDirectHandle<JSArray> JSLocale::GetCalendars(
+     Isolate* isolate, DirectHandle<JSLocale> locale) {
+-  icu::Locale icu_locale(*(locale->icu_locale()->raw()));
+-  return CalendarsForLocale(isolate, icu_locale, true, false);
++  const auto& icu_locale = *locale->icu_locale()->raw();
++  UErrorCode status = U_ZERO_ERROR;
++  auto ext = icu_locale.getUnicodeKeywordValue<std::string>("ca", status);
++  if (!ext.empty()) return CalendarArray(isolate, ext);
++  return CalendarArray(isolate, ForRegion(kCalendarPreferences,
++                                         SupplementalRegion(icu_locale)));
+ }
+
+ MaybeDirectHandle<JSArray> Intl::AvailableCalendars(Isolate* isolate) {
+-  icu::Locale icu_locale("und");
+-  return CalendarsForLocale(isolate, icu_locale, false, true);
++  return CalendarArray(isolate, kCalendarInventory);
++}
++
++bool Intl::IsValidCalendar(const std::string& value) {
++  std::string lower(value);
++  std::transform(lower.begin(), lower.end(), lower.begin(), ToAsciiLower);
++  for (const auto& alias : kCalendarAliases) {
++    if (alias[0] == lower) return true;
++  }
++  std::string_view names = kCalendarInventory;
++  while (!names.empty()) {
++    auto end = names.find(' ');
++    if (names.substr(0, end) == lower) return true;
++    if (end == std::string_view::npos) break;
++    names.remove_prefix(end + 1);
++  }
++  return false;
+ }
+
+ MaybeDirectHandle<JSArray> JSLocale::GetCollations(
+@@ -780,37 +816,32 @@
+   // Let info be ! ObjectCreate(%Object.prototype%).
+   DirectHandle<JSObject> info =
+       factory->NewJSObject(isolate->object_function());
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::unique_ptr<icu::Calendar> calendar(
+-      icu::Calendar::createInstance(*(locale->icu_locale()->raw()), status));
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+-  }
++  const auto& icu_locale = *locale->icu_locale()->raw();
++  auto data = ForRegion(kWeekData, SupplementalRegion(icu_locale));
+
+   // Let fd be the weekday value indicating which day of the week is considered
+   // the 'first' day, for calendar purposes, in the locale.
+-  int32_t fd = weekdayFromEDaysOfWeek(calendar->getFirstDayOfWeek());
++  int32_t fd = data.front() - '0';
++  UErrorCode status = U_ZERO_ERROR;
++  auto calendar = icu_locale.getUnicodeKeywordValue<std::string>("ca", status);
++  if (calendar == "iso8601") fd = 1;
++  status = U_ZERO_ERROR;
++  auto first = icu_locale.getUnicodeKeywordValue<std::string>("fw", status);
++  constexpr std::string_view weekdays[] = {
++      "mon", "tue", "wed", "thu", "fri", "sat", "sun"};
++  auto day = std::find(std::begin(weekdays), std::end(weekdays), first);
++  if (day != std::end(weekdays)) {
++    fd = static_cast<int32_t>(day - std::begin(weekdays)) + 1;
++  }
+
+   // Let wi be ! WeekInfoOfLocale(loc).
+   // Let we be ! CreateArrayFromList( wi.[[Weekend]] ).
+-  Handle<FixedArray> wi = Cast<FixedArray>(factory->NewFixedArray(2));
+-  int32_t length = 0;
+-  for (int32_t i = 1; i <= 7; i++) {
+-    UCalendarDaysOfWeek day =
+-        (i == 7) ? UCAL_SUNDAY : static_cast<UCalendarDaysOfWeek>(i + 1);
+-    if (UCAL_WEEKDAY != calendar->getDayOfWeekType(day, status)) {
+-      wi->set(length++, Smi::FromInt(i));
+-      CHECK_LE(length, 2);
+-    }
+-  }
+-  if (length != 2) {
+-    wi = wi->RightTrimOrEmpty(isolate, wi, length);
++  int length = static_cast<int>(data.size() - 1);
++  DirectHandle<FixedArray> wi = factory->NewFixedArray(length);
++  for (int i = 0; i < length; ++i) {
++    wi->set(i, Smi::FromInt(data[i + 1] - '0'));
+   }
+   DirectHandle<JSArray> we = factory->NewJSArrayWithElements(wi);
+-
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+-  }
+
+   // Perform ! CreateDataPropertyOrThrow(info, "firstDay", fd).
+   CHECK(JSReceiver::CreateDataProperty(

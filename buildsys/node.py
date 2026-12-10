@@ -121,10 +121,12 @@ DISPLAY_REGION_CALENDAR_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-region-c
 DISPLAY_LANGUAGE_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-language.patch")
 TEMPORAL_ZONEINFO_PATCH = GRAPHEME_PATCH.with_name("icu4x-temporal-zoneinfo.patch")
 TEMPORAL_LEGACY_PATCH = GRAPHEME_PATCH.with_name("icu4x-temporal-remove-legacy.patch")
+DEFAULT_TIMEZONE_PATCH = GRAPHEME_PATCH.with_name("icu4x-default-timezone.patch")
 TRACING_PATCH = GRAPHEME_PATCH.with_name("icu4x-tracing.patch")
 TRANSCODE_PATCH = GRAPHEME_PATCH.with_name("icu4x-transcode.patch")
-TEXT_DECODER_PATCH = GRAPHEME_PATCH.with_name("icu4x-text-decoder.patch")
 LOCALE_PATCH = GRAPHEME_PATCH.with_name("icu4x-locale-canonicalization.patch")
+LOCALE_MATCH_PATCH = GRAPHEME_PATCH.with_name("icu4x-locale-matching.patch")
+LOCALE_METADATA_PATCH = GRAPHEME_PATCH.with_name("icu4x-locale-metadata.patch")
 REGEXP_CASE_DATA = "node-regexp-case-data.h"
 
 PRODUCT_PATCHES = (
@@ -266,10 +268,12 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, TRACING_PATCH)
     _apply_patch(target, COLLATION_KEYWORDS_PATCH)
     _apply_patch(target, TRANSCODE_PATCH)
-    _apply_patch(target, TEXT_DECODER_PATCH)
     _apply_patch(target, LEGACY_BREAK_PATCH)
     _apply_patch(target, LOCALE_PATCH)
+    _apply_patch(target, LOCALE_MATCH_PATCH)
     _apply_patch(target, TEMPORAL_LEGACY_PATCH)
+    _apply_patch(target, DEFAULT_TIMEZONE_PATCH)
+    _apply_patch(target, LOCALE_METADATA_PATCH)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
@@ -319,6 +323,7 @@ def prepare_segmenter_archive(repo_root: Path, source: Path, triple: str, jobs: 
         (source / "node-build-icu4x" / REGEXP_CASE_DATA, archive.with_name(REGEXP_CASE_DATA)),
         (source / "node-build-icu4x" / regexp_data.PROPERTY_HEADER, archive.with_name(regexp_data.PROPERTY_HEADER)),
         (source / "node-build-icu4x/node-collation-keywords.h", archive.with_name("node-collation-keywords.h")),
+        (source / "node-build-icu4x/node-locale-metadata.h", archive.with_name("node-locale-metadata.h")),
         (source / "out/Release" / archive.name, archive),
     ):
         if not dest.is_file() or hashing.sha256_file(dest) != hashing.sha256_file(supplied):
@@ -362,11 +367,13 @@ def recipe_fingerprint(recipe: dict) -> str:
             "display_language_patch_sha256": hashing.sha256_file(DISPLAY_LANGUAGE_PATCH),
             "temporal_zoneinfo_patch_sha256": hashing.sha256_file(TEMPORAL_ZONEINFO_PATCH),
             "temporal_legacy_patch_sha256": hashing.sha256_file(TEMPORAL_LEGACY_PATCH),
+            "default_timezone_patch_sha256": hashing.sha256_file(DEFAULT_TIMEZONE_PATCH),
             "tracing_patch_sha256": hashing.sha256_file(TRACING_PATCH),
             "collation_keywords_patch_sha256": hashing.sha256_file(COLLATION_KEYWORDS_PATCH),
             "transcode_patch_sha256": hashing.sha256_file(TRANSCODE_PATCH),
-            "text_decoder_patch_sha256": hashing.sha256_file(TEXT_DECODER_PATCH),
             "locale_patch_sha256": hashing.sha256_file(LOCALE_PATCH),
+            "locale_match_patch_sha256": hashing.sha256_file(LOCALE_MATCH_PATCH),
+            "locale_metadata_patch_sha256": hashing.sha256_file(LOCALE_METADATA_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -510,8 +517,10 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         RELATIVE_PATCH.name, NUMBER_PATCH.name, ROUNDING_PATCH.name, DURATION_PATCH.name,
         DISPLAY_NAMES_PATCH.name, DISPLAY_REGION_CALENDAR_PATCH.name, DISPLAY_LANGUAGE_PATCH.name,
         TEMPORAL_ZONEINFO_PATCH.name, TRACING_PATCH.name,
-        COLLATION_KEYWORDS_PATCH.name, TRANSCODE_PATCH.name, TEXT_DECODER_PATCH.name,
-        LEGACY_BREAK_PATCH.name, LOCALE_PATCH.name, TEMPORAL_LEGACY_PATCH.name,
+        COLLATION_KEYWORDS_PATCH.name, TRANSCODE_PATCH.name,
+        LEGACY_BREAK_PATCH.name, LOCALE_PATCH.name, LOCALE_MATCH_PATCH.name,
+        TEMPORAL_LEGACY_PATCH.name, DEFAULT_TIMEZONE_PATCH.name,
+        LOCALE_METADATA_PATCH.name,
     ]
     details = {
         "built_node": str(binary),

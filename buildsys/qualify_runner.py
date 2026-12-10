@@ -131,13 +131,18 @@ def check_relative_time_contract(node: Path, work: Path, tests: Path) -> smoke.S
 
 def check_locale_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
     name = "locale-contract"
+    env = {**os.environ, "LC_ALL": "C"}
+    env.pop("NODE_ICU_DATA", None)
+    env.pop("NODE_OPTIONS", None)
     try:
-        completed = smoke.run_node(node, [str(tests / "locale-contract.cjs")], work)
-        if completed.returncode != 0 or completed.stdout.strip() != "Locale canonicalization contract passed":
+        completed = smoke.run_node(
+            node, ["--harmony-intl-best-fit-matcher", str(tests / "locale-contract.cjs")], work, env=env,
+        )
+        if completed.returncode != 0 or completed.stdout.strip() != "Locale canonicalization and negotiation contract passed":
             return smoke.SmokeFinding(name, False, f"exit {completed.returncode}: {completed.stderr[:300]}")
     except (OSError, subprocess.TimeoutExpired) as error:
         return smoke.SmokeFinding(name, False, str(error)[:300])
-    return smoke.SmokeFinding(name, True, "stock locale canonicalization cases match")
+    return smoke.SmokeFinding(name, True, "locale canonicalization, negotiation and supported-value inventories match")
 
 
 def check_number_format_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
@@ -212,7 +217,7 @@ def check_date_time_format_contract(node: Path, work: Path, tests: Path) -> smok
     env.pop("NODE_OPTIONS", None)
     return _check_contract(
         node, work, tests, "date-time-format", "date-time-format-contract",
-        "date and time formatting", env=env, baseline="small-icu",
+        "date and time formatting", env=env, baseline="static-zone",
     )
 
 
@@ -256,7 +261,11 @@ def _check_contract(
         expected = json.loads((tests / f"{feature}-{baseline}.json").read_text(encoding="utf-8"))
     except (OSError, subprocess.TimeoutExpired, ValueError) as error:
         return smoke.SmokeFinding(name, False, str(error)[:300])
-    reference = "stock" if baseline == "stock" else "shipped small-ICU"
+    reference = {
+        "stock": "stock",
+        "small-icu": "shipped small-ICU",
+        "static-zone": "static-zone",
+    }[baseline]
     if actual != expected:
         return smoke.SmokeFinding(name, False, f"differs from {reference} {description}")
     return smoke.SmokeFinding(name, True, f"{reference} {description} matches")

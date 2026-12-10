@@ -387,6 +387,7 @@ class PatchTest(unittest.TestCase):
             archive.write_bytes(b"first archive")
             archive.with_name(node.REGEXP_CASE_DATA).write_bytes(b"case data")
             archive.with_name("node-collation-keywords.h").write_bytes(b"keywords")
+            archive.with_name("node-locale-metadata.h").write_bytes(b"metadata")
             property_header = node.regexp_data.PROPERTY_HEADER
             archive.with_name(property_header).write_bytes(b"property data")
             triple = "x86_64-unknown-linux-musl"
@@ -395,6 +396,7 @@ class PatchTest(unittest.TestCase):
                 producer.assert_called_once_with(REPO_ROOT, triple, 2)
                 staged = source / "out/Release" / archive.name
                 self.assertEqual(staged.read_bytes(), b"first archive")
+                self.assertEqual((source / "node-build-icu4x/node-locale-metadata.h").read_bytes(), b"metadata")
                 self.assertEqual((source / "node-build-icu4x" / property_header).read_bytes(), b"property data")
                 self.assertEqual(
                     (source / "node-build-icu4x" / node.REGEXP_CASE_DATA).read_bytes(),
@@ -502,8 +504,10 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.DISPLAY_LANGUAGE_PATCH),
                     (source, node.TEMPORAL_ZONEINFO_PATCH), (source, node.TRACING_PATCH),
                     (source, node.COLLATION_KEYWORDS_PATCH), (source, node.TRANSCODE_PATCH),
-                    (source, node.TEXT_DECODER_PATCH), (source, node.LEGACY_BREAK_PATCH),
-                    (source, node.LOCALE_PATCH), (source, node.TEMPORAL_LEGACY_PATCH),
+                    (source, node.LEGACY_BREAK_PATCH),
+                    (source, node.LOCALE_PATCH), (source, node.LOCALE_MATCH_PATCH),
+                    (source, node.TEMPORAL_LEGACY_PATCH), (source, node.DEFAULT_TIMEZONE_PATCH),
+                    (source, node.LOCALE_METADATA_PATCH),
                     (source, node.NORMALIZATION_PATCH), (source, node.CASING_PATCH),
                     (source, node.PROPERTIES_PATCH),
                     (source, node.REGEXP_PATCH), (source, node.COLLATION_PATCH),
@@ -516,8 +520,10 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.DISPLAY_LANGUAGE_PATCH),
                     (source, node.TEMPORAL_ZONEINFO_PATCH), (source, node.TRACING_PATCH),
                     (source, node.COLLATION_KEYWORDS_PATCH), (source, node.TRANSCODE_PATCH),
-                    (source, node.TEXT_DECODER_PATCH), (source, node.LEGACY_BREAK_PATCH),
-                    (source, node.LOCALE_PATCH), (source, node.TEMPORAL_LEGACY_PATCH),
+                    (source, node.LEGACY_BREAK_PATCH),
+                    (source, node.LOCALE_PATCH), (source, node.LOCALE_MATCH_PATCH),
+                    (source, node.TEMPORAL_LEGACY_PATCH), (source, node.DEFAULT_TIMEZONE_PATCH),
+                    (source, node.LOCALE_METADATA_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -660,11 +666,13 @@ class ConfigureMarkerTest(unittest.TestCase):
             "display_language_patch_sha256": hashlib.sha256(node.DISPLAY_LANGUAGE_PATCH.read_bytes()).hexdigest(),
             "temporal_zoneinfo_patch_sha256": hashlib.sha256(node.TEMPORAL_ZONEINFO_PATCH.read_bytes()).hexdigest(),
             "temporal_legacy_patch_sha256": hashlib.sha256(node.TEMPORAL_LEGACY_PATCH.read_bytes()).hexdigest(),
+            "default_timezone_patch_sha256": hashlib.sha256(node.DEFAULT_TIMEZONE_PATCH.read_bytes()).hexdigest(),
             "tracing_patch_sha256": hashlib.sha256(node.TRACING_PATCH.read_bytes()).hexdigest(),
             "collation_keywords_patch_sha256": hashlib.sha256(node.COLLATION_KEYWORDS_PATCH.read_bytes()).hexdigest(),
             "transcode_patch_sha256": hashlib.sha256(node.TRANSCODE_PATCH.read_bytes()).hexdigest(),
-            "text_decoder_patch_sha256": hashlib.sha256(node.TEXT_DECODER_PATCH.read_bytes()).hexdigest(),
             "locale_patch_sha256": hashlib.sha256(node.LOCALE_PATCH.read_bytes()).hexdigest(),
+            "locale_match_patch_sha256": hashlib.sha256(node.LOCALE_MATCH_PATCH.read_bytes()).hexdigest(),
+            "locale_metadata_patch_sha256": hashlib.sha256(node.LOCALE_METADATA_PATCH.read_bytes()).hexdigest(),
             "patch_level": 5,
             "recipe": recipe,
         }, sort_keys=True).encode()

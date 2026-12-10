@@ -1,0 +1,296 @@
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -48,14 +48,12 @@
+ #include "unicode/decimfmt.h"
+ #include "unicode/formattedvalue.h"
+ #include "unicode/localebuilder.h"
+-#include "unicode/localematcher.h"
+ #include "unicode/locid.h"
+ #include "unicode/numberformatter.h"
+ #include "unicode/numfmt.h"
+ #include "unicode/numsys.h"
+ #include "unicode/timezone.h"
+ #include "unicode/ures.h"
+-#include "unicode/ustring.h"
+ #include "unicode/uvernum.h"  // U_ICU_VERSION_MAJOR_NUM
+ #pragma GCC diagnostic pop
+
+@@ -1820,42 +1818,26 @@
+   return subset;
+ }
+
+-icu::LocaleMatcher BuildLocaleMatcher(
+-    Isolate* isolate, const std::set<std::string>& available_locales,
+-    UErrorCode* status) {
+-  icu::Locale default_locale =
+-      icu::Locale::forLanguageTag(isolate->DefaultLocale(), *status);
+-  icu::LocaleMatcher::Builder builder;
+-  if (U_FAILURE(*status)) {
+-    return builder.build(*status);
+-  }
+-  builder.setDefaultLocale(&default_locale);
+-  for (auto it = available_locales.begin(); it != available_locales.end();
+-       ++it) {
+-    *status = U_ZERO_ERROR;
+-    icu::Locale l = icu::Locale::forLanguageTag(it->c_str(), *status);
+-    // skip invalid locale such as no-NO-NY
+-    if (U_SUCCESS(*status)) {
+-      builder.addSupportedLocale(l);
+-    }
+-  }
+-  return builder.build(*status);
+-}
+-
+-class Iterator : public icu::Locale::Iterator {
+- public:
+-  Iterator(const std::vector<icu::Locale>& locales)
+-      : locales_(locales), iter_(locales.cbegin()) {}
+-  ~Iterator() override = default;
+-
+-  UBool hasNext() const override { return iter_ != locales_.cend(); }
+-
+-  const icu::Locale& next() override { return *(iter_++); }
+-
+- private:
+-  const std::vector<icu::Locale>& locales_;
+-  std::vector<icu::Locale>::const_iterator iter_;
+-};
++std::string BestFitAvailableLocale(
++    const std::set<std::string>& available_locales,
++    const std::string& locale) {
++  if (available_locales.count(locale)) return locale;
++  if (locale == "und" || locale.starts_with("und-")) return {};
++  for (bool minimize : {false, true}) {
++    const auto* input = reinterpret_cast<const uint8_t*>(locale.data());
++    const auto size = node_icu4x_locale_likely_subtags(
++        input, locale.size(), nullptr, 0, minimize);
++    if (size <= 0) continue;
++    std::string candidate(static_cast<size_t>(size), '\0');
++    if (node_icu4x_locale_likely_subtags(
++            input, locale.size(), reinterpret_cast<uint8_t*>(candidate.data()),
++            candidate.size(), minimize) == size &&
++        available_locales.count(candidate)) {
++      return candidate;
++    }
++  }
++  return BestAvailableLocale(available_locales, locale);
++}
+
+ // ecma402/#sec-bestfitmatcher
+ // The BestFitMatcher abstract operation compares requestedLocales, which must
+@@ -1876,52 +1858,26 @@
+ std::string BestFitMatcher(Isolate* isolate,
+                            const std::set<std::string>& available_locales,
+                            const std::vector<std::string>& requested_locales) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::vector<icu::Locale> locales;
+-  for (std::string locale_str : requested_locales) {
+-    icu::Locale locale = icu::Locale::forLanguageTag(locale_str, status);
+-    if (U_SUCCESS(status)) {
+-      locales.push_back(locale);
+-    }
+-    status = U_ZERO_ERROR;
+-  }
+-  Iterator iter(locales);
+-  std::string bestfit = BuildLocaleMatcher(isolate, available_locales, &status)
+-                            .getBestMatchResult(iter, status)
+-                            .makeResolvedLocale(status)
+-                            .toLanguageTag<std::string>(status);
+-  DCHECK(U_SUCCESS(status));
+-  return bestfit;
++  for (const auto& locale : requested_locales) {
++    auto parsed = ParseBCP47Locale(locale);
++    auto match =
++        BestFitAvailableLocale(available_locales, parsed.no_extensions_locale);
++    if (!match.empty()) return match + parsed.extension;
++  }
++  return isolate->DefaultLocale();
+ }
+
+ // ECMA 402 9.2.8 BestFitSupportedLocales(availableLocales, requestedLocales)
+ // https://tc39.github.io/ecma402/#sec-bestfitsupportedlocales
+ std::vector<std::string> BestFitSupportedLocales(
+-    Isolate* isolate, const std::set<std::string>& available_locales,
++    const std::set<std::string>& available_locales,
+     const std::vector<std::string>& requested_locales) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::LocaleMatcher matcher =
+-      BuildLocaleMatcher(isolate, available_locales, &status);
+   std::vector<std::string> result;
+-  if (U_SUCCESS(status)) {
+-    for (auto it = requested_locales.cbegin(); it != requested_locales.cend();
+-         it++) {
+-      status = U_ZERO_ERROR;
+-      icu::Locale desired = icu::Locale::forLanguageTag(it->c_str(), status);
+-      icu::LocaleMatcher::Result matched =
+-          matcher.getBestMatchResult(desired, status);
+-      if (U_FAILURE(status)) continue;
+-      if (matched.getSupportedIndex() < 0) continue;
+-
+-      // The BestFitSupportedLocales abstract operation returns the *SUBSET* of
+-      // the provided BCP 47 language priority list requestedLocales for which
+-      // availableLocales has a matching locale when using the Best Fit Matcher
+-      // algorithm. Locales appear in the same order in the returned list as in
+-      // requestedLocales. The steps taken are implementation dependent.
+-      std::string bestfit = desired.toLanguageTag<std::string>(status);
+-      if (U_FAILURE(status)) continue;
+-      result.push_back(bestfit);
+-    }
++  for (const auto& locale : requested_locales) {
++    auto parsed = ParseBCP47Locale(locale);
++    auto matched =
++        BestFitAvailableLocale(available_locales, parsed.no_extensions_locale);
++    if (!matched.empty()) result.push_back(locale);
+   }
+   return result;
+ }
+@@ -1977,7 +1933,7 @@
+   if (matcher == Intl::MatcherOption::kBestFit &&
+       v8_flags.harmony_intl_best_fit_matcher) {
+     supported_locales =
+-        BestFitSupportedLocales(isolate, available_locales, requested_locales);
++        BestFitSupportedLocales(available_locales, requested_locales);
+   } else {
+     // 4. Else,
+     //    a. Let supportedLocales be LookupSupportedLocales(availableLocales,
+@@ -2045,85 +2001,47 @@
+   return VectorToJSArray(isolate, {keywords.begin(), keywords.end()});
+ }
+
+-namespace {
+-
+-class ResourceAvailableCurrencies {
+- public:
+-  ResourceAvailableCurrencies() {
+-    UErrorCode status = U_ZERO_ERROR;
+-    UEnumeration* uenum =
+-        ucurr_openISOCurrencies(UCURR_COMMON | UCURR_NON_DEPRECATED, &status);
+-    DCHECK(U_SUCCESS(status));
+-    const char* next = nullptr;
+-    while (U_SUCCESS(status) &&
+-           (next = uenum_next(uenum, nullptr, &status)) != nullptr) {
+-      // Work around the issue that we do not support VEF currency code
+-      // in DisplayNames by not reporting it.
+-      if (strcmp(next, "VEF") == 0) continue;
+-      AddIfAvailable(next);
+-    }
+-    // Work around the issue that we do support the following currency codes
+-    // in DisplayNames but the ICU API is not reporting it.
+-    AddIfAvailable("SVC");
+-    AddIfAvailable("XDR");
+-    AddIfAvailable("XSU");
+-    AddIfAvailable("ZWL");
+-    std::sort(list_.begin(), list_.end());
+-    uenum_close(uenum);
+-  }
+-
+-  const std::vector<std::string>& Get() const { return list_; }
+-
+-  void AddIfAvailable(const char* currency) {
+-    icu::UnicodeString code(currency, -1, US_INV);
+-    UErrorCode status = U_ZERO_ERROR;
+-    int32_t len = 0;
+-    const UChar* result =
+-        ucurr_getName(code.getTerminatedBuffer(), "en", UCURR_LONG_NAME,
+-                      nullptr, &len, &status);
+-    if (U_SUCCESS(status) &&
+-        u_strcmp(result, code.getTerminatedBuffer()) != 0) {
+-      list_.push_back(currency);
+-    }
+-  }
+-
+- private:
+-  std::vector<std::string> list_;
+-};
+-
+-const std::vector<std::string>& GetAvailableCurrencies() {
+-  static base::LazyInstance<ResourceAvailableCurrencies>::type
+-      available_currencies = LAZY_INSTANCE_INITIALIZER;
+-  return available_currencies.Pointer()->Get();
+-}
+-}  // namespace
+-
+ MaybeDirectHandle<JSArray> AvailableCurrencies(Isolate* isolate) {
+-  return VectorToJSArray(isolate, GetAvailableCurrencies());
+-}
++  return VectorToJSArray(isolate, {
++      "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN",
++      "BAM", "BBD", "BDT", "BGN", "BHD", "BIF", "BMD", "BND", "BOB", "BRL",
++      "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHF", "CLP", "CNY",
++      "COP", "CRC", "CUC", "CUP", "CVE", "CZK", "DJF", "DKK", "DOP", "DZD",
++      "EGP", "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL", "GHS", "GIP",
++      "GMD", "GNF", "GTQ", "GYD", "HKD", "HNL", "HRK", "HTG", "HUF", "IDR",
++      "ILS", "INR", "IQD", "IRR", "ISK", "JMD", "JOD", "JPY", "KES", "KGS",
++      "KHR", "KMF", "KPW", "KRW", "KWD", "KYD", "KZT", "LAK", "LBP", "LKR",
++      "LRD", "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK", "MNT", "MOP",
++      "MRU", "MUR", "MVR", "MWK", "MXN", "MYR", "MZN", "NAD", "NGN", "NIO",
++      "NOK", "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN",
++      "PYG", "QAR", "RON", "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG",
++      "SEK", "SGD", "SHP", "SLE", "SLL", "SOS", "SRD", "SSP", "STN", "SVC",
++      "SYP", "SZL", "THB", "TJS", "TMT", "TND", "TOP", "TRY", "TTD", "TWD",
++      "TZS", "UAH", "UGX", "USD", "UYU", "UZS", "VES", "VND", "VUV", "WST",
++      "XAF", "XCD", "XCG", "XDR", "XOF", "XPF", "XSU", "YER", "ZAR", "ZMW",
++      "ZWG", "ZWL"});
++}
++
++constexpr std::string_view kNumberingSystems[] = {
++    "adlm", "ahom", "arab", "arabext", "bali", "beng", "bhks", "brah",
++    "cakm", "cham", "deva", "diak", "fullwide", "gara", "gong", "gonm",
++    "gujr", "gukh", "guru", "hanidec", "hmng", "hmnp", "java", "kali",
++    "kawi", "khmr", "knda", "krai", "lana", "lanatham", "laoo", "latn",
++    "lepc", "limb", "mathbold", "mathdbl", "mathmono", "mathsanb",
++    "mathsans", "mlym", "modi", "mong", "mroo", "mtei", "mymr",
++    "mymrepka", "mymrpao", "mymrshan", "mymrtlng", "nagm", "newa", "nkoo",
++    "olck", "onao", "orya", "osma", "outlined", "rohg", "saur", "segment",
++    "shrd", "sind", "sinh", "sora", "sund", "sunu", "takr", "talu",
++    "tamldec", "telu", "thai", "tibt", "tirh", "tnsa", "tols", "vaii",
++    "wara", "wcho"};
++static_assert(std::is_sorted(std::begin(kNumberingSystems),
++                             std::end(kNumberingSystems)));
+
+ MaybeDirectHandle<JSArray> AvailableNumberingSystems(Isolate* isolate) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::unique_ptr<icu::StringEnumeration> enumeration(
+-      icu::NumberingSystem::getAvailableNames(status));
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+-  }
+-  // Need to filter out isAlgorithmic
+-  return Intl::ToJSArray(
+-      isolate,
+-      [](const char* value) {
+-        return std::string(uloc_toUnicodeLocaleType("nu", value));
+-      },
+-      enumeration.get(),
+-      [](const char* value) {
+-        UErrorCode status = U_ZERO_ERROR;
+-        std::unique_ptr<icu::NumberingSystem> numbering_system(
+-            icu::NumberingSystem::createInstanceByName(value, status));
+-        // Skip algorithmic one since chrome filter out the resource.
+-        return U_FAILURE(status) || numbering_system->isAlgorithmic();
+-      },
+-      true);
++  std::vector<std::string> result;
++  result.reserve(std::size(kNumberingSystems));
++  for (const auto name : kNumberingSystems) result.emplace_back(name);
++  return VectorToJSArray(isolate, result);
+ }
+
+ MaybeDirectHandle<JSArray> AvailableTimeZones(Isolate* isolate) {
+@@ -2270,13 +2188,9 @@
+ }
+
+ bool Intl::IsValidNumberingSystem(const std::string& value) {
+-  std::set<std::string> invalid_values = {"native", "traditio", "finance"};
+-  if (invalid_values.find(value) != invalid_values.end()) return false;
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::unique_ptr<icu::NumberingSystem> numbering_system(
+-      icu::NumberingSystem::createInstanceByName(value.c_str(), status));
+-  return U_SUCCESS(status) && numbering_system != nullptr &&
+-         !numbering_system->isAlgorithmic();
++  return std::binary_search(std::begin(kNumberingSystems),
++                            std::end(kNumberingSystems),
++                            std::string_view(value));
+ }
+
+ namespace {

@@ -27,10 +27,7 @@ diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-obje
 index 2009aef..263ec2a 100644
 --- a/deps/v8/src/objects/intl-objects.cc
 +++ b/deps/v8/src/objects/intl-objects.cc
-@@ -41,7 +41,6 @@
- #pragma GCC diagnostic push
- #pragma GCC diagnostic ignored "-Wshadow"
- #include "unicode/basictz.h"
+@@ -44,4 +44,3 @@
 -#include "unicode/brkiter.h"
  #include "unicode/calendar.h"
  #include "unicode/ucol.h"

@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 
 for (const [input, canonical] of [
   ['IW-il', 'he-IL'],
@@ -41,4 +42,46 @@ for (const [input, max, min] of [
   assert.equal(locale.maximize().toString(), max, input);
   assert.equal(locale.minimize().toString(), min, input);
 }
-console.log('Locale canonicalization contract passed');
+const bestFit = { localeMatcher: 'best fit' };
+const lookup = { localeMatcher: 'lookup' };
+const regional = 'en-Latn-GB-u-nu-arab';
+assert.equal(new Intl.ListFormat(regional, bestFit).resolvedOptions().locale, 'en-GB');
+assert.equal(new Intl.ListFormat(regional, lookup).resolvedOptions().locale, 'en');
+assert.equal(new Intl.NumberFormat(regional, bestFit).resolvedOptions().locale,
+             'en-u-nu-arab');
+assert.equal(new Intl.NumberFormat(regional, lookup).resolvedOptions().locale,
+             'en-u-nu-arab');
+assert.deepEqual(Intl.NumberFormat.supportedLocalesOf(['und', regional, 'zz'], bestFit),
+                 [regional]);
+const currencies = Intl.supportedValuesOf('currency');
+assert.deepEqual(Intl.supportedValuesOf('calendar'), [
+  'buddhist', 'chinese', 'coptic', 'dangi', 'ethioaa', 'ethiopic', 'gregory',
+  'hebrew', 'indian', 'islamic', 'islamic-civil', 'islamic-rgsa', 'islamic-tbla',
+  'islamic-umalqura', 'iso8601', 'japanese', 'persian', 'roc',
+]);
+for (const [tag, calendars, firstDay, weekend] of [
+  ['th', ['buddhist', 'gregory'], 7, [6, 7]],
+  ['th-u-rg-uszzzz', ['gregory'], 7, [6, 7]],
+  ['en-u-sd-afkab-fw-mon',
+    ['persian', 'gregory', 'islamic', 'islamic-civil', 'islamic-tbla'], 1, [4, 5]],
+  ['en-US-u-ca-iso8601', ['iso8601'], 1, [6, 7]],
+  ['en-US-u-ca-iso8601-fw-tue', ['iso8601'], 2, [6, 7]],
+  ['en-Latn-GB-u-ca-foobar', ['foobar'], 1, [6, 7]],
+]) {
+  const locale = new Intl.Locale(tag);
+  assert.deepEqual(locale.getCalendars(), calendars, tag);
+  assert.deepEqual(locale.getWeekInfo(), { firstDay, weekend }, tag);
+}
+assert.equal(new Intl.DateTimeFormat('en', { calendar: 'Islamicc' })
+  .resolvedOptions().calendar, 'islamic-civil');
+assert.equal(new Intl.DateTimeFormat('en-u-ca-foobar').resolvedOptions().calendar, 'gregory');
+assert.equal(createHash('sha256').update(currencies.join(' ')).digest('hex'),
+             'dbf76baf5dea46b41d8b33bf5d0f4df1dc78a2d52aaf01aaa46f70efe80fe07f');
+const numberingSystems = Intl.supportedValuesOf('numberingSystem');
+assert.equal(createHash('sha256').update(numberingSystems.join(' ')).digest('hex'),
+             'ab57c262899d3aedd7fd3f32a6bce30fec87d53e255ef6e576390b80f84e72d6');
+assert.equal(new Intl.NumberFormat('en-u-nu-mathbold').resolvedOptions().numberingSystem,
+             'mathbold');
+assert.equal(new Intl.NumberFormat('en-u-nu-roman').resolvedOptions().numberingSystem,
+             'latn');
+console.log('Locale canonicalization and negotiation contract passed');

@@ -64,10 +64,7 @@ diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-obje
  Intl::FormatRangeSourceTracker::FormatRangeSourceTracker() {
    start_[0] = start_[1] = limit_[0] = limit_[1] = 0;
  }
-@@ -2984,167 +2928,6 @@
-   return Intl::TimeZoneIdToString(canonical);
- }
- 
+@@ -2987,164 +2931,3 @@
 -namespace {
 -
 -const icu::BasicTimeZone* CreateBasicTimeZoneFromIndex(
