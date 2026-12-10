@@ -16,12 +16,10 @@ built-in SQLite, or JIT and snapshot behavior.
 - **Small ICU** (`--with-intl=small-icu`; upstream default is full-icu).
   `en-US` formatting and weekday names verified; applications needing the
   full locale set must load data through Node's supported mechanisms.
-  Upstream's small-ICU filter (`tools/icu/icu_small.json`) strips every
-  break-iterator file, and V8's `Intl.Segmenter` then dereferences a null
-  iterator and crashes the process. An exact-match patch (`ICU_PATCHES` in
-  `buildsys/node.py`) keeps the `brkitr` data (root and `en` rules, all break
-  rule files and dictionaries) so segmentation works for every script; the
-  `intl-segmenter` smoke check proves it.
+  The bundled ICU4C data omits the break rules and dictionaries. Node's
+  `Intl.Segmenter` uses static ICU4X data for graphemes, words, and
+  sentences; the `intl-segmenter-contract` check verifies boundaries
+  and locale resolution.
 - **No npm/npx/Corepack** (`--without-npm`). Use bun, pnpm, or another
   external package manager.
 - **Deployment floor 26.0** (upstream supports 13.5+). Older macOS versions

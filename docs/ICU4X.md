@@ -80,10 +80,22 @@ short-to-long fallback. V8 keeps code validation and the choice of whether
 to return an unknown code or `undefined`; there is no ICU4C label fallback
 for these types. Resource presence still controls the shipped profile:
 small ICU returns only codes or `undefined` for region, calendar and script,
-and uses English currency names. Locale resolution and language labels still
-use ICU4C.
+and uses English currency names. Language names use static language, variant
+and display-pattern tables, with compound names for dialect display and code
+fallback when the language bundles are absent. Locale resolution and resource
+presence checks still use ICU4C.
 See the [date-time field corpus](../tests/display-fields-contract.md)
 and the [region, calendar, script and currency corpus](../tests/display-region-calendar-contract.md).
+The [language corpus](../tests/display-language-contract.cjs) records resolved
+options and labels separately for stock and shipped small ICU.
+The CLDR tables are not an exact reproduction of every stock full-ICU
+language bundle. For example, CLDR includes Polytonic Greek labels where
+stock ICU falls back to modern Greek (`en` in `el-polyton`).
+
+`Buffer.transcode` uses static Rust for substitution and retains the simdutf
+paths for strict UTF-8/UTF-16LE conversion. Its [byte and error contract](../tests/transcode-contract.md)
+matches stock Node and shipped small ICU. TextDecoder's streaming ICU converter
+is separate and remains in use for encodings that do not use Node's built-in paths.
 
 Install the Rust channel in `bootstrap.lock.json` and its standard library
 for the requested target. Put `rustup`, `kache` (with its companion

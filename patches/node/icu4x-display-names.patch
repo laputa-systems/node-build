@@ -8,14 +8,12 @@
  #include "src/execution/isolate.h"
  #include "src/heap/factory.h"
  #include "src/objects/intl-objects.h"
-@@ -20,7 +21,6 @@
+@@ -20,5 +21,4 @@
  #include "src/objects/objects-inl.h"
  #include "src/objects/option-utils.h"
  #include "unicode/dtfmtsym.h"
 -#include "unicode/dtptngen.h"
  #include "unicode/localebuilder.h"
- #include "unicode/locdspnm.h"
- #include "unicode/measfmt.h"
 @@ -288,65 +288,11 @@
  };
  

@@ -6,6 +6,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -225,6 +226,7 @@ class QualificationReceiptTest(unittest.TestCase):
         network = smoke.SmokeFinding("loopback", False, "failed")
         moved = relocate.RelocationFinding("run after move", True, "executed")
         with (
+            ExitStack() as stack,
             patch.object(validate_product, "validate_install_tree", return_value=[content]) as validate,
             patch.object(smoke, "run_suite", return_value=[compiler, network]) as run_smoke,
             patch.object(qualify_runner, "check_segmenter_contract", return_value=compiler) as segmenter,
@@ -285,8 +287,16 @@ class QualificationReceiptTest(unittest.TestCase):
                     "temporal-zoneinfo-contract", True, "stock Temporal time-zone conversions matches",
                 ),
             ) as temporal,
-            patch.object(relocate, "verify_relocation", return_value=[moved]) as move,
         ):
+            move = stack.enter_context(patch.object(relocate, "verify_relocation", return_value=[moved]))
+            transcode = stack.enter_context(patch.object(
+                qualify_runner, "check_transcode_contract",
+                return_value=smoke.SmokeFinding("transcode-contract", True, "stock Buffer transcoding matches"),
+            ))
+            display_language = stack.enter_context(patch.object(
+                qualify_runner, "check_display_language_contract",
+                return_value=smoke.SmokeFinding("display-language-contract", True, "shipped small-ICU language naming matches"),
+            ))
             with self.assertRaisesRegex(qualify_runner.QualifyError, "qualification failed: loopback"):
                 qualify_runner.qualify(self.root, self.triple)
             self.assertFalse(old_file.exists())
@@ -323,6 +333,8 @@ class QualificationReceiptTest(unittest.TestCase):
                 extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests",
             )
             temporal.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
+            transcode.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
+            display_language.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             move.assert_called_once_with(
                 extracted, self.work / "reloc-a", self.work / "reloc b with spaces", [stage], [source],
             )
@@ -352,10 +364,12 @@ class QualificationReceiptTest(unittest.TestCase):
                      "detail": "shipped small-ICU region, calendar, script and currency naming matches"},
                     {"name": "temporal-zoneinfo-contract", "ok": True,
                      "detail": "stock Temporal time-zone conversions matches"},
+                    {"name": "transcode-contract", "ok": True, "detail": "stock Buffer transcoding matches"},
+                    {"name": "display-language-contract", "ok": True, "detail": "shipped small-ICU language naming matches"},
                 ],
                 "relocation": [{"name": "run after move", "ok": True, "detail": "executed"}],
-                "smoke_passed": 17,
-                "smoke_total": 18,
+                "smoke_passed": 19,
+                "smoke_total": 20,
             })
             validate.return_value = [validate_product.ProductFinding("native image", False, "wrong platform")]
             move.return_value = [relocate.RelocationFinding("run after move", False, "missing binary")]
@@ -366,8 +380,8 @@ class QualificationReceiptTest(unittest.TestCase):
             move.return_value = [moved]
             result = qualify_runner.qualify(self.root, self.triple)
             self.assertEqual(result, json.loads(self.receipt.read_text(encoding="utf-8")))
-            self.assertEqual(result["smoke_total"], 17)
-            self.assertEqual(result["smoke_passed"], 17)
+            self.assertEqual(result["smoke_total"], 19)
+            self.assertEqual(result["smoke_passed"], 19)
 
 
 class DisplayRegionCalendarContractTest(unittest.TestCase):

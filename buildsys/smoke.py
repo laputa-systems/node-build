@@ -332,7 +332,6 @@ def check_intl(node: Path, work: Path, fixtures: Path) -> str:
 
 
 def check_intl_segmenter(node: Path, work: Path, fixtures: Path) -> str:
-    # Crashes (SIGSEGV) when the ICU data lacks break-iterator (brkitr) data.
     script = (
         "const count = (granularity, text, wordLikeOnly) => {"
         "  const segmenter = new Intl.Segmenter('en', { granularity });"
