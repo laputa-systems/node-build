@@ -16,7 +16,14 @@ include!(concat!(env!("NODE_ICU4X_DATA"), "/numbering_digits.rs"));
 include!(concat!(env!("NODE_ICU4X_DATA"), "/number_affixes.rs"));
 
 #[derive(Clone, Copy)]
-struct Affixes(&'static str, &'static str, &'static str, &'static str, &'static str);
+struct Affixes(
+    &'static str, &'static str, &'static str, &'static str, &'static str, &'static str, &'static str,
+);
+
+fn numbering(locale: &Locale) -> &str {
+    locale.extensions.unicode.keywords.get(&key!("nu"))
+        .and_then(|v| v.as_single_subtag()).map_or("latn", |v| v.as_str())
+}
 
 fn affixes(locale: &Locale, system: &str) -> Affixes {
     let lookup = |locale: &str, system: &str| {
@@ -35,12 +42,13 @@ fn affixes(locale: &Locale, system: &str) -> Affixes {
         if !id.variants.is_empty() {
             id.variants.clear();
         } else if id.region.take().is_none() && id.script.take().is_none() {
-            break lookup("und", "latn").unwrap_or(Affixes("#,##0%", "%", "E", "∞", "NaN"));
+            break lookup("und", "latn")
+                .unwrap_or(Affixes("#,##0%", "%", "E", "∞", "NaN", "~", "{0}–{1}"));
         }
     };
     match system {
-        "arab" => Affixes(local.0, "٪\u{061c}", "اس", local.3, local.4),
-        "arabext" => Affixes(local.0, "٪", "×۱۰^", local.3, local.4),
+        "arab" => Affixes(local.0, "٪\u{061c}", "اس", local.3, local.4, local.5, local.6),
+        "arabext" => Affixes(local.0, "٪", "×۱۰^", local.3, local.4, local.5, local.6),
         _ => local,
     }
 }
@@ -110,9 +118,10 @@ enum NumberPart {
     ExponentInteger,
     Nan,
     Infinity,
+    ApproximatelySign,
 }
 
-struct NumberParts(Vec<(NumberPart, String)>, NumberPart);
+struct NumberParts(Vec<(NumberPart, String)>, NumberPart, bool);
 
 impl NumberParts {
     fn push(&mut self, kind: NumberPart, text: &str) -> fmt::Result {
@@ -319,7 +328,7 @@ fn parse_decimal(text: &str) -> Option<Decimal> {
     }
 }
 
-type EmitPart = unsafe extern "C" fn(*mut c_void, u8, *const c_char, usize);
+type EmitPart = unsafe extern "C" fn(*mut c_void, u8, u8, *const c_char, usize);
 
 fn render_decimal(
     locale: &Locale, digits: &DigitOptions, grouping: u8, sign: u8, text: &str,
@@ -343,10 +352,9 @@ fn render_decimal(
     let formatter = DecimalFormatter::try_new_unstable(
         &NumberData, locale.into(), grouping.into(),
     ).ok()?;
-    let system = locale.extensions.unicode.keywords.get(&key!("nu"))
-        .and_then(|v| v.as_single_subtag()).map_or("latn", |v| v.as_str());
-    let Affixes(pattern, percent, exponential, infinity, nan) = affixes(locale, system);
-    let mut output = NumberParts(Vec::new(), NumberPart::Literal);
+    let Affixes(pattern, percent, exponential, infinity, nan, ..) =
+        affixes(locale, numbering(locale));
+    let mut output = NumberParts(Vec::new(), NumberPart::Literal, false);
     let (prefix, suffix) = if digits.percent {
         let start = pattern.find('#')?;
         let end = pattern.rfind('0')? + 1;
@@ -365,13 +373,14 @@ fn render_decimal(
         }
         Ok::<(), fmt::Error>(())
     };
-    let mut number = NumberParts(Vec::new(), NumberPart::Literal);
+    let mut number = NumberParts(Vec::new(), NumberPart::Literal, false);
     if matches!(text, "NaN" | "Infinity" | "-Infinity") {
         let mut value = Decimal::from(match text {
             "-Infinity" => -1,
             "Infinity" => 1,
             _ => 0,
         });
+        output.2 = text == "-Infinity";
         value.apply_sign_display(sign);
         formatter.format(&value).write_to_parts(&mut number).ok()?;
         let (kind, symbol) = if text == "NaN" {
@@ -411,6 +420,7 @@ fn render_decimal(
             exponent = exponent.checked_add(interval)?;
             value = round(exponent)?;
         }
+        output.2 = value.sign() == fixed_decimal::Sign::Negative && !value.is_zero();
         value.apply_sign_display(sign);
         formatter.format(&value).write_to_parts(&mut number).ok()?;
         if interval != 0 {
@@ -418,7 +428,7 @@ fn render_decimal(
             let ungrouped = DecimalFormatter::try_new_unstable(
                 &NumberData, locale.into(), GroupingStrategy::Never.into(),
             ).ok()?;
-            let mut parts = NumberParts(Vec::new(), NumberPart::Literal);
+            let mut parts = NumberParts(Vec::new(), NumberPart::Literal, false);
             ungrouped.format(&Decimal::from(exponent)).write_to_parts(&mut parts).ok()?;
             for (kind, text) in parts.0 {
                 let kind = match kind {
@@ -443,21 +453,114 @@ fn render_decimal(
     Some(output)
 }
 
-/// Formats a decimal without converting its significant digits to a double.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Shared,
+    Start,
+    End,
+}
+
+type RangePart = (NumberPart, Source, String);
+
+fn render_range(
+    locale: &Locale, mut first: NumberParts, mut last: NumberParts,
+) -> Option<Vec<RangePart>> {
+    let Affixes(_, _, _, _, _, approximately, pattern) = affixes(locale, numbering(locale));
+    let mut result: Vec<RangePart> = Vec::new();
+    let mut push = |kind, source, text: String| {
+        if !text.is_empty() {
+            if let Some((NumberPart::Literal, prior_source, prior)) = result.last_mut()
+                && kind == NumberPart::Literal
+            {
+                prior.push_str(&text);
+                if *prior_source != source {
+                    *prior_source = Source::Shared;
+                }
+            } else {
+                result.push((kind, source, text));
+            }
+        }
+    };
+    if first.2 == last.2 && first.0 == last.0 {
+        push(NumberPart::ApproximatelySign, Source::Shared, approximately.into());
+        for (part, value) in first.0 {
+            push(part, Source::Shared, value);
+        }
+        return Some(result);
+    }
+    let (outer_prefix, rest) = pattern.split_once("{0}")?;
+    let (separator, outer_suffix) = rest.split_once("{1}")?;
+    let extents = |parts: &NumberParts| {
+        let is_number = |(kind, _): &(NumberPart, String)| !matches!(
+            kind, NumberPart::Literal | NumberPart::PlusSign | NumberPart::MinusSign |
+                NumberPart::PercentSign,
+        );
+        Some((parts.0.iter().position(is_number)?, parts.0.iter().rposition(is_number)? + 1))
+    };
+    let (start, end) = extents(&first)?;
+    let (last_start, last_end) = extents(&last)?;
+    let prefix = &first.0[..start];
+    let suffix = &first.0[end..];
+    let collapse = prefix == &last.0[..last_start] && suffix == &last.0[last_end..]
+        && prefix.iter().chain(suffix).map(|(_, s)| s.chars().count()).sum::<usize>() > 1;
+    let repeated_affix = !collapse && (!prefix.is_empty() || !suffix.is_empty());
+    let repeated_exponent = first.0.iter().any(|(kind, _)| *kind == NumberPart::ExponentSeparator);
+    push(NumberPart::Literal, Source::Shared, outer_prefix.into());
+    let shared_suffix = if collapse {
+        last.0.truncate(last_end);
+        last.0.drain(..last_start);
+        let tail = first.0.split_off(end);
+        for (part, value) in first.0.drain(..start) {
+            push(part, Source::Shared, value);
+        }
+        tail
+    } else {
+        Vec::new()
+    };
+    for (part, value) in first.0 {
+        push(part, Source::Start, value);
+    }
+    let mut infix = separator.to_owned();
+    if repeated_affix || repeated_exponent {
+        let whitespace = |c: char| matches!(c, '\u{0009}'..='\u{000d}' | ' ' | '\u{0085}' |
+            '\u{200e}' | '\u{200f}' | '\u{2028}' | '\u{2029}');
+        if !infix.starts_with(whitespace) {
+            infix.insert(0, ' ');
+        }
+        if !infix.ends_with(whitespace) {
+            infix.push(' ');
+        }
+    }
+    push(NumberPart::Literal, Source::Shared, infix);
+    for (part, value) in last.0 {
+        push(part, Source::End, value);
+    }
+    for (part, value) in shared_suffix {
+        push(part, Source::Shared, value);
+    }
+    push(NumberPart::Literal, Source::Shared, outer_suffix.into());
+    Some(result)
+}
+
+/// Formats a decimal or decimal range without losing significant digits.
 ///
 /// # Safety
-/// The locale and decimal must be readable UTF-8 buffers of their given lengths,
+/// The locale and decimals must be readable UTF-8 buffers of their given lengths,
 /// each in one allocation. Options must reference a live shared-readable struct.
+/// A null end pointer requests single-value formatting.
 /// The callback must not unwind or retain the borrowed bytes past the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn node_icu4x_format_decimal(
     locale: *const c_char, locale_len: usize, digits: *const DigitOptions,
     grouping: u8, sign: u8, text: *const c_char, text_len: usize, numeric_input: f64,
+    end: *const c_char, end_len: usize, numeric_end: f64,
     emit: Option<EmitPart>, context: *mut c_void,
 ) -> bool {
     let Some(emit) = emit else { return false };
     if locale.is_null() || locale_len == 0 || locale_len > isize::MAX as usize
         || text.is_null() || text_len == 0 || text_len > isize::MAX as usize
+        || (!end.is_null() && (end_len == 0 || end_len > isize::MAX as usize))
         || digits.is_null() || !digits.is_aligned()
     {
         return false;
@@ -469,11 +572,24 @@ pub unsafe extern "C" fn node_icu4x_format_decimal(
             return false;
         };
         let Ok(text) = str::from_utf8(text) else { return false };
-        let Some(parts) = render_decimal(&locale, unsafe { &*digits }, grouping, sign, text, numeric_input) else {
+        let digits = unsafe { &*digits };
+        let Some(parts) = render_decimal(&locale, digits, grouping, sign, text, numeric_input) else {
             return false;
         };
-        for (kind, value) in parts.0 {
-            unsafe { emit(context, kind as u8, value.as_ptr().cast(), value.len()) };
+        if end.is_null() {
+            for (kind, value) in parts.0 {
+                unsafe { emit(context, kind as u8, Source::Shared as u8, value.as_ptr().cast(), value.len()) };
+            }
+        } else {
+            let end = unsafe { slice::from_raw_parts(end.cast::<u8>(), end_len) };
+            let Ok(end) = str::from_utf8(end) else { return false };
+            let Some(last) = render_decimal(&locale, digits, grouping, sign, end, numeric_end) else {
+                return false;
+            };
+            let Some(range) = render_range(&locale, parts, last) else { return false };
+            for (kind, source, value) in range {
+                unsafe { emit(context, kind as u8, source as u8, value.as_ptr().cast(), value.len()) };
+            }
         }
         true
     }).unwrap_or(false)
@@ -550,5 +666,41 @@ mod tests {
         assert!(engineering.iter().any(|(p, s)| *p == NumberPart::ExponentInteger && s == "٣"));
         let fractional = format(&options, ".000012345", 0);
         assert!(fractional.iter().any(|(p, s)| *p == NumberPart::ExponentMinusSign && s == "-"));
+    }
+
+    #[test]
+    fn range_identity_and_shared_percent_affixes() {
+        let options = DigitOptions {
+            minimum_integer_digits: 1,
+            minimum_fraction_digits: 0,
+            maximum_fraction_digits: 0,
+            minimum_significant_digits: 1,
+            maximum_significant_digits: 21,
+            rounding_type: 0,
+            rounding_mode: 6,
+            strip_if_integer: false,
+            increment: 1,
+            percent: true,
+            exponent_interval: 0,
+        };
+        let locale = "en".parse().unwrap();
+        let range = |first, last, sign| {
+            let number = |value| render_decimal(&locale, &options, 0, sign, value, f64::NAN).unwrap();
+            render_range(&locale, number(first), number(last)).unwrap()
+        };
+        let collapsed = range("-.01", "-.02", 0);
+        assert!(collapsed.iter().map(|(kind, source, text)| (*kind, *source, text.as_str())).eq([
+            (NumberPart::MinusSign, Source::Shared, "-"),
+            (NumberPart::Integer, Source::Start, "1"),
+            (NumberPart::Literal, Source::Shared, "–"),
+            (NumberPart::Integer, Source::End, "2"),
+            (NumberPart::PercentSign, Source::Shared, "%"),
+        ]));
+        let same = range(".0101", ".0102", 0);
+        assert!(same.iter().all(|(_, source, _)| *source == Source::Shared));
+        assert!(same[0].0 == NumberPart::ApproximatelySign);
+        let opposite = range("-.01", ".01", 1);
+        assert!(opposite[0].1 == Source::Start);
+        assert!(opposite.last().unwrap().1 == Source::End);
     }
 }
