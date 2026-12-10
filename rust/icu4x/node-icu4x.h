@@ -105,6 +105,22 @@ uint32_t node_icu4x_plural_select(const NodeIcu4xPluralRules* rules,
                                  const NodeIcu4xPluralOperands* first,
                                  const NodeIcu4xPluralOperands* second);
 
+typedef struct NodeIcu4xRelativeTime NodeIcu4xRelativeTime;
+typedef void (*NodeIcu4xRelativePart)(void* context, uint32_t kind,
+                                    const char* text, size_t length);
+
+const char* node_icu4x_relative_locales(size_t* length);
+NodeIcu4xRelativeTime* node_icu4x_relative_new(const char* locale, size_t length,
+                                             uint32_t style);
+void node_icu4x_relative_drop(NodeIcu4xRelativeTime* format);
+bool node_icu4x_relative_numbering_system(const NodeIcu4xRelativeTime* format,
+                                         char (*output)[9]);
+bool node_icu4x_relative_format(const NodeIcu4xRelativeTime* format,
+                              uint32_t unit, double offset, bool numeric_auto,
+                              const NodeIcu4xPluralOperands* operands,
+                              const char* digits, size_t length,
+                              NodeIcu4xRelativePart part, void* context);
+
 #ifdef __cplusplus
 }
 #endif

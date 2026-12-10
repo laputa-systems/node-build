@@ -24,6 +24,7 @@ COLLATOR_PATCH = Path(__file__).resolve().parents[1] / "patches/node/icu4x-colla
 LIST_PATTERNS_PATCH = COLLATOR_PATCH.with_name("icu4x-list-stock-patterns.patch")
 PLURAL_OPERANDS_PATCH = COLLATOR_PATCH.with_name("icu4x-plural-operands.patch")
 PLURAL_RANGES_PATCH = COLLATOR_PATCH.with_name("icu4x-plural-ranges.patch")
+RELATIVE_CATEGORY_PATCH = COLLATOR_PATCH.with_name("icu4x-relative-category.patch")
 
 
 class ICU4XError(Exception):
@@ -89,7 +90,7 @@ def _vendor(crates: list[CachedInput], vendor: Path) -> None:
         root = vendor / f"{crate.name}-{crate.version}"
         patches = {
             "icu_collator": (COLLATOR_PATCH,),
-            "icu_plurals": (PLURAL_OPERANDS_PATCH,),
+            "icu_plurals": (PLURAL_OPERANDS_PATCH, RELATIVE_CATEGORY_PATCH),
             "icu_provider_source": (LIST_PATTERNS_PATCH, PLURAL_RANGES_PATCH),
         }.get(crate.name, ())
         for patch in patches:

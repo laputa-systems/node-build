@@ -57,7 +57,7 @@ where
 }
 
 impl PluralRules {
-    fn new(locale: Locale, ordinal: bool) -> Result<Self, DataError> {
+    pub(crate) fn new(locale: Locale, ordinal: bool) -> Result<Self, DataError> {
         let language: DataLocale = (locale.id.language, None, None).into();
         let ranges = match <SegmenterData as DataProvider<PluralsRangesV1>>::load(
             &SegmenterData,
@@ -109,6 +109,10 @@ impl PluralRules {
             }
         }
         OTHER
+    }
+
+    pub(crate) fn category(&self, operands: &[f64; 7]) -> PluralCategory {
+        CATEGORIES[self.select(operands) as usize]
     }
 }
 

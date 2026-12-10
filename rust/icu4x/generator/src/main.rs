@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use icu_casemap::provider::CaseMapV1;
 use icu_collator::provider::MARKERS as COLLATION_MARKERS;
+use icu_decimal::provider::{DecimalDigitsV1, DecimalSymbolsV1};
+use icu_experimental::relativetime::provider::*;
 use icu_list::provider::MARKERS as LIST_MARKERS;
 use icu_locale_fallback::LocaleFallbacker;
 use icu_locale_fallback::provider::MARKERS as FALLBACK_MARKERS;
@@ -29,6 +31,14 @@ use icu_segmenter::provider::{
 
 mod regexp_case;
 
+include!("../../src/relative_markers.rs");
+
+macro_rules! marker_infos {
+    ($($long:ident, $short:ident, $narrow:ident;)+) => {
+        [$( $long::INFO, $short::INFO, $narrow::INFO, )+]
+    };
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
     let [rscd, icu_export, cldr, output] = args.as_slice() else {
@@ -51,6 +61,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     .with_markers(
         [
             CaseMapV1::INFO,
+            DecimalDigitsV1::INFO,
+            DecimalSymbolsV1::INFO,
             NormalizerNfcV1::INFO,
             NormalizerNfdDataV1::INFO,
             NormalizerNfdTablesV1::INFO,
@@ -77,6 +89,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .chain(COLLATION_MARKERS.iter().copied())
         .chain(LIST_MARKERS.iter().copied())
         .chain(PLURAL_MARKERS.iter().copied())
+        .chain(relative_markers!(marker_infos))
         .chain(FALLBACK_MARKERS.iter().copied()),
     )
     .export(&provider, BakedExporter::new(output.clone(), options)?)?;

@@ -1,0 +1,27 @@
+diff --git a/src/provider.rs b/src/provider.rs
+--- a/src/provider.rs
++++ b/src/provider.rs
+@@ -585,6 +585,23 @@
+         .unwrap_or(parts.default)
+     }
+ 
++    /// Returns the variant for a category selected by the caller.
++    pub fn get_by_category(&self, category: PluralCategory) -> (FourBitMetadata, &V) {
++        let parts = self.as_parts();
++        let key = match category {
++            PluralCategory::Zero => PluralElementsKeys::Zero,
++            PluralCategory::One => PluralElementsKeys::One,
++            PluralCategory::Two => PluralElementsKeys::Two,
++            PluralCategory::Few => PluralElementsKeys::Few,
++            PluralCategory::Many => PluralElementsKeys::Many,
++            PluralCategory::Other => return parts.default,
++        };
++        parts
++            .specials
++            .and_then(|specials| get_special(specials, key))
++            .unwrap_or(parts.default)
++    }
++
+     /// Recovers the [`PluralElements`] corresponding to this packed structure.
+     #[cfg(feature = "datagen")]
+     pub fn decode(&self) -> PluralElements<(FourBitMetadata, &V)> {
