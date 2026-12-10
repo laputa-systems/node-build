@@ -134,6 +134,16 @@ bool node_icu4x_relative_format(const NodeIcu4xRelativeTime* format,
                               const char* digits, size_t length,
                               NodeIcu4xRelativePart part, void* context);
 
+typedef struct {
+  const char* data;
+  size_t length;
+} NodeIcu4xDisplayField;
+
+/* Returns static UTF-8, or {NULL, 0} for invalid input. */
+NodeIcu4xDisplayField node_icu4x_display_field(
+    const char* locale, size_t locale_len, const char* field, size_t field_len,
+    uint32_t width);
+
 #ifdef __cplusplus
 }
 #endif

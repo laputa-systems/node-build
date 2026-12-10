@@ -124,6 +124,16 @@ def check_duration_format_contract(node: Path, work: Path, tests: Path) -> smoke
     return smoke.SmokeFinding(name, True, "shipped small-ICU duration formatting matches")
 
 
+def check_display_fields_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    env = {**os.environ, "LC_ALL": "C"}
+    env.pop("NODE_ICU_DATA", None)
+    env.pop("NODE_OPTIONS", None)
+    return _check_contract(
+        node, work, tests, "display-fields", "display-fields-contract",
+        "date-time field naming", env=env,
+    )
+
+
 def _check_contract(
     node: Path, work: Path, tests: Path, feature: str, name: str, description: str,
     flags: tuple[str, ...] = (),
@@ -189,6 +199,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
     smoke_findings.append(check_number_format_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_decimal_rounding_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_duration_format_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_display_fields_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     reloc_findings = relocate.verify_relocation(
         extracted,
         work / "reloc-a",

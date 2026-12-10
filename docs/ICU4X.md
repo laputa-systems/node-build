@@ -69,6 +69,12 @@ records stock and published small-ICU behavior; qualification requires the
 latter so pre-existing locale and number differences do not mask regressions. Legacy
 `Intl.v8BreakIterator` and other unmigrated Intl features still use ICU4C.
 
+`Intl.DisplayNames` looks up `dateTimeField` labels in a Rust table generated
+from locked CLDR date fields, default content, likely subtags and parent
+locales. Narrow fields fall back to short, then long, after locale
+inheritance. Locale resolution and the other display name types still use
+ICU4C. See the [date-time field corpus](../tests/display-fields-contract.md).
+
 Install the Rust channel in `bootstrap.lock.json` and its standard library
 for the requested target. Put `rustup`, `kache` (with its companion
 `kache-engine`), and the target's native toolchain on `PATH`. On Linux the
