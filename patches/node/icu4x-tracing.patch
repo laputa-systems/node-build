@@ -1,0 +1,91 @@
+diff --git a/src/tracing/traced_value.cc b/src/tracing/traced_value.cc
+--- a/src/tracing/traced_value.cc
++++ b/src/tracing/traced_value.cc
+@@ -4,11 +4,6 @@
+ 
+ #include "tracing/traced_value.h"
+ 
+-#if defined(NODE_HAVE_I18N_SUPPORT)
+-#include <unicode/utf8.h>
+-#include <unicode/utypes.h>
+-#endif
+-
+ #include <cmath>
+ #include <sstream>
+ 
+@@ -27,17 +22,39 @@
+ 
+ namespace {
+ 
++#if defined(NODE_HAVE_I18N_SUPPORT)
++uint32_t DecodeNext(const char* value, size_t len, size_t* offset) {
++  const auto lead = static_cast<uint8_t>(value[(*offset)++]);
++  if (lead < 0x80) return lead;
++  constexpr uint32_t replacement = 0xFFFD;
++  if (lead < 0xC2 || lead > 0xF4) return replacement;
++  const int count = lead < 0xE0 ? 1 : lead < 0xF0 ? 2 : 3;
++  uint32_t point = lead & (0x7F >> (count + 1));
++  uint8_t low = lead == 0xE0 ? 0xA0 : lead == 0xF0 ? 0x90 : 0x80;
++  uint8_t high = lead == 0xED ? 0x9F : lead == 0xF4 ? 0x8F : 0xBF;
++  for (int i = 0; i < count; ++i) {
++    if (*offset == len) return replacement;
++    const auto byte = static_cast<uint8_t>(value[*offset]);
++    if (byte < low || byte > high) return replacement;
++    ++*offset;
++    point = (point << 6) | (byte & 0x3F);
++    low = 0x80;
++    high = 0xBF;
++  }
++  return point;
++}
++#endif
++
+ std::string EscapeString(const char* value) {
+   std::string result;
+   result += '"';
+   char number_buffer[10];
+ #if defined(NODE_HAVE_I18N_SUPPORT)
+-  int32_t len = strlen(value);
+-  int32_t p = 0;
+-  int32_t i = 0;
++  const size_t len = strlen(value);
++  size_t p = 0;
++  size_t i = 0;
+   for (; i < len; p = i) {
+-    UChar32 c;
+-    U8_NEXT_OR_FFFD(value, i, len, c);
++    const uint32_t c = DecodeNext(value, len, &i);
+     switch (c) {
+       case '\b': result += "\\b"; break;
+       case '\f': result += "\\f"; break;
+@@ -50,7 +67,7 @@
+         if (c < 32 || c > 126) {
+           snprintf(
+               number_buffer, arraysize(number_buffer), "\\u%04X",
+-              static_cast<uint16_t>(static_cast<uint16_t>(c)));
++              static_cast<unsigned>(static_cast<uint16_t>(c)));
+           result += number_buffer;
+         } else {
+           result.append(value + p, i - p);
+diff --git a/test/cctest/test_traced_value.cc b/test/cctest/test_traced_value.cc
+--- a/test/cctest/test_traced_value.cc
++++ b/test/cctest/test_traced_value.cc
+@@ -109,6 +109,18 @@
+   EXPECT_EQ(check, string);
+ }
+ 
++#if defined(NODE_HAVE_I18N_SUPPORT)
++TEST(TracedValue, EscapingMalformedUtf8) {
++  auto traced_value = TracedValue::CreateArray();
++  traced_value->AppendString("\xE2\x82" "A");
++  traced_value->AppendString("\xED\xA0\x80");
++  traced_value->AppendString("\xF0\x9F\x92");
++  std::string actual;
++  traced_value->AppendAsTraceFormat(&actual);
++  EXPECT_EQ("[\"\\uFFFDA\",\"\\uFFFD\\uFFFD\\uFFFD\",\"\\uFFFD\"]", actual);
++}
++#endif
++
+ TEST(TracedValue, AsyncWrapArgs) {
+   node::tracing::AsyncWrapArgs aw_args(1, 1);
+ 

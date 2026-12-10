@@ -144,6 +144,13 @@ def check_display_region_calendar_contract(node: Path, work: Path, tests: Path) 
     )
 
 
+def check_temporal_zoneinfo_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    return _check_contract(
+        node, work, tests, "temporal-zoneinfo", "temporal-zoneinfo-contract",
+        "Temporal time-zone conversions",
+    )
+
+
 def _check_contract(
     node: Path, work: Path, tests: Path, feature: str, name: str, description: str,
     flags: tuple[str, ...] = (),
@@ -213,6 +220,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
     smoke_findings.append(check_duration_format_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_display_fields_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_display_region_calendar_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_temporal_zoneinfo_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     reloc_findings = relocate.verify_relocation(
         extracted,
         work / "reloc-a",
