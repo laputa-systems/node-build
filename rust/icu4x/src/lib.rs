@@ -16,6 +16,7 @@ mod display_fields;
 mod display_locale_names;
 mod list;
 mod locale;
+mod number;
 mod normalize;
 mod plurals;
 mod properties;

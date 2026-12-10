@@ -30,6 +30,35 @@ enum {
 
 uint8_t node_icu4x_currency_digits(uint8_t first, uint8_t second, uint8_t third);
 
+typedef struct {
+  uint8_t minimum_integer_digits;
+  uint8_t minimum_fraction_digits;
+  uint8_t maximum_fraction_digits;
+  uint8_t minimum_significant_digits;
+  uint8_t maximum_significant_digits;
+  uint8_t rounding_type;
+  uint8_t rounding_mode;
+  bool strip_if_integer;
+  uint16_t increment;
+} node_icu4x_digit_options;
+
+enum {
+  NODE_ICU4X_NUMBER_LITERAL,
+  NODE_ICU4X_NUMBER_INTEGER,
+  NODE_ICU4X_NUMBER_GROUP,
+  NODE_ICU4X_NUMBER_DECIMAL,
+  NODE_ICU4X_NUMBER_FRACTION,
+  NODE_ICU4X_NUMBER_PLUS_SIGN,
+  NODE_ICU4X_NUMBER_MINUS_SIGN,
+};
+
+typedef void (*node_icu4x_decimal_part)(void*, uint8_t, const char*, size_t);
+bool node_icu4x_format_decimal(
+    const char* locale, size_t locale_len, const node_icu4x_digit_options* digits,
+    uint8_t grouping, uint8_t sign, const char* input, size_t input_len,
+    double numeric_input,
+    node_icu4x_decimal_part emit, void* context);
+
 /* Returns required UTF-8 bytes, or -1 for an invalid tag. */
 ptrdiff_t node_icu4x_canonicalize_locale(const uint8_t* input, size_t len,
                                         uint8_t* output, size_t capacity);
