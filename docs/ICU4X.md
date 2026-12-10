@@ -26,9 +26,11 @@ comparison use ICU4X with the locked ICU export's Unihan root and search
 tailorings. `String.prototype.localeCompare` uses the same adapter, including
 the cached collator for calls without options. V8 retains its ASCII fast path.
 Lone surrogates retain their own weights instead of being replaced by U+FFFD.
-V8 still uses ICU4C for shared locale resolution and for
-`Intl.Locale.prototype.getCollations` and
-`Intl.supportedValuesOf("collation")`. `Intl.ListFormat` uses ICU4X list
+V8 still uses ICU4C for shared locale resolution. Collation keyword lists
+come from the locked ICU export rather than ICU4C enumeration; a resource
+presence check preserves the smaller keyword inventory without external
+full ICU data. External data enables the locked inventory; it does not
+replace the keyword tables. `Intl.ListFormat` uses ICU4X list
 patterns and fallback data from locked CLDR 48.0.0. The locale inventory is
 frozen from stock Node 26.14.0: it records supported lookup results for ICU's
 locale enumeration (including legacy aliases), canonical forms and forms

@@ -1,0 +1,4 @@
+{
+  "keywords": ["compat","dict","emoji","eor","phonebk","phonetic","pinyin","searchjl","stroke","trad","unihan","zhuyin"],
+  "locales": [["emoji","eor"],["emoji","eor","phonebk"],["compat","emoji","eor"],["emoji","eor","pinyin","stroke","unihan","zhuyin"],["emoji","eor","trad"],["dict","emoji","eor"],["emoji","eor","pinyin","stroke","unihan","zhuyin"],["emoji","eor"],["phonebk"],["unknown"],["search"]]
+}

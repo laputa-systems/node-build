@@ -108,6 +108,7 @@ CASING_PATCH = GRAPHEME_PATCH.with_name("icu4x-casing.patch")
 PROPERTIES_PATCH = GRAPHEME_PATCH.with_name("icu4x-properties.patch")
 REGEXP_PATCH = GRAPHEME_PATCH.with_name("icu4x-regexp.patch")
 COLLATION_PATCH = GRAPHEME_PATCH.with_name("icu4x-collation.patch")
+COLLATION_KEYWORDS_PATCH = GRAPHEME_PATCH.with_name("icu4x-collation-keywords.patch")
 LIST_PATCH = GRAPHEME_PATCH.with_name("icu4x-list.patch")
 PLURAL_PATCH = GRAPHEME_PATCH.with_name("icu4x-plural.patch")
 RELATIVE_PATCH = GRAPHEME_PATCH.with_name("icu4x-relative-time.patch")
@@ -256,6 +257,7 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, DISPLAY_REGION_CALENDAR_PATCH)
     _apply_patch(target, TEMPORAL_ZONEINFO_PATCH)
     _apply_patch(target, TRACING_PATCH)
+    _apply_patch(target, COLLATION_KEYWORDS_PATCH)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
@@ -304,6 +306,7 @@ def prepare_segmenter_archive(repo_root: Path, source: Path, triple: str, jobs: 
         (source / "node-build-icu4x/node-icu4x.h", repo_root / "rust/icu4x/node-icu4x.h"),
         (source / "node-build-icu4x" / REGEXP_CASE_DATA, archive.with_name(REGEXP_CASE_DATA)),
         (source / "node-build-icu4x" / regexp_data.PROPERTY_HEADER, archive.with_name(regexp_data.PROPERTY_HEADER)),
+        (source / "node-build-icu4x/node-collation-keywords.h", archive.with_name("node-collation-keywords.h")),
         (source / "out/Release" / archive.name, archive),
     ):
         if not dest.is_file() or hashing.sha256_file(dest) != hashing.sha256_file(supplied):
@@ -345,6 +348,7 @@ def recipe_fingerprint(recipe: dict) -> str:
             "display_region_calendar_patch_sha256": hashing.sha256_file(DISPLAY_REGION_CALENDAR_PATCH),
             "temporal_zoneinfo_patch_sha256": hashing.sha256_file(TEMPORAL_ZONEINFO_PATCH),
             "tracing_patch_sha256": hashing.sha256_file(TRACING_PATCH),
+            "collation_keywords_patch_sha256": hashing.sha256_file(COLLATION_KEYWORDS_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -488,6 +492,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         RELATIVE_PATCH.name, NUMBER_PATCH.name, ROUNDING_PATCH.name, DURATION_PATCH.name,
         DISPLAY_NAMES_PATCH.name, DISPLAY_REGION_CALENDAR_PATCH.name,
         TEMPORAL_ZONEINFO_PATCH.name, TRACING_PATCH.name,
+        COLLATION_KEYWORDS_PATCH.name,
     ]
     details = {
         "built_node": str(binary),
