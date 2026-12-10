@@ -12,10 +12,11 @@ publish = false
 crate-type = ["rlib", "staticlib"]
 
 [dependencies]
+fixed_decimal = { version = "=0.7.3", default-features = false }
 icu_casemap = { version = "=2.3.0", default-features = false }
 icu_collator = { version = "=2.3.1", default-features = false, features = ["latin1"] }
 icu_collections = { version = "=2.3.0", default-features = false }
-icu_decimal = { version = "=2.3.0", default-features = false }
+icu_decimal = { version = "=2.3.0", default-features = false, features = ["alloc"] }
 icu_experimental = { version = "=0.6.0", default-features = false }
 icu_list = { version = "=2.3.0", default-features = false }
 icu_locale = { version = "=2.3.1", default-features = false }

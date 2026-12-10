@@ -111,6 +111,12 @@ class ICU4XProducerTest(unittest.TestCase):
                 '"DEFAULT":{"_digits":"2"},"JPY":{"_digits":"0"},"RSD":{"_digits":"0"},'
                 '"CHF":{"_digits":"2","_cashRounding":"5"}}}}}',
             )
+            archive.writestr(
+                "cldr-core/supplemental/numberingSystems.json",
+                '{"supplemental":{"numberingSystems":{'
+                '"fullwide":{"_type":"numeric","_digits":"０１２３４５６７８９"},'
+                '"roman":{"_type":"algorithmic"}}}}',
+            )
         self.ucd = ucd.getvalue()
         inputs.render_json({"schema_version": 1, "inputs": [{
             "name": "unicode-ucd", "version": "17.0.0",
@@ -216,6 +222,9 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertEqual(calls, ["node-icu4x-generator", "node-icu4x-generator", "node-icu4x"])
         self.assertEqual(result.read_bytes(), b"static archive")
         self.assertEqual(result.with_name("mod.rs").read_text(), "generated data")
+        digits = result.with_name("numbering_digits.rs").read_text()
+        self.assertIn(r"""("fullwide", ['\u{ff10}'""", digits)
+        self.assertNotIn("roman", digits)
         names = result.with_name("display_locale_names.rs").read_text()
         self.assertIn('"Myanmar"', names)
         self.assertIn('"Minguo"', names)

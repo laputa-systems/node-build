@@ -153,6 +153,25 @@ def _generate_currency_digits(cldr: Path, output: Path) -> None:
     )
 
 
+def _generate_numbering_digits(cldr: Path, output: Path) -> None:
+    with zipfile.ZipFile(cldr) as archive:
+        supplemental = json.loads(archive.read("cldr-core/supplemental/numberingSystems.json"))
+    systems = supplemental["supplemental"]["numberingSystems"]
+    rows = []
+    for name, data in sorted(systems.items()):
+        if data["_type"] != "numeric":
+            continue
+        digits = data["_digits"]
+        if len(digits) != 10:
+            raise ICU4XError(f"invalid digits for numbering system {name}")
+        chars = ", ".join(f"'\\u{{{ord(char):x}}}'" for char in digits)
+        rows.append(f'    ("{name}", [{chars}]),\n')
+    output.write_text(
+        "const NUMBERING_DIGITS: &[(&str, [char; 10])] = &[\n" + "".join(rows) + "];\n",
+        encoding="ascii",
+    )
+
+
 def _generate_locale_aliases(cldr: Path, output: Path) -> None:
     aliases: dict[tuple[str, str, str], str] = {}
     with zipfile.ZipFile(cldr) as archive:
@@ -211,6 +230,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             )
             regexp_data.generate(ucd[1], export[1], data / regexp_data.PROPERTY_HEADER)
             _generate_currency_digits(cldr[1], data / "currency_digits.rs")
+            _generate_numbering_digits(cldr[1], data / "numbering_digits.rs")
             _generate_locale_aliases(cldr[1], data / "locale_aliases.rs")
             display_fields.generate(cldr[1], data / "display_fields.rs")
             display_locale_names.generate(cldr[1], data / "display_locale_names.rs")

@@ -43,8 +43,13 @@ Language needs separate qualification for dialect names and composition
 of language, script, region and variant names.
 
 The [NumberFormat rendering contract](../tests/number-rendering-contract.md)
-also freezes the stock and shipped profiles separately. The contract does
-not move rendering, parts, or ranges off ICU4C.
+freezes the stock and shipped profiles separately. Finite standard decimal
+formatting and parts now use ICU4X when the Rust adapter can represent the
+input. Decimal strings and BigInts retain their significant digits, and
+ordinary Numbers preserve the ICU 78.3 conversion used for explicit
+increments other than 1 or 5. ICU4C still supplies the formatter's options
+and locale resolution, handles unsupported inputs, and renders other
+styles, notations, non-finite values and ranges.
 
 The [date and time contract](../tests/date-time-format-contract.cjs) freezes
 stock Node and the pre-port small-ICU artifact separately. Run it with

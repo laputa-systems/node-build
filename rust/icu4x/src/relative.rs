@@ -74,7 +74,7 @@ impl Separators {
     }
 }
 
-struct RelativeData;
+pub(crate) struct RelativeData;
 
 impl<M: DataMarker> DataProvider<M> for RelativeData
 where
