@@ -1,0 +1,163 @@
+diff --git a/deps/v8/src/objects/js-relative-time-format.cc b/deps/v8/src/objects/js-relative-time-format.cc
+index d9f19ca..1d7fd39 100644
+--- a/deps/v8/src/objects/js-relative-time-format.cc
++++ b/deps/v8/src/objects/js-relative-time-format.cc
+@@ -24,9 +24,6 @@
+ #include "src/objects/managed-inl.h"
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/option-utils.h"
+-#include "unicode/numberformatter.h"
+-#include "unicode/stringpiece.h"
+-#include "unicode/unum.h"
+
+ namespace v8 {
+ namespace internal {
+@@ -54,13 +51,10 @@ class RustRelativeTimeFormatter {
+   using Handle =
+       std::unique_ptr<NodeIcu4xRelativeTime, decltype(&node_icu4x_relative_drop)>;
+
+-  RustRelativeTimeFormatter(Handle handle,
+-                            icu::number::LocalizedNumberFormatter numbers,
+-                            Style style)
+-      : handle(std::move(handle)), numbers(std::move(numbers)), style(style) {}
++  RustRelativeTimeFormatter(Handle handle, Style style)
++      : handle(std::move(handle)), style(style) {}
+
+   const Handle handle;
+-  const icu::number::LocalizedNumberFormatter numbers;
+   const Style style;
+ };
+
+@@ -114,32 +108,24 @@ MaybeDirectHandle<JSRelativeTimeFormat> JSRelativeTimeFormat::New(
+     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+   }
+
+-  UErrorCode status = U_ZERO_ERROR;
+-
+-  icu::Locale icu_locale = r.LegacyLocale();
+-  if (maybe_numberingSystem.FromJust()) {
++  const bool valid_numbering_system = maybe_numberingSystem.FromJust() &&
++      Intl::IsValidNumberingSystem(numbering_system_str);
++  if (valid_numbering_system) {
+     auto nu_extension_it = r.extensions.find("nu");
+     if (nu_extension_it != r.extensions.end() &&
+-        nu_extension_it->second != numbering_system_str &&
+-        Intl::IsValidNumberingSystem(numbering_system_str)) {
+-      icu_locale.setUnicodeKeywordValue("nu", nullptr, status);
+-      DCHECK(U_SUCCESS(status));
++        nu_extension_it->second != numbering_system_str) {
++      r.extensions.erase(nu_extension_it);
+     }
+   }
+   // 12. Let locale be r.[[Locale]].
+-  Maybe<std::string> maybe_locale_str = Intl::ToLanguageTag(icu_locale);
+-  MAYBE_RETURN(maybe_locale_str, MaybeDirectHandle<JSRelativeTimeFormat>());
+-
+   // 13. Set relativeTimeFormat.[[Locale]] to locale.
+   DirectHandle<String> locale_str =
+       isolate->factory()->NewStringFromAsciiChecked(
+-          maybe_locale_str.FromJust().c_str());
++          r.ToTag().c_str());
+
+   // 14. Set relativeTimeFormat.[[NumberingSystem]] to r.[[nu]].
+-  if (maybe_numberingSystem.FromJust() &&
+-      Intl::IsValidNumberingSystem(numbering_system_str)) {
+-    icu_locale.setUnicodeKeywordValue("nu", numbering_system_str, status);
+-    DCHECK(U_SUCCESS(status));
++  if (valid_numbering_system) {
++    r.extensions["nu"] = std::move(numbering_system_str);
+   }
+   // 15. Let dataLocale be r.[[DataLocale]].
+
+@@ -167,17 +153,7 @@ MaybeDirectHandle<JSRelativeTimeFormat> JSRelativeTimeFormat::New(
+
+   // 23. Let relativeTimeFormat.[[NumberFormat]] be
+   //     ? Construct(%NumberFormat%, « nfLocale, nfOptions »).
+-  const bool posix = std::string_view(icu_locale.getLanguage()) == "en" &&
+-                     std::string_view(icu_locale.getCountry()) == "US" &&
+-                     std::string_view(icu_locale.getVariant()) == "POSIX";
+-  auto numbers = icu::number::NumberFormatter::with()
+-                     .precision(icu::number::Precision::maxFraction(posix ? 6 : 3))
+-                     .roundingMode(UNUM_ROUND_HALFEVEN)
+-                     .grouping(UNUM_GROUPING_OFF)
+-                     .locale(icu::Locale::getRoot());
+-  auto maybe_tag = Intl::ToLanguageTag(icu_locale);
+-  MAYBE_RETURN(maybe_tag, MaybeDirectHandle<JSRelativeTimeFormat>());
+-  const std::string tag = maybe_tag.FromJust();
++  const std::string tag = r.ToTag();
+   RustRelativeTimeFormatter::Handle rust_format(
+       node_icu4x_relative_new(tag.data(), tag.size(),
+                               static_cast<uint32_t>(style_enum)),
+@@ -193,7 +169,7 @@ MaybeDirectHandle<JSRelativeTimeFormat> JSRelativeTimeFormat::New(
+
+   auto managed_formatter = Managed<RustRelativeTimeFormatter>::From(
+       isolate, 0, std::make_shared<RustRelativeTimeFormatter>(
+-                      std::move(rust_format), std::move(numbers), style_enum));
++                      std::move(rust_format), style_enum));
+
+   DirectHandle<JSRelativeTimeFormat> relative_time_format_holder =
+       Cast<JSRelativeTimeFormat>(
+@@ -311,15 +287,13 @@ bool GetRelativeUnit(DirectHandle<String> unit, Unit* unit_enum) {
+ }
+
+ struct RelativeResult {
+-  std::vector<std::pair<uint32_t, icu::UnicodeString>> pattern;
++  std::vector<std::pair<uint32_t, std::string>> pattern;
+   Unit unit;
+ };
+
+ void AppendPart(void* context, uint32_t kind, const char* text, size_t length) {
+   auto& parts = static_cast<RelativeResult*>(context)->pattern;
+-  CHECK_LE(length, static_cast<size_t>(INT32_MAX));
+-  parts.emplace_back(kind, icu::UnicodeString::fromUTF8(icu::StringPiece(
+-                               text, static_cast<int32_t>(length))));
++  parts.emplace_back(kind, std::string(text, length));
+ }
+
+ template <typename T>
+@@ -352,16 +326,10 @@ MaybeDirectHandle<T> FormatCommon(
+                       unit));
+   }
+   const auto* formatter = format->rust_formatter()->raw();
+-  UErrorCode status = U_ZERO_ERROR;
+-  auto formatted = formatter->numbers.formatDouble(std::abs(number), status);
+-  NodeIcu4xPluralOperands operands;
+-  formatted.getPluralOperands(operands, status);
+-  const std::string digits = formatted.toDecimalNumber<std::string>(status);
+-  if (U_FAILURE(status) ||
+-      !node_icu4x_relative_format(
++  if (!node_icu4x_relative_format(
+           formatter->handle.get(), static_cast<uint32_t>(result.unit), number,
+-          format->numeric() == JSRelativeTimeFormat::Numeric::AUTO, &operands,
+-          digits.data(), digits.size(), AppendPart, &result)) {
++          format->numeric() == JSRelativeTimeFormat::Numeric::AUTO,
++          AppendPart, &result)) {
+     THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+   }
+   return format_to_result(isolate, result);
+@@ -369,11 +337,11 @@ MaybeDirectHandle<T> FormatCommon(
+
+ MaybeDirectHandle<String> FormatToString(
+     Isolate* isolate, const RelativeResult& result) {
+-  icu::UnicodeString text;
++  std::string text;
+   for (const auto& part : result.pattern) {
+     text.append(part.second);
+   }
+-  return Intl::ToString(isolate, text);
++  return isolate->factory()->NewStringFromUtf8(text);
+ }
+
+ MaybeDirectHandle<JSArray> FormatToJSArray(
+@@ -383,9 +351,9 @@ MaybeDirectHandle<JSArray> FormatToJSArray(
+   DirectHandle<String> unit = UnitAsString(isolate, result.unit);
+   int index = 0;
+   for (const auto& [kind, part] : result.pattern) {
+-    if (part.isEmpty()) continue;
++    if (part.empty()) continue;
+     DirectHandle<String> text;
+-    ASSIGN_RETURN_ON_EXCEPTION(isolate, text, Intl::ToString(isolate, part));
++    ASSIGN_RETURN_ON_EXCEPTION(isolate, text, factory->NewStringFromUtf8(part));
+     if (kind == 0) {
+       Intl::AddElement(isolate, array, index++, factory->literal_string(), text);
+     } else {

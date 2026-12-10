@@ -5,6 +5,7 @@ use std::{
     sync::OnceLock,
 };
 
+use fixed_decimal::{SignedRoundingMode, UnsignedRoundingMode};
 use icu_decimal::{
     DecimalFormatter, DecimalFormatterPreferences, input::Decimal,
     options::GroupingStrategy, parts, provider::DecimalSymbolsV1,
@@ -49,6 +50,7 @@ pub struct RelativeTime {
     decimals: DecimalFormatter,
     numbering_system: String,
     separators: Separators,
+    max_fraction: i16,
 }
 
 #[derive(Debug)]
@@ -215,11 +217,12 @@ impl RelativeTime {
         let patterns = load_style(&(&locale).into(), style)?;
         let decimals = DecimalFormatter::try_new_unstable(&RelativeData, prefs, options)?;
         let plurals = PluralRules::new(locale, false)?;
-        Ok(Self { plurals, patterns, decimals, numbering_system, separators })
+        Ok(Self { plurals, patterns, decimals, numbering_system, separators,
+                  max_fraction: if posix { 6 } else { 3 } })
     }
 
-    fn format(&self, unit: usize, offset: f64, auto: bool, operands: &[f64; 7],
-              digits: &str, mut emit: impl FnMut(u32, &str)) -> Option<()> {
+    fn format(&self, unit: usize, offset: f64, auto: bool,
+              mut emit: impl FnMut(u32, &str)) -> Option<()> {
         let patterns = self.patterns.get(unit)?.get();
         if auto && offset.abs() < 2.1 {
             let index = (offset * 100.0).round() as i16;
@@ -233,7 +236,8 @@ impl RelativeTime {
             }
         }
         let variants = if offset.is_sign_negative() { &patterns.past } else { &patterns.future };
-        let category = self.plurals.category(operands);
+        let (decimal, operands) = rounded_offset(offset, self.max_fraction)?;
+        let category = self.plurals.category(&operands);
         let (_, pattern) = variants.elements.get_by_category(category);
         let mut number = None;
         for part in pattern.iter() {
@@ -241,7 +245,6 @@ impl RelativeTime {
                 PatternItem::Literal(text) => emit(0, text),
                 PatternItem::Placeholder(_) => {
                     if number.is_none() {
-                        let decimal: Decimal = digits.replace("E+", "E").parse().ok()?;
                         let mut output = NumberParts::default();
                         self.decimals.format(&decimal).write_to_parts(&mut output).ok()?;
                         number = Some(output.parts);
@@ -253,6 +256,44 @@ impl RelativeTime {
             }
         }
         Some(())
+    }
+}
+
+fn rounded_offset(offset: f64, max_fraction: i16) -> Option<(Decimal, [f64; 7])> {
+    let mut decimal: Decimal = offset.abs().to_string().parse().ok()?;
+    decimal.round_with_mode(
+        -max_fraction, SignedRoundingMode::Unsigned(UnsignedRoundingMode::HalfEven),
+    );
+    decimal.trim_end();
+    let integer = (0..=decimal.nonzero_magnitude_start().min(17))
+        .rev()
+        .fold(0_u64, |acc, pos| 10 * acc + u64::from(decimal.digit_at(pos)));
+    let width = -decimal.nonzero_magnitude_end().min(0);
+    let fraction = (1..=width)
+        .fold(0_u64, |acc, pos| 10 * acc + u64::from(decimal.digit_at(-pos)));
+    let n = decimal.to_string().parse().ok()?;
+    Some((decimal, [n, integer as f64, f64::from(width), f64::from(width),
+                    fraction as f64, fraction as f64, 0.0]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rounded_offset;
+
+    #[test]
+    fn relative_offsets_round_half_even_before_plural_selection() {
+        let (decimal, operands) = rounded_offset(-1.0025, 3).unwrap();
+        assert_eq!(decimal.to_string(), "1.002");
+        assert_eq!(operands, [1.002, 1.0, 3.0, 3.0, 2.0, 2.0, 0.0]);
+        let (decimal, operands) = rounded_offset(1.0035, 3).unwrap();
+        assert_eq!(decimal.to_string(), "1.004");
+        assert_eq!(operands[4], 4.0);
+        let (decimal, operands) = rounded_offset(1.0005, 3).unwrap();
+        assert_eq!(decimal.to_string(), "1");
+        assert_eq!(operands, [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let (decimal, operands) = rounded_offset(1.0005, 6).unwrap();
+        assert_eq!(decimal.to_string(), "1.0005");
+        assert_eq!(operands, [1.0005, 1.0, 4.0, 4.0, 5.0, 5.0, 0.0]);
     }
 }
 
@@ -315,28 +356,20 @@ pub unsafe extern "C" fn node_icu4x_relative_numbering_system(
 ///
 /// # Safety
 /// Non-null aligned inputs must remain live and shared-readable for the call.
-/// Digits must point to `length` readable bytes in one allocation.
 /// The callback may not unwind or retain the borrowed bytes past the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn node_icu4x_relative_format(
     format: *const RelativeTime, unit: u32, offset: f64, auto: bool,
-    operands: *const [f64; 7], digits: *const c_char, length: usize,
     part: Option<Part>, context: *mut c_void,
 ) -> bool {
     let Some(part) = part else { return false };
-    if format.is_null() || !format.is_aligned() || operands.is_null() || !operands.is_aligned()
-        || digits.is_null() || length == 0 || length > isize::MAX as usize {
+    if format.is_null() || !format.is_aligned() || !offset.is_finite() {
         return false;
     }
     panic::catch_unwind(|| {
         // SAFETY: the caller keeps the formatter live and shared-readable.
         let format = unsafe { &*format };
-        // SAFETY: the caller provides a shared-readable vector of seven doubles.
-        let operands = unsafe { &*operands };
-        // SAFETY: the caller provides the rounded decimal bytes.
-        let bytes = unsafe { slice::from_raw_parts(digits.cast::<u8>(), length) };
-        let Ok(digits) = str::from_utf8(bytes) else { return false };
-        format.format(unit as usize, offset, auto, operands, digits, |kind, text| {
+        format.format(unit as usize, offset, auto, |kind, text| {
             // SAFETY: the caller supplies a callback that only borrows the bytes.
             unsafe { part(context, kind, text.as_ptr().cast::<c_char>(), text.len()) }
         }).is_some()

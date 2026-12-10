@@ -130,6 +130,12 @@ PluralRules resolves locales against the cardinal locale inventory in locked
 CLDR data rather than enumerating ICU resources at startup. The root entry
 supplies rules but is not itself an available locale.
 
+RelativeTimeFormat rounds the absolute offset with Rust's fixed-point decimal
+arithmetic before selecting the pattern and writing localized number parts.
+It retains half-even rounding to three fraction digits (six for POSIX English)
+and derives plural operands from the rounded decimal, without an ICU4C
+number formatter.
+
 The streaming TextDecoder contract freezes stock Node 26.14.0 and the
 published small-ICU runtime separately. Run `node tests/text-decoder-contract.cjs`
 with `LC_ALL=C` and without `NODE_ICU_DATA` or `NODE_OPTIONS`. Its per-encoding

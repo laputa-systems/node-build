@@ -232,8 +232,6 @@ bool node_icu4x_relative_numbering_system(const NodeIcu4xRelativeTime* format,
                                          char (*output)[9]);
 bool node_icu4x_relative_format(const NodeIcu4xRelativeTime* format,
                               uint32_t unit, double offset, bool numeric_auto,
-                              const NodeIcu4xPluralOperands* operands,
-                              const char* digits, size_t length,
                               NodeIcu4xRelativePart part, void* context);
 
 typedef struct {
