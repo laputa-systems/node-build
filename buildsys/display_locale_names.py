@@ -66,6 +66,9 @@ def generate(cldr: Path, output: Path) -> None:
         calendars: dict[str, dict[str, str]] = {}
         scripts: dict[str, dict[str, str]] = {}
         currencies: dict[str, dict[str, str]] = {}
+        languages: dict[str, dict[str, str]] = {}
+        variants: dict[str, dict[str, str]] = {}
+        patterns: dict[str, dict[str, str]] = {}
         for path in archive.namelist():
             if path.startswith("cldr-numbers-full/main/") and path.endswith("/currencies.json"):
                 locale = path.split("/")[2]
@@ -84,20 +87,33 @@ def generate(cldr: Path, output: Path) -> None:
                 stock_spelling = locale.split("-")[0] == "en" or locale == "hi-Latn"
                 if stock_spelling and scripts[locale].get("Saur") == "Saurashtra":
                     scripts[locale]["Saur"] = "Sourashtra"
+            elif path.endswith("/languages.json"):
+                languages[locale] = read(path)["main"][locale]["localeDisplayNames"]["languages"]
+            elif path.endswith("/variants.json"):
+                variants[locale] = read(path)["main"][locale]["localeDisplayNames"]["variants"]
             elif path.endswith("/localeDisplayNames.json"):
-                types = read(path)["main"][locale]["localeDisplayNames"].get("types", {})
+                names = read(path)["main"][locale]["localeDisplayNames"]
+                types = names.get("types", {})
                 calendars[locale] = {key: name for key, name in types.get("calendar", {}).items() if key != "core"}
+                patterns[locale] = names.get("localeDisplayPattern", {})
 
     with output.open("w", encoding="utf-8") as rust:
         for kind, bundles, aliases in (
             ("region", regions, REGION_ALIASES), ("calendar", calendars, {}),
             ("script", scripts, {}), ("currency", currencies, {}),
+            ("language", languages, {}), ("variant", variants, {}), ("pattern", patterns, {}),
         ):
             codes, labels, rows, index = _tables(bundles, parents, likely, defaults, aliases)
             rust.write(f"mod {kind} {{\n")
             rust.write(f"pub const CODES: &[&str] = &{json.dumps(codes)};\n")
-            rust.write("pub const LABELS: &[&str] = &[\n")
+            rust.write("pub const LABELS: &str = concat!(\n")
             rust.writelines(f"    {json.dumps(label, ensure_ascii=False)},\n" for label in labels)
+            offsets = [0]
+            for label in labels:
+                offsets.append(offsets[-1] + len(label.encode("utf-8")))
+            rust.write(");\npub const LABEL_OFFSETS: &[u32] = &[\n")
+            for start in range(0, len(offsets), 12):
+                rust.write(f"    {', '.join(map(str, offsets[start:start + 12]))},\n")
             rust.write(f"];\npub const ROWS: &[[u16; {len(codes)}]] = &[\n")
             rust.writelines(f"    {list(row)},\n" for row in rows)
             rust.write("];\npub const LOCALES: &[(&str, (usize, usize))] = &[\n")

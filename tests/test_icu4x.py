@@ -59,6 +59,10 @@ class ICU4XProducerTest(unittest.TestCase):
                 '{"main":{"en":{"localeDisplayNames":{"types":{"calendar":{"roc":"Minguo","core":"not a calendar"}}}}}}',
             )
             archive.writestr(
+                "cldr-localenames-full/main/fr/languages.json",
+                '{"main":{"fr":{"localeDisplayNames":{"languages":{"de":"allemand","es":"espagnol","fr":"français"}}}}}',
+            )
+            archive.writestr(
                 "cldr-localenames-full/main/en/scripts.json",
                 '{"main":{"en":{"localeDisplayNames":{"scripts":{"Saur":"Saurashtra"}}}}}',
             )
@@ -193,6 +197,9 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertIn('"Saurashtra"', names)
         self.assertIn('"US Dollar"', names)
         self.assertNotIn('"not a calendar"', names)
+        language = names.split("mod language {", 1)[1].split("mod variant {", 1)[0]
+        self.assertIn('concat!(\n    "",\n    "allemand",\n    "espagnol",\n    "français",', language)
+        self.assertIn("LABEL_OFFSETS: &[u32] = &[\n    0, 0, 8, 16, 25,", language)
         keywords = result.with_name("node-collation-keywords.h").read_text()
         self.assertIn('kAllCollations = "compat emoji eor phonebk"', keywords)
         self.assertIn('kRootCollations = "emoji eor"', keywords)

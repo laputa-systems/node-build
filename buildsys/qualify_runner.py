@@ -161,6 +161,20 @@ def check_temporal_zoneinfo_contract(node: Path, work: Path, tests: Path) -> smo
     )
 
 
+def check_display_language_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    env = {**os.environ, "LC_ALL": "C"}
+    env.pop("NODE_ICU_DATA", None)
+    env.pop("NODE_OPTIONS", None)
+    return _check_contract(
+        node, work, tests, "display-language", "display-language-contract",
+        "language naming", env=env, baseline="small-icu",
+    )
+
+
+def check_transcode_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    return _check_contract(node, work, tests, "transcode", "transcode-contract", "Buffer transcoding")
+
+
 def _check_contract(
     node: Path, work: Path, tests: Path, feature: str, name: str, description: str,
     flags: tuple[str, ...] = (),
@@ -232,6 +246,8 @@ def qualify(repo_root: Path, triple: str) -> dict:
     smoke_findings.append(check_display_fields_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_display_region_calendar_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_temporal_zoneinfo_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_transcode_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_display_language_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     reloc_findings = relocate.verify_relocation(
         extracted,
         work / "reloc-a",

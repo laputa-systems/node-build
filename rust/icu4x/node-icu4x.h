@@ -21,6 +21,17 @@ enum {
 uint8_t node_icu4x_currency_digits(uint8_t first, uint8_t second, uint8_t third);
 
 enum {
+  NODE_ICU4X_ASCII,
+  NODE_ICU4X_LATIN1,
+  NODE_ICU4X_UTF8,
+  NODE_ICU4X_UTF16LE,
+};
+
+/* Returns the number of output bytes, or -1 on failure. */
+ptrdiff_t node_icu4x_transcode(uint32_t from, uint32_t to, const uint8_t* input,
+                               size_t len, uint8_t* output, size_t capacity);
+
+enum {
   NODE_ICU4X_ROUND_RETRY_EXACT = -2,
   NODE_ICU4X_ROUND_INEXACT = -1,
   NODE_ICU4X_ROUND_TOWARD_ZERO = 0,
@@ -160,6 +171,13 @@ enum {
 NodeIcu4xDisplayLocaleName node_icu4x_display_locale_name(
     const char* locale, size_t locale_len, const char* code, size_t code_len,
     uint32_t kind, bool short_style);
+
+typedef void (*NodeIcu4xDisplayLanguageSink)(void*, const char*, size_t);
+
+bool node_icu4x_display_language(
+    const char* locale, size_t locale_len, const char* id, size_t id_len,
+    bool short_style, bool dialect, bool fallback, bool has_language_data,
+    bool has_region_data, NodeIcu4xDisplayLanguageSink sink, void* context);
 
 #ifdef __cplusplus
 }

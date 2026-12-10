@@ -100,7 +100,7 @@ def configure_env(recipe: dict) -> dict[str, str]:
     return env
 
 
-PATCH_LEVEL = 4
+PATCH_LEVEL = 5
 GRAPHEME_PATCH = Path(__file__).resolve().parents[1] / "patches/node/icu4x-graphemes.patch"
 SEGMENTER_PATCH = GRAPHEME_PATCH.with_name("icu4x-segmenter.patch")
 NORMALIZATION_PATCH = GRAPHEME_PATCH.with_name("icu4x-normalization.patch")
@@ -117,8 +117,10 @@ ROUNDING_PATCH = GRAPHEME_PATCH.with_name("icu4x-decimal-rounding.patch")
 DURATION_PATCH = GRAPHEME_PATCH.with_name("icu4x-duration-format.patch")
 DISPLAY_NAMES_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-names.patch")
 DISPLAY_REGION_CALENDAR_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-region-calendar.patch")
+DISPLAY_LANGUAGE_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-language.patch")
 TEMPORAL_ZONEINFO_PATCH = GRAPHEME_PATCH.with_name("icu4x-temporal-zoneinfo.patch")
 TRACING_PATCH = GRAPHEME_PATCH.with_name("icu4x-tracing.patch")
+TRANSCODE_PATCH = GRAPHEME_PATCH.with_name("icu4x-transcode.patch")
 REGEXP_CASE_DATA = "node-regexp-case-data.h"
 
 PRODUCT_PATCHES = (
@@ -149,6 +151,25 @@ HELP_PATCHES = (
 ICU_PATCHES = (
     (
         "tools/icu/icu_small.json",
+        """    "brkitr": "locales",
+    "coll": "locales",
+    "curr": "locales",
+    "lang": "none",
+    "rbnf": "none",
+    "region": "none",
+    "zone": "locales",
+    "converters": "none",
+    "stringprep": "locales",
+    "translit": "locales",
+    "brkfiles": "leavealone",
+    "brkdict": "leavealone",
+    "confusables": "none",
+    "unit": "locales"
+  },
+  "remove": [
+    "cnvalias.icu",
+    "postalCodeData.res",
+    "genderList.res",""",
         """    "brkitr": "none",
     "coll": "locales",
     "curr": "locales",
@@ -169,25 +190,6 @@ ICU_PATCHES = (
     "postalCodeData.res",
     "genderList.res",
     "brkitr/root.res",""",
-        """    "brkitr": "locales",
-    "coll": "locales",
-    "curr": "locales",
-    "lang": "none",
-    "rbnf": "none",
-    "region": "none",
-    "zone": "locales",
-    "converters": "none",
-    "stringprep": "locales",
-    "translit": "locales",
-    "brkfiles": "leavealone",
-    "brkdict": "leavealone",
-    "confusables": "none",
-    "unit": "locales"
-  },
-  "remove": [
-    "cnvalias.icu",
-    "postalCodeData.res",
-    "genderList.res",""",
     ),
 )
 
@@ -255,9 +257,11 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, DURATION_PATCH)
     _apply_patch(target, DISPLAY_NAMES_PATCH)
     _apply_patch(target, DISPLAY_REGION_CALENDAR_PATCH)
+    _apply_patch(target, DISPLAY_LANGUAGE_PATCH)
     _apply_patch(target, TEMPORAL_ZONEINFO_PATCH)
     _apply_patch(target, TRACING_PATCH)
     _apply_patch(target, COLLATION_KEYWORDS_PATCH)
+    _apply_patch(target, TRANSCODE_PATCH)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
@@ -346,9 +350,11 @@ def recipe_fingerprint(recipe: dict) -> str:
             "duration_patch_sha256": hashing.sha256_file(DURATION_PATCH),
             "display_names_patch_sha256": hashing.sha256_file(DISPLAY_NAMES_PATCH),
             "display_region_calendar_patch_sha256": hashing.sha256_file(DISPLAY_REGION_CALENDAR_PATCH),
+            "display_language_patch_sha256": hashing.sha256_file(DISPLAY_LANGUAGE_PATCH),
             "temporal_zoneinfo_patch_sha256": hashing.sha256_file(TEMPORAL_ZONEINFO_PATCH),
             "tracing_patch_sha256": hashing.sha256_file(TRACING_PATCH),
             "collation_keywords_patch_sha256": hashing.sha256_file(COLLATION_KEYWORDS_PATCH),
+            "transcode_patch_sha256": hashing.sha256_file(TRANSCODE_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -490,9 +496,9 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         NORMALIZATION_PATCH.name, CASING_PATCH.name, PROPERTIES_PATCH.name,
         REGEXP_PATCH.name, COLLATION_PATCH.name, LIST_PATCH.name, PLURAL_PATCH.name,
         RELATIVE_PATCH.name, NUMBER_PATCH.name, ROUNDING_PATCH.name, DURATION_PATCH.name,
-        DISPLAY_NAMES_PATCH.name, DISPLAY_REGION_CALENDAR_PATCH.name,
+        DISPLAY_NAMES_PATCH.name, DISPLAY_REGION_CALENDAR_PATCH.name, DISPLAY_LANGUAGE_PATCH.name,
         TEMPORAL_ZONEINFO_PATCH.name, TRACING_PATCH.name,
-        COLLATION_KEYWORDS_PATCH.name,
+        COLLATION_KEYWORDS_PATCH.name, TRANSCODE_PATCH.name,
     ]
     details = {
         "built_node": str(binary),

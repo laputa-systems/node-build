@@ -1,0 +1,117 @@
+--- a/deps/v8/src/objects/js-display-names.cc
++++ b/deps/v8/src/objects/js-display-names.cc
+@@ -23,5 +23,4 @@
+ #include "unicode/dtfmtsym.h"
+ #include "unicode/localebuilder.h"
+-#include "unicode/locdspnm.h"
+ #include "unicode/measfmt.h"
+ #include "unicode/timezone.h"
+@@ -65,12 +64,8 @@
+ }
+ 
+-UDisplayContext ToUDisplayContext(JSDisplayNames::Style style) {
+-  switch (style) {
+-    case JSDisplayNames::Style::kLong:
+-      return UDISPCTX_LENGTH_FULL;
+-    case JSDisplayNames::Style::kShort:
+-    case JSDisplayNames::Style::kNarrow:
+-      return UDISPCTX_LENGTH_SHORT;
+-  }
++bool HasNameData(const char* package, const char* locale) {
++  UErrorCode status = U_ZERO_ERROR;
++  ures_close(ures_openDirect(package, locale, &status));
++  return U_SUCCESS(status);
+ }
+ 
+@@ -92,42 +87,22 @@
+ namespace {
+ 
+-class LocaleDisplayNamesCommon : public DisplayNamesInternal {
+- public:
+-  LocaleDisplayNamesCommon(const icu::Locale& locale,
+-                           JSDisplayNames::Style style, bool fallback,
+-                           bool dialect)
+-      : style_(style) {
+-    UDisplayContext sub =
+-        fallback ? UDISPCTX_SUBSTITUTE : UDISPCTX_NO_SUBSTITUTE;
+-    UDisplayContext dialect_context =
+-        dialect ? UDISPCTX_DIALECT_NAMES : UDISPCTX_STANDARD_NAMES;
+-    UDisplayContext display_context[] = {ToUDisplayContext(style_),
+-                                         dialect_context,
+-                                         UDISPCTX_CAPITALIZATION_NONE, sub};
+-    ldn_.reset(
+-        icu::LocaleDisplayNames::createInstance(locale, display_context, 4));
+-  }
+-
+-  ~LocaleDisplayNamesCommon() override = default;
+-
+-  icu::Locale locale() const override { return ldn_->getLocale(); }
+-
+- protected:
+-  icu::LocaleDisplayNames* locale_display_names() const { return ldn_.get(); }
+-
+- private:
+-  std::unique_ptr<icu::LocaleDisplayNames> ldn_;
+-  JSDisplayNames::Style style_;
+-};
+-
+-class LanguageNames : public LocaleDisplayNamesCommon {
++class LanguageNames : public DisplayNamesInternal {
+  public:
+   LanguageNames(const icu::Locale& locale, JSDisplayNames::Style style,
+                 bool fallback, bool dialect)
+-      : LocaleDisplayNamesCommon(locale, style, fallback, dialect) {}
++      : locale_(locale),
++        language_tag_(Intl::ToLanguageTag(locale).FromJust()),
++        short_style_(style != JSDisplayNames::Style::kLong),
++        fallback_(fallback),
++        dialect_(dialect),
++        has_language_data_(
++            HasNameData(U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "lang", "root")),
++        has_region_data_(
++            HasNameData(U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "region", "root")) {}
+ 
+   ~LanguageNames() override = default;
+ 
+   const char* type() const override { return "language"; }
++  icu::Locale locale() const override { return locale_; }
+ 
+   Maybe<icu::UnicodeString> of(Isolate* isolate,
+@@ -149,6 +124,4 @@
+     // 1.c Set code to CanonicalizeUnicodeLocaleId(code).
+     l.canonicalize(status);
+-    std::string checked = l.toLanguageTag<std::string>(status);
+-
+     if (U_FAILURE(status)) {
+       THROW_NEW_ERROR(isolate,
+@@ -157,8 +130,29 @@
+ 
+     icu::UnicodeString result;
+-    locale_display_names()->localeDisplayName(checked.c_str(), result);
++    const std::string_view id(l.getBaseName());
++    if (!node_icu4x_display_language(
++            language_tag_.data(), language_tag_.size(), id.data(), id.size(),
++            short_style_, dialect_, fallback_, has_language_data_,
++            has_region_data_,
++            [](void* context, const char* data, size_t size) {
++              *static_cast<icu::UnicodeString*>(context) =
++                  icu::UnicodeString::fromUTF8(
++                      icu::StringPiece(data, static_cast<int32_t>(size)));
++            },
++            &result)) {
++      result.setToBogus();
++    }
+ 
+     return Just(result);
+   }
++
++ private:
++  icu::Locale locale_;
++  std::string language_tag_;
++  bool short_style_;
++  bool fallback_;
++  bool dialect_;
++  bool has_language_data_;
++  bool has_region_data_;
+ };
+ 

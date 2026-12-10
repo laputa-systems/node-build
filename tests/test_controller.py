@@ -444,22 +444,18 @@ class PatchTest(unittest.TestCase):
 
 
 class IcuBreakDataPatchTest(unittest.TestCase):
-    def test_small_icu_filter_keeps_break_iterator_data(self):
+    def test_small_icu_filter_restores_upstream_break_data_removal(self):
         from buildsys import node as node_driver
 
         (relative, old, new), = node_driver.ICU_PATCHES
         self.assertEqual(relative, "tools/icu/icu_small.json")
-        # The unpatched filter drops every break iterator, and V8's Intl.Segmenter then crashes.
-        self.assertIn('"brkitr/root.res"', old)
-        self.assertIn('"brkitr": "none"', old)
-        self.assertNotIn('"brkitr/root.res"', new)
-        for tree in ("brkitr", "brkfiles", "brkdict"):
-            self.assertNotIn(f'"{tree}": "none"', new)
+        self.assertNotIn('"brkitr/root.res"', old)
+        self.assertIn('"brkitr": "locales"', old)
         document = json.loads('{"trees": {\n' + new.rstrip(",") + '\n]}')
-        self.assertEqual(document["trees"]["brkitr"], "locales")
-        self.assertEqual(document["trees"]["brkfiles"], "leavealone")
-        self.assertEqual(document["trees"]["brkdict"], "leavealone")
-        self.assertNotIn("brkitr/root.res", document["remove"])
+        self.assertEqual(document["trees"]["brkitr"], "none")
+        self.assertEqual(document["trees"]["brkfiles"], "none")
+        self.assertEqual(document["trees"]["brkdict"], "none")
+        self.assertIn("brkitr/root.res", document["remove"])
 
 
 class ExtractedSourceTest(unittest.TestCase):
@@ -503,8 +499,9 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.DURATION_PATCH),
                     (source, node.DISPLAY_NAMES_PATCH),
                     (source, node.DISPLAY_REGION_CALENDAR_PATCH),
+                    (source, node.DISPLAY_LANGUAGE_PATCH),
                     (source, node.TEMPORAL_ZONEINFO_PATCH), (source, node.TRACING_PATCH),
-                    (source, node.COLLATION_KEYWORDS_PATCH),
+                    (source, node.COLLATION_KEYWORDS_PATCH), (source, node.TRANSCODE_PATCH),
                     (source, node.NORMALIZATION_PATCH), (source, node.CASING_PATCH),
                     (source, node.PROPERTIES_PATCH),
                     (source, node.REGEXP_PATCH), (source, node.COLLATION_PATCH),
@@ -514,8 +511,9 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.DURATION_PATCH),
                     (source, node.DISPLAY_NAMES_PATCH),
                     (source, node.DISPLAY_REGION_CALENDAR_PATCH),
+                    (source, node.DISPLAY_LANGUAGE_PATCH),
                     (source, node.TEMPORAL_ZONEINFO_PATCH), (source, node.TRACING_PATCH),
-                    (source, node.COLLATION_KEYWORDS_PATCH),
+                    (source, node.COLLATION_KEYWORDS_PATCH), (source, node.TRANSCODE_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -654,17 +652,19 @@ class ConfigureMarkerTest(unittest.TestCase):
             "duration_patch_sha256": hashlib.sha256(node.DURATION_PATCH.read_bytes()).hexdigest(),
             "display_names_patch_sha256": hashlib.sha256(node.DISPLAY_NAMES_PATCH.read_bytes()).hexdigest(),
             "display_region_calendar_patch_sha256": hashlib.sha256(node.DISPLAY_REGION_CALENDAR_PATCH.read_bytes()).hexdigest(),
+            "display_language_patch_sha256": hashlib.sha256(node.DISPLAY_LANGUAGE_PATCH.read_bytes()).hexdigest(),
             "temporal_zoneinfo_patch_sha256": hashlib.sha256(node.TEMPORAL_ZONEINFO_PATCH.read_bytes()).hexdigest(),
             "tracing_patch_sha256": hashlib.sha256(node.TRACING_PATCH.read_bytes()).hexdigest(),
             "collation_keywords_patch_sha256": hashlib.sha256(node.COLLATION_KEYWORDS_PATCH.read_bytes()).hexdigest(),
-            "patch_level": 4,
+            "transcode_patch_sha256": hashlib.sha256(node.TRANSCODE_PATCH.read_bytes()).hexdigest(),
+            "patch_level": 5,
             "recipe": recipe,
         }, sort_keys=True).encode()
         fingerprint = hashlib.sha256(serialized).hexdigest()
         self.assertEqual(node.recipe_fingerprint(recipe), fingerprint)
         self.assertEqual(node.recipe_fingerprint(dict(reversed(list(recipe.items())))), fingerprint)
         self.assertNotEqual(node.recipe_fingerprint({**recipe, "cflags": ["-g"]}), fingerprint)
-        with patch.object(node, "PATCH_LEVEL", 5):
+        with patch.object(node, "PATCH_LEVEL", 6):
             self.assertNotEqual(node.recipe_fingerprint(recipe), fingerprint)
 
     def test_configure_receipt_follows_only_a_successful_command(self):

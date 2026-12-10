@@ -11,8 +11,7 @@
  #include "unicode/uscript.h"
  
  namespace v8 {
-@@ -160,131 +162,125 @@
-   }
+@@ -161,130 +163,124 @@
  };
  
 -class RegionNames : public LocaleDisplayNamesCommon {

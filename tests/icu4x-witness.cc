@@ -21,6 +21,25 @@ static bool Matches(const std::vector<uint16_t>& units,
 
 int main(int argc, char** argv) {
   if (argc != 2) return 2;
+  const uint8_t malformed[] = {0xff};
+  uint8_t transcoded[3] = {};
+  if (node_icu4x_transcode(NODE_ICU4X_UTF8, NODE_ICU4X_UTF8,
+                          malformed, 0, transcoded, 0) != 0 ||
+      node_icu4x_transcode(NODE_ICU4X_UTF8, NODE_ICU4X_UTF8,
+                          malformed, sizeof(malformed), transcoded, 2) != -1 ||
+      node_icu4x_transcode(NODE_ICU4X_UTF8, NODE_ICU4X_UTF8,
+                          malformed, std::numeric_limits<size_t>::max(),
+                          transcoded, sizeof(transcoded)) != -1 ||
+      node_icu4x_transcode(NODE_ICU4X_UTF8, NODE_ICU4X_UTF8,
+                          malformed, sizeof(malformed), transcoded,
+                          sizeof(transcoded)) != 3 ||
+      transcoded[0] != 0xef || transcoded[1] != 0xbf ||
+      transcoded[2] != 0xbd) {
+    std::cerr << "Buffer transcoding ABI witness failed\n";
+    return 1;
+  }
+  std::cout << "Buffer transcoding ABI passed\n";
+
   uint32_t output = 99;
   const uint16_t input = 'a';
   if (node_icu4x_segment_boundaries(NODE_ICU4X_GRAPHEME, &input, 1, &output, 1) != -1 ||
@@ -127,6 +146,22 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::cout << "DisplayNames script/currency ABI passed\n";
+
+  std::string language;
+  const auto save_language = [](void* context, const char* data, size_t size) {
+    static_cast<std::string*>(context)->assign(data, size);
+  };
+  if (!node_icu4x_display_language(
+          "en", 2, "de_CH_1901", 10, false, true, false, true, true,
+          save_language, &language) ||
+      language != "Swiss High German (Traditional German orthography)" ||
+      node_icu4x_display_language(
+          "en", 2, "de_CH_1901", 10, false, true, false, false, false,
+          save_language, &language)) {
+    std::cerr << "DisplayNames language ABI witness failed\n";
+    return 1;
+  }
+  std::cout << "DisplayNames language ABI passed\n";
 
   std::ifstream corpus(argv[1]);
   if (!corpus) return 2;
