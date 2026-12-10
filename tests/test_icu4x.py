@@ -140,12 +140,16 @@ class ICU4XProducerTest(unittest.TestCase):
             "name": "icu4x-cldr", "version": "48.0.0",
             "url": "https://example.test/cldr.zip",
             "sha256": hashlib.sha256(self.ucd).hexdigest(), "size": len(self.ucd),
+        }, {
+            "name": "icu4x-tzdb", "version": "2026c",
+            "url": "https://example.test/tzdb.tar.gz",
+            "sha256": self.checksum, "size": len(self.crate),
         }]}, self.root / "sources.lock.json")
 
     def acquire(self):
         def download(entry, path):
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(self.crate if path.suffix == ".crate" else self.ucd)
+            path.write_bytes(self.crate if path.suffix in (".crate", ".gz") else self.ucd)
             return path
 
         with patch.object(icu4x.locks, "fetch_input", side_effect=download) as fetch:
@@ -155,6 +159,7 @@ class ICU4XProducerTest(unittest.TestCase):
             ["https://www.unicode.org/Public/17.0.0/ucd/UCD.zip",
              "https://example.test/export.zip",
              "https://example.test/cldr.zip",
+             "https://example.test/tzdb.tar.gz",
              "https://static.crates.io/crates/sample/sample-1.2.3.crate"],
         )
         return paths
@@ -168,8 +173,8 @@ class ICU4XProducerTest(unittest.TestCase):
                 icu4x.build(self.root, TRIPLE, 2)
             fetch.assert_not_called()
             run.assert_not_called()
-        ucd, export, cldr, crate = self.acquire()
-        for path in (ucd, export, cldr, crate):
+        ucd, export, cldr, tzdb, crate = self.acquire()
+        for path in (ucd, export, cldr, tzdb, crate):
             with self.subTest(path=path.name), patch.object(icu4x.subprocess, "run") as run:
                 original = path.read_bytes()
                 path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
@@ -216,6 +221,7 @@ class ICU4XProducerTest(unittest.TestCase):
                 )
                 self.assertEqual(argv[2].read_bytes(), self.ucd)
                 self.assertEqual(argv[3].read_bytes(), self.ucd)
+                self.assertTrue((argv[4] / "sample-1.2.3/Cargo.toml").is_file())
                 data.mkdir()
                 data.joinpath("mod.rs").write_text("generated data")
 

@@ -1,0 +1,172 @@
+--- a/deps/v8/src/objects/js-date-time-format.cc
++++ b/deps/v8/src/objects/js-date-time-format.cc
+@@ -12,6 +12,7 @@
+ #include <utility>
+ #include <vector>
+
++#include "node-icu4x.h"
+ #include "src/base/bit-field.h"
+ #include "src/date/date.h"
+ #include "src/execution/isolate.h"
+@@ -1737,6 +1738,73 @@
+   return result;
+ }
+
++using RustDateParts = std::vector<std::pair<std::string, std::string>>;
++
++std::optional<RustDateParts> TryRustDate(
++    const icu::SimpleDateFormat& format, double milliseconds) {
++  if (!DateCache::TryTimeClip(&milliseconds)) return std::nullopt;
++  const char* calendar = format.getCalendar()->getType();
++  if (strcmp(calendar, "gregorian") != 0 && strcmp(calendar, "iso8601") != 0) {
++    return std::nullopt;
++  }
++  const auto& locale = format.getSmpFmtLocale();
++  auto tag = Intl::ToLanguageTag(locale);
++  if (tag.IsNothing()) return std::nullopt;
++  icu::UnicodeString icu_pattern;
++  format.toPattern(icu_pattern);
++  std::string pattern;
++  icu_pattern.toUTF8String(pattern);
++
++  const auto& zone = format.getCalendar()->getTimeZone();
++  icu::UnicodeString icu_zone;
++  zone.getID(icu_zone);
++  std::string zone_id;
++  icu_zone.toUTF8String(zone_id);
++  int32_t raw_offset;
++  int32_t dst_offset;
++  UErrorCode status = U_ZERO_ERROR;
++  zone.getOffset(milliseconds, false, raw_offset, dst_offset, status);
++  if (U_FAILURE(status)) return std::nullopt;
++  if (zone_id.starts_with("GMT+") || zone_id.starts_with("GMT-") ||
++      zone_id == "GMT") {
++    zone_id.clear();
++  }
++
++  RustDateParts parts;
++  const auto& locale_tag = tag.FromJust();
++  if (!node_icu4x_format_datetime(
++          locale_tag.data(), locale_tag.size(), pattern.data(), pattern.size(),
++          zone_id.data(), zone_id.size(), (raw_offset + dst_offset) / 1000,
++          static_cast<int64_t>(milliseconds),
++          [](void* context, const char* kind, size_t kind_len, const char* value,
++             size_t value_len) {
++            static_cast<RustDateParts*>(context)->emplace_back(
++                std::string(kind, kind_len), std::string(value, value_len));
++          },
++          &parts)) {
++    return std::nullopt;
++  }
++  return parts;
++}
++
++std::optional<RustDateParts> TryRustDateByKind(
++    const icu::SimpleDateFormat& format, int32_t explicit_components,
++    PatternKind kind, JSDateTimeFormat::DateTimeStyle date_style,
++    JSDateTimeFormat::DateTimeStyle time_style, bool explicit_zone,
++    double milliseconds) {
++  if (kind == PatternKind::kDate) return TryRustDate(format, milliseconds);
++  std::unique_ptr<icu::SimpleDateFormat> temporal(GetSimpleDateTimeForTemporal(
++      format, explicit_components, kind, date_style, time_style, explicit_zone));
++  if (!temporal) return std::nullopt;
++  return TryRustDate(*temporal, milliseconds);
++}
++
++icu::UnicodeString RustDateString(const RustDateParts& parts) {
++  std::string text;
++  for (const auto& part : parts) text.append(part.second);
++  return icu::UnicodeString::fromUTF8(text);
++}
++
+ // Apply transformation requested by --icu-british-remove-full-weekday-comma
+ void ApplyBritishRemoveFullWeekdayComma(
+     icu::UnicodeString& result, const icu::SimpleDateFormat& date_format) {
+@@ -1772,7 +1840,11 @@
+   }
+
+   icu::UnicodeString result;
+-  date_format.format(x, result);
++  if (auto parts = TryRustDate(date_format, x)) {
++    result = RustDateString(*parts);
++  } else {
++    date_format.format(x, result);
++  }
+
+   DCHECK_NE(v8_flags.icu_datetime_compat_lang, nullptr);
+   if (strcmp(v8_flags.icu_datetime_compat_lang, "*") == 0 ||
+@@ -1790,6 +1862,16 @@
+ MaybeDirectHandle<String> FormatMillisecondsByKindToString(
+     Isolate* isolate, DirectHandle<JSDateTimeFormat> date_time_format,
+     DirectHandle<Object> value, PatternKind kind, double x) {
++  auto simple = date_time_format->icu_simple_date_format()->raw();
++  if (auto parts = TryRustDateByKind(
++          *simple, date_time_format->explicit_components_in_options(), kind,
++          date_time_format->date_style(), date_time_format->time_style(),
++          date_time_format->has_to_locale_string_time_zone(), x)) {
++    auto result = RustDateString(*parts);
++    result = Replace202F(result);
++    ApplyBritishRemoveFullWeekdayComma(result, *simple);
++    return Intl::ToString(isolate, result);
++  }
+   UErrorCode status = U_ZERO_ERROR;
+   std::optional<icu::UnicodeString> result = CallICUFormat(
+       *(date_time_format->icu_simple_date_format()->raw()),
+@@ -1802,7 +1884,6 @@
+         NewTypeError(MessageTemplate::kInvalidArgumentForTemporal, value));
+   }
+   icu::UnicodeString result_unwrapped = std::move(result).value();
+-  auto simple = date_time_format->icu_simple_date_format()->raw();
+   ApplyBritishRemoveFullWeekdayComma(result_unwrapped, *simple);
+   return Intl::ToString(isolate, result_unwrapped);
+ }
+@@ -3158,10 +3239,39 @@
+     Isolate* isolate, const icu::UnicodeString& formatted,
+     icu::FieldPositionIterator fp_iter, bool output_source);
+
++MaybeDirectHandle<JSArray> RustDateArray(Isolate* isolate,
++                                       const RustDateParts& parts,
++                                       bool output_source, bool replace_space) {
++  Factory* factory = isolate->factory();
++  DirectHandle<JSArray> result = factory->NewJSArray(0);
++  int index = 0;
++  for (const auto& [kind, text] : parts) {
++    auto value = icu::UnicodeString::fromUTF8(text);
++    if (replace_space) value = Replace202F(value);
++    DirectHandle<String> part;
++    ASSIGN_RETURN_ON_EXCEPTION(isolate, part, Intl::ToString(isolate, value));
++    auto type = factory->NewStringFromAsciiChecked(kind.c_str());
++    if (output_source) {
++      Intl::AddElement(isolate, result, index++, type, part,
++                       factory->source_string(), factory->shared_string());
++    } else {
++      Intl::AddElement(isolate, result, index++, type, part);
++    }
++  }
++  return result;
++}
++
+ MaybeDirectHandle<JSArray> FormatMillisecondsByKindToArray(
+     Isolate* isolate, DirectHandle<JSDateTimeFormat> date_time_format,
+     DirectHandle<Object> value, PatternKind kind, double x,
+     bool output_source) {
++  if (auto parts = TryRustDateByKind(
++          *date_time_format->icu_simple_date_format()->raw(),
++          date_time_format->explicit_components_in_options(), kind,
++          date_time_format->date_style(), date_time_format->time_style(),
++          date_time_format->has_to_locale_string_time_zone(), x)) {
++    return RustDateArray(isolate, *parts, output_source, true);
++  }
+   icu::FieldPositionIterator fp_iter;
+   UErrorCode status = U_ZERO_ERROR;
+   auto formatted = CallICUFormat(
+@@ -3205,6 +3315,9 @@
+ MaybeDirectHandle<JSArray> FormatMillisecondsToArray(
+     Isolate* isolate, const icu::SimpleDateFormat& format, double value,
+     bool output_source) {
++  if (auto parts = TryRustDate(format, value)) {
++    return RustDateArray(isolate, *parts, output_source, false);
++  }
+   icu::UnicodeString formatted;
+   icu::FieldPositionIterator fp_iter;
+   UErrorCode status = U_ZERO_ERROR;

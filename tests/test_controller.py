@@ -509,6 +509,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.TEMPORAL_LEGACY_PATCH), (source, node.DEFAULT_TIMEZONE_PATCH),
                     (source, node.LOCALE_METADATA_PATCH),
                     (source, node.NUMBER_RENDERING_PATCH),
+                    (source, node.DATETIME_RENDERING_PATCH),
                     (source, node.NORMALIZATION_PATCH), (source, node.CASING_PATCH),
                     (source, node.PROPERTIES_PATCH),
                     (source, node.REGEXP_PATCH), (source, node.COLLATION_PATCH),
@@ -526,6 +527,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.TEMPORAL_LEGACY_PATCH), (source, node.DEFAULT_TIMEZONE_PATCH),
                     (source, node.LOCALE_METADATA_PATCH),
                     (source, node.NUMBER_RENDERING_PATCH),
+                    (source, node.DATETIME_RENDERING_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -676,6 +678,7 @@ class ConfigureMarkerTest(unittest.TestCase):
             "locale_match_patch_sha256": hashlib.sha256(node.LOCALE_MATCH_PATCH.read_bytes()).hexdigest(),
             "locale_metadata_patch_sha256": hashlib.sha256(node.LOCALE_METADATA_PATCH.read_bytes()).hexdigest(),
             "number_rendering_patch_sha256": hashlib.sha256(node.NUMBER_RENDERING_PATCH.read_bytes()).hexdigest(),
+            "datetime_rendering_patch_sha256": hashlib.sha256(node.DATETIME_RENDERING_PATCH.read_bytes()).hexdigest(),
             "patch_level": 5,
             "recipe": recipe,
         }, sort_keys=True).encode()

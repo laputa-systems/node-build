@@ -217,7 +217,7 @@ def check_date_time_format_contract(node: Path, work: Path, tests: Path) -> smok
     env.pop("NODE_OPTIONS", None)
     return _check_contract(
         node, work, tests, "date-time-format", "date-time-format-contract",
-        "date and time formatting", env=env, baseline="static-zone",
+        "date and time formatting", env=env, baseline="icu4x",
     )
 
 
@@ -265,6 +265,7 @@ def _check_contract(
         "stock": "stock",
         "small-icu": "shipped small-ICU",
         "static-zone": "static-zone",
+        "icu4x": "ICU4X",
     }[baseline]
     if actual != expected:
         return smoke.SmokeFinding(name, False, f"differs from {reference} {description}")

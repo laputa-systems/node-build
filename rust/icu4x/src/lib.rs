@@ -12,6 +12,7 @@ use icu_segmenter::{GraphemeClusterSegmenter, LineSegmenter, SentenceSegmenter, 
 mod casing;
 mod collation;
 mod currency;
+mod datetime;
 mod display_fields;
 mod display_locale_names;
 mod list;

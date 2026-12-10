@@ -62,7 +62,8 @@ stock Node and the pre-port small-ICU artifact separately. Run it with
 calendar and numbering-system selection, date/time styles, named and numeric
 zones, parts and ranges, Temporal inputs, and ordinary Date behavior after
 `TZ` changes. All seven formatter digests already differ between profiles;
-the ordinary Date digest matches. This contract does not port either path.
+the ordinary Date digest matches. The separate ICU4X snapshot freezes the
+first rendering port without replacing either baseline.
 
 Temporal's explicit-zone offsets, transitions and local-time disambiguation
 already use the static Rust provider; V8's old ICU transition and offset
@@ -113,8 +114,19 @@ from Node's TextDecoder binding.
 
 Ordinary Date offsets and Temporal default-zone discovery use the embedded
 zoneinfo provider. Local times in a gap or overlap use the offset before
-the transition. Date's display names and DateTimeFormat rendering, parts
-and ranges still use ICU4C. The static-zone contract preserves the original
+the transition. Date's display names still use ICU4C. The static-zone contract preserves the original
 stock and shipped snapshots; its only digest change is in the Date and
 default-zone rows, where Temporal reports `Asia/Kathmandu` as the primary
 identifier instead of `Asia/Katmandu`.
+
+DateTimeFormat renders Gregorian and ISO dates and supported Temporal
+patterns through ICU4X, including annotated parts and zone names from
+locked CLDR 48 and TZDB 2026c. ICU4C still supplies the formatter pattern
+and zone offset, all non-Gregorian formatting, h24 patterns, and interval
+formatting; an interval that collapses to one value can reuse the single
+value renderer. Patterns that fail to load or cannot supply a requested
+zone label also fall back to ICU4C. In the shipped corpus, the new snapshot
+changes zone labels, including generic UTC (`GMT+0` becomes `UTC`),
+generic names outside the metazone's historical coverage (numeric offsets
+instead of location names), and Eastern Time abbreviations at extended
+dates. The ordinary Date digest does not change.

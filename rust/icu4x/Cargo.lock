@@ -772,9 +772,11 @@ name = "node-icu4x"
 version = "0.1.0"
 dependencies = [
  "fixed_decimal",
+ "icu_calendar",
  "icu_casemap",
  "icu_collator",
  "icu_collections",
+ "icu_datetime",
  "icu_decimal",
  "icu_experimental",
  "icu_list",
@@ -787,7 +789,9 @@ dependencies = [
  "icu_properties",
  "icu_provider",
  "icu_segmenter",
+ "icu_time",
  "writeable",
+ "zerotrie",
  "zerovec",
 ]
 
@@ -797,6 +801,7 @@ version = "0.1.0"
 dependencies = [
  "icu_casemap",
  "icu_collator",
+ "icu_datetime",
  "icu_decimal",
  "icu_experimental",
  "icu_list",
@@ -809,6 +814,7 @@ dependencies = [
  "icu_provider_export",
  "icu_provider_source",
  "icu_segmenter",
+ "icu_time",
 ]
 
 [[package]]

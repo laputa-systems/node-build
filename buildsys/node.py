@@ -128,6 +128,7 @@ LOCALE_PATCH = GRAPHEME_PATCH.with_name("icu4x-locale-canonicalization.patch")
 LOCALE_MATCH_PATCH = GRAPHEME_PATCH.with_name("icu4x-locale-matching.patch")
 LOCALE_METADATA_PATCH = GRAPHEME_PATCH.with_name("icu4x-locale-metadata.patch")
 NUMBER_RENDERING_PATCH = GRAPHEME_PATCH.with_name("icu4x-number-rendering.patch")
+DATETIME_RENDERING_PATCH = GRAPHEME_PATCH.with_name("icu4x-datetime-rendering.patch")
 REGEXP_CASE_DATA = "node-regexp-case-data.h"
 
 PRODUCT_PATCHES = (
@@ -276,6 +277,7 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, DEFAULT_TIMEZONE_PATCH)
     _apply_patch(target, LOCALE_METADATA_PATCH)
     _apply_patch(target, NUMBER_RENDERING_PATCH)
+    _apply_patch(target, DATETIME_RENDERING_PATCH)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
@@ -377,6 +379,7 @@ def recipe_fingerprint(recipe: dict) -> str:
             "locale_match_patch_sha256": hashing.sha256_file(LOCALE_MATCH_PATCH),
             "locale_metadata_patch_sha256": hashing.sha256_file(LOCALE_METADATA_PATCH),
             "number_rendering_patch_sha256": hashing.sha256_file(NUMBER_RENDERING_PATCH),
+            "datetime_rendering_patch_sha256": hashing.sha256_file(DATETIME_RENDERING_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -523,7 +526,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         COLLATION_KEYWORDS_PATCH.name, TRANSCODE_PATCH.name,
         LEGACY_BREAK_PATCH.name, LOCALE_PATCH.name, LOCALE_MATCH_PATCH.name,
         TEMPORAL_LEGACY_PATCH.name, DEFAULT_TIMEZONE_PATCH.name,
-        LOCALE_METADATA_PATCH.name, NUMBER_RENDERING_PATCH.name,
+        LOCALE_METADATA_PATCH.name, NUMBER_RENDERING_PATCH.name, DATETIME_RENDERING_PATCH.name,
     ]
     details = {
         "built_node": str(binary),
