@@ -91,8 +91,12 @@ than ICU4C's `en-t-en-us-h0-foo-h0-hybrid`. `Intl.Locale.maximize()` and
 `minimize()` use ICU4X likely-subtag data, retaining variants and extensions
 and preferring the region when minimizing. `Intl.Locale` construction
 validates and merges option subtags before canonicalizing with ICU4X.
-ICU4C still stores the result and handles some metadata. The optional
-V8 best-fit matcher tries the exact tag, ICU4X likely-subtag expansion and
+ICU4C still stores the result and handles some metadata. The
+default locale uses the POSIX message locale or the first set variable in
+`LC_ALL`, `LC_MESSAGES`, `LANG` order and canonicalizes it with ICU4X.
+Legacy locale modifiers are recognized only when they fit a single private-use
+subtag (with `nynorsk` mapped to `ny`).
+The optional V8 best-fit matcher tries the exact tag, ICU4X likely-subtag expansion and
 minimization, then standard lookup. Unlike ICU4C's distance matcher, it does
 not match between different languages or synthesize a region absent from the
 selected available locale. The generic, number and date service inventories

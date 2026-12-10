@@ -1,0 +1,98 @@
+--- a/deps/v8/src/execution/isolate.cc
++++ b/deps/v8/src/execution/isolate.cc
+@@ -5,6 +5,8 @@
+ #include "src/execution/isolate.h"
+
++#include <locale.h>
+ #include <stdlib.h>
+
++#include <algorithm>
+ #include <atomic>
+ #include <cinttypes>
+@@ -14,6 +16,7 @@
+ #include <optional>
+ #include <sstream>
+ #include <string>
++#include <string_view>
+ #include <unordered_map>
+ #include <utility>
+
+@@ -141,7 +144,7 @@
+ #include "src/zone/type-stats.h"
+ #ifdef V8_INTL_SUPPORT
++#include "node-icu4x.h"
+ #include "src/objects/intl-objects.h"
+-#include "unicode/locid.h"
+ #include "unicode/uobject.h"
+ #endif  // V8_INTL_SUPPORT
+
+@@ -7732,22 +7735,50 @@
+-}  // namespace
+-
+-const std::string& Isolate::DefaultLocale() {
+-  if (default_locale_.empty()) {
+-    icu::Locale default_locale;
+-    // Translate ICU's fallback locale to a well-known locale.
+-    if (strcmp(default_locale.getName(), "en_US_POSIX") == 0 ||
+-        strcmp(default_locale.getName(), "c") == 0) {
+-      set_default_locale("en-US");
+-    } else {
+-      // Set the locale
+-      set_default_locale(default_locale.isBogus()
+-                             ? "und"
+-                             : Intl::ToLanguageTag(default_locale).FromJust());
+-    }
+-    DCHECK(!default_locale_.empty());
+-  }
+-  return default_locale_;
+-}
++std::string ReadDefaultLocale() {
++  const char* name = setlocale(LC_MESSAGES, nullptr);
++  if (!name || std::string_view(name) == "C" ||
++      std::string_view(name) == "POSIX") {
++    name = getenv("LC_ALL");
++    if (!name) name = getenv("LC_MESSAGES");
++    if (!name) name = getenv("LANG");
++  }
++  if (!name) return "en-US";
++  std::string_view raw(name);
++  std::string tag(raw.substr(0, raw.find_first_of(".@")));
++  if (tag == "C" || tag == "POSIX" || tag == "en_US_POSIX") {
++    return "en-US";
++  }
++  std::replace(tag.begin(), tag.end(), '_', '-');
++  if (const size_t at = raw.rfind('@'); at != std::string_view::npos) {
++    std::string_view variant = raw.substr(at + 1);
++    variant = variant.substr(0, variant.find('.'));
++    if (variant == "nynorsk") variant = "ny";
++    if (!variant.empty() && variant.size() <= 8 &&
++        variant.find_first_not_of(
++            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") ==
++            std::string_view::npos) {
++      tag.append("-x-lvariant-").append(variant);
++    }
++  }
++  const auto* input = reinterpret_cast<const uint8_t*>(tag.data());
++  const ptrdiff_t length =
++      node_icu4x_canonicalize_locale(input, tag.size(), nullptr, 0);
++  if (length <= 0) return "und";
++  std::string result(length, '\0');
++  CHECK_EQ(node_icu4x_canonicalize_locale(
++               input, tag.size(), reinterpret_cast<uint8_t*>(result.data()),
++               result.size()),
++           length);
++  return result;
++}
++
++}  // namespace
++
++const std::string& Isolate::DefaultLocale() {
++  if (default_locale_.empty()) {
++    static const std::string locale = ReadDefaultLocale();
++    set_default_locale(locale);
++  }
++  return default_locale_;
++}
+
+ void Isolate::ResetDefaultLocale() {
+   default_locale_.clear();

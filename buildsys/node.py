@@ -134,6 +134,7 @@ SERVICE_INVENTORIES_PATCH = GRAPHEME_PATCH.with_name("icu4x-service-inventories.
 DATE_ZONE_NAMES_PATCH = GRAPHEME_PATCH.with_name("icu4x-date-zone-names.patch")
 LOCALE_PREFERENCES_PATCH = GRAPHEME_PATCH.with_name("icu4x-locale-preferences.patch")
 LOCALE_CONSTRUCTION_PATCH = GRAPHEME_PATCH.with_name("icu4x-locale-construction.patch")
+DEFAULT_LOCALE_PATCH = GRAPHEME_PATCH.with_name("icu4x-default-locale.patch")
 REGEXP_CASE_DATA = "node-regexp-case-data.h"
 
 PRODUCT_PATCHES = (
@@ -292,6 +293,7 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, DATE_ZONE_NAMES_PATCH)
     _apply_patch(target, LOCALE_PREFERENCES_PATCH)
     _apply_patch(target, LOCALE_CONSTRUCTION_PATCH)
+    _apply_patch(target, DEFAULT_LOCALE_PATCH)
     stack_marker.write_bytes(stack_fingerprint)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
@@ -400,6 +402,7 @@ def recipe_fingerprint(recipe: dict) -> str:
             "date_zone_names_patch_sha256": hashing.sha256_file(DATE_ZONE_NAMES_PATCH),
             "locale_preferences_patch_sha256": hashing.sha256_file(LOCALE_PREFERENCES_PATCH),
             "locale_construction_patch_sha256": hashing.sha256_file(LOCALE_CONSTRUCTION_PATCH),
+            "default_locale_patch_sha256": hashing.sha256_file(DEFAULT_LOCALE_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -551,6 +554,7 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         DATE_ZONE_NAMES_PATCH.name,
         LOCALE_PREFERENCES_PATCH.name,
         LOCALE_CONSTRUCTION_PATCH.name,
+        DEFAULT_LOCALE_PATCH.name,
     ]
     details = {
         "built_node": str(binary),

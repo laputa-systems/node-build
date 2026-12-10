@@ -1,7 +1,26 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
+
+for (const [variables, expected] of [
+  [{ LANG: 'C.UTF-8' }, 'en-US'],
+  [{ LANG: 'en_US_POSIX' }, 'en-US'],
+  [{ LANG: 'fr_CA.UTF-8' }, 'fr-CA'],
+  [{ LC_MESSAGES: 'iw_IL', LANG: 'en_US' }, 'he-IL'],
+  [{ LC_ALL: 'de_DE@euro', LC_MESSAGES: 'fr_CA', LANG: 'en_US' }, 'de-DE-x-lvariant-euro'],
+  [{ LANG: 'no_NO@nynorsk' }, 'no-NO-x-lvariant-ny'],
+  [{ LC_ALL: '', LANG: 'en_US' }, 'und'],
+]) {
+  const env = { ...process.env };
+  for (const name of ['LC_ALL', 'LC_MESSAGES', 'LANG']) delete env[name];
+  const actual = execFileSync(process.execPath, ['-p', 'navigator.language'], {
+    env: { ...env, ...variables },
+    encoding: 'utf8',
+  }).trim();
+  assert.equal(actual, expected, JSON.stringify(variables));
+}
 
 for (const [input, canonical] of [
   ['IW-il', 'he-IL'],
