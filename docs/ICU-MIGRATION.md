@@ -122,9 +122,11 @@ identifier instead of `Asia/Katmandu`.
 DateTimeFormat renders Gregorian and ISO dates and supported Temporal
 patterns through ICU4X, including annotated parts and zone names from
 locked CLDR 48 and TZDB 2026c. ICU4C still supplies the formatter pattern
-and zone offset, all non-Gregorian formatting, h24 patterns, and interval
-formatting; an interval that collapses to one value can reuse the single
-value renderer. Patterns that fail to load or cannot supply a requested
+and zone offset, all non-Gregorian formatting, and h24 patterns. Gregorian
+and ISO ranges render both endpoints with ICU4X and join them with the
+locked CLDR interval fallback pattern, rather than the ICU4C compact interval
+pattern. Overlapping display fields may repeat; identical displayed endpoints
+collapse to shared parts. Patterns that fail to load or cannot supply a requested
 zone label also fall back to ICU4C. In the shipped corpus, the new snapshot
 changes zone labels, including generic UTC (`GMT+0` becomes `UTC`),
 generic names outside the metazone's historical coverage (numeric offsets

@@ -203,6 +203,28 @@ def _generate_number_affixes(cldr: Path, output: Path) -> None:
     )
 
 
+def _generate_date_range_patterns(cldr: Path, output: Path) -> None:
+    rows = {}
+    with zipfile.ZipFile(cldr) as archive:
+        for member in archive.namelist():
+            if not member.startswith("cldr-dates-full/main/") or not member.endswith("/ca-gregorian.json"):
+                continue
+            for locale, data in json.loads(archive.read(member))["main"].items():
+                formats = data["dates"]["calendars"]["gregorian"]["dateTimeFormats"]
+                pattern = formats["intervalFormats"].get("intervalFormatFallback")
+                if pattern is not None:
+                    if pattern.count("{0}") != 1 or pattern.count("{1}") != 1:
+                        raise ICU4XError(f"invalid date range pattern for {locale}")
+                    rows[locale] = pattern
+    output.write_text(
+        "const DATE_RANGE_PATTERNS: &[(&str, &str)] = &[\n"
+        + "".join(f"    ({json.dumps(locale)}, {json.dumps(pattern, ensure_ascii=False)}),\n"
+                  for locale, pattern in sorted(rows.items()))
+        + "];\n",
+        encoding="utf-8",
+    )
+
+
 def _generate_locale_aliases(cldr: Path, output: Path) -> None:
     aliases: dict[tuple[str, str, str], str] = {}
     with zipfile.ZipFile(cldr) as archive:
@@ -266,6 +288,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             _generate_currency_digits(cldr[1], data / "currency_digits.rs")
             _generate_numbering_digits(cldr[1], data / "numbering_digits.rs")
             _generate_number_affixes(cldr[1], data / "number_affixes.rs")
+            _generate_date_range_patterns(cldr[1], data / "date_range_patterns.rs")
             _generate_locale_aliases(cldr[1], data / "locale_aliases.rs")
             display_fields.generate(cldr[1], data / "display_fields.rs")
             display_locale_names.generate(cldr[1], data / "display_locale_names.rs")

@@ -1,0 +1,148 @@
+--- a/deps/v8/src/objects/js-date-time-format.cc
++++ b/deps/v8/src/objects/js-date-time-format.cc
+@@ -9,6 +9,7 @@
+ #include <memory>
+ #include <optional>
+ #include <string>
++#include <tuple>
+ #include <utility>
+ #include <vector>
+
+@@ -1799,6 +1800,76 @@
+   return TryRustDate(*temporal, milliseconds);
+ }
+
++using RustDateRangeParts =
++    std::vector<std::tuple<Intl::FormatRangeSource, std::string, std::string>>;
++
++std::optional<RustDateRangeParts> TryRustDateRange(
++    DirectHandle<JSDateTimeFormat> date_time_format, PatternKind kind, double x,
++    double y) {
++  if (!DateCache::TryTimeClip(&x) || !DateCache::TryTimeClip(&y)) {
++    return std::nullopt;
++  }
++  const auto* format = date_time_format->icu_simple_date_format()->raw();
++  std::unique_ptr<icu::SimpleDateFormat> temporal;
++  if (kind != PatternKind::kDate) {
++    temporal = GetSimpleDateTimeForTemporal(
++        *format, date_time_format->explicit_components_in_options(), kind,
++        date_time_format->date_style(), date_time_format->time_style(),
++        date_time_format->has_to_locale_string_time_zone());
++    if (!temporal) return std::nullopt;
++    format = temporal.get();
++  }
++  const char* calendar = format->getCalendar()->getType();
++  if (strcmp(calendar, "gregorian") != 0 && strcmp(calendar, "iso8601") != 0) {
++    return std::nullopt;
++  }
++  auto tag = Intl::ToLanguageTag(format->getSmpFmtLocale());
++  if (tag.IsNothing()) return std::nullopt;
++  icu::UnicodeString icu_pattern;
++  format->toPattern(icu_pattern);
++  std::string pattern;
++  icu_pattern.toUTF8String(pattern);
++
++  const auto& zone = format->getTimeZone();
++  icu::UnicodeString icu_zone;
++  zone.getID(icu_zone);
++  std::string zone_id;
++  icu_zone.toUTF8String(zone_id);
++  if (zone_id.starts_with("GMT+") || zone_id.starts_with("GMT-") ||
++      zone_id == "GMT") {
++    zone_id.clear();
++  }
++  UErrorCode status = U_ZERO_ERROR;
++  int32_t raw_offset, dst_offset;
++  zone.getOffset(x, false, raw_offset, dst_offset, status);
++  if (U_FAILURE(status)) return std::nullopt;
++  int32_t start_offset = (raw_offset + dst_offset) / 1000;
++  zone.getOffset(y, false, raw_offset, dst_offset, status);
++  if (U_FAILURE(status)) return std::nullopt;
++  int32_t end_offset = (raw_offset + dst_offset) / 1000;
++
++  RustDateRangeParts parts;
++  const auto& locale = tag.FromJust();
++  if (!node_icu4x_format_datetime_range(
++          locale.data(), locale.size(), pattern.data(), pattern.size(),
++          zone_id.data(), zone_id.size(), start_offset, static_cast<int64_t>(x),
++          end_offset, static_cast<int64_t>(y),
++          [](void* context, uint8_t source, const char* kind, size_t kind_len,
++             const char* value, size_t value_len) {
++            using Source = Intl::FormatRangeSource;
++            Source part_source = source == 1 ? Source::kStartRange
++                                 : source == 2 ? Source::kEndRange
++                                               : Source::kShared;
++            static_cast<RustDateRangeParts*>(context)->emplace_back(
++                part_source, std::string(kind, kind_len),
++                std::string(value, value_len));
++          },
++          &parts)) {
++    return std::nullopt;
++  }
++  return parts;
++}
++
+ icu::UnicodeString RustDateString(const RustDateParts& parts) {
+   std::string text;
+   for (const auto& part : parts) text.append(part.second);
+@@ -3547,6 +3618,38 @@
+   return std::nullopt;
+ }
+
++template <typename T>
++MaybeDirectHandle<T> FormatRustDateRange(Isolate* isolate,
++                                        const RustDateRangeParts& parts);
++
++template <>
++MaybeDirectHandle<String> FormatRustDateRange(
++    Isolate* isolate, const RustDateRangeParts& parts) {
++  std::string result;
++  for (const auto& part : parts) result.append(std::get<2>(part));
++  auto text = icu::UnicodeString::fromUTF8(result);
++  return Intl::ToString(isolate, Replace202F(text));
++}
++
++template <>
++MaybeDirectHandle<JSArray> FormatRustDateRange(
++    Isolate* isolate, const RustDateRangeParts& parts) {
++  Factory* factory = isolate->factory();
++  DirectHandle<JSArray> result = factory->NewJSArray(0);
++  int index = 0;
++  for (const auto& [source, kind, text] : parts) {
++    auto formatted = icu::UnicodeString::fromUTF8(text);
++    DirectHandle<String> value;
++    ASSIGN_RETURN_ON_EXCEPTION(
++        isolate, value, Intl::ToString(isolate, Replace202F(formatted)));
++    auto type = factory->NewStringFromAsciiChecked(kind.c_str());
++    Intl::AddElement(isolate, result, index++, type, value,
++                     factory->source_string(),
++                     Intl::SourceString(isolate, source));
++  }
++  return result;
++}
++
+ // The shared code between formatRange and formatRangeToParts
+ template <typename T, std::optional<MaybeDirectHandle<T>> (*Format)(
+                           Isolate*, const icu::FormattedValue&)>
+@@ -3572,6 +3675,9 @@
+     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kInvalidTimeValue));
+   }
+
++  if (auto parts = TryRustDateRange(date_time_format, PatternKind::kDate, x, y)) {
++    return FormatRustDateRange<T>(isolate, *parts);
++  }
+   std::unique_ptr<icu::DateIntervalFormat> format(LazyCreateDateIntervalFormat(
+       isolate, date_time_format, PatternKind::kDate,
+       date_time_format->date_style(), date_time_format->time_style(),
+@@ -3658,6 +3764,11 @@
+       isolate, y_record,
+       HandleDateTimeValue(isolate, date_time_format, y_obj, method_name));
+
++  if (auto parts = TryRustDateRange(date_time_format, x_record.kind,
++                                    x_record.epoch_milliseconds,
++                                    y_record.epoch_milliseconds)) {
++    return FormatRustDateRange<T>(isolate, *parts);
++  }
+   std::unique_ptr<icu::DateIntervalFormat> format(LazyCreateDateIntervalFormat(
+       isolate, date_time_format, x_record.kind, date_time_format->date_style(),
+       date_time_format->time_style(),
