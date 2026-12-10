@@ -109,6 +109,12 @@ assert.equal(new Intl.NumberFormat('en-u-ca-japanese-nu-arab-x-note')
 assert.equal(new Intl.Locale('en', { calendar: 'Islamicc', numeric: true })
   .toString(), 'en-u-ca-islamic-civil-kn');
 assert.throws(() => new Intl.Locale('en', { numberingSystem: 'ab' }), RangeError);
+assert.equal(new Intl.Locale('en-Latn-US-a-foo-t-en-US-h0-hybrid-u-foo-ca-gregory-kn-x-u-kn', {
+  language: 'IW', script: 'latn', region: 'gb', numeric: false,
+  calendar: 'Islamicc', firstDayOfWeek: 7,
+}).toString(), 'he-Latn-GB-a-foo-t-en-us-h0-hybrid-u-foo-ca-islamic-civil-fw-sun-kn-false-x-u-kn');
+assert.throws(() => new Intl.Locale('en', { script: '' }), RangeError);
+assert.throws(() => new Intl.Locale('en', { calendar: '' }), RangeError);
 const timeZoneHash = createHash('sha256');
 timeZoneHash.update(JSON.stringify(Intl.supportedValuesOf('timeZone')));
 for (const region of [

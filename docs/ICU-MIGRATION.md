@@ -89,8 +89,9 @@ CLDR keyword aliases. For repeated transform keys, ICU4X keeps the first
 value: `en-t-en-us-h0-hybrid-h0-foo` becomes `en-t-en-us-h0-hybrid` rather
 than ICU4C's `en-t-en-us-h0-foo-h0-hybrid`. `Intl.Locale.maximize()` and
 `minimize()` use ICU4X likely-subtag data, retaining variants and extensions
-and preferring the region when minimizing. ICU4C still stores the result
-and handles `Intl.Locale` construction and remaining metadata. The optional
+and preferring the region when minimizing. `Intl.Locale` construction
+validates and merges option subtags before canonicalizing with ICU4X.
+ICU4C still stores the result and handles some metadata. The optional
 V8 best-fit matcher tries the exact tag, ICU4X likely-subtag expansion and
 minimization, then standard lookup. Unlike ICU4C's distance matcher, it does
 not match between different languages or synthesize a region absent from the

@@ -514,6 +514,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.SERVICE_INVENTORIES_PATCH),
                     (source, node.DATE_ZONE_NAMES_PATCH),
                     (source, node.LOCALE_PREFERENCES_PATCH),
+                    (source, node.LOCALE_CONSTRUCTION_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -674,6 +675,9 @@ class ConfigureMarkerTest(unittest.TestCase):
             ).hexdigest(),
             "locale_preferences_patch_sha256": hashlib.sha256(
                 node.LOCALE_PREFERENCES_PATCH.read_bytes()
+            ).hexdigest(),
+            "locale_construction_patch_sha256": hashlib.sha256(
+                node.LOCALE_CONSTRUCTION_PATCH.read_bytes()
             ).hexdigest(),
             "patch_level": 5,
             "recipe": recipe,
