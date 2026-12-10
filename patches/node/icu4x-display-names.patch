@@ -115,9 +115,7 @@
  };
  
  DisplayNamesInternal* CreateInternal(const icu::Locale& locale,
-@@ -385,7 +335,10 @@
-     case Type::kCalendar:
-       return new CalendarNames(locale, style, fallback, false);
+@@ -387,5 +337,8 @@
      case Type::kDateTimeField:
 -      return new DateTimeFieldNames(locale, style, fallback);
 +      static_assert(static_cast<uint32_t>(JSDisplayNames::Style::kLong) == 0);

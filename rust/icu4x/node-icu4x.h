@@ -144,6 +144,16 @@ NodeIcu4xDisplayField node_icu4x_display_field(
     const char* locale, size_t locale_len, const char* field, size_t field_len,
     uint32_t width);
 
+typedef struct {
+  const char* data;
+  size_t length;
+} NodeIcu4xDisplayLocaleName;
+
+/* Returns static UTF-8, or {NULL, 0} for missing or invalid input. */
+NodeIcu4xDisplayLocaleName node_icu4x_display_locale_name(
+    const char* locale, size_t locale_len, const char* code, size_t code_len,
+    bool calendar, bool short_style);
+
 #ifdef __cplusplus
 }
 #endif

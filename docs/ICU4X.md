@@ -72,8 +72,16 @@ latter so pre-existing locale and number differences do not mask regressions. Le
 `Intl.DisplayNames` looks up `dateTimeField` labels in a Rust table generated
 from locked CLDR date fields, default content, likely subtags and parent
 locales. Narrow fields fall back to short, then long, after locale
-inheritance. Locale resolution and the other display name types still use
-ICU4C. See the [date-time field corpus](../tests/display-fields-contract.md).
+inheritance. Region and calendar labels also come from static Rust tables
+generated from locked CLDR, with locale inheritance, legacy aliases and
+short-to-long fallback. V8 keeps code validation and the choice of whether
+to return an unknown code or `undefined`; there is no ICU4C label fallback
+for these three types. The region and calendar adapters check whether ICU
+has the corresponding resource bundle before serving labels: the shipped
+small-ICU data omit both bundles and return only codes or `undefined`.
+Locale resolution and language, script and currency labels still use ICU4C.
+See the [date-time field corpus](../tests/display-fields-contract.md)
+and the [region and calendar corpus](../tests/display-region-calendar-contract.md).
 
 Install the Rust channel in `bootstrap.lock.json` and its standard library
 for the requested target. Put `rustup`, `kache` (with its companion

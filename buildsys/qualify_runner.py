@@ -134,11 +134,22 @@ def check_display_fields_contract(node: Path, work: Path, tests: Path) -> smoke.
     )
 
 
+def check_display_region_calendar_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    env = {**os.environ, "LC_ALL": "C"}
+    env.pop("NODE_ICU_DATA", None)
+    env.pop("NODE_OPTIONS", None)
+    return _check_contract(
+        node, work, tests, "display-region-calendar", "display-region-calendar-contract",
+        "region and calendar naming", env=env, baseline="small-icu",
+    )
+
+
 def _check_contract(
     node: Path, work: Path, tests: Path, feature: str, name: str, description: str,
     flags: tuple[str, ...] = (),
     *,
     env: dict[str, str] | None = None,
+    baseline: str = "stock",
 ) -> smoke.SmokeFinding:
     try:
         args = [*flags, str(tests / f"{feature}-contract.cjs")]
@@ -146,12 +157,13 @@ def _check_contract(
         if completed.returncode != 0:
             return smoke.SmokeFinding(name, False, f"exit {completed.returncode}: {completed.stderr[:300]}")
         actual = json.loads(completed.stdout)
-        stock = json.loads((tests / f"{feature}-stock.json").read_text(encoding="utf-8"))
+        expected = json.loads((tests / f"{feature}-{baseline}.json").read_text(encoding="utf-8"))
     except (OSError, subprocess.TimeoutExpired, ValueError) as error:
         return smoke.SmokeFinding(name, False, str(error)[:300])
-    if actual != stock:
-        return smoke.SmokeFinding(name, False, f"differs from stock {description}")
-    return smoke.SmokeFinding(name, True, f"stock {description} matches")
+    reference = "stock" if baseline == "stock" else "shipped small-ICU"
+    if actual != expected:
+        return smoke.SmokeFinding(name, False, f"differs from {reference} {description}")
+    return smoke.SmokeFinding(name, True, f"{reference} {description} matches")
 
 
 def qualify(repo_root: Path, triple: str) -> dict:
@@ -200,6 +212,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
     smoke_findings.append(check_decimal_rounding_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_duration_format_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_display_fields_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_display_region_calendar_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     reloc_findings = relocate.verify_relocation(
         extracted,
         work / "reloc-a",

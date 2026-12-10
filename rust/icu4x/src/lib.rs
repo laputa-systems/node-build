@@ -13,6 +13,7 @@ mod casing;
 mod collation;
 mod currency;
 mod display_fields;
+mod display_locale_names;
 mod list;
 mod normalize;
 mod plurals;

@@ -5,6 +5,7 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 static bool Matches(const std::vector<uint16_t>& units,
@@ -97,6 +98,24 @@ int main(int argc, char** argv) {
     return 1;
   }
   std::cout << "Unicode properties ABI passed\n";
+
+  const auto region = node_icu4x_display_locale_name(
+      "en", 2, "GB", 2, false, true);
+  const auto calendar = node_icu4x_display_locale_name(
+      "en", 2, "gregorian", 9, true, false);
+  const auto missing = [](NodeIcu4xDisplayLocaleName name) {
+    return name.data == nullptr && name.length == 0;
+  };
+  if (!region.data || std::string_view(region.data, region.length) != "UK" ||
+      !calendar.data ||
+      std::string_view(calendar.data, calendar.length) != "Gregorian Calendar" ||
+      !missing(node_icu4x_display_locale_name("en", 2, "999", 3, false, false)) ||
+      !missing(node_icu4x_display_locale_name(nullptr, 2, "GB", 2, false, true)) ||
+      !missing(node_icu4x_display_locale_name("en", 2, "\xff", 1, false, true))) {
+    std::cerr << "DisplayNames region/calendar ABI witness failed\n";
+    return 1;
+  }
+  std::cout << "DisplayNames region/calendar ABI passed\n";
 
   std::ifstream corpus(argv[1]);
   if (!corpus) return 2;
