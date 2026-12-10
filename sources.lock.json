@@ -49,7 +49,17 @@
       "size": 82544758,
       "role": "icu4x",
       "license": "Unicode-3.0",
-      "purpose": "CLDR 48 data for ICU4X list formatting"
+      "purpose": "CLDR 48 data for ICU4X locale-sensitive formatting"
+    },
+    {
+      "name": "icu4x-tzdb",
+      "version": "2026c",
+      "url": "https://www.iana.org/time-zones/repository/releases/tzdata2026c.tar.gz",
+      "sha256": "e4a178a4477f3d0ea77cc31828ff72aa38feff8d61aa13e7e99e142e9d902be4",
+      "size": 475694,
+      "role": "icu4x",
+      "license": "Public Domain",
+      "purpose": "ICU4X time-zone name and metazone data"
     },
     {
       "name": "laputa-buildlib",

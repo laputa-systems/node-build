@@ -171,9 +171,9 @@ class MachOPathTest(unittest.TestCase):
 class QualificationReceiptTest(unittest.TestCase):
     triple = "aarch64-apple-darwin"
 
-    def test_date_time_format_contract_requires_the_static_zone_profile(self):
+    def test_date_time_format_contract_requires_the_icu4x_profile(self):
         tests = REPO_ROOT / "tests"
-        for baseline, expected in (("static-zone", True), ("small-icu", False), ("stock", False)):
+        for baseline, expected in (("icu4x", True), ("static-zone", False), ("small-icu", False), ("stock", False)):
             output = (tests / f"date-time-format-{baseline}.json").read_text(encoding="utf-8")
             with self.subTest(baseline=baseline), patch.object(
                 smoke, "run_node", return_value=subprocess.CompletedProcess([], 0, stdout=output),

@@ -69,6 +69,13 @@ bool node_icu4x_format_decimal(
     const char* end, size_t end_len, double numeric_end,
     node_icu4x_decimal_part emit, void* context);
 
+typedef void (*node_icu4x_datetime_part)(void*, const char*, size_t,
+                                        const char*, size_t);
+bool node_icu4x_format_datetime(
+    const char* locale, size_t locale_len, const char* pattern,
+    size_t pattern_len, const char* zone, size_t zone_len, int32_t offset,
+    int64_t milliseconds, node_icu4x_datetime_part emit, void* context);
+
 /* Returns required UTF-8 bytes, or -1 for an invalid tag. */
 ptrdiff_t node_icu4x_canonicalize_locale(const uint8_t* input, size_t len,
                                         uint8_t* output, size_t capacity);

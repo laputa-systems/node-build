@@ -28,6 +28,7 @@ VENDOR = "icu4x-vendor"
 UCD = "unicode-ucd"
 ICU_EXPORT = "icu4x-icuexport"
 CLDR = "icu4x-cldr"
+TZDB = "icu4x-tzdb"
 COLLATOR_PATCH = Path(__file__).resolve().parents[1] / "patches/node/icu4x-collator-wtf16.patch"
 LIST_PATTERNS_PATCH = COLLATOR_PATCH.with_name("icu4x-list-stock-patterns.patch")
 PLURAL_OPERANDS_PATCH = COLLATOR_PATCH.with_name("icu4x-plural-operands.patch")
@@ -70,24 +71,25 @@ def _crate_inputs(lockfile: Path) -> list[locks.Input]:
 type CachedInput = tuple[locks.Input, Path]
 
 
-def _locked_files(repo_root: Path) -> tuple[CachedInput, CachedInput, CachedInput, list[CachedInput]]:
+def _locked_files(repo_root: Path) -> tuple[CachedInput, CachedInput, CachedInput, CachedInput, list[CachedInput]]:
     cache = repo_root / "build/cache/icu4x"
     sources = locks.load_sources(repo_root / "sources.lock.json")
     ucd = sources.get(UCD)
     export = sources.get(ICU_EXPORT)
     cldr = sources.get(CLDR)
+    tzdb = sources.get(TZDB)
     crates = _crate_inputs(repo_root / WORKSPACE / "Cargo.lock")
     return (ucd, cache / f"ucd-{ucd.sha256}.zip"), (export, cache / f"icuexport-{export.sha256}.zip"), (
         cldr, cache / f"cldr-{cldr.sha256}.zip",
-    ), [
+    ), (tzdb, cache / f"tzdb-{tzdb.sha256}.tar.gz"), [
         (crate, cache / f"{crate.sha256}.crate") for crate in crates
     ]
 
 
 def fetch(repo_root: Path) -> list[Path]:
     try:
-        ucd, export, cldr, crates = _locked_files(repo_root)
-        return [locks.fetch_input(entry, path) for entry, path in [ucd, export, cldr, *crates]]
+        ucd, export, cldr, tzdb, crates = _locked_files(repo_root)
+        return [locks.fetch_input(entry, path) for entry, path in [ucd, export, cldr, tzdb, *crates]]
     except (locks.LockError, locks.FetchError, ValueError, OSError) as error:
         raise ICU4XError(str(error)) from error
 
@@ -229,8 +231,8 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
     target = target_for_triple(triple)
     repo_root = repo_root.resolve()
     try:
-        ucd, export, cldr, crates = _locked_files(repo_root)
-        for entry, path in [ucd, export, cldr, *crates]:
+        ucd, export, cldr, tzdb, crates = _locked_files(repo_root)
+        for entry, path in [ucd, export, cldr, tzdb, *crates]:
             locks.verify_file(path, entry)
         channel = bootstrap.rust_channel(bootstrap.load_bootstrap_lock(repo_root / "bootstrap.lock.json"))
         dest = repo_root / "build" / triple / "icu4x"
@@ -239,6 +241,8 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             work = Path(scratch)
             _vendor(crates, work / VENDOR)
             rscd, data = work / "rscd", work / "data"
+            zones = work / "tzdb"
+            inputs.safe_extract(tzdb[1], zones)
             with zipfile.ZipFile(ucd[1]) as archive:
                 archive.extractall(rscd / "ucd")
             env = {
@@ -255,7 +259,8 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             }
             subprocess.run(_cargo(repo_root, work, "node-icu4x-generator", jobs, channel), env=env, check=True)
             subprocess.run(
-                [work / "target/release/node-icu4x-generator", rscd, export[1], cldr[1], data], env=env, check=True,
+                [work / "target/release/node-icu4x-generator", rscd, export[1], cldr[1], zones, data],
+                env=env, check=True,
             )
             regexp_data.generate(ucd[1], export[1], data / regexp_data.PROPERTY_HEADER)
             _generate_currency_digits(cldr[1], data / "currency_digits.rs")

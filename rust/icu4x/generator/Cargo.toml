@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 icu_casemap = { version = "=2.3.0", default-features = false, features = ["datagen"] }
 icu_collator = { version = "=2.3.1", default-features = false, features = ["datagen"] }
+icu_datetime = { version = "=2.3.0", default-features = false, features = ["datagen"] }
 icu_decimal = { version = "=2.3.0", default-features = false, features = ["datagen"] }
 icu_experimental = { version = "=0.6.0", default-features = false, features = ["datagen"] }
 icu_list = { version = "=2.3.0", default-features = false, features = ["datagen"] }
@@ -19,3 +20,4 @@ icu_provider = { version = "=2.3.0", default-features = false }
 icu_provider_export = { version = "=2.3.0", default-features = false, features = ["baked_exporter"] }
 icu_provider_source = { version = "=2.3.0", default-features = false, features = ["use_wasm", "unstable"] }
 icu_segmenter = { version = "=2.3.0", default-features = false, features = ["datagen"] }
+icu_time = { version = "=2.3.0", default-features = false, features = ["datagen"] }

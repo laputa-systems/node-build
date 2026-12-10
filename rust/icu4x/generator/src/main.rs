@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use icu_casemap::provider::CaseMapV1;
 use icu_collator::provider::MARKERS as COLLATION_MARKERS;
+use icu_datetime::provider::{names::*, time_zones::*};
 use icu_decimal::provider::{DecimalDigitsV1, DecimalSymbolsV1};
 use icu_experimental::relativetime::provider::*;
 use icu_list::provider::MARKERS as LIST_MARKERS;
@@ -29,6 +30,7 @@ use icu_segmenter::provider::{
     SegmenterBreakWordOverrideV1, SegmenterBreakWordV1, SegmenterDictionaryAutoV1,
     SegmenterDictionaryExtendedV1,
 };
+use icu_time::provider::{TimezonePeriodsV1, iana::TimezoneIdentifiersIanaCoreV1};
 
 mod regexp_case;
 
@@ -42,13 +44,14 @@ macro_rules! marker_infos {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
-    let [rscd, icu_export, cldr, output] = args.as_slice() else {
-        return Err("usage: node-icu4x-generator UNICODE_RSCD ICU_EXPORT CLDR OUTPUT_DIR".into());
+    let [rscd, icu_export, cldr, tzdb, output] = args.as_slice() else {
+        return Err("usage: node-icu4x-generator UNICODE_RSCD ICU_EXPORT CLDR TZDB OUTPUT_DIR".into());
     };
     let provider = SourceDataProvider::new_custom()
         .with_unicode_rscd(rscd)?
         .with_icuexport(icu_export)?
         .with_cldr(cldr)?
+        .with_tzdb(tzdb)?
         .with_collation_root_han(CollationRootHan::Unihan);
     let mut options = Options::default();
     options.use_internal_fallback = false;
@@ -64,6 +67,22 @@ fn main() -> Result<(), Box<dyn Error>> {
             CaseMapV1::INFO,
             DecimalDigitsV1::INFO,
             DecimalSymbolsV1::INFO,
+            DatetimeNamesWeekdayV1::INFO,
+            DatetimeNamesDayperiodV1::INFO,
+            DatetimeNamesYearGregorianV1::INFO,
+            DatetimeNamesMonthGregorianV1::INFO,
+            TimezoneNamesLocationsOverrideV1::INFO,
+            TimezoneNamesLocationsRootV1::INFO,
+            TimezoneNamesCitiesOverrideV1::INFO,
+            TimezoneNamesCitiesRootV1::INFO,
+            TimezoneNamesGenericLongV1::INFO,
+            TimezoneNamesGenericShortV1::INFO,
+            TimezoneNamesStandardLongV1::INFO,
+            TimezoneNamesSpecificLongV1::INFO,
+            TimezoneNamesSpecificShortV1::INFO,
+            TimezoneNamesEssentialsV1::INFO,
+            TimezonePeriodsV1::INFO,
+            TimezoneIdentifiersIanaCoreV1::INFO,
             NormalizerNfcV1::INFO,
             NormalizerNfdDataV1::INFO,
             NormalizerNfdTablesV1::INFO,
