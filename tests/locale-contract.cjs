@@ -104,6 +104,11 @@ const collator = new Intl.Collator('en-u-foo-kf-upper-kn-nu-arab-x-bar');
 assert.equal(collator.resolvedOptions().caseFirst, 'upper');
 assert.equal(collator.resolvedOptions().numeric, true);
 assert.ok(collator.compare('2', '10') < 0);
+assert.equal(new Intl.NumberFormat('en-u-ca-japanese-nu-arab-x-note')
+  .resolvedOptions().locale, 'en-u-nu-arab');
+assert.equal(new Intl.Locale('en', { calendar: 'Islamicc', numeric: true })
+  .toString(), 'en-u-ca-islamic-civil-kn');
+assert.throws(() => new Intl.Locale('en', { numberingSystem: 'ab' }), RangeError);
 const timeZoneHash = createHash('sha256');
 timeZoneHash.update(JSON.stringify(Intl.supportedValuesOf('timeZone')));
 for (const region of [

@@ -20,18 +20,18 @@ index e32a4a7..fdba51a 100644
    return "latn";
  }
 
-@@ -2106,83 +2100,51 @@ bool IsWellFormedNumberingSystem(const std::string& value) {
+@@ -2106,83 +2100,43 @@ bool IsWellFormedNumberingSystem(const std::string& value) {
  }
 
  std::map<std::string, std::string> LookupAndValidateUnicodeExtensions(
 -    icu::Locale* icu_locale, const std::set<std::string>& relevant_keys) {
-+    icu::Locale* icu_locale, const std::string& tag,
++    const icu::Locale& icu_locale, const std::string& tag,
 +    const std::set<std::string>& relevant_keys) {
    std::map<std::string, std::string> extensions;
 -
 -  UErrorCode status = U_ZERO_ERROR;
-   icu::LocaleBuilder builder;
-   builder.setLocale(*icu_locale).clearExtensions();
+-  icu::LocaleBuilder builder;
+-  builder.setLocale(*icu_locale).clearExtensions();
 -  std::unique_ptr<icu::StringEnumeration> keywords(
 -      icu_locale->createKeywords(status));
 -  if (U_FAILURE(status)) return extensions;
@@ -123,23 +123,20 @@ index e32a4a7..fdba51a 100644
 +    const std::string value(length == 0 ? "true" : start.substr(0, length));
 +    const bool valid =
 +        key == "ca" ? Intl::IsValidCalendar(value)
-+        : key == "co" ? Intl::IsValidCollation(*icu_locale, value)
++        : key == "co" ? Intl::IsValidCollation(icu_locale, value)
 +        : key == "hc" ? (value == "h11" || value == "h12" ||
 +                         value == "h23" || value == "h24")
 +        : key == "lb" ? (value == "strict" || value == "normal" || value == "loose")
 +        : key == "kn" ? (value == "true" || value == "false")
 +        : key == "kf" ? (value == "upper" || value == "lower" || value == "false")
 +        : key == "nu" && Intl::IsValidNumberingSystem(value);
-+    if (valid) {
-+      extensions.emplace(key_string, value);
-+      builder.setUnicodeLocaleKeyword(key_string, value);
-     }
++    if (valid) extensions.emplace(key_string, value);
+-    }
    }
 
 -  status = U_ZERO_ERROR;
-+  UErrorCode status = U_ZERO_ERROR;
-   *icu_locale = builder.build(status);
-
+-  *icu_locale = builder.build(status);
+-
    return extensions;
 @@ -2238,15 +2200,6 @@ std::string LookupMatcher(Isolate* isolate,
 
@@ -157,13 +154,27 @@ index e32a4a7..fdba51a 100644
  // ecma402/#sec-resolvelocale
  Maybe<Intl::ResolvedLocale> Intl::ResolveLocale(
      Isolate* isolate, const std::set<std::string>& available_locales,
-@@ -2264,7 +2217,8 @@ Maybe<Intl::ResolvedLocale> Intl::ResolveLocale(
+@@ -2264,7 +2209,22 @@ Maybe<Intl::ResolvedLocale> Intl::ResolveLocale(
    MAYBE_RETURN(maybe_icu_locale, Nothing<Intl::ResolvedLocale>());
    icu::Locale icu_locale = maybe_icu_locale.FromJust();
    std::map<std::string, std::string> extensions =
 -      LookupAndValidateUnicodeExtensions(&icu_locale, relevant_extension_keys);
-+      LookupAndValidateUnicodeExtensions(&icu_locale, locale,
++      LookupAndValidateUnicodeExtensions(icu_locale, locale,
 +                                         relevant_extension_keys);
++
++  auto base = Intl::ToLanguageTag(icu::Locale(icu_locale.getBaseName()));
++  MAYBE_RETURN(base, Nothing<Intl::ResolvedLocale>());
++  std::string tag = base.FromJust();
++  if (!extensions.empty()) {
++    if (tag.find("-u-") == std::string::npos) tag += "-u";
++    for (const auto& [key, value] : extensions) {
++      tag += "-" + key;
++      if (value != "true") tag += "-" + value;
++    }
++  }
++  maybe_icu_locale = CreateICULocale(tag);
++  MAYBE_RETURN(maybe_icu_locale, Nothing<Intl::ResolvedLocale>());
++  icu_locale = maybe_icu_locale.FromJust();
 
    std::string canonicalized_locale = Intl::ToLanguageTag(icu_locale).FromJust();
 
@@ -171,6 +182,13 @@ diff --git a/deps/v8/src/objects/js-locale.cc b/deps/v8/src/objects/js-locale.cc
 index 807c216..11e6930 100644
 --- a/deps/v8/src/objects/js-locale.cc
 +++ b/deps/v8/src/objects/js-locale.cc
+@@ -137,5 +137,5 @@ Maybe<bool> InsertOptionsIntoLocale(Isolate* isolate,
+     // Overwrite existing, or insert new key-value to the locale string.
+-    if (!uloc_toLegacyType(uloc_toLegacyKey(option_to_bcp47.key), type)) {
++    if (!JSLocale::Is38AlphaNumList(type)) {
+       return Just(false);
+     }
+     builder->setUnicodeLocaleKeyword(option_to_bcp47.key, type);
 @@ -565,6 +565,24 @@ namespace {
  #include "node-locale-metadata.h"
  #include "node-time-zone-inventory.h"
