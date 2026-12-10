@@ -108,6 +108,14 @@ class ICU4XProducerTest(unittest.TestCase):
                 "cldr-numbers-full/main/en/currencies.json",
                 '{"main":{"en":{"numbers":{"currencies":{"USD":{"displayName":"US Dollar"}}}}}}',
             )
+            archive.writestr(
+                "cldr-units-full/main/en/units.json",
+                json.dumps({"main": {"en": {"units": {"short": {}, "narrow": {}, "long": {
+                    "length-meter": {"unitPattern-count-other": "{0} meters"},
+                    "duration-second": {"perUnitPattern": "{0} per second"},
+                    "per": {"compoundUnitPattern": "{0} per {1}"},
+                }}}}}),
+            )
             for locale, fields in (
                 ("und", {field: {"displayName": field} for field in icu4x.display_fields.FIELDS}),
                 ("en-001", {"week-short": {"displayName": "wk."}}),
@@ -257,6 +265,10 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertNotIn("roman", digits)
         affixes = result.with_name("number_affixes.rs").read_text(encoding="utf-8")
         self.assertIn('(("fr", "latn"), Affixes("#,##0 %", "%", "E", "∞", "NaN", "~", "{0}–{1}"))', affixes)
+        units = result.with_name("number_units.rs").read_text(encoding="utf-8")
+        self.assertIn('(("en", 2, "meter", "other"), "{0} meters")', units)
+        self.assertIn('(("en", 2, "second", "perUnitPattern"), "{0} per second")', units)
+        self.assertIn('(("en", 2, "per", "compoundUnitPattern"), "{0} per {1}")', units)
         ranges = result.with_name("date_range_patterns.rs").read_text(encoding="utf-8")
         self.assertIn('("fr", "{0} au {1}")', ranges)
         names = result.with_name("display_locale_names.rs").read_text()

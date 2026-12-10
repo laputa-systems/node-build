@@ -66,7 +66,7 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
    }
 
    Maybe<icu::number::LocalizedNumberRangeFormatter> maybe_range_formatter =
-@@ -2110,6 +2147,139 @@
+@@ -2110,6 +2147,145 @@
    return FormatToString(isolate, formatted);
  }
 
@@ -79,7 +79,7 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
 +  const auto skeleton = format->icu_number_formatter()->raw()->toSkeleton(status);
 +  const Style style = StyleFromSkeleton(skeleton);
 +  const Intl::Notation notation = Intl::NotationFromSkeleton(skeleton);
-+  if (U_FAILURE(status) || (style != Style::DECIMAL && style != Style::PERCENT)) {
++  if (U_FAILURE(status) || style == Style::CURRENCY) {
 +    return false;
 +  }
 +  int32_t min_fraction = 0, max_fraction = 0, min_significant = 1,
@@ -154,8 +154,13 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
 +  auto langtag = Intl::ToLanguageTag(data_locale);
 +  if (langtag.IsNothing()) return false;
 +  const auto& tag = langtag.FromJust();
++  const std::string unit = style == Style::UNIT ? UnitFromSkeleton(skeleton) : "";
++  const uint8_t unit_width =
++      skeleton.indexOf("unit-width-full-name") >= 0 ? 2 :
++      skeleton.indexOf("unit-width-narrow") >= 0 ? 1 : 0;
 +  return node_icu4x_format_decimal(
-+      tag.data(), tag.size(), &digits, index(grouping, group), index(signs, sign),
++      tag.data(), tag.size(), &digits, unit.data(), unit.size(), unit_width,
++      index(grouping, group), index(signs, sign),
 +      text.data(), text.size(), value.NumberOrNaN(),
 +      end ? end_text.data() : nullptr, end_text.size(),
 +      end ? end->NumberOrNaN() : 0.0,
@@ -175,10 +180,11 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
 +MaybeDirectHandle<JSArray> RustNumberArray(Isolate* isolate,
 +                                         const RustNumberParts& parts,
 +                                         bool range) {
-+  constexpr std::array<const char*, 15> types{
++  constexpr std::array<const char*, 16> types{
 +      "literal", "integer", "group", "decimal", "fraction", "plusSign",
 +      "minusSign", "percentSign", "exponentSeparator", "exponentMinusSign",
 +      "exponentInteger", "nan", "infinity", "approximatelySign", "compact",
++      "unit",
 +  };
 +  Factory* factory = isolate->factory();
 +  const std::array sources{factory->shared_string(), factory->startRange_string(),

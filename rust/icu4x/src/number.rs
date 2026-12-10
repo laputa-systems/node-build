@@ -7,7 +7,7 @@ use icu_decimal::{CompactDecimalFormatter, DecimalFormatter, options::GroupingSt
     provider::{DecimalCompactLongV1, DecimalCompactShortV1, DecimalDigitsV1, DecimalSymbolsV1}};
 use icu_locale_core::Locale;
 use icu_locale_core::extensions::unicode::key;
-use icu_plurals::provider::PluralsCardinalV1;
+use icu_plurals::{PluralCategory, PluralRules, provider::PluralsCardinalV1};
 use icu_provider::prelude::*;
 use writeable::{Part, PartsWrite, Writeable};
 
@@ -15,6 +15,60 @@ use crate::relative::RelativeData;
 
 include!(concat!(env!("NODE_ICU4X_DATA"), "/numbering_digits.rs"));
 include!(concat!(env!("NODE_ICU4X_DATA"), "/number_affixes.rs"));
+include!(concat!(env!("NODE_ICU4X_DATA"), "/number_units.rs"));
+
+fn category_name(category: PluralCategory) -> &'static str {
+    match category {
+        PluralCategory::Zero => "zero",
+        PluralCategory::One => "one",
+        PluralCategory::Two => "two",
+        PluralCategory::Few => "few",
+        PluralCategory::Many => "many",
+        PluralCategory::Other => "other",
+    }
+}
+
+fn unit_pattern(locale: &Locale, width: u8, unit: &str, category: &str) -> Option<String> {
+    let mut id = locale.id.clone();
+    let mut locales = Vec::new();
+    loop {
+        locales.push(id.to_string());
+        if !id.variants.is_empty() {
+            id.variants.clear();
+        } else if id.region.take().is_none() && id.script.take().is_none() {
+            break;
+        }
+    }
+    locales.push("en".into());
+    locales.push("und".into());
+    let lookup = |unit, category| {
+        locales.iter().find_map(|locale| {
+            UNIT_PATTERNS.binary_search_by(|(key, _)| {
+                key.cmp(&(locale.as_str(), width, unit, category))
+            }).ok().map(|index| UNIT_PATTERNS[index].1)
+        })
+    };
+    let pattern = |unit, category| lookup(unit, category).or_else(|| lookup(unit, "other"));
+    if let Some(found) = pattern(unit, category) {
+        return Some(found.into());
+    }
+    let (numerator, denominator) = unit.split_once("-per-")?;
+    let numerator = pattern(numerator, category)?;
+    if let Some(per) = lookup(denominator, "perUnitPattern") {
+        return Some(per.replace("{0}", numerator));
+    }
+    let denominator = pattern(denominator, "one")?.replace("{0}", "");
+    Some(lookup("per", "compoundUnitPattern")?.replace("{0}", numerator)
+        .replace("{1}", denominator.trim()))
+}
+
+fn write_unit(output: &mut NumberParts, text: &str) -> fmt::Result {
+    let body = text.trim();
+    let start = text.len() - text.trim_start().len();
+    output.push(NumberPart::Literal, &text[..start])?;
+    output.push(NumberPart::Unit, body)?;
+    output.push(NumberPart::Literal, &text[start + body.len()..])
+}
 
 #[derive(Clone, Copy)]
 struct Affixes(
@@ -133,6 +187,7 @@ enum NumberPart {
     Infinity,
     ApproximatelySign,
     Compact,
+    Unit,
 }
 
 struct NumberParts(Vec<(NumberPart, String)>, NumberPart, bool);
@@ -347,7 +402,7 @@ type EmitPart = unsafe extern "C" fn(*mut c_void, u8, u8, *const c_char, usize);
 
 fn render_decimal(
     locale: &Locale, digits: &DigitOptions, grouping: u8, sign: u8, text: &str,
-    numeric_input: f64,
+    numeric_input: f64, unit: Option<(&str, u8)>,
 ) -> Option<NumberParts> {
     let grouping = match grouping {
         0 => GroupingStrategy::Auto,
@@ -389,6 +444,7 @@ fn render_decimal(
         Ok::<(), fmt::Error>(())
     };
     let mut number = NumberParts(Vec::new(), NumberPart::Literal, false);
+    let mut category = PluralCategory::Other;
     if matches!(text, "NaN" | "Infinity" | "-Infinity") {
         let mut value = Decimal::from(match text {
             "-Infinity" => -1,
@@ -453,6 +509,14 @@ fn render_decimal(
             value = round(exponent)?;
         }
         output.2 = value.sign() == fixed_decimal::Sign::Negative && !value.is_zero();
+        if unit.is_some() {
+            let mut plural_value = value.clone();
+            if interval != 0 {
+                plural_value.multiply_pow10(exponent);
+            }
+            category = PluralRules::try_new_cardinal_unstable(&NumberData, locale.into())
+                .ok()?.category_for(&plural_value);
+        }
         value.apply_sign_display(sign);
         if let Some(compact) = compact {
             compact.format_with_exponent(&value, u8::try_from(exponent).ok()?).ok()?
@@ -501,6 +565,17 @@ fn render_decimal(
         output.push(kind, &text).ok()?;
     }
     write_affix(&mut output, suffix).ok()?;
+    if let Some((unit, width)) = unit {
+        let pattern = unit_pattern(locale, width, unit, category_name(category))?;
+        let (before, after) = pattern.split_once("{0}")?;
+        let mut decorated = NumberParts(Vec::new(), NumberPart::Literal, output.2);
+        write_unit(&mut decorated, before).ok()?;
+        for (part, text) in output.0 {
+            decorated.push(part, &text).ok()?;
+        }
+        write_unit(&mut decorated, after).ok()?;
+        return Some(decorated);
+    }
     Some(output)
 }
 
@@ -545,7 +620,7 @@ fn render_range(
     let extents = |parts: &NumberParts| {
         let is_number = |(kind, _): &(NumberPart, String)| !matches!(
             kind, NumberPart::Literal | NumberPart::PlusSign | NumberPart::MinusSign |
-                NumberPart::PercentSign | NumberPart::Compact,
+                NumberPart::PercentSign | NumberPart::Compact | NumberPart::Unit,
         );
         Some((parts.0.iter().position(is_number)?, parts.0.iter().rposition(is_number)? + 1))
     };
@@ -597,13 +672,15 @@ fn render_range(
 /// Formats a decimal or decimal range without losing significant digits.
 ///
 /// # Safety
-/// The locale and decimals must be readable UTF-8 buffers of their given lengths,
-/// each in one allocation. Options must reference a live shared-readable struct.
+/// The locale, decimals, and any nonempty unit must be readable UTF-8 buffers
+/// of their given lengths, each in one allocation. Options must reference a live
+/// shared-readable struct.
 /// A null end pointer requests single-value formatting.
 /// The callback must not unwind or retain the borrowed bytes past the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn node_icu4x_format_decimal(
     locale: *const c_char, locale_len: usize, digits: *const DigitOptions,
+    unit: *const c_char, unit_len: usize, unit_width: u8,
     grouping: u8, sign: u8, text: *const c_char, text_len: usize, numeric_input: f64,
     end: *const c_char, end_len: usize, numeric_end: f64,
     emit: Option<EmitPart>, context: *mut c_void,
@@ -613,6 +690,7 @@ pub unsafe extern "C" fn node_icu4x_format_decimal(
         || text.is_null() || text_len == 0 || text_len > isize::MAX as usize
         || (!end.is_null() && (end_len == 0 || end_len > isize::MAX as usize))
         || digits.is_null() || !digits.is_aligned()
+        || unit_len > isize::MAX as usize || (unit_len != 0 && unit.is_null())
     {
         return false;
     }
@@ -624,7 +702,14 @@ pub unsafe extern "C" fn node_icu4x_format_decimal(
         };
         let Ok(text) = str::from_utf8(text) else { return false };
         let digits = unsafe { &*digits };
-        let Some(parts) = render_decimal(&locale, digits, grouping, sign, text, numeric_input) else {
+        let unit = if unit_len == 0 {
+            None
+        } else {
+            let unit = unsafe { slice::from_raw_parts(unit.cast::<u8>(), unit_len) };
+            let Ok(unit) = str::from_utf8(unit) else { return false };
+            Some((unit, unit_width))
+        };
+        let Some(parts) = render_decimal(&locale, digits, grouping, sign, text, numeric_input, unit) else {
             return false;
         };
         if end.is_null() {
@@ -634,7 +719,7 @@ pub unsafe extern "C" fn node_icu4x_format_decimal(
         } else {
             let end = unsafe { slice::from_raw_parts(end.cast::<u8>(), end_len) };
             let Ok(end) = str::from_utf8(end) else { return false };
-            let Some(last) = render_decimal(&locale, digits, grouping, sign, end, numeric_end) else {
+            let Some(last) = render_decimal(&locale, digits, grouping, sign, end, numeric_end, unit) else {
                 return false;
             };
             let Some(range) = render_range(&locale, parts, last) else { return false };
@@ -649,6 +734,41 @@ pub unsafe extern "C" fn node_icu4x_format_decimal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn units_use_rounded_plural_and_compound_patterns() {
+        let options = DigitOptions {
+            minimum_integer_digits: 1,
+            minimum_fraction_digits: 0,
+            maximum_fraction_digits: 0,
+            minimum_significant_digits: 1,
+            maximum_significant_digits: 21,
+            rounding_type: 0,
+            rounding_mode: 6,
+            strip_if_integer: false,
+            increment: 1,
+            percent: false,
+            exponent_interval: 0,
+            compact: 0,
+        };
+        let locale = "en".parse().unwrap();
+        let render = |text, unit| {
+            render_decimal(&locale, &options, 0, 0, text, f64::NAN, Some((unit, 2)))
+                .unwrap()
+        };
+        assert!(render("1.2", "meter-per-second").0.iter().map(|(kind, text)| {
+            (*kind, text.as_str())
+        }).eq([
+            (NumberPart::Integer, "1"),
+            (NumberPart::Literal, " "),
+            (NumberPart::Unit, "meter per second"),
+        ]));
+        assert_eq!(render("2", "mile-per-second").0.last().unwrap().1, "miles per second");
+        let range = render_range(&locale, render("2", "meter"), render("3", "meter")).unwrap();
+        assert!(range.iter().any(|(kind, source, text)| {
+            *kind == NumberPart::Unit && *source == Source::Shared && text == "meters"
+        }));
+    }
 
     #[test]
     fn exact_fraction_and_increment_rounding() {
@@ -706,7 +826,7 @@ mod tests {
         };
         let locale = "en-u-nu-arab".parse().unwrap();
         let format = |options: &DigitOptions, value: &str, sign| {
-            render_decimal(&locale, options, 0, sign, value, f64::NAN).unwrap().0
+            render_decimal(&locale, options, 0, sign, value, f64::NAN, None).unwrap().0
         };
         let percent = format(&options, "-.023", 0);
         assert_eq!(percent.iter().map(|(_, s)| s.as_str()).collect::<String>(), "؜-٢٫٣٪؜");
@@ -738,7 +858,7 @@ mod tests {
             compact: 1,
         };
         let render = |locale: &str, options: &DigitOptions, input| {
-            render_decimal(&locale.parse().unwrap(), options, 3, 0, input, f64::NAN)
+            render_decimal(&locale.parse().unwrap(), options, 3, 0, input, f64::NAN, None)
                 .unwrap().0
         };
         let short = render("en", &options, "999500");
@@ -775,7 +895,7 @@ mod tests {
         };
         let locale = "en".parse().unwrap();
         let range = |first, last, sign| {
-            let number = |value| render_decimal(&locale, &options, 0, sign, value, f64::NAN).unwrap();
+            let number = |value| render_decimal(&locale, &options, 0, sign, value, f64::NAN, None).unwrap();
             render_range(&locale, number(first), number(last)).unwrap()
         };
         let collapsed = range("-.01", "-.02", 0);

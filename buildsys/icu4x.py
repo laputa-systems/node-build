@@ -225,6 +225,40 @@ def _generate_date_range_patterns(cldr: Path, output: Path) -> None:
     )
 
 
+def _generate_number_units(cldr: Path, output: Path) -> None:
+    rows = {}
+    with zipfile.ZipFile(cldr) as archive:
+        for member in archive.namelist():
+            if not member.startswith("cldr-units-full/main/") or not member.endswith("/units.json"):
+                continue
+            locale = member.split("/")[2]
+            if locale.split("-")[0] not in {"en", "und"}:
+                continue
+            units = json.loads(archive.read(member))["main"][locale]["units"]
+            for width, entries in enumerate((units["short"], units["narrow"], units["long"])):
+                for unit, entry in entries.items():
+                    if not isinstance(entry, dict):
+                        continue
+                    unit = unit.split("-", 1)[-1]
+                    for key, value in entry.items():
+                        if key.startswith("unitPattern-count-"):
+                            rows[locale, width, unit, key.removeprefix("unitPattern-count-")] = value
+                        elif key in {"perUnitPattern", "compoundUnitPattern"} and (
+                            key == "perUnitPattern" or unit == "per"
+                        ):
+                            rows[locale, width, unit, key] = value
+    output.write_text(
+        "const UNIT_PATTERNS: &[((&str, u8, &str, &str), &str)] = &[\n"
+        + "".join(
+            f"    (({json.dumps(loc)}, {width}, {json.dumps(unit)}, {json.dumps(kind)}), "
+            f"{json.dumps(value, ensure_ascii=False)}),\n"
+            for (loc, width, unit, kind), value in sorted(rows.items())
+            if loc in {"en", "und"} or rows.get(("en", width, unit, kind)) != value
+        ) + "];\n",
+        encoding="utf-8",
+    )
+
+
 def _generate_locale_aliases(cldr: Path, output: Path) -> None:
     aliases: dict[tuple[str, str, str], str] = {}
     with zipfile.ZipFile(cldr) as archive:
@@ -288,6 +322,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             _generate_currency_digits(cldr[1], data / "currency_digits.rs")
             _generate_numbering_digits(cldr[1], data / "numbering_digits.rs")
             _generate_number_affixes(cldr[1], data / "number_affixes.rs")
+            _generate_number_units(cldr[1], data / "number_units.rs")
             _generate_date_range_patterns(cldr[1], data / "date_range_patterns.rs")
             _generate_locale_aliases(cldr[1], data / "locale_aliases.rs")
             display_fields.generate(cldr[1], data / "display_fields.rs")
