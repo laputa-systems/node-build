@@ -74,6 +74,13 @@ def _check_string_contract(node: Path, work: Path, tests: Path, feature: str) ->
     return _check_contract(node, work, tests, feature, f"string-{feature}-contract", f"UTF-16 {feature}")
 
 
+def check_list_format_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    return _check_contract(
+        node, work, tests, "list-format", "list-format-contract", "list formatting",
+        env={**os.environ, "LC_ALL": "C"},
+    )
+
+
 def _check_contract(
     node: Path, work: Path, tests: Path, feature: str, name: str, description: str,
     flags: tuple[str, ...] = (),
@@ -133,6 +140,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
     smoke_findings.append(check_properties_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_regexp_case_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_collation_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_list_format_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     reloc_findings = relocate.verify_relocation(
         extracted,
         work / "reloc-a",

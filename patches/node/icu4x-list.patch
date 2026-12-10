@@ -1,0 +1,398 @@
+diff --git a/deps/v8/src/diagnostics/objects-printer.cc b/deps/v8/src/diagnostics/objects-printer.cc
+index 290084b..4953d0f 100644
+--- a/deps/v8/src/diagnostics/objects-printer.cc
++++ b/deps/v8/src/diagnostics/objects-printer.cc
+@@ -3611,7 +3611,7 @@ void JSListFormat::JSListFormatPrint(std::ostream& os) {
+   os << "\n - locale: " << Brief(locale());
+   os << "\n - style: " << StyleAsString(Isolate::Current());
+   os << "\n - type: " << TypeAsString(Isolate::Current());
+-  os << "\n - icu formatter: " << Brief(icu_formatter());
++  os << "\n - Rust formatter: " << Brief(rust_formatter());
+   JSObjectPrintBody(os, *this);
+ }
+ 
+diff --git a/deps/v8/src/objects/js-list-format-inl.h b/deps/v8/src/objects/js-list-format-inl.h
+index 2988904..15475e1 100644
+--- a/deps/v8/src/objects/js-list-format-inl.h
++++ b/deps/v8/src/objects/js-list-format-inl.h
+@@ -25,8 +25,8 @@ namespace internal {
+ TQ_OBJECT_CONSTRUCTORS_IMPL(JSListFormat)
+ 
+ // Base list format accessors.
+-ACCESSORS(JSListFormat, icu_formatter, Tagged<Managed<icu::ListFormatter>>,
+-          kIcuFormatterOffset)
++ACCESSORS(JSListFormat, rust_formatter, Tagged<Managed<RustListFormatter>>,
++          kRustFormatterOffset)
+ 
+ inline void JSListFormat::set_style(Style style) {
+   DCHECK(StyleBits::is_valid(style));
+diff --git a/deps/v8/src/objects/js-list-format.cc b/deps/v8/src/objects/js-list-format.cc
+index d24c39c..00a892e 100644
+--- a/deps/v8/src/objects/js-list-format.cc
++++ b/deps/v8/src/objects/js-list-format.cc
+@@ -21,42 +21,11 @@
+ #include "src/objects/managed-inl.h"
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/option-utils.h"
+-#include "unicode/fieldpos.h"
+-#include "unicode/fpositer.h"
+-#include "unicode/listformatter.h"
+-#include "unicode/ulistformatter.h"
++#include "src/strings/string-builder-inl.h"
+ 
+ namespace v8 {
+ namespace internal {
+ 
+-namespace {
+-
+-UListFormatterWidth GetIcuWidth(JSListFormat::Style style) {
+-  switch (style) {
+-    case JSListFormat::Style::LONG:
+-      return ULISTFMT_WIDTH_WIDE;
+-    case JSListFormat::Style::SHORT:
+-      return ULISTFMT_WIDTH_SHORT;
+-    case JSListFormat::Style::NARROW:
+-      return ULISTFMT_WIDTH_NARROW;
+-  }
+-  UNREACHABLE();
+-}
+-
+-UListFormatterType GetIcuType(JSListFormat::Type type) {
+-  switch (type) {
+-    case JSListFormat::Type::CONJUNCTION:
+-      return ULISTFMT_TYPE_AND;
+-    case JSListFormat::Type::DISJUNCTION:
+-      return ULISTFMT_TYPE_OR;
+-    case JSListFormat::Type::UNIT:
+-      return ULISTFMT_TYPE_UNITS;
+-  }
+-  UNREACHABLE();
+-}
+-
+-}  // namespace
+-
+ MaybeDirectHandle<JSListFormat> JSListFormat::New(
+     Isolate* isolate, DirectHandle<Map> map, DirectHandle<Object> locales,
+     DirectHandle<Object> input_options, const char* service) {
+@@ -116,24 +85,21 @@ MaybeDirectHandle<JSListFormat> JSListFormat::New(
+   MAYBE_RETURN(maybe_style, MaybeDirectHandle<JSListFormat>());
+   Style style_enum = maybe_style.FromJust();
+ 
+-  icu::Locale icu_locale = r.icu_locale;
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::shared_ptr<icu::ListFormatter> formatter{
+-      icu::ListFormatter::createInstance(icu_locale, GetIcuType(type_enum),
+-                                         GetIcuWidth(style_enum), status)};
+-  if (U_FAILURE(status) || formatter == nullptr) {
++  auto formatter = std::make_shared<RustListFormatter>(r.locale, type_enum,
++                                                       style_enum);
++  if (formatter->handle() == nullptr) {
+     THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+   }
+ 
+-  DirectHandle<Managed<icu::ListFormatter>> managed_formatter =
+-      Managed<icu::ListFormatter>::From(isolate, 0, std::move(formatter));
++  DirectHandle<Managed<RustListFormatter>> managed_formatter =
++      Managed<RustListFormatter>::From(isolate, 0, std::move(formatter));
+ 
+   // Now all properties are ready, so we can allocate the result object.
+   DirectHandle<JSListFormat> list_format =
+       Cast<JSListFormat>(isolate->factory()->NewFastOrSlowJSObjectFromMap(map));
+   DisallowGarbageCollection no_gc;
+   list_format->set_flags(0);
+-  list_format->set_icu_formatter(*managed_formatter);
++  list_format->set_rust_formatter(*managed_formatter);
+ 
+   // 11. Set listFormat.[[Locale]] to r.[[Locale]].
+   list_format->set_locale(*locale_str);
+@@ -198,79 +164,45 @@ Handle<String> JSListFormat::TypeAsString(Isolate* isolate) const {
+ 
+ namespace {
+ 
+-// Extract String from FixedArray into array of UnicodeString
+-Maybe<std::vector<icu::UnicodeString>> ToUnicodeStringArray(
+-    Isolate* isolate, DirectHandle<FixedArray> array) {
+-  int length = array->length();
+-  std::vector<icu::UnicodeString> result;
+-  for (int i = 0; i < length; i++) {
+-    Handle<Object> item(array->get(i), isolate);
+-    DCHECK(IsString(*item));
+-    Handle<String> item_str = Cast<String>(item);
+-    if (!item_str->IsFlat()) item_str = String::Flatten(isolate, item_str);
+-    result.push_back(Intl::ToICUUnicodeString(isolate, item_str));
+-  }
+-  return Just(result);
+-}
+-
+-template <typename T>
+-MaybeDirectHandle<T> FormatListCommon(
+-    Isolate* isolate, DirectHandle<JSListFormat> format,
+-    DirectHandle<FixedArray> list,
+-    const std::function<MaybeDirectHandle<T>(
+-        Isolate*, const icu::FormattedValue&)>& formatToResult) {
+-  DCHECK(!IsUndefined(*list));
+-  Maybe<std::vector<icu::UnicodeString>> maybe_array =
+-      ToUnicodeStringArray(isolate, list);
+-  MAYBE_RETURN(maybe_array, DirectHandle<T>());
+-  std::vector<icu::UnicodeString> array = maybe_array.FromJust();
+-
+-  icu::ListFormatter* formatter = format->icu_formatter()->raw();
+-  DCHECK_NOT_NULL(formatter);
+-
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::FormattedList formatted = formatter->formatStringsToValue(
+-      array.data(), static_cast<int32_t>(array.size()), status);
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-  return formatToResult(isolate, formatted);
+-}
++struct ListPart {
++  std::string literal;
++  size_t index;
++};
+ 
+-DirectHandle<String> IcuFieldIdToType(Isolate* isolate, int32_t field_id) {
+-  switch (field_id) {
+-    case ULISTFMT_LITERAL_FIELD:
+-      return isolate->factory()->literal_string();
+-    case ULISTFMT_ELEMENT_FIELD:
+-      return isolate->factory()->element_string();
+-    default:
+-      UNREACHABLE();
++bool FormatListParts(const RustListFormatter& formatter,
++                     DirectHandle<FixedArray> list,
++                     std::vector<ListPart>* parts) {
++  std::vector<std::vector<uint16_t>> strings(list->length());
++  std::vector<NodeIcu4xListElement> elements;
++  elements.reserve(strings.size());
++  for (size_t i = 0; i < strings.size(); ++i) {
++    Tagged<String> item = Cast<String>(list->get(static_cast<int>(i)));
++    auto& units = strings[i];
++    units.resize(item->length());
++    if (!units.empty()) String::WriteToFlat(item, units.data(), 0, units.size());
++    elements.push_back({units.data(), units.size()});
+   }
++  return node_icu4x_list_format(
++      formatter.handle(), elements.data(), elements.size(),
++      [](void* context, const char* literal, size_t size) {
++        auto* parts = static_cast<std::vector<ListPart>*>(context);
++        if (literal == nullptr) {
++          parts->push_back({{}, size});
++        } else {
++          parts->push_back({std::string(literal, size), 0});
++        }
++      },
++      parts);
+ }
+ 
+-// A helper function to convert the FormattedList to a
+-// MaybeHandle<JSArray> for the implementation of formatToParts.
+-MaybeDirectHandle<JSArray> FormattedListToJSArray(
+-    Isolate* isolate, const icu::FormattedValue& formatted) {
+-  DirectHandle<JSArray> array = isolate->factory()->NewJSArray(0);
+-  icu::ConstrainedFieldPosition cfpos;
+-  cfpos.constrainCategory(UFIELD_CATEGORY_LIST);
+-  int index = 0;
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeString string = formatted.toString(status);
+-  DirectHandle<String> substring;
+-  while (formatted.nextPosition(cfpos, status) && U_SUCCESS(status)) {
+-    ASSIGN_RETURN_ON_EXCEPTION(
+-        isolate, substring,
+-        Intl::ToString(isolate, string, cfpos.getStart(), cfpos.getLimit()));
+-    Intl::AddElement(isolate, array, index++,
+-                     IcuFieldIdToType(isolate, cfpos.getField()), substring);
++MaybeDirectHandle<String> ListPartValue(Isolate* isolate,
++                                        DirectHandle<FixedArray> list,
++                                        const ListPart& part) {
++  if (part.literal.empty()) {
++    return direct_handle(Cast<String>(list->get(static_cast<int>(part.index))),
++                         isolate);
+   }
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+-  JSObject::ValidateElements(isolate, *array);
+-  return array;
++  return isolate->factory()->NewStringFromUtf8(part.literal);
+ }
+ 
+ }  // namespace
+@@ -279,31 +211,73 @@ MaybeDirectHandle<JSArray> FormattedListToJSArray(
+ MaybeDirectHandle<String> JSListFormat::FormatList(
+     Isolate* isolate, DirectHandle<JSListFormat> format,
+     DirectHandle<FixedArray> list) {
+-  return FormatListCommon<String>(isolate, format, list,
+-                                  Intl::FormattedToString);
++  std::vector<ListPart> parts;
++  if (!FormatListParts(*format->rust_formatter()->raw(), list, &parts)) {
++    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
++  }
++  IncrementalStringBuilder builder(isolate);
++  for (const auto& part : parts) {
++    DirectHandle<String> value;
++    ASSIGN_RETURN_ON_EXCEPTION(isolate, value, ListPartValue(isolate, list, part));
++    builder.AppendString(value);
++  }
++  return builder.Finish();
+ }
+ 
+-// ecma42 #sec-formatlisttoparts
++// ecma402 #sec-formatlisttoparts
+ MaybeDirectHandle<JSArray> JSListFormat::FormatListToParts(
+     Isolate* isolate, DirectHandle<JSListFormat> format,
+     DirectHandle<FixedArray> list) {
+-  return FormatListCommon<JSArray>(isolate, format, list,
+-                                   FormattedListToJSArray);
++  std::vector<ListPart> parts;
++  if (!FormatListParts(*format->rust_formatter()->raw(), list, &parts)) {
++    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
++  }
++  Factory* factory = isolate->factory();
++  DirectHandle<JSArray> array = factory->NewJSArray(0);
++  int index = 0;
++  std::string pending_literal;
++  for (const auto& part : parts) {
++    if (!part.literal.empty()) {
++      pending_literal.append(part.literal);
++      continue;
++    }
++    DirectHandle<String> value;
++    ASSIGN_RETURN_ON_EXCEPTION(isolate, value, ListPartValue(isolate, list, part));
++    if (value->length() == 0) continue;
++    if (!pending_literal.empty()) {
++      DirectHandle<String> literal;
++      ASSIGN_RETURN_ON_EXCEPTION(isolate, literal,
++                                 factory->NewStringFromUtf8(pending_literal));
++      Intl::AddElement(isolate, array, index++, factory->literal_string(), literal);
++      pending_literal.clear();
++    }
++    Intl::AddElement(isolate, array, index++, factory->element_string(), value);
++  }
++  if (!pending_literal.empty()) {
++    DirectHandle<String> literal;
++    ASSIGN_RETURN_ON_EXCEPTION(isolate, literal,
++                               factory->NewStringFromUtf8(pending_literal));
++    Intl::AddElement(isolate, array, index++, factory->literal_string(), literal);
++  }
++  JSObject::ValidateElements(isolate, *array);
++  return array;
+ }
+ 
+-namespace {
+-
+-struct CheckListPattern {
+-  static const char* key() { return "listPattern"; }
+-  static const char* path() { return nullptr; }
+-};
+-
+-}  // namespace
+-
+ const std::set<std::string>& JSListFormat::GetAvailableLocales() {
+-  static base::LazyInstance<Intl::AvailableLocales<CheckListPattern>>::type
+-      available_locales = LAZY_INSTANCE_INITIALIZER;
+-  return available_locales.Pointer()->Get();
++  static const auto* available_locales = new std::set<std::string>([] {
++    size_t length;
++    const char* data = node_icu4x_list_locales(&length);
++    std::string_view locales(data, length);
++    std::vector<std::string> values;
++    while (!locales.empty()) {
++      size_t end = locales.find('\n');
++      values.emplace_back(locales.substr(0, end));
++      if (end == std::string_view::npos) break;
++      locales.remove_prefix(end + 1);
++    }
++    return Intl::BuildLocaleSet(values, nullptr, nullptr);
++  }());
++  return *available_locales;
+ }
+ 
+ }  // namespace internal
+diff --git a/deps/v8/src/objects/js-list-format.h b/deps/v8/src/objects/js-list-format.h
+index a99f236..b91637a 100644
+--- a/deps/v8/src/objects/js-list-format.h
++++ b/deps/v8/src/objects/js-list-format.h
+@@ -9,9 +9,12 @@
+ #error Internationalization is expected to be enabled.
+ #endif  // V8_INTL_SUPPORT
+ 
++#include <memory>
+ #include <set>
+ #include <string>
++#include <string_view>
+ 
++#include "../../../../node-build-icu4x/node-icu4x.h"
+ #include "src/base/bit-field.h"
+ #include "src/execution/isolate.h"
+ #include "src/heap/factory.h"
+@@ -22,13 +25,11 @@
+ // Has to be the last include (doesn't have include guards):
+ #include "src/objects/object-macros.h"
+ 
+-namespace U_ICU_NAMESPACE {
+-class ListFormatter;
+-}  // namespace U_ICU_NAMESPACE
+-
+ namespace v8 {
+ namespace internal {
+ 
++class RustListFormatter;
++
+ #include "torque-generated/src/objects/js-list-format-tq.inc"
+ 
+ class JSListFormat
+@@ -61,7 +62,7 @@ class JSListFormat
+   Handle<String> TypeAsString(Isolate* isolate) const;
+ 
+   // ListFormat accessors.
+-  DECL_ACCESSORS(icu_formatter, Tagged<Managed<icu::ListFormatter>>)
++  DECL_ACCESSORS(rust_formatter, Tagged<Managed<RustListFormatter>>)
+ 
+   // Style: identifying the relative time format style used.
+   //
+@@ -100,6 +101,23 @@ class JSListFormat
+   TQ_OBJECT_CONSTRUCTORS(JSListFormat)
+ };
+ 
++class RustListFormatter {
++ public:
++  static constexpr ExternalPointerTag kManagedTag = kIcuListFormatterTag;
++
++  RustListFormatter(std::string_view locale, JSListFormat::Type type,
++                    JSListFormat::Style style)
++      : handle_(node_icu4x_list_new(locale.data(), locale.size(),
++                                    static_cast<uint32_t>(type),
++                                    static_cast<uint32_t>(style)),
++                node_icu4x_list_drop) {}
++
++  const NodeIcu4xList* handle() const { return handle_.get(); }
++
++ private:
++  std::unique_ptr<NodeIcu4xList, decltype(&node_icu4x_list_drop)> handle_;
++};
++
+ }  // namespace internal
+ }  // namespace v8
+ 
+diff --git a/deps/v8/src/objects/js-list-format.tq b/deps/v8/src/objects/js-list-format.tq
+index 88c83a6..3c62cdc 100644
+--- a/deps/v8/src/objects/js-list-format.tq
++++ b/deps/v8/src/objects/js-list-format.tq
+@@ -13,6 +13,6 @@ bitfield struct JSListFormatFlags extends uint31 {
+ 
+ extern class JSListFormat extends JSObject {
+   locale: String;
+-  icu_formatter: Foreign;  // Managed<icu::ListFormatter>
++  rust_formatter: Foreign;  // Managed<RustListFormatter>
+   flags: SmiTagged<JSListFormatFlags>;
+ }
+diff --git a/deps/v8/src/profiler/heap-snapshot-generator.cc b/deps/v8/src/profiler/heap-snapshot-generator.cc
+--- a/deps/v8/src/profiler/heap-snapshot-generator.cc
++++ b/deps/v8/src/profiler/heap-snapshot-generator.cc
+@@ -1056,3 +1056,3 @@
+       case kIcuListFormatterTag:
+-        name = "system / Managed<icu::ListFormatter>";
++        name = "system / Managed<RustListFormatter>";
+         break;

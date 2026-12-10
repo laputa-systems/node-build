@@ -2,6 +2,7 @@
 #define NODE_ICU4X_H_
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -74,6 +75,24 @@ ptrdiff_t node_icu4x_case(uint32_t upper, uint32_t locale,
 ptrdiff_t node_icu4x_segment_boundaries(uint32_t granularity,
                                        const uint16_t* input, size_t len,
                                        uint32_t* output, size_t capacity);
+
+typedef struct NodeIcu4xList NodeIcu4xList;
+typedef struct {
+  const uint16_t* data;
+  size_t length;
+} NodeIcu4xListElement;
+
+/* A null literal denotes an element index; otherwise size is the UTF-8 length.
+ * The literal is valid only for the duration of the callback. */
+typedef void (*NodeIcu4xListPart)(void* context, const char* literal, size_t size);
+
+const char* node_icu4x_list_locales(size_t* length);
+NodeIcu4xList* node_icu4x_list_new(const char* locale, size_t length,
+                                  uint32_t type, uint32_t style);
+void node_icu4x_list_drop(NodeIcu4xList* list);
+bool node_icu4x_list_format(const NodeIcu4xList* list,
+                           const NodeIcu4xListElement* elements, size_t count,
+                           NodeIcu4xListPart part, void* context);
 
 #ifdef __cplusplus
 }

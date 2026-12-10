@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use icu_casemap::provider::CaseMapV1;
 use icu_collator::provider::MARKERS as COLLATION_MARKERS;
+use icu_list::provider::MARKERS as LIST_MARKERS;
 use icu_locale_fallback::LocaleFallbacker;
+use icu_locale_fallback::provider::MARKERS as FALLBACK_MARKERS;
 use icu_normalizer::provider::{
     NormalizerNfcV1, NormalizerNfdDataV1, NormalizerNfdTablesV1, NormalizerNfkdDataV1,
     NormalizerNfkdTablesV1,
@@ -28,12 +30,13 @@ mod regexp_case;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<PathBuf> = env::args_os().skip(1).map(PathBuf::from).collect();
-    let [rscd, icu_export, output] = args.as_slice() else {
-        return Err("usage: node-icu4x-generator UNICODE_RSCD ICU_EXPORT OUTPUT_DIR".into());
+    let [rscd, icu_export, cldr, output] = args.as_slice() else {
+        return Err("usage: node-icu4x-generator UNICODE_RSCD ICU_EXPORT CLDR OUTPUT_DIR".into());
     };
     let provider = SourceDataProvider::new_custom()
         .with_unicode_rscd(rscd)?
         .with_icuexport(icu_export)?
+        .with_cldr(cldr)?
         .with_collation_root_han(CollationRootHan::Unihan);
     let mut options = Options::default();
     options.use_internal_fallback = false;
@@ -70,7 +73,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             SegmenterDictionaryExtendedV1::INFO,
         ]
         .into_iter()
-        .chain(COLLATION_MARKERS.iter().copied()),
+        .chain(COLLATION_MARKERS.iter().copied())
+        .chain(LIST_MARKERS.iter().copied())
+        .chain(FALLBACK_MARKERS.iter().copied()),
     )
     .export(&provider, BakedExporter::new(output.clone(), options)?)?;
     regexp_case::generate(&rscd.join("ucd"), output)?;

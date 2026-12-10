@@ -28,8 +28,17 @@ the cached collator for calls without options. V8 retains its ASCII fast path.
 Lone surrogates retain their own weights instead of being replaced by U+FFFD.
 V8 still uses ICU4C for shared locale resolution and for
 `Intl.Locale.prototype.getCollations` and
-`Intl.supportedValuesOf("collation")`. Legacy `Intl.v8BreakIterator` and
-other unmigrated Intl features still use ICU4C.
+`Intl.supportedValuesOf("collation")`. `Intl.ListFormat` uses ICU4X list
+patterns and fallback data from locked CLDR 48.0.0. The locale inventory is
+frozen from stock Node 26.14.0: it records supported lookup results for ICU's
+locale enumeration (including legacy aliases), canonical forms and forms
+without a script. Its parts reference the
+original V8 strings by position, preserving repeated elements and lone
+surrogates. Generation uses ICU 78.3's contextual conjunction spelling for
+Hebrew and its contextual disjunction condition for Spanish. Shared locale
+negotiation still uses ICU4C. `Intl.DurationFormat` still uses ICU4C for
+numbers and unit lists; it is a separate consumer. Legacy
+`Intl.v8BreakIterator` and other unmigrated Intl features still use ICU4C.
 
 Install the Rust channel in `bootstrap.lock.json` and its standard library
 for the requested target. Put `rustup`, `kache` (with its companion
@@ -40,8 +49,9 @@ the compressed size budget. The release workflow provisions these tools
 before building. `make build` fetches the locked inputs and builds the Node
 product; `make verify` checks the packaged binary against the frozen Segmenter
 and the normalization, casing, scalar Unicode property, RegExp and
-[collation](../tests/collation-contract.md) corpora. To build just the archive,
-run:
+[collation](../tests/collation-contract.md) corpora, plus the frozen stock
+Node 26.14.0 [list formatting corpus](../tests/list-format-contract.cjs).
+To build just the archive, run:
 
 ```sh
 target=x86_64-unknown-linux-musl
@@ -53,7 +63,7 @@ On a glibc development host without the sealed runner's musl loader, use
 `uv run --frozen python` in place of `sh bootstrap/buildlib-run --` in the
 commands on this page. The C++ witness still runs in Alpine.
 
-The fetch step verifies the UCD and ICU export ZIPs against `sources.lock.json` and every
+The fetch step verifies the UCD, ICU export and CLDR ZIPs against `sources.lock.json` and every
 registry crate against `rust/icu4x/Cargo.lock`. The archive step verifies those
 files again, builds a temporary vendor tree, and runs Cargo frozen and offline
 with an empty Cargo home. The generator uses the trie builder's bundled Wasm

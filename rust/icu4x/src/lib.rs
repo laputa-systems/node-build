@@ -9,10 +9,15 @@ use icu_segmenter::{GraphemeClusterSegmenter, SentenceSegmenter, WordSegmenter};
 
 mod casing;
 mod collation;
+mod list;
 mod normalize;
 mod properties;
 
 struct SegmenterData;
+
+mod icu_locale {
+    pub use icu_locale_fallback as fallback;
+}
 
 include!(concat!(env!("NODE_ICU4X_DATA"), "/mod.rs"));
 impl_data_provider!(SegmenterData);

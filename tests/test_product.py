@@ -223,6 +223,10 @@ class QualificationReceiptTest(unittest.TestCase):
                 qualify_runner, "check_collation_contract",
                 return_value=smoke.SmokeFinding("collation-contract", True, "stock collation matches"),
             ) as collation,
+            patch.object(
+                qualify_runner, "check_list_format_contract",
+                return_value=smoke.SmokeFinding("list-format-contract", True, "stock list formatting matches"),
+            ) as list_format,
             patch.object(relocate, "verify_relocation", return_value=[moved]) as move,
         ):
             with self.assertRaisesRegex(qualify_runner.QualifyError, "qualification failed: loopback"):
@@ -243,6 +247,7 @@ class QualificationReceiptTest(unittest.TestCase):
             properties.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             regexp_case.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             collation.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
+            list_format.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             move.assert_called_once_with(
                 extracted, self.work / "reloc-a", self.work / "reloc b with spaces", [stage], [source],
             )
@@ -260,10 +265,11 @@ class QualificationReceiptTest(unittest.TestCase):
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
                     {"name": "collation-contract", "ok": True, "detail": "stock collation matches"},
+                    {"name": "list-format-contract", "ok": True, "detail": "stock list formatting matches"},
                 ],
                 "relocation": [{"name": "run after move", "ok": True, "detail": "executed"}],
-                "smoke_passed": 7,
-                "smoke_total": 8,
+                "smoke_passed": 8,
+                "smoke_total": 9,
             })
             validate.return_value = [validate_product.ProductFinding("native image", False, "wrong platform")]
             move.return_value = [relocate.RelocationFinding("run after move", False, "missing binary")]
@@ -274,8 +280,8 @@ class QualificationReceiptTest(unittest.TestCase):
             move.return_value = [moved]
             result = qualify_runner.qualify(self.root, self.triple)
             self.assertEqual(result, json.loads(self.receipt.read_text(encoding="utf-8")))
-            self.assertEqual(result["smoke_total"], 7)
-            self.assertEqual(result["smoke_passed"], 7)
+            self.assertEqual(result["smoke_total"], 8)
+            self.assertEqual(result["smoke_passed"], 8)
 
 
 class NormalizationContractTest(unittest.TestCase):
@@ -327,6 +333,18 @@ class CollationContractTest(unittest.TestCase):
             expected["options"][0][1][1][1] *= -1
             run.return_value = subprocess.CompletedProcess([], 0, json.dumps(expected), "")
             self.assertFalse(qualify_runner.check_collation_contract(Path("node"), tests, tests).ok)
+
+
+class ListFormatContractTest(unittest.TestCase):
+    def test_contract_rejects_a_part_boundary_change_with_the_same_text(self):
+        tests = REPO_ROOT / "tests"
+        expected = json.loads((tests / "list-format-stock.json").read_text(encoding="utf-8"))
+        with patch.object(smoke, "run_node") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(expected), "")
+            self.assertTrue(qualify_runner.check_list_format_contract(Path("node"), tests, tests).ok)
+            expected["options"][0][1][5][1][1]["type"] = "element"
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(expected), "")
+            self.assertFalse(qualify_runner.check_list_format_contract(Path("node"), tests, tests).ok)
 
 
 class SegmenterContractTest(unittest.TestCase):

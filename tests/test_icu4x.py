@@ -47,6 +47,10 @@ class ICU4XProducerTest(unittest.TestCase):
             "name": "icu4x-icuexport", "version": "78.3",
             "url": "https://example.test/export.zip",
             "sha256": hashlib.sha256(self.ucd).hexdigest(), "size": len(self.ucd),
+        }, {
+            "name": "icu4x-cldr", "version": "48.0.0",
+            "url": "https://example.test/cldr.zip",
+            "sha256": hashlib.sha256(self.ucd).hexdigest(), "size": len(self.ucd),
         }]}, self.root / "sources.lock.json")
 
     def acquire(self):
@@ -61,6 +65,7 @@ class ICU4XProducerTest(unittest.TestCase):
             [call.args[0].url for call in fetch.call_args_list],
             ["https://www.unicode.org/Public/17.0.0/ucd/UCD.zip",
              "https://example.test/export.zip",
+             "https://example.test/cldr.zip",
              "https://static.crates.io/crates/sample/sample-1.2.3.crate"],
         )
         return paths
@@ -74,8 +79,8 @@ class ICU4XProducerTest(unittest.TestCase):
                 icu4x.build(self.root, TRIPLE, 2)
             fetch.assert_not_called()
             run.assert_not_called()
-        ucd, export, crate = self.acquire()
-        for path in (ucd, export, crate):
+        ucd, export, cldr, crate = self.acquire()
+        for path in (ucd, export, cldr, crate):
             with self.subTest(path=path.name), patch.object(icu4x.subprocess, "run") as run:
                 original = path.read_bytes()
                 path.write_bytes(bytes([original[0] ^ 1]) + original[1:])
@@ -109,6 +114,7 @@ class ICU4XProducerTest(unittest.TestCase):
                     (argv[1] / "ucd/auxiliary/GraphemeBreakTest.txt").read_text(), "test cases",
                 )
                 self.assertEqual(argv[2].read_bytes(), self.ucd)
+                self.assertEqual(argv[3].read_bytes(), self.ucd)
                 data.mkdir()
                 data.joinpath("mod.rs").write_text("generated data")
 
