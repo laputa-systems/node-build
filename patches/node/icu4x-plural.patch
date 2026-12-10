@@ -126,7 +126,7 @@ diff --git a/deps/v8/src/objects/js-plural-rules.cc b/deps/v8/src/objects/js-plu
 index a41b6f4..cd550eb 100644
 --- a/deps/v8/src/objects/js-plural-rules.cc
 +++ b/deps/v8/src/objects/js-plural-rules.cc
-@@ -8,6 +8,10 @@
+@@ -8,6 +8,11 @@
  
  #include "src/objects/js-plural-rules.h"
  
@@ -134,6 +134,7 @@ index a41b6f4..cd550eb 100644
 +#include <memory>
 +
 +#include "node-icu4x.h"
++#include "src/base/lazy-instance.h"
  #include "src/execution/isolate-inl.h"
  #include "src/objects/intl-objects.h"
  #include "src/objects/js-number-format.h"
