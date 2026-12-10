@@ -51,6 +51,15 @@ class ICU4XProducerTest(unittest.TestCase):
             )
             archive.writestr("cldr-core/defaultContent.json", '{"defaultContent":[]}')
             archive.writestr(
+                "cldr-bcp47/bcp47/calendar.json",
+                '{"keyword":{"u":{"ca":{"islamicc":{"_preferred":"islamic-civil"},'
+                '"gregory":{"_alias":"gregorian"}}}}}',
+            )
+            archive.writestr(
+                "cldr-bcp47/bcp47/transform.json",
+                '{"keyword":{"t":{"m0":{"prprname":{"_alias":"names"}}}}}',
+            )
+            archive.writestr(
                 "cldr-localenames-full/main/en-001/territories.json",
                 '{"main":{"en-001":{"localeDisplayNames":{"territories":{"MM":"Myanmar","MM-alt-short":"MM"}}}}}',
             )
@@ -146,7 +155,7 @@ class ICU4XProducerTest(unittest.TestCase):
 
         def run(argv, *, env, check):
             self.assertTrue(check)
-            calls.append(argv[-1])
+            calls.append(argv[-1] if argv[0] == "rustup" else Path(argv[0]).name)
             data = Path(env["NODE_ICU4X_DATA"])
             work = data.parent
             self.assertEqual(env["RUSTC_WRAPPER"], "kache")
@@ -160,6 +169,10 @@ class ICU4XProducerTest(unittest.TestCase):
                 self.assertIn('(*b"JPY", 0)', generated_digits)
                 self.assertNotIn('b"RSD"', generated_digits)
                 self.assertNotIn('b"CHF"', generated_digits)
+                generated_aliases = (data / "locale_aliases.rs").read_text()
+                self.assertIn('(("u", "ca", "islamicc"), "islamic-civil")', generated_aliases)
+                self.assertIn('(("t", "m0", "names"), "prprname")', generated_aliases)
+                self.assertNotIn('"gregorian"', generated_aliases)
                 generated_fields = (data / "display_fields.rs").read_text()
                 self.assertIn('("en-GB", 1)', generated_fields)
                 self.assertIn('"wk."', generated_fields)
@@ -187,7 +200,7 @@ class ICU4XProducerTest(unittest.TestCase):
             patch.object(icu4x.regexp_data, "generate", side_effect=generate),
         ):
             result = icu4x.build(self.root, TRIPLE, 2)
-        self.assertEqual(len(calls), 3)
+        self.assertEqual(calls, ["node-icu4x-generator", "node-icu4x-generator", "node-icu4x"])
         self.assertEqual(result.read_bytes(), b"static archive")
         self.assertEqual(result.with_name("mod.rs").read_text(), "generated data")
         names = result.with_name("display_locale_names.rs").read_text()

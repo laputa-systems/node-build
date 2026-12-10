@@ -171,6 +171,26 @@ class MachOPathTest(unittest.TestCase):
 class QualificationReceiptTest(unittest.TestCase):
     triple = "aarch64-apple-darwin"
 
+    def test_date_time_format_contract_requires_the_shipped_profile(self):
+        tests = REPO_ROOT / "tests"
+        for baseline, expected in (("small-icu", True), ("stock", False)):
+            output = (tests / f"date-time-format-{baseline}.json").read_text(encoding="utf-8")
+            with self.subTest(baseline=baseline), patch.object(
+                smoke, "run_node", return_value=subprocess.CompletedProcess([], 0, stdout=output),
+            ):
+                finding = qualify_runner.check_date_time_format_contract(self.root / "node", self.work, tests)
+                self.assertEqual(finding.ok, expected)
+
+    def test_number_rendering_contract_requires_the_shipped_profile(self):
+        tests = REPO_ROOT / "tests"
+        for baseline, expected in (("small-icu", True), ("stock", False)):
+            output = (tests / f"number-rendering-{baseline}.json").read_text(encoding="utf-8")
+            with self.subTest(baseline=baseline), patch.object(
+                smoke, "run_node", return_value=subprocess.CompletedProcess([], 0, stdout=output),
+            ):
+                finding = qualify_runner.check_number_rendering_contract(self.root / "node", self.work, tests)
+                self.assertEqual(finding.ok, expected)
+
     def test_duration_contract_rejects_new_output(self):
         tests = REPO_ROOT / "tests"
         shipped = (tests / "duration-format-small-icu.json").read_text(encoding="utf-8")
@@ -293,9 +313,33 @@ class QualificationReceiptTest(unittest.TestCase):
                 qualify_runner, "check_transcode_contract",
                 return_value=smoke.SmokeFinding("transcode-contract", True, "stock Buffer transcoding matches"),
             ))
+            text_decoder = stack.enter_context(patch.object(
+                qualify_runner, "check_text_decoder_contract",
+                return_value=smoke.SmokeFinding(
+                    "text-decoder-contract", True, "shipped small-ICU streaming TextDecoder matches",
+                ),
+            ))
             display_language = stack.enter_context(patch.object(
                 qualify_runner, "check_display_language_contract",
                 return_value=smoke.SmokeFinding("display-language-contract", True, "shipped small-ICU language naming matches"),
+            ))
+            number_rendering = stack.enter_context(patch.object(
+                qualify_runner, "check_number_rendering_contract",
+                return_value=smoke.SmokeFinding(
+                    "number-rendering-contract", True, "shipped small-ICU number rendering matches",
+                ),
+            ))
+            legacy_break = stack.enter_context(patch.object(
+                qualify_runner, "check_legacy_break_contract",
+                return_value=smoke.SmokeFinding("legacy-break-contract", True, "raw V8 matches"),
+            ))
+            locale = stack.enter_context(patch.object(
+                qualify_runner, "check_locale_contract",
+                return_value=smoke.SmokeFinding("locale-contract", True, "stock locale canonicalization cases match"),
+            ))
+            date_time = stack.enter_context(patch.object(
+                qualify_runner, "check_date_time_format_contract",
+                return_value=smoke.SmokeFinding("date-time-format-contract", True, "shipped date and time formatting matches"),
             ))
             with self.assertRaisesRegex(qualify_runner.QualifyError, "qualification failed: loopback"):
                 qualify_runner.qualify(self.root, self.triple)
@@ -310,6 +354,11 @@ class QualificationReceiptTest(unittest.TestCase):
                 self.work / "smoke-work", self.root / "tests" / "fixtures", self.triple,
             )
             segmenter.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
+            locale.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
+            legacy_break.assert_called_once_with(
+                extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests",
+                extracted / "include" / "node", is_linux=False,
+            )
             normalization.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             casing.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             properties.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
@@ -320,6 +369,9 @@ class QualificationReceiptTest(unittest.TestCase):
             plural_rules.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             relative_time.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             number_format.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
+            number_rendering.assert_called_once_with(
+                extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests",
+            )
             decimal_rounding.assert_called_once_with(
                 extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests",
             )
@@ -333,7 +385,11 @@ class QualificationReceiptTest(unittest.TestCase):
                 extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests",
             )
             temporal.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
+            date_time.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             transcode.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
+            text_decoder.assert_called_once_with(
+                extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests",
+            )
             display_language.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             move.assert_called_once_with(
                 extracted, self.work / "reloc-a", self.work / "reloc b with spaces", [stage], [source],
@@ -347,6 +403,8 @@ class QualificationReceiptTest(unittest.TestCase):
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
                     {"name": "loopback", "ok": False, "detail": "failed"},
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
+                    {"name": "locale-contract", "ok": True, "detail": "stock locale canonicalization cases match"},
+                    {"name": "legacy-break-contract", "ok": True, "detail": "raw V8 matches"},
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
@@ -357,6 +415,7 @@ class QualificationReceiptTest(unittest.TestCase):
                     {"name": "plural-rules-contract", "ok": True, "detail": "stock plural rules matches"},
                     {"name": "relative-time-contract", "ok": True, "detail": "stock relative time formatting matches"},
                     {"name": "number-format-contract", "ok": True, "detail": "stock currency precision matches"},
+                    {"name": "number-rendering-contract", "ok": True, "detail": "shipped small-ICU number rendering matches"},
                     {"name": "decimal-rounding-contract", "ok": True, "detail": "stock decimal rounding matches"},
                     {"name": "duration-format-contract", "ok": True, "detail": "shipped small-ICU duration formatting matches"},
                     {"name": "display-fields-contract", "ok": True, "detail": "stock date-time field naming matches"},
@@ -364,12 +423,14 @@ class QualificationReceiptTest(unittest.TestCase):
                      "detail": "shipped small-ICU region, calendar, script and currency naming matches"},
                     {"name": "temporal-zoneinfo-contract", "ok": True,
                      "detail": "stock Temporal time-zone conversions matches"},
+                    {"name": "date-time-format-contract", "ok": True, "detail": "shipped date and time formatting matches"},
                     {"name": "transcode-contract", "ok": True, "detail": "stock Buffer transcoding matches"},
+                    {"name": "text-decoder-contract", "ok": True, "detail": "shipped small-ICU streaming TextDecoder matches"},
                     {"name": "display-language-contract", "ok": True, "detail": "shipped small-ICU language naming matches"},
                 ],
                 "relocation": [{"name": "run after move", "ok": True, "detail": "executed"}],
-                "smoke_passed": 19,
-                "smoke_total": 20,
+                "smoke_passed": 24,
+                "smoke_total": 25,
             })
             validate.return_value = [validate_product.ProductFinding("native image", False, "wrong platform")]
             move.return_value = [relocate.RelocationFinding("run after move", False, "missing binary")]
@@ -380,8 +441,8 @@ class QualificationReceiptTest(unittest.TestCase):
             move.return_value = [moved]
             result = qualify_runner.qualify(self.root, self.triple)
             self.assertEqual(result, json.loads(self.receipt.read_text(encoding="utf-8")))
-            self.assertEqual(result["smoke_total"], 19)
-            self.assertEqual(result["smoke_passed"], 19)
+            self.assertEqual(result["smoke_total"], 24)
+            self.assertEqual(result["smoke_passed"], 24)
 
 
 class DisplayRegionCalendarContractTest(unittest.TestCase):

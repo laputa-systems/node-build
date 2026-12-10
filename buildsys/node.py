@@ -103,6 +103,7 @@ def configure_env(recipe: dict) -> dict[str, str]:
 PATCH_LEVEL = 5
 GRAPHEME_PATCH = Path(__file__).resolve().parents[1] / "patches/node/icu4x-graphemes.patch"
 SEGMENTER_PATCH = GRAPHEME_PATCH.with_name("icu4x-segmenter.patch")
+LEGACY_BREAK_PATCH = GRAPHEME_PATCH.with_name("icu4x-legacy-break.patch")
 NORMALIZATION_PATCH = GRAPHEME_PATCH.with_name("icu4x-normalization.patch")
 CASING_PATCH = GRAPHEME_PATCH.with_name("icu4x-casing.patch")
 PROPERTIES_PATCH = GRAPHEME_PATCH.with_name("icu4x-properties.patch")
@@ -119,8 +120,11 @@ DISPLAY_NAMES_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-names.patch")
 DISPLAY_REGION_CALENDAR_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-region-calendar.patch")
 DISPLAY_LANGUAGE_PATCH = GRAPHEME_PATCH.with_name("icu4x-display-language.patch")
 TEMPORAL_ZONEINFO_PATCH = GRAPHEME_PATCH.with_name("icu4x-temporal-zoneinfo.patch")
+TEMPORAL_LEGACY_PATCH = GRAPHEME_PATCH.with_name("icu4x-temporal-remove-legacy.patch")
 TRACING_PATCH = GRAPHEME_PATCH.with_name("icu4x-tracing.patch")
 TRANSCODE_PATCH = GRAPHEME_PATCH.with_name("icu4x-transcode.patch")
+TEXT_DECODER_PATCH = GRAPHEME_PATCH.with_name("icu4x-text-decoder.patch")
+LOCALE_PATCH = GRAPHEME_PATCH.with_name("icu4x-locale-canonicalization.patch")
 REGEXP_CASE_DATA = "node-regexp-case-data.h"
 
 PRODUCT_PATCHES = (
@@ -262,6 +266,10 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     _apply_patch(target, TRACING_PATCH)
     _apply_patch(target, COLLATION_KEYWORDS_PATCH)
     _apply_patch(target, TRANSCODE_PATCH)
+    _apply_patch(target, TEXT_DECODER_PATCH)
+    _apply_patch(target, LEGACY_BREAK_PATCH)
+    _apply_patch(target, LOCALE_PATCH)
+    _apply_patch(target, TEMPORAL_LEGACY_PATCH)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
     return target
@@ -337,6 +345,7 @@ def recipe_fingerprint(recipe: dict) -> str:
             "patch_level": PATCH_LEVEL,
             "grapheme_patch_sha256": hashing.sha256_file(GRAPHEME_PATCH),
             "segmenter_patch_sha256": hashing.sha256_file(SEGMENTER_PATCH),
+            "legacy_break_patch_sha256": hashing.sha256_file(LEGACY_BREAK_PATCH),
             "normalization_patch_sha256": hashing.sha256_file(NORMALIZATION_PATCH),
             "casing_patch_sha256": hashing.sha256_file(CASING_PATCH),
             "properties_patch_sha256": hashing.sha256_file(PROPERTIES_PATCH),
@@ -352,9 +361,12 @@ def recipe_fingerprint(recipe: dict) -> str:
             "display_region_calendar_patch_sha256": hashing.sha256_file(DISPLAY_REGION_CALENDAR_PATCH),
             "display_language_patch_sha256": hashing.sha256_file(DISPLAY_LANGUAGE_PATCH),
             "temporal_zoneinfo_patch_sha256": hashing.sha256_file(TEMPORAL_ZONEINFO_PATCH),
+            "temporal_legacy_patch_sha256": hashing.sha256_file(TEMPORAL_LEGACY_PATCH),
             "tracing_patch_sha256": hashing.sha256_file(TRACING_PATCH),
             "collation_keywords_patch_sha256": hashing.sha256_file(COLLATION_KEYWORDS_PATCH),
             "transcode_patch_sha256": hashing.sha256_file(TRANSCODE_PATCH),
+            "text_decoder_patch_sha256": hashing.sha256_file(TEXT_DECODER_PATCH),
+            "locale_patch_sha256": hashing.sha256_file(LOCALE_PATCH),
         }, sort_keys=True).encode("utf-8")
     ).hexdigest()
 
@@ -498,7 +510,8 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         RELATIVE_PATCH.name, NUMBER_PATCH.name, ROUNDING_PATCH.name, DURATION_PATCH.name,
         DISPLAY_NAMES_PATCH.name, DISPLAY_REGION_CALENDAR_PATCH.name, DISPLAY_LANGUAGE_PATCH.name,
         TEMPORAL_ZONEINFO_PATCH.name, TRACING_PATCH.name,
-        COLLATION_KEYWORDS_PATCH.name, TRANSCODE_PATCH.name,
+        COLLATION_KEYWORDS_PATCH.name, TRANSCODE_PATCH.name, TEXT_DECODER_PATCH.name,
+        LEGACY_BREAK_PATCH.name, LOCALE_PATCH.name, TEMPORAL_LEGACY_PATCH.name,
     ]
     details = {
         "built_node": str(binary),

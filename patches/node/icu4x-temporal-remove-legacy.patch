@@ -1,0 +1,285 @@
+diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -2835,62 +2835,6 @@
+   return IsUnicodeStringValidTimeZoneName(id);
+ }
+ 
+-// Function to support Temporal
+-std::string Intl::TimeZoneIdFromIndex(int32_t index) {
+-#ifdef V8_TEMPORAL_SUPPORT
+-  // UTC index is 0
+-  // TODO(b/401065166) Potentially store constant somewhere
+-  if (index == 0) {
+-    return "UTC";
+-  }
+-#endif  // V8_TEMPORAL_SUPPORT
+-  std::unique_ptr<icu::StringEnumeration> enumeration(
+-      icu::TimeZone::createEnumeration());
+-  int32_t curr = 0;
+-  const char* id;
+-
+-  UErrorCode status = U_ZERO_ERROR;
+-  while (U_SUCCESS(status) && curr < index &&
+-         ((id = enumeration->next(nullptr, status)) != nullptr)) {
+-    CHECK(U_SUCCESS(status));
+-    curr++;
+-  }
+-  CHECK(U_SUCCESS(status));
+-  CHECK(id != nullptr);
+-  return id;
+-}
+-
+-int32_t Intl::GetTimeZoneIndex(Isolate* isolate,
+-                               DirectHandle<String> identifier) {
+-  if (identifier->Equals(*isolate->factory()->UTC_string())) {
+-    return 0;
+-  }
+-
+-  std::string identifier_str(identifier->ToCString().get());
+-  std::unique_ptr<icu::TimeZone> tz(
+-      icu::TimeZone::createTimeZone(identifier_str.c_str()));
+-  if (!IsValidTimeZoneName(*tz)) {
+-    return -1;
+-  }
+-
+-  std::unique_ptr<icu::StringEnumeration> enumeration(
+-      icu::TimeZone::createEnumeration());
+-  int32_t curr = 0;
+-  const char* id;
+-
+-  UErrorCode status = U_ZERO_ERROR;
+-  while (U_SUCCESS(status) &&
+-         (id = enumeration->next(nullptr, status)) != nullptr) {
+-    curr++;
+-    if (identifier_str == id) {
+-      return curr;
+-    }
+-  }
+-  CHECK(U_SUCCESS(status));
+-  // We should not reach here, the !IsValidTimeZoneName should return earlier
+-  UNREACHABLE();
+-}
+-
+ Intl::FormatRangeSourceTracker::FormatRangeSourceTracker() {
+   start_[0] = start_[1] = limit_[0] = limit_[1] = 0;
+ }
+@@ -2984,167 +2928,6 @@
+   return Intl::TimeZoneIdToString(canonical);
+ }
+ 
+-namespace {
+-
+-const icu::BasicTimeZone* CreateBasicTimeZoneFromIndex(
+-    int32_t time_zone_index) {
+-  DCHECK_NE(time_zone_index, 0);
+-  return static_cast<const icu::BasicTimeZone*>(
+-      icu::TimeZone::createTimeZone(icu::UnicodeString(
+-          Intl::TimeZoneIdFromIndex(time_zone_index).c_str(), -1, US_INV)));
+-}
+-
+-// ICU only support TimeZone information in millisecond but Temporal require
+-// nanosecond. For most of the case, we find an approximate millisecond by
+-// floor to the millisecond just past the nanosecond_epoch. For negative epoch
+-// value, the BigInt Divide will floor closer to zero so we need to minus 1 if
+-// the remainder is not zero. For the case of finding previous transition, we
+-// need to ceil to the millisecond in the near future of the nanosecond_epoch.
+-enum class Direction { kPast, kFuture };
+-int64_t ApproximateMillisecondEpoch(Isolate* isolate,
+-                                    DirectHandle<BigInt> nanosecond_epoch,
+-                                    Direction direction = Direction::kPast) {
+-  DirectHandle<BigInt> one_million = BigInt::FromUint64(isolate, 1000000);
+-  int64_t ms = BigInt::Divide(isolate, nanosecond_epoch, one_million)
+-                   .ToHandleChecked()
+-                   ->AsInt64();
+-  DirectHandle<BigInt> remainder =
+-      BigInt::Remainder(isolate, nanosecond_epoch, one_million)
+-          .ToHandleChecked();
+-  // If the nanosecond_epoch is not on the exact millisecond
+-  if (remainder->ToBoolean()) {
+-    if (direction == Direction::kPast) {
+-      if (remainder->IsNegative()) {
+-        // If the remaninder is negative, we know we have an negative epoch
+-        // We need to decrease one millisecond.
+-        // Move to the previous millisecond
+-        ms -= 1;
+-      }
+-    } else {
+-      if (!remainder->IsNegative()) {
+-        // Move to the future millisecond
+-        ms += 1;
+-      }
+-    }
+-  }
+-  return ms;
+-}
+-
+-// Helper function to convert the milliseconds in int64_t
+-// to a BigInt in nanoseconds.
+-DirectHandle<BigInt> MillisecondToNanosecond(Isolate* isolate, int64_t ms) {
+-  return BigInt::Multiply(isolate, BigInt::FromInt64(isolate, ms),
+-                          BigInt::FromUint64(isolate, 1000000))
+-      .ToHandleChecked();
+-}
+-
+-}  // namespace
+-
+-DirectHandle<Object> Intl::GetTimeZoneOffsetTransitionNanoseconds(
+-    Isolate* isolate, int32_t time_zone_index,
+-    DirectHandle<BigInt> nanosecond_epoch, Intl::Transition transition) {
+-  std::unique_ptr<const icu::BasicTimeZone> basic_time_zone(
+-      CreateBasicTimeZoneFromIndex(time_zone_index));
+-
+-  icu::TimeZoneTransition icu_transition;
+-  UBool has_transition;
+-  switch (transition) {
+-    case Intl::Transition::kNext:
+-      has_transition = basic_time_zone->getNextTransition(
+-          ApproximateMillisecondEpoch(isolate, nanosecond_epoch), false,
+-          icu_transition);
+-      break;
+-    case Intl::Transition::kPrevious:
+-      has_transition = basic_time_zone->getPreviousTransition(
+-          ApproximateMillisecondEpoch(isolate, nanosecond_epoch,
+-                                      Direction::kFuture),
+-          false, icu_transition);
+-      break;
+-  }
+-
+-  if (!has_transition) {
+-    return isolate->factory()->null_value();
+-  }
+-  // #sec-temporal-getianatimezonenexttransition and
+-  // #sec-temporal-getianatimezoneprevioustransition states:
+-  // "The operation returns null if no such transition exists for which t ≤
+-  // ℤ(nsMaxInstant)." and "The operation returns null if no such transition
+-  // exists for which t ≥ ℤ(nsMinInstant)."
+-  //
+-  // nsMinInstant = -nsMaxInstant = -8.64 × 10^21 => msMinInstant = -8.64 x
+-  // 10^15
+-  constexpr int64_t kMsMinInstant = -8.64e15;
+-  // nsMaxInstant = 10^8 × nsPerDay = 8.64 × 10^21 => msMaxInstant = 8.64 x
+-  // 10^15
+-  constexpr int64_t kMsMaxInstant = 8.64e15;
+-  int64_t time_ms = static_cast<int64_t>(icu_transition.getTime());
+-  if (time_ms < kMsMinInstant || time_ms > kMsMaxInstant) {
+-    return isolate->factory()->null_value();
+-  }
+-  return MillisecondToNanosecond(isolate, time_ms);
+-}
+-
+-DirectHandleVector<BigInt> Intl::GetTimeZonePossibleOffsetNanoseconds(
+-    Isolate* isolate, int32_t time_zone_index,
+-    DirectHandle<BigInt> nanosecond_epoch) {
+-  std::unique_ptr<const icu::BasicTimeZone> basic_time_zone(
+-      CreateBasicTimeZoneFromIndex(time_zone_index));
+-  int64_t time_ms = ApproximateMillisecondEpoch(isolate, nanosecond_epoch);
+-  int32_t raw_offset;
+-  int32_t dst_offset;
+-  UErrorCode status = U_ZERO_ERROR;
+-  basic_time_zone->getOffsetFromLocal(time_ms, UCAL_TZ_LOCAL_FORMER,
+-                                      UCAL_TZ_LOCAL_FORMER, raw_offset,
+-                                      dst_offset, status);
+-  DCHECK(U_SUCCESS(status));
+-  // offset for time_ms interpreted as before a time zone
+-  // transition
+-  int64_t offset_former = raw_offset + dst_offset;
+-
+-  basic_time_zone->getOffsetFromLocal(time_ms, UCAL_TZ_LOCAL_LATTER,
+-                                      UCAL_TZ_LOCAL_LATTER, raw_offset,
+-                                      dst_offset, status);
+-  DCHECK(U_SUCCESS(status));
+-  // offset for time_ms interpreted as after a time zone
+-  // transition
+-  int64_t offset_latter = raw_offset + dst_offset;
+-
+-  DirectHandleVector<BigInt> result(isolate);
+-  if (offset_former == offset_latter) {
+-    // For most of the time, when either interpretation are the same, we are not
+-    // in a moment of offset transition based on rule changing: Just return that
+-    // value.
+-    result.push_back(MillisecondToNanosecond(isolate, offset_former));
+-  } else if (offset_former > offset_latter) {
+-    // When the input represents a local time repeating multiple times at a
+-    // negative time zone transition (e.g. when the daylight saving time ends
+-    // or the time zone offset is decreased due to a time zone rule change).
+-    result.push_back(MillisecondToNanosecond(isolate, offset_former));
+-    result.push_back(MillisecondToNanosecond(isolate, offset_latter));
+-  } else {
+-    // If the offset after the transition is greater than the offset before the
+-    // transition, that mean it is in the moment the time "skip" an hour, or two
+-    // (or six in a Time Zone in south pole) in that case there are no possible
+-    // Time Zone offset for that moment and nothing will be added to the result.
+-  }
+-  return result;
+-}
+-
+-int64_t Intl::GetTimeZoneOffsetNanoseconds(
+-    Isolate* isolate, int32_t time_zone_index,
+-    DirectHandle<BigInt> nanosecond_epoch) {
+-  std::unique_ptr<const icu::BasicTimeZone> basic_time_zone(
+-      CreateBasicTimeZoneFromIndex(time_zone_index));
+-  int64_t time_ms = ApproximateMillisecondEpoch(isolate, nanosecond_epoch);
+-  int32_t raw_offset;
+-  int32_t dst_offset;
+-  UErrorCode status = U_ZERO_ERROR;
+-  basic_time_zone->getOffset(time_ms, false, raw_offset, dst_offset, status);
+-  DCHECK(U_SUCCESS(status));
+-  // Turn ms into ns
+-  return static_cast<int64_t>(raw_offset + dst_offset) * 1000000;
+-}
+-
+ }  // namespace v8::internal
+ 
+ END_PROHIBIT_SIGN_CONVERSION()
+diff --git a/deps/v8/src/objects/intl-objects.h b/deps/v8/src/objects/intl-objects.h
+--- a/deps/v8/src/objects/intl-objects.h
++++ b/deps/v8/src/objects/intl-objects.h
+@@ -441,47 +441,6 @@
+   V8_WARN_UNUSED_RESULT static bool IsValidTimeZoneName(
+       Isolate* isolate, DirectHandle<String> id);
+ 
+-  // Function to support Temporal
+-  V8_WARN_UNUSED_RESULT static std::string TimeZoneIdFromIndex(int32_t index);
+-
+-  // Return the index of timezone which later could be used with
+-  // TimeZoneIdFromIndex. Returns -1 while the identifier is not a built-in
+-  // TimeZone name.
+-  static int32_t GetTimeZoneIndex(Isolate* isolate,
+-                                  DirectHandle<String> identifier);
+-
+-  enum class Transition { kNext, kPrevious };
+-
+-  // Functions to support Temporal
+-
+-  // Return the epoch of transition in BigInt or null if there are no
+-  // transition.
+-  static DirectHandle<Object> GetTimeZoneOffsetTransitionNanoseconds(
+-      Isolate* isolate, int32_t time_zone_index,
+-      DirectHandle<BigInt> nanosecond_epoch, Transition transition);
+-
+-  // Return the Time Zone offset, in the unit of nanosecond by int64_t, during
+-  // the time of the nanosecond_epoch.
+-  static int64_t GetTimeZoneOffsetNanoseconds(
+-      Isolate* isolate, int32_t time_zone_index,
+-      DirectHandle<BigInt> nanosecond_epoch);
+-
+-  // This function may return the result, the std::vector<int64_t> in one of
+-  // the following three conditions:
+-  // 1. While nanosecond_epoch fall into the daylight saving time change
+-  // moment that skipped one (or two or even six, in some Time Zone) hours
+-  // later in local time:
+-  //    [],
+-  // 2. In other moment not during daylight saving time change:
+-  //    [offset_former], and
+-  // 3. when nanosecond_epoch fall into they daylight saving time change hour
+-  // which the clock time roll back one (or two or six, in some Time Zone) hour:
+-  //    [offset_former, offset_later]
+-  // The unit of the return values in BigInt is nanosecond.
+-  static DirectHandleVector<BigInt> GetTimeZonePossibleOffsetNanoseconds(
+-      Isolate* isolate, int32_t time_zone_index,
+-      DirectHandle<BigInt> nanosecond_epoch);
+-
+   V8_WARN_UNUSED_RESULT static MaybeHandle<String> TimeZoneIdToString(
+       Isolate* isolate, const icu::UnicodeString& id);
+   static std::string TimeZoneIdToString(const icu::UnicodeString& id);

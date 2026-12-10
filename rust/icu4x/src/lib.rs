@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use icu_properties::{CodePointMapData, CodePointMapDataBorrowed, props::WordBreak};
 use icu_provider::DataError;
-use icu_segmenter::{GraphemeClusterSegmenter, SentenceSegmenter, WordSegmenter};
+use icu_segmenter::{GraphemeClusterSegmenter, LineSegmenter, SentenceSegmenter, WordSegmenter};
 
 mod casing;
 mod collation;
@@ -15,18 +15,16 @@ mod currency;
 mod display_fields;
 mod display_locale_names;
 mod list;
+mod locale;
 mod normalize;
 mod plurals;
 mod properties;
 mod relative;
 mod rounding;
+mod text_decoder;
 mod transcode;
 
 struct SegmenterData;
-
-mod icu_locale {
-    pub use icu_locale_fallback as fallback;
-}
 
 include!(concat!(env!("NODE_ICU4X_DATA"), "/mod.rs"));
 impl_data_provider!(SegmenterData);
@@ -36,6 +34,7 @@ static WORD: OnceLock<Result<(WordSegmenter, CodePointMapData<WordBreak>), DataE
     OnceLock::new();
 static SENTENCE: OnceLock<Result<SentenceSegmenter, DataError>> = OnceLock::new();
 static GREEK_SENTENCE: OnceLock<Result<SentenceSegmenter, DataError>> = OnceLock::new();
+static LINE: OnceLock<Result<LineSegmenter, DataError>> = OnceLock::new();
 const WORD_LIKE: u32 = 1 << 31;
 
 fn greek_sentence() -> Result<SentenceSegmenter, DataError> {
@@ -105,7 +104,7 @@ pub unsafe extern "C" fn node_icu4x_segment_boundaries(
                 Ok(s) => write_boundaries(slots, s.as_borrowed().segment_utf16(units).map(|i| i as u32)),
                 Err(_) => -1,
             },
-            1 => {
+            1 | 5 => {
                 let word = WORD.get_or_init(|| {
                     Ok((
                         WordSegmenter::try_new_dictionary_unstable(&SegmenterData, Default::default())?,
@@ -121,7 +120,11 @@ pub unsafe extern "C" fn node_icu4x_segment_boundaries(
                     .map(|(end, kind)| {
                         let segment = &units[start..end];
                         start = end;
-                        let word_like = is_word_like(segment, properties, kind.is_word_like());
+                        let word_like = if granularity == 5 {
+                            kind.is_word_like()
+                        } else {
+                            is_word_like(segment, properties, kind.is_word_like())
+                        };
                         end as u32 | if word_like { WORD_LIKE } else { 0 }
                     });
                 write_boundaries(slots, boundaries)
@@ -137,10 +140,49 @@ pub unsafe extern "C" fn node_icu4x_segment_boundaries(
                     Err(_) => -1,
                 }
             }
+            4 => match LINE.get_or_init(|| LineSegmenter::try_new_dictionary_unstable(&SegmenterData, Default::default())) {
+                Ok(s) => write_boundaries(slots, s.as_borrowed().segment_utf16(units).map(|i| i as u32)),
+                Err(_) => -1,
+            },
             _ => -1,
         }
     })
     .unwrap_or(-1)
+}
+
+/// Classifies a legacy word segment.
+///
+/// # Safety
+/// Nonempty input must reference `len` initialized UTF-16 units in one
+/// allocation and must not be mutated during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn node_icu4x_legacy_word_status(input: *const u16, len: usize) -> u8 {
+    if len == 0 || len > isize::MAX as usize / size_of::<u16>()
+        || input.is_null() || !input.is_aligned()
+    {
+        return 0;
+    }
+    let Some(Ok((_, properties))) = WORD.get() else {
+        return 0;
+    };
+    // SAFETY: the caller supplies the initialized units in one allocation.
+    let units = unsafe { slice::from_raw_parts(input, len) };
+    let mut status = 0;
+    for ch in char::decode_utf16(units.iter().copied()).filter_map(Result::ok) {
+        let next = match ch {
+            '\u{3041}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' |
+            '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' |
+            '\u{20000}'..='\u{323af}' | '\u{ff66}'..='\u{ff9f}' => 4,
+            _ => match properties.as_borrowed().get(ch) {
+                WordBreak::Katakana => 3,
+                WordBreak::Numeric => 1,
+                WordBreak::ALetter | WordBreak::HebrewLetter => 2,
+                _ => 0,
+            },
+        };
+        status = status.max(next);
+    }
+    if status == 0 { 2 } else { status }
 }
 
 fn write_boundaries(slots: &mut [MaybeUninit<u32>], boundaries: impl Iterator<Item = u32>) -> isize {

@@ -1,0 +1,435 @@
+diff --git a/deps/v8/include/v8-internal.h b/deps/v8/include/v8-internal.h
+index 6aa7ae1..5191ada 100644
+--- a/deps/v8/include/v8-internal.h
++++ b/deps/v8/include/v8-internal.h
+@@ -662,7 +662,7 @@ enum ExternalPointerTag : uint16_t {
+   kWasmManagedDataTag,
+   kWasmNativeModuleTag,
+   kBackingStoreTag,
+-  kIcuBreakIteratorTag,
++  kLegacyBreakIteratorTag,
+   kIcuUnicodeStringTag,
+   kIcuListFormatterTag,
+   kIcuLocaleTag,
+diff --git a/deps/v8/src/diagnostics/objects-printer.cc b/deps/v8/src/diagnostics/objects-printer.cc
+index 4927793..0becb3b 100644
+--- a/deps/v8/src/diagnostics/objects-printer.cc
++++ b/deps/v8/src/diagnostics/objects-printer.cc
+@@ -3562,7 +3562,6 @@ void JSV8BreakIterator::JSV8BreakIteratorPrint(std::ostream& os) {
+   JSObjectPrintHeader(os, *this, "JSV8BreakIterator");
+   os << "\n - locale: " << Brief(locale());
+   os << "\n - break iterator: " << Brief(break_iterator());
+-  os << "\n - unicode string: " << Brief(unicode_string());
+   os << "\n - bound adopt text: " << Brief(bound_adopt_text());
+   os << "\n - bound first: " << Brief(bound_first());
+   os << "\n - bound next: " << Brief(bound_next());
+diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
+index 2009aef..263ec2a 100644
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -41,7 +41,6 @@
+ #pragma GCC diagnostic push
+ #pragma GCC diagnostic ignored "-Wshadow"
+ #include "unicode/basictz.h"
+-#include "unicode/brkiter.h"
+ #include "unicode/calendar.h"
+ #include "unicode/ucol.h"
+ #include "unicode/udata.h"
+@@ -2480,20 +2479,6 @@ Maybe<Intl::ResolvedLocale> Intl::ResolveLocale(
+       Intl::ResolvedLocale{canonicalized_locale, icu_locale, extensions});
+ }
+ 
+-DirectHandle<Managed<icu::UnicodeString>> Intl::SetTextToBreakIterator(
+-    Isolate* isolate, DirectHandle<String> text,
+-    icu::BreakIterator* break_iterator) {
+-  text = String::Flatten(isolate, text);
+-  std::shared_ptr<icu::UnicodeString> u_text{static_cast<icu::UnicodeString*>(
+-      Intl::ToICUUnicodeString(isolate, text).clone())};
+-
+-  DirectHandle<Managed<icu::UnicodeString>> new_u_text =
+-      Managed<icu::UnicodeString>::From(isolate, 0, u_text);
+-
+-  break_iterator->setText(*u_text);
+-  return new_u_text;
+-}
+-
+ // ecma262 #sec-string.prototype.normalize
+ MaybeDirectHandle<String> Intl::Normalize(Isolate* isolate,
+                                           DirectHandle<String> string,
+diff --git a/deps/v8/src/objects/intl-objects.h b/deps/v8/src/objects/intl-objects.h
+index 2d80992..ac0d897 100644
+--- a/deps/v8/src/objects/intl-objects.h
++++ b/deps/v8/src/objects/intl-objects.h
+@@ -25,7 +25,6 @@
+ #define V8_MINIMUM_ICU_VERSION 73
+ 
+ namespace U_ICU_NAMESPACE {
+-class BreakIterator;
+ class Locale;
+ class ListFormatter;
+ class RelativeDateTimeFormatter;
+@@ -48,7 +47,6 @@ class RustCollator;
+ 
+ #define ICU_EXTERNAL_POINTER_TAG_LIST(V)                              \
+   V(icu::UnicodeString, kIcuUnicodeStringTag)                         \
+-  V(icu::BreakIterator, kIcuBreakIteratorTag)                         \
+   V(icu::Locale, kIcuLocaleTag)                                       \
+   V(icu::SimpleDateFormat, kIcuSimpleDateFormatTag)                   \
+   V(icu::DateIntervalFormat, kIcuDateIntervalFormatTag)               \
+@@ -398,11 +396,6 @@ class Intl {
+     std::set<std::string> set_;
+   };
+ 
+-  // Utility function to set text to BreakIterator.
+-  static DirectHandle<Managed<icu::UnicodeString>> SetTextToBreakIterator(
+-      Isolate* isolate, DirectHandle<String> text,
+-      icu::BreakIterator* break_iterator);
+-
+   // ecma262 #sec-string.prototype.normalize
+   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<String> Normalize(
+       Isolate* isolate, DirectHandle<String> string,
+diff --git a/deps/v8/src/objects/js-break-iterator-inl.h b/deps/v8/src/objects/js-break-iterator-inl.h
+index b0caedc..4d35bfc 100644
+--- a/deps/v8/src/objects/js-break-iterator-inl.h
++++ b/deps/v8/src/objects/js-break-iterator-inl.h
+@@ -25,9 +25,7 @@ namespace internal {
+ TQ_OBJECT_CONSTRUCTORS_IMPL(JSV8BreakIterator)
+ 
+ ACCESSORS(JSV8BreakIterator, break_iterator,
+-          Tagged<Managed<icu::BreakIterator>>, kBreakIteratorOffset)
+-ACCESSORS(JSV8BreakIterator, unicode_string,
+-          Tagged<Managed<icu::UnicodeString>>, kUnicodeStringOffset)
++          Tagged<Managed<LegacyBreakIterator>>, kBreakIteratorOffset)
+ 
+ }  // namespace internal
+ }  // namespace v8
+diff --git a/deps/v8/src/objects/js-break-iterator.cc b/deps/v8/src/objects/js-break-iterator.cc
+index da71cb4..acb136e 100644
+--- a/deps/v8/src/objects/js-break-iterator.cc
++++ b/deps/v8/src/objects/js-break-iterator.cc
+@@ -8,15 +8,26 @@
+ 
+ #include "src/objects/js-break-iterator.h"
+ 
++#include "node-icu4x.h"
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/js-break-iterator-inl.h"
+ #include "src/objects/managed-inl.h"
+ #include "src/objects/option-utils.h"
+-#include "unicode/brkiter.h"
++#include "unicode/locid.h"
+ 
+ namespace v8 {
+ namespace internal {
+ 
++class LegacyBreakIterator {
++ public:
++  explicit LegacyBreakIterator(uint32_t mode) : mode(mode) {}
++
++  const uint32_t mode;
++  std::vector<uint32_t> offsets{0};
++  std::vector<uint8_t> statuses;
++  size_t cursor = 0;
++};
++
+ MaybeDirectHandle<JSV8BreakIterator> JSV8BreakIterator::New(
+     Isolate* isolate, DirectHandle<Map> map, DirectHandle<Object> locales,
+     DirectHandle<Object> options_obj, const char* service) {
+@@ -51,7 +62,12 @@ MaybeDirectHandle<JSV8BreakIterator> JSV8BreakIterator::New(
+   }
+ 
+   // Extract type from options
+-  enum class Type { CHARACTER, WORD, SENTENCE, LINE };
++  enum class Type : uint32_t {
++    CHARACTER = NODE_ICU4X_GRAPHEME,
++    WORD = NODE_ICU4X_LEGACY_WORD,
++    SENTENCE = NODE_ICU4X_SENTENCE,
++    LINE = NODE_ICU4X_LINE,
++  };
+   Maybe<Type> maybe_type = GetStringOption<Type>(
+       isolate, options, isolate->factory()->type_string(), service,
+       std::to_array<const std::string_view>(
+@@ -61,46 +77,20 @@ MaybeDirectHandle<JSV8BreakIterator> JSV8BreakIterator::New(
+   MAYBE_RETURN(maybe_type, MaybeDirectHandle<JSV8BreakIterator>());
+   Type type_enum = maybe_type.FromJust();
+ 
+-  icu::Locale icu_locale = r.icu_locale;
+-  DCHECK(!icu_locale.isBogus());
+-
+-  // Construct break_iterator using icu_locale and type
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::unique_ptr<icu::BreakIterator> break_iterator = nullptr;
+-  switch (type_enum) {
+-    case Type::CHARACTER:
+-      break_iterator.reset(
+-          icu::BreakIterator::createCharacterInstance(icu_locale, status));
+-      break;
+-    case Type::SENTENCE:
+-      break_iterator.reset(
+-          icu::BreakIterator::createSentenceInstance(icu_locale, status));
+-      break;
+-    case Type::LINE:
+-      isolate->CountUsage(
+-          v8::Isolate::UseCounterFeature::kBreakIteratorTypeLine);
+-      break_iterator.reset(
+-          icu::BreakIterator::createLineInstance(icu_locale, status));
+-      break;
+-    default:
+-      isolate->CountUsage(
+-          v8::Isolate::UseCounterFeature::kBreakIteratorTypeWord);
+-      break_iterator.reset(
+-          icu::BreakIterator::createWordInstance(icu_locale, status));
+-      break;
+-  }
+-
+-  // Error handling for break_iterator
+-  if (U_FAILURE(status) || break_iterator == nullptr) {
+-    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
++  uint32_t mode = static_cast<uint32_t>(type_enum);
++  if (type_enum == Type::LINE) {
++    isolate->CountUsage(v8::Isolate::UseCounterFeature::kBreakIteratorTypeLine);
++  } else if (type_enum == Type::WORD) {
++    isolate->CountUsage(v8::Isolate::UseCounterFeature::kBreakIteratorTypeWord);
++  } else if (type_enum == Type::SENTENCE &&
++             std::string_view(r.icu_locale.getLanguage()) == "el") {
++    mode = NODE_ICU4X_SENTENCE_GREEK;
+   }
+   isolate->CountUsage(v8::Isolate::UseCounterFeature::kBreakIterator);
+ 
+-  // Construct managed objects from pointers
+-  DirectHandle<Managed<icu::BreakIterator>> managed_break_iterator =
+-      Managed<icu::BreakIterator>::From(isolate, 0, std::move(break_iterator));
+-  DirectHandle<Managed<icu::UnicodeString>> managed_unicode_string =
+-      Managed<icu::UnicodeString>::From(isolate, 0, nullptr);
++  auto managed_break_iterator = Managed<LegacyBreakIterator>::From(
++      isolate, sizeof(LegacyBreakIterator),
++      std::make_shared<LegacyBreakIterator>(mode));
+ 
+   DirectHandle<String> locale_str =
+       isolate->factory()->NewStringFromAsciiChecked(r.locale.c_str());
+@@ -112,7 +102,6 @@ MaybeDirectHandle<JSV8BreakIterator> JSV8BreakIterator::New(
+   DisallowGarbageCollection no_gc;
+   break_iterator_holder->set_locale(*locale_str);
+   break_iterator_holder->set_break_iterator(*managed_break_iterator);
+-  break_iterator_holder->set_unicode_string(*managed_unicode_string);
+ 
+   // Return break_iterator_holder
+   return break_iterator_holder;
+@@ -121,33 +110,17 @@ MaybeDirectHandle<JSV8BreakIterator> JSV8BreakIterator::New(
+ DirectHandle<JSObject> JSV8BreakIterator::ResolvedOptions(
+     Isolate* isolate, DirectHandle<JSV8BreakIterator> break_iterator) {
+   Factory* factory = isolate->factory();
+-  const auto as_string = [isolate](icu::BreakIterator* break_iterator) {
+-    // Since the developer calling the Intl.v8BreakIterator already know the
+-    // type, we usually do not need to know the type unless the
+-    // resolvedOptions() is called, we use the following trick to figure out the
+-    // type instead of storing it with the JSV8BreakIterator object to save
+-    // memory. This routine is not fast but should be seldom used only.
+-
+-    // We need to clone a copy of break iterator because we need to setText to
+-    // it.
+-    std::unique_ptr<icu::BreakIterator> cloned_break_iterator(
+-        break_iterator->clone());
+-    // Use a magic string "He is." to call next().
+-    //  character type: will return 1 for "H"
+-    //  word type: will return 2 for "He"
+-    //  line type: will return 3 for "He "
+-    //  sentence type: will return 6 for "He is."
+-    icu::UnicodeString data("He is.");
+-    cloned_break_iterator->setText(data);
+-    switch (cloned_break_iterator->next()) {
+-      case 1:  // After "H"
+-        return isolate->factory()->character_string();
+-      case 2:  // After "He"
+-        return isolate->factory()->word_string();
+-      case 3:  // After "He "
+-        return isolate->factory()->line_string();
+-      case 6:  // After "He is."
+-        return isolate->factory()->sentence_string();
++  const auto as_string = [factory](uint32_t mode) {
++    switch (mode) {
++      case NODE_ICU4X_GRAPHEME:
++        return factory->character_string();
++      case NODE_ICU4X_LEGACY_WORD:
++        return factory->word_string();
++      case NODE_ICU4X_LINE:
++        return factory->line_string();
++      case NODE_ICU4X_SENTENCE:
++      case NODE_ICU4X_SENTENCE_GREEK:
++        return factory->sentence_string();
+       default:
+         UNREACHABLE();
+     }
+@@ -160,7 +133,7 @@ DirectHandle<JSObject> JSV8BreakIterator::ResolvedOptions(
+   JSObject::AddProperty(isolate, result, factory->locale_string(), locale,
+                         NONE);
+   JSObject::AddProperty(isolate, result, factory->type_string(),
+-                        as_string(break_iterator->break_iterator()->raw()),
++                        as_string(break_iterator->break_iterator()->raw()->mode),
+                         NONE);
+   return result;
+ }
+@@ -168,52 +141,74 @@ DirectHandle<JSObject> JSV8BreakIterator::ResolvedOptions(
+ void JSV8BreakIterator::AdoptText(
+     Isolate* isolate, DirectHandle<JSV8BreakIterator> break_iterator_holder,
+     DirectHandle<String> text) {
+-  icu::BreakIterator* break_iterator =
+-      break_iterator_holder->break_iterator()->raw();
+-  DCHECK_NOT_NULL(break_iterator);
+-  DirectHandle<Managed<icu::UnicodeString>> unicode_string =
+-      Intl::SetTextToBreakIterator(isolate, text, break_iterator);
+-  break_iterator_holder->set_unicode_string(*unicode_string);
++  const uint32_t mode = break_iterator_holder->break_iterator()->raw()->mode;
++  auto iterator = std::make_shared<LegacyBreakIterator>(mode);
++  const uint32_t length = text->length();
++  std::vector<uint16_t> units(length);
++  if (length != 0) String::WriteToFlat(*text, units.data(), 0, length);
++  auto& offsets = iterator->offsets;
++  offsets.resize(static_cast<size_t>(length) + 1);
++  const ptrdiff_t count = node_icu4x_segment_boundaries(
++      mode, units.data(), length, offsets.data(), offsets.size());
++  CHECK_GT(count, 0);
++  CHECK_LE(static_cast<size_t>(count), offsets.size());
++  offsets.resize(count);
++  if (mode == NODE_ICU4X_LEGACY_WORD) {
++    auto& statuses = iterator->statuses;
++    statuses.resize(count);
++    uint32_t start = 0;
++    for (size_t i = 1; i < offsets.size(); ++i) {
++      const uint32_t end = offsets[i] & ~NODE_ICU4X_WORD_LIKE;
++      if (offsets[i] & NODE_ICU4X_WORD_LIKE) {
++        statuses[i] = node_icu4x_legacy_word_status(units.data() + start,
++                                                   end - start);
++      }
++      offsets[i] = end;
++      start = end;
++    }
++  }
++  const size_t bytes = sizeof(LegacyBreakIterator) +
++                       offsets.capacity() * sizeof(offsets[0]) +
++                       iterator->statuses.capacity();
++  auto managed = Managed<LegacyBreakIterator>::From(isolate, bytes,
++                                                    std::move(iterator));
++  break_iterator_holder->set_break_iterator(*managed);
+ }
+ 
+ DirectHandle<Object> JSV8BreakIterator::Current(
+     Isolate* isolate, DirectHandle<JSV8BreakIterator> break_iterator) {
+-  return isolate->factory()->NewNumberFromInt(
+-      break_iterator->break_iterator()->raw()->current());
++  const auto* iterator = break_iterator->break_iterator()->raw();
++  return isolate->factory()->NewNumberFromInt(iterator->offsets[iterator->cursor]);
+ }
+ 
+ DirectHandle<Object> JSV8BreakIterator::First(
+     Isolate* isolate, DirectHandle<JSV8BreakIterator> break_iterator) {
+-  return isolate->factory()->NewNumberFromInt(
+-      break_iterator->break_iterator()->raw()->first());
++  break_iterator->break_iterator()->raw()->cursor = 0;
++  return direct_handle(Smi::zero(), isolate);
+ }
+ 
+ DirectHandle<Object> JSV8BreakIterator::Next(
+     Isolate* isolate, DirectHandle<JSV8BreakIterator> break_iterator) {
++  auto* iterator = break_iterator->break_iterator()->raw();
++  if (iterator->cursor + 1 == iterator->offsets.size()) {
++    return direct_handle(Smi::FromInt(-1), isolate);
++  }
+   return isolate->factory()->NewNumberFromInt(
+-      break_iterator->break_iterator()->raw()->next());
++      iterator->offsets[++iterator->cursor]);
+ }
+ 
+ Tagged<String> JSV8BreakIterator::BreakType(
+     Isolate* isolate, DirectHandle<JSV8BreakIterator> break_iterator) {
+-  int32_t status = break_iterator->break_iterator()->raw()->getRuleStatus();
+-  // Keep return values in sync with JavaScript BreakType enum.
+-  if (status >= UBRK_WORD_NONE && status < UBRK_WORD_NONE_LIMIT) {
+-    return ReadOnlyRoots(isolate).none_string();
+-  }
+-  if (status >= UBRK_WORD_NUMBER && status < UBRK_WORD_NUMBER_LIMIT) {
+-    return ReadOnlyRoots(isolate).number_string();
+-  }
+-  if (status >= UBRK_WORD_LETTER && status < UBRK_WORD_LETTER_LIMIT) {
+-    return ReadOnlyRoots(isolate).letter_string();
+-  }
+-  if (status >= UBRK_WORD_KANA && status < UBRK_WORD_KANA_LIMIT) {
+-    return ReadOnlyRoots(isolate).kana_string();
+-  }
+-  if (status >= UBRK_WORD_IDEO && status < UBRK_WORD_IDEO_LIMIT) {
+-    return ReadOnlyRoots(isolate).ideo_string();
++  const auto* iterator = break_iterator->break_iterator()->raw();
++  if (iterator->statuses.empty()) return ReadOnlyRoots(isolate).none_string();
++  switch (iterator->statuses[iterator->cursor]) {
++    case NODE_ICU4X_WORD_NONE: return ReadOnlyRoots(isolate).none_string();
++    case NODE_ICU4X_WORD_NUMBER: return ReadOnlyRoots(isolate).number_string();
++    case NODE_ICU4X_WORD_LETTER: return ReadOnlyRoots(isolate).letter_string();
++    case NODE_ICU4X_WORD_KANA: return ReadOnlyRoots(isolate).kana_string();
++    case NODE_ICU4X_WORD_IDEO: return ReadOnlyRoots(isolate).ideo_string();
++    default: return ReadOnlyRoots(isolate).unknown_string();
+   }
+-  return ReadOnlyRoots(isolate).unknown_string();
+ }
+ 
+ const std::set<std::string>& JSV8BreakIterator::GetAvailableLocales() {
+diff --git a/deps/v8/src/objects/js-break-iterator.h b/deps/v8/src/objects/js-break-iterator.h
+index 150ca96..8ba0ce3 100644
+--- a/deps/v8/src/objects/js-break-iterator.h
++++ b/deps/v8/src/objects/js-break-iterator.h
+@@ -19,13 +19,13 @@
+ // Has to be the last include (doesn't have include guards):
+ #include "src/objects/object-macros.h"
+ 
+-namespace U_ICU_NAMESPACE {
+-class BreakIterator;
+-}  // namespace U_ICU_NAMESPACE
+-
+ namespace v8 {
+ namespace internal {
+ 
++class LegacyBreakIterator;
++ASSIGN_EXTERNAL_POINTER_TAG_FOR_MANAGED(LegacyBreakIterator,
++                                       kLegacyBreakIteratorTag)
++
+ #include "torque-generated/src/objects/js-break-iterator-tq.inc"
+ 
+ class JSV8BreakIterator
+@@ -56,8 +56,7 @@ class JSV8BreakIterator
+ 
+   DECL_PRINTER(JSV8BreakIterator)
+ 
+-  DECL_ACCESSORS(break_iterator, Tagged<Managed<icu::BreakIterator>>)
+-  DECL_ACCESSORS(unicode_string, Tagged<Managed<icu::UnicodeString>>)
++  DECL_ACCESSORS(break_iterator, Tagged<Managed<LegacyBreakIterator>>)
+ 
+   TQ_OBJECT_CONSTRUCTORS(JSV8BreakIterator)
+ };
+diff --git a/deps/v8/src/objects/js-break-iterator.tq b/deps/v8/src/objects/js-break-iterator.tq
+index 6dd9f1e..461d53c 100644
+--- a/deps/v8/src/objects/js-break-iterator.tq
++++ b/deps/v8/src/objects/js-break-iterator.tq
+@@ -6,8 +6,7 @@
+ 
+ extern class JSV8BreakIterator extends JSObject {
+   locale: String;
+-  break_iterator: Foreign;  // Managed<icu::BreakIterator>;
+-  unicode_string: Foreign;  // Managed<icu::UnicodeString>;
++  break_iterator: Foreign;  // Managed<LegacyBreakIterator>;
+   bound_adopt_text: Undefined|JSFunction;
+   bound_first: Undefined|JSFunction;
+   bound_next: Undefined|JSFunction;
+diff --git a/deps/v8/src/profiler/heap-snapshot-generator.cc b/deps/v8/src/profiler/heap-snapshot-generator.cc
+index 6225800..3820246 100644
+--- a/deps/v8/src/profiler/heap-snapshot-generator.cc
++++ b/deps/v8/src/profiler/heap-snapshot-generator.cc
+@@ -1044,8 +1044,8 @@ HeapEntry* V8HeapExplorer::AddEntry(Tagged<HeapObject> object) {
+         name = "system / Managed<wasm::NativeModule>";
+         break;
+ #endif  // V8_ENABLE_WEBASSEMBLY
+-      case kIcuBreakIteratorTag:
+-        name = "system / Managed<icu::BreakIterator>";
++      case kLegacyBreakIteratorTag:
++        name = "system / Managed<LegacyBreakIterator>";
+         break;
+       case kGraphemeBoundariesTag:
+         name = "system / Managed<GraphemeBoundaries>";

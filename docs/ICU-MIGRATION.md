@@ -20,7 +20,7 @@ differences for each port; generate only the locked data markers it needs.
 | 8. Display names | `js-display-names.cc`: locale resolution, code canonicalization and ICU resource presence checks remain. | All six label types use locked CLDR tables. Language labels compose language, script, region and variant names, with distinct dialect and standard display. The shipped-small-ICU profile still depends on resource presence. |
 | 9. Date, time and Temporal | `js-date-time-format.cc`: `Calendar`, `GregorianCalendar`, `TimeZone`, `DateTimePatternGenerator`, `SimpleDateFormat`, `DateIntervalFormat` and field spans. `intl-objects.cc::ICUTimezoneCache` also drives ordinary Date offsets/names and host TZ changes. `js-temporal-objects.cc` delegates locale formatting. `src/node_i18n.cc::SetDefaultTimeZone` uses `ucal_setDefaultTimeZone`. | Temporal uses the existing static `temporal_rs` provider with the same locked Node 26.14.0 zoneinfo resource, extracted at build time; an external ICU data directory no longer overrides this provider. `icu_datetime`, `icu_calendar` and `icu_time` cover parts of the remaining work; do not presume exact skeleton/range/parts or default-zone behavior. Test transitions, aliases, calendars and `TZ` changes together. |
 | 10. Locale and shared metadata | `intl-objects.cc` and `js-locale.cc`: `Locale`, `LocaleBuilder`, `LocaleMatcher`, `uloc_*`, `ures_*`, `Calendar`, `NumberingSystem`, keyword/value enumeration and `ucurr_*`. `execution/isolate.cc` caches the default locale. Includes Segmenter resolution, `Intl.supportedValuesOf` and Locale week/hour/collation/calendar/numbering/time-zone queries. | `icu_locale_core` and `icu_locale` cover parsing, aliases, likely subtags and data fallback. Data fallback is not ICU best-fit matching. Replace service locale inventories, extension validation and supplemental metadata explicitly. Build this adapter before locale-heavy ports; remove live ICU resolution only once compatible for all services. |
-| 11. Legacy break iteration | `js-break-iterator.cc` and `intl-objects.cc`: `BreakIterator` character/word/sentence/line creation, cloning, text and rule statuses. V8 installs `Intl.v8BreakIterator`; Node removes it in `InitializeBaseContextForSnapshot` for main and VM contexts. | `icu_segmenter` covers all four boundary types; I4's Segmenter ABI is not the legacy cursor/status contract. Check raw V8 embedding separately from Node's JS surface when qualifying this port. |
+| 11. Legacy break iteration | `js-break-iterator.cc`: shared locale resolution remains on ICU4C. Node still removes `Intl.v8BreakIterator` from its own JS contexts. | A raw V8 context uses static ICU4X for character, word, sentence and line boundaries. V8 keeps the cursor and legacy status names. The qualification addon creates a raw context and tests the cursor, exhaustion, text replacement and representative word statuses. Boundary and status parity is not exhaustive; legacy ICU4C locale-specific rules and dictionary segmentation can differ. |
 | 12. Node encodings and tracing | `src/node_i18n.{cc,h}`: ICU4C streaming converter lifecycle and callbacks for TextDecoder. `src/node_url.cc` already uses Ada for URL and IDNA. | Buffer transcoding uses Rust for substitution and simdutf for the existing strict conversions; tracing's Intl path uses a local UTF-8 decoder with ICU's malformed-prefix replacement behavior. TextDecoder already bypasses ICU4C for UTF-8 and single-byte encodings. The shipped small-ICU build supports UTF-16LE/BE through the converter, but rejects the East Asian multibyte labels tested here without external full ICU data. Qualify the two profiles separately, including streaming errors, BOM and flush semantics. |
 | 13. Data, diagnostics and build closure | `src/node.cc` and `node_i18n.cc` handle `NODE_ICU_DATA`, `--icu-data-dir`, `udata_setCommonData`, `u_setDataDirectory`, `u_init`. `src/node_metadata.cc`: ICU, CLDR, Unicode and tz versions. `deps/v8/src/init/icu_util.cc`: ICU data init. `d8/d8.cc`: shell-only data and locale setup. Managed ICU types also occur in headers, Torque and heap snapshot diagnostics. | Decide external ICU data policy as part of I6. Report version metadata from the actual data inputs. Remove ICU headers, object tags, build-time generators, linked implementations and redundant data only after all callers are migrated. Audit build tools separately from shipped binaries. |
 
@@ -41,3 +41,38 @@ differed for Saurashtra spellings (256 of 313,200 results), and currency
 differed in 630 of 449,500 results, including case and missing-name behavior.
 Language needs separate qualification for dialect names and composition
 of language, script, region and variant names.
+
+The [NumberFormat rendering contract](../tests/number-rendering-contract.md)
+also freezes the stock and shipped profiles separately. The contract does
+not move rendering, parts, or ranges off ICU4C.
+
+The [date and time contract](../tests/date-time-format-contract.cjs) freezes
+stock Node and the pre-port small-ICU artifact separately. Run it with
+`LC_ALL=C TZ=UTC` and without `NODE_ICU_DATA` or `NODE_OPTIONS`. It covers
+calendar and numbering-system selection, date/time styles, named and numeric
+zones, parts and ranges, Temporal inputs, and ordinary Date behavior after
+`TZ` changes. All seven formatter digests already differ between profiles;
+the ordinary Date digest matches. This contract does not port either path.
+
+Temporal's explicit-zone offsets, transitions and local-time disambiguation
+already use the static Rust provider; V8's old ICU transition and offset
+helpers had no callers and are removed. Temporal's default zone discovery
+still uses ICU, as do ordinary Date and DateTimeFormat.
+
+V8's locale-list canonicalization is routed through ICU4X and generated
+CLDR keyword aliases. For repeated transform keys, ICU4X keeps the first
+value: `en-t-en-us-h0-hybrid-h0-foo` becomes `en-t-en-us-h0-hybrid` rather
+than ICU4C's `en-t-en-us-h0-foo-h0-hybrid`. `Intl.Locale.maximize()` and
+`minimize()` use ICU4X likely-subtag data, retaining variants and extensions
+and preferring the region when minimizing. ICU4C still stores the result
+and handles `Intl.Locale` construction, metadata, and best-fit negotiation.
+
+The streaming TextDecoder contract freezes stock Node 26.14.0 and the
+published small-ICU runtime separately. Run `node tests/text-decoder-contract.cjs`
+with `LC_ALL=C` and without `NODE_ICU_DATA` or `NODE_OPTIONS`. Its per-encoding
+digests cover every two-chunk split of representative valid and malformed
+sequences, empty chunks, fatal errors, BOM handling, flushing and decoder
+reuse. The two UTF-16 digests match; the seven tested East Asian labels
+decode in stock but throw at construction in published small ICU.
+The product routes UTF-16LE and UTF-16BE through the stateful Rust decoder.
+Other multibyte encodings still use ICU4C when external full data enables them.

@@ -14,11 +14,28 @@ enum {
   NODE_ICU4X_WORD = 1,
   NODE_ICU4X_SENTENCE = 2,
   NODE_ICU4X_SENTENCE_GREEK = 3,
+  NODE_ICU4X_LINE = 4,
+  NODE_ICU4X_LEGACY_WORD = 5,
 };
 
 #define NODE_ICU4X_WORD_LIKE UINT32_C(0x80000000)
 
+enum {
+  NODE_ICU4X_WORD_NONE,
+  NODE_ICU4X_WORD_NUMBER,
+  NODE_ICU4X_WORD_LETTER,
+  NODE_ICU4X_WORD_KANA,
+  NODE_ICU4X_WORD_IDEO,
+};
+
 uint8_t node_icu4x_currency_digits(uint8_t first, uint8_t second, uint8_t third);
+
+/* Returns required UTF-8 bytes, or -1 for an invalid tag. */
+ptrdiff_t node_icu4x_canonicalize_locale(const uint8_t* input, size_t len,
+                                        uint8_t* output, size_t capacity);
+ptrdiff_t node_icu4x_locale_likely_subtags(const uint8_t* input, size_t len,
+                                         uint8_t* output, size_t capacity,
+                                         bool remove);
 
 enum {
   NODE_ICU4X_ASCII,
@@ -30,6 +47,18 @@ enum {
 /* Returns the number of output bytes, or -1 on failure. */
 ptrdiff_t node_icu4x_transcode(uint32_t from, uint32_t to, const uint8_t* input,
                                size_t len, uint8_t* output, size_t capacity);
+
+typedef struct {
+  uint16_t lead;
+  int16_t byte;
+  bool bom_seen;
+} node_icu4x_utf16_decoder;
+
+/* Initialize state to {0, -1, false}. Output needs len / 2 + 2 UTF-16 units. */
+ptrdiff_t node_icu4x_decode_utf16(node_icu4x_utf16_decoder* state,
+                                 const uint8_t* input, size_t len,
+                                 uint16_t* output, bool big_endian, bool flush,
+                                 bool fatal, bool ignore_bom);
 
 enum {
   NODE_ICU4X_ROUND_RETRY_EXACT = -2,
@@ -99,6 +128,9 @@ ptrdiff_t node_icu4x_case(uint32_t upper, uint32_t locale,
 ptrdiff_t node_icu4x_segment_boundaries(uint32_t granularity,
                                        const uint16_t* input, size_t len,
                                        uint32_t* output, size_t capacity);
+
+/* Maps one legacy word segment to NODE_ICU4X_WORD_*. */
+uint8_t node_icu4x_legacy_word_status(const uint16_t* input, size_t len);
 
 typedef struct NodeIcu4xList NodeIcu4xList;
 typedef struct {

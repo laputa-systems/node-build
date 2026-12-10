@@ -20,6 +20,30 @@ def qualify_dir(repo_root: Path, triple: str) -> Path:
     return repo_root / "build" / triple / "qualify"
 
 
+def check_legacy_break_contract(
+    node: Path, work: Path, tests: Path, headers: Path, *, is_linux: bool,
+) -> smoke.SmokeFinding:
+    name = "legacy-break-contract"
+    addon = work / "legacy-break-context.node"
+    compiler = ["g++", "-shared", "-fPIC"] if is_linux else [
+        "clang++", "-bundle", "-undefined", "dynamic_lookup",
+    ]
+    try:
+        compiled = subprocess.run(
+            [*compiler, "-std=c++20", "-DNODE_GYP_MODULE_NAME=legacy_break_context",
+             "-isystem", str(headers), str(tests / "legacy-break-context.cc"), "-o", str(addon)],
+            capture_output=True, text=True, timeout=smoke.CHECK_TIMEOUT, check=False,
+        )
+        if compiled.returncode != 0:
+            return smoke.SmokeFinding(name, False, f"addon compile failed: {compiled.stderr[:250]}")
+        completed = smoke.run_node(node, [str(tests / "legacy-break-contract.cjs"), str(addon)], work)
+        if completed.returncode != 0 or completed.stdout.strip() != "Raw V8 break iteration contract passed":
+            return smoke.SmokeFinding(name, False, f"exit {completed.returncode}: {completed.stderr[:250]}")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return smoke.SmokeFinding(name, False, str(error)[:300])
+    return smoke.SmokeFinding(name, True, "raw V8 cursor and word statuses match the frozen stock cases")
+
+
 def check_segmenter_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
     name = "intl-segmenter-contract"
     try:
@@ -105,8 +129,29 @@ def check_relative_time_contract(node: Path, work: Path, tests: Path) -> smoke.S
     )
 
 
+def check_locale_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    name = "locale-contract"
+    try:
+        completed = smoke.run_node(node, [str(tests / "locale-contract.cjs")], work)
+        if completed.returncode != 0 or completed.stdout.strip() != "Locale canonicalization contract passed":
+            return smoke.SmokeFinding(name, False, f"exit {completed.returncode}: {completed.stderr[:300]}")
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return smoke.SmokeFinding(name, False, str(error)[:300])
+    return smoke.SmokeFinding(name, True, "stock locale canonicalization cases match")
+
+
 def check_number_format_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
     return _check_contract(node, work, tests, "number-format", "number-format-contract", "currency precision")
+
+
+def check_number_rendering_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    env = {**os.environ, "LC_ALL": "C"}
+    env.pop("NODE_ICU_DATA", None)
+    env.pop("NODE_OPTIONS", None)
+    return _check_contract(
+        node, work, tests, "number-rendering", "number-rendering-contract",
+        "number rendering", env=env, baseline="small-icu",
+    )
 
 
 def check_decimal_rounding_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
@@ -161,6 +206,16 @@ def check_temporal_zoneinfo_contract(node: Path, work: Path, tests: Path) -> smo
     )
 
 
+def check_date_time_format_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    env = {**os.environ, "LC_ALL": "C", "TZ": "UTC"}
+    env.pop("NODE_ICU_DATA", None)
+    env.pop("NODE_OPTIONS", None)
+    return _check_contract(
+        node, work, tests, "date-time-format", "date-time-format-contract",
+        "date and time formatting", env=env, baseline="small-icu",
+    )
+
+
 def check_display_language_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
     env = {**os.environ, "LC_ALL": "C"}
     env.pop("NODE_ICU_DATA", None)
@@ -173,6 +228,16 @@ def check_display_language_contract(node: Path, work: Path, tests: Path) -> smok
 
 def check_transcode_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
     return _check_contract(node, work, tests, "transcode", "transcode-contract", "Buffer transcoding")
+
+
+def check_text_decoder_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    env = {**os.environ, "LC_ALL": "C"}
+    env.pop("NODE_ICU_DATA", None)
+    env.pop("NODE_OPTIONS", None)
+    return _check_contract(
+        node, work, tests, "text-decoder", "text-decoder-contract", "streaming TextDecoder",
+        env=env, baseline="small-icu",
+    )
 
 
 def _check_contract(
@@ -231,6 +296,11 @@ def qualify(repo_root: Path, triple: str) -> dict:
         triple,
     )
     smoke_findings.append(check_segmenter_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_locale_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_legacy_break_contract(
+        extracted / "bin" / "node", smoke_work, repo_root / "tests", extracted / "include" / "node",
+        is_linux=wanted.is_linux,
+    ))
     smoke_findings.append(check_normalization_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_casing_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_properties_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
@@ -241,12 +311,15 @@ def qualify(repo_root: Path, triple: str) -> dict:
     smoke_findings.append(check_plural_rules_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_relative_time_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_number_format_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_number_rendering_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_decimal_rounding_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_duration_format_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_display_fields_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_display_region_calendar_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_temporal_zoneinfo_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_date_time_format_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_transcode_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_text_decoder_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_display_language_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     reloc_findings = relocate.verify_relocation(
         extracted,

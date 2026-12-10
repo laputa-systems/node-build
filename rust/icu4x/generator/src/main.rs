@@ -7,6 +7,7 @@ use icu_collator::provider::MARKERS as COLLATION_MARKERS;
 use icu_decimal::provider::{DecimalDigitsV1, DecimalSymbolsV1};
 use icu_experimental::relativetime::provider::*;
 use icu_list::provider::MARKERS as LIST_MARKERS;
+use icu_locale::provider::{LocaleAliasesV1, LocaleLikelySubtagsExtendedV1, LocaleLikelySubtagsScriptRegionV1};
 use icu_locale_fallback::LocaleFallbacker;
 use icu_locale_fallback::provider::MARKERS as FALLBACK_MARKERS;
 use icu_normalizer::provider::{
@@ -24,7 +25,7 @@ use icu_provider_export::baked_exporter::{BakedExporter, Options};
 use icu_provider_export::prelude::{DataLocaleFamily, DeduplicationStrategy, ExportDriver};
 use icu_provider_source::{CollationRootHan, SourceDataProvider};
 use icu_segmenter::provider::{
-    SegmenterBreakGraphemeClusterV1, SegmenterBreakSentenceOverrideV1, SegmenterBreakSentenceV1,
+    SegmenterBreakGraphemeClusterV1, SegmenterBreakLineV1, SegmenterBreakSentenceOverrideV1, SegmenterBreakSentenceV1,
     SegmenterBreakWordOverrideV1, SegmenterBreakWordV1, SegmenterDictionaryAutoV1,
     SegmenterDictionaryExtendedV1,
 };
@@ -78,12 +79,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             PropertyEnumGeneralCategoryV1::INFO,
             PropertyEnumWordBreakV1::INFO,
             SegmenterBreakGraphemeClusterV1::INFO,
+            SegmenterBreakLineV1::INFO,
             SegmenterBreakSentenceOverrideV1::INFO,
             SegmenterBreakSentenceV1::INFO,
             SegmenterBreakWordOverrideV1::INFO,
             SegmenterBreakWordV1::INFO,
             SegmenterDictionaryAutoV1::INFO,
             SegmenterDictionaryExtendedV1::INFO,
+            LocaleAliasesV1::INFO,
+            LocaleLikelySubtagsExtendedV1::INFO,
+            LocaleLikelySubtagsScriptRegionV1::INFO,
         ]
         .into_iter()
         .chain(COLLATION_MARKERS.iter().copied())
