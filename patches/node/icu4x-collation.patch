@@ -1,0 +1,1016 @@
+--- a/deps/v8/src/builtins/builtins-intl.cc
++++ b/deps/v8/src/builtins/builtins-intl.cc
+@@ -1158,10 +1158,10 @@
+                                      Object::ToString(isolate, y));
+ 
+   // 7. Return CompareStrings(collator, X, Y).
+-  icu::Collator* icu_collator = collator->icu_collator()->raw();
+-  CHECK_NOT_NULL(icu_collator);
++  RustCollator* rust_collator = collator->rust_collator()->raw();
++  CHECK_NOT_NULL(rust_collator);
+   return Smi::FromInt(
+-      Intl::CompareStrings(isolate, *icu_collator, string_x, string_y));
++      Intl::CompareStrings(isolate, *rust_collator, string_x, string_y));
+ }
+ 
+ // ecma402 #sec-%segmentiteratorprototype%.next
+--- a/deps/v8/src/diagnostics/objects-printer.cc
++++ b/deps/v8/src/diagnostics/objects-printer.cc
+@@ -3573,7 +3573,7 @@
+ 
+ void JSCollator::JSCollatorPrint(std::ostream& os) {
+   JSObjectPrintHeader(os, *this, "JSCollator");
+-  os << "\n - icu collator: " << Brief(icu_collator());
++  os << "\n - Rust collator: " << Brief(rust_collator());
+   os << "\n - bound compare: " << Brief(bound_compare());
+   JSObjectPrintBody(os, *this);
+ }
+--- a/deps/v8/src/execution/isolate.cc
++++ b/deps/v8/src/execution/isolate.cc
+@@ -7777,9 +7777,22 @@
+ }
+ 
+ void Isolate::clear_cached_icu_objects() {
++  cached_rust_collator_.reset();
+   for (int i = 0; i < kICUObjectCacheTypeCount; i++) {
+     clear_cached_icu_object(static_cast<ICUObjectCacheType>(i));
+   }
++}
++
++RustCollator* Isolate::get_cached_rust_collator(DirectHandle<Object> locales) {
++  return StringEqualsLocales(this, rust_collator_locales_, locales)
++             ? cached_rust_collator_.get()
++             : nullptr;
++}
++
++void Isolate::set_cached_rust_collator(
++    DirectHandle<Object> locales, std::shared_ptr<RustCollator> collator) {
++  rust_collator_locales_ = GetStringFromLocales(this, locales);
++  cached_rust_collator_ = std::move(collator);
+ }
+ 
+ #endif  // V8_INTL_SUPPORT
+--- a/deps/v8/src/execution/isolate.h
++++ b/deps/v8/src/execution/isolate.h
+@@ -102,6 +102,8 @@
+ }  // namespace debug
+ 
+ namespace internal {
++
++class RustCollator;
+ 
+ void DefaultWasmAsyncResolvePromiseCallback(
+     v8::Isolate* isolate, v8::Local<v8::Context> context,
+@@ -1635,9 +1637,13 @@
+   }
+ 
+   enum class ICUObjectCacheType{
+-      kDefaultCollator, kDefaultNumberFormat, kDefaultSimpleDateFormat,
++      kDefaultNumberFormat, kDefaultSimpleDateFormat,
+       kDefaultSimpleDateFormatForTime, kDefaultSimpleDateFormatForDate};
+-  static constexpr int kICUObjectCacheTypeCount = 5;
++  static constexpr int kICUObjectCacheTypeCount = 4;
++
++  RustCollator* get_cached_rust_collator(DirectHandle<Object> locales);
++  void set_cached_rust_collator(DirectHandle<Object> locales,
++                                std::shared_ptr<RustCollator> collator);
+ 
+   icu::UMemory* get_cached_icu_object(ICUObjectCacheType cache_type,
+                                       DirectHandle<Object> locales);
+@@ -2661,6 +2667,8 @@
+ 
+ #ifdef V8_INTL_SUPPORT
+   std::string default_locale_;
++  std::string rust_collator_locales_;
++  std::shared_ptr<RustCollator> cached_rust_collator_;
+ 
+   // The cache stores the most recently accessed {locales,obj} pair for each
+   // cache type.
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -22,6 +22,7 @@
+ #include "src/execution/local-isolate.h"
+ #include "src/handles/global-handles.h"
+ #include "src/heap/factory.h"
++#include "src/objects/node-icu4x-collator.h"
+ #include "src/objects/js-collator-inl.h"
+ #include "src/objects/js-date-time-format-inl.h"
+ #include "src/objects/js-locale-inl.h"
+@@ -266,30 +267,6 @@
+ }
+ 
+ namespace {
+-
+-icu::StringPiece ToICUStringPiece(Isolate* isolate, DirectHandle<String> string,
+-                                  uint32_t offset = 0) {
+-  DCHECK(string->IsFlat());
+-  DisallowGarbageCollection no_gc;
+-
+-  const String::FlatContent& flat = string->GetFlatContent(no_gc);
+-  if (!flat.IsOneByte()) return icu::StringPiece();
+-
+-  uint32_t length = string->length();
+-  const char* char_buffer =
+-      reinterpret_cast<const char*>(flat.ToOneByteVector().begin());
+-  if (!String::IsAscii(char_buffer, length)) {
+-    return icu::StringPiece();
+-  }
+-  // As the length is untrusted, we should also double-check the offset here.
+-  // Technically it's fine for the offset to go out-of-bounds since it will
+-  // only cause an OOB read (not write) outside the sandbox, but we still want
+-  // to avoid these issues. An alternative would be for this function to
+-  // allocate temporary buffers inside the sandbox, then there would be no need
+-  // for additional bounds checks here (since we're using 32-bit sizes/offsets).
+-  SBXCHECK_LE(offset, length);
+-  return icu::StringPiece(char_buffer + offset, to_icu_length(length - offset));
+-}
+ 
+ MaybeHandle<String> LocaleConvertCase(Isolate* isolate, DirectHandle<String> s,
+                                       bool is_to_upper, uint32_t locale) {
+@@ -970,8 +947,6 @@
+   //
+   // Locale entries are roughly sorted s.t. common locales come first.
+   //
+-  // The actual conditions are verified in debug builds in
+-  // CollatorAllowsFastComparison.
+   static const char* const kFastLocales[] = {
+       "en-US", "en", "fr", "es",    "de",    "pt",    "it", "ca",
+       "de-AT", "fi", "id", "id-ID", "ms",    "nl",    "pl", "ro",
+@@ -1024,14 +999,9 @@
+   const CompareStringsOptions compare_strings_options =
+       CompareStringsOptionsFor(isolate, locales, options);
+   if (can_cache) {
+-    // Both locales and options are undefined, check the cache.
+-    icu::Collator* cached_icu_collator =
+-        static_cast<icu::Collator*>(isolate->get_cached_icu_object(
+-            Isolate::ICUObjectCacheType::kDefaultCollator, locales));
+-    // We may use the cached icu::Collator for a fast path.
+-    if (cached_icu_collator != nullptr) {
+-      return Intl::CompareStrings(isolate, *cached_icu_collator, string1,
+-                                  string2, compare_strings_options);
++    if (const auto* cached = isolate->get_cached_rust_collator(locales)) {
++      return Intl::CompareStrings(isolate, *cached, string1, string2,
++                                  compare_strings_options);
+     }
+   }
+ 
+@@ -1045,14 +1015,10 @@
+       New<JSCollator>(isolate, constructor, locales, options, method_name);
+   if (!maybe_collator.ToHandle(&collator)) return {};
+   if (can_cache) {
+-    isolate->set_icu_object_in_cache(
+-        Isolate::ICUObjectCacheType::kDefaultCollator, locales,
+-        std::static_pointer_cast<icu::UMemory>(
+-            collator->icu_collator()->get()));
+-  }
+-  icu::Collator* icu_collator = collator->icu_collator()->raw();
+-  return Intl::CompareStrings(isolate, *icu_collator, string1, string2,
+-                              compare_strings_options);
++    isolate->set_cached_rust_collator(locales, collator->rust_collator()->get());
++  }
++  return Intl::CompareStrings(isolate, *collator->rust_collator()->raw(),
++                              string1, string2, compare_strings_options);
+ }
+ 
+ namespace {
+@@ -1230,105 +1196,6 @@
+   DCHECK_EQ(string.length(), string_length);
+   return index >= string_length || CanFastCompare(string.Get(index));
+ }
+-
+-#ifdef DEBUG
+-bool USetContainsAllAsciiItem(USet* set) {
+-  static constexpr int kBufferSize = 64;
+-  UChar buffer[kBufferSize];
+-
+-  const int length = uset_getItemCount(set);
+-  for (int i = 0; i < length; i++) {
+-    UChar32 start, end;
+-    UErrorCode status = U_ZERO_ERROR;
+-    const int item_length =
+-        uset_getItem(set, i, &start, &end, buffer, kBufferSize, &status);
+-    CHECK(U_SUCCESS(status));
+-    DCHECK_GE(item_length, 0);
+-
+-    if (item_length == 0) {
+-      // Empty string or a range.
+-      if (isascii(start)) return true;
+-    } else {
+-      // A non-empty string.
+-      bool all_ascii = true;
+-      for (int j = 0; j < item_length; j++) {
+-        if (!isascii(buffer[j])) {
+-          all_ascii = false;
+-          break;
+-        }
+-      }
+-
+-      if (all_ascii) return true;
+-    }
+-  }
+-
+-  return false;
+-}
+-
+-bool CollatorAllowsFastComparison(const icu::Collator& icu_collator) {
+-  UErrorCode status = U_ZERO_ERROR;
+-
+-  icu::Locale icu_locale(icu_collator.getLocale(ULOC_VALID_LOCALE, status));
+-  DCHECK(U_SUCCESS(status));
+-
+-  static constexpr int kBufferSize = 64;
+-  char buffer[kBufferSize];
+-  const int collation_keyword_length =
+-      icu_locale.getKeywordValue("collation", buffer, kBufferSize, status);
+-  DCHECK(U_SUCCESS(status));
+-  if (collation_keyword_length != 0) return false;
+-
+-  // These attributes must be set to the expected value for fast comparisons.
+-  static constexpr struct {
+-    UColAttribute attribute;
+-    UColAttributeValue legal_value;
+-  } kAttributeChecks[] = {
+-      {UCOL_ALTERNATE_HANDLING, UCOL_NON_IGNORABLE},
+-      {UCOL_CASE_FIRST, UCOL_OFF},
+-      {UCOL_CASE_LEVEL, UCOL_OFF},
+-      {UCOL_FRENCH_COLLATION, UCOL_OFF},
+-      {UCOL_NUMERIC_COLLATION, UCOL_OFF},
+-      {UCOL_STRENGTH, UCOL_TERTIARY},
+-  };
+-
+-  for (const auto& check : kAttributeChecks) {
+-    if (icu_collator.getAttribute(check.attribute, status) !=
+-        check.legal_value) {
+-      return false;
+-    }
+-    DCHECK(U_SUCCESS(status));
+-  }
+-
+-  // No reordering codes are allowed.
+-  int num_reorder_codes =
+-      ucol_getReorderCodes(icu_collator.toUCollator(), nullptr, 0, &status);
+-  if (num_reorder_codes != 0) return false;
+-  DCHECK(U_SUCCESS(status));  // Must check *after* num_reorder_codes != 0.
+-
+-  // No tailored rules are allowed.
+-  int32_t rules_length = 0;
+-  ucol_getRules(icu_collator.toUCollator(), &rules_length);
+-  if (rules_length != 0) return false;
+-
+-  USet* tailored_set = ucol_getTailoredSet(icu_collator.toUCollator(), &status);
+-  DCHECK(U_SUCCESS(status));
+-  if (USetContainsAllAsciiItem(tailored_set)) return false;
+-  uset_close(tailored_set);
+-
+-  // No ASCII contractions or expansions are allowed.
+-  USet* contractions = uset_openEmpty();
+-  USet* expansions = uset_openEmpty();
+-  ucol_getContractionsAndExpansions(icu_collator.toUCollator(), contractions,
+-                                    expansions, true, &status);
+-  if (USetContainsAllAsciiItem(contractions)) return false;
+-  if (USetContainsAllAsciiItem(expansions)) return false;
+-  DCHECK(U_SUCCESS(status));
+-  uset_close(contractions);
+-  uset_close(expansions);
+-
+-  return true;
+-}
+-#endif  // DEBUG
+ 
+ // Fast comparison is implemented for charcodes for which the L1 collation
+ // weight (see kCollationWeightsL1 above) is not 0.
+@@ -1380,7 +1247,7 @@
+ //   return UCOL_EQUAL;
+ // }
+ std::optional<UCollationResult> TryFastCompareStrings(
+-    Isolate* isolate, const icu::Collator& icu_collator,
++    Isolate* isolate,
+     DirectHandle<String> string1, DirectHandle<String> string2,
+     uint32_t* processed_until_out) {
+   // TODO(jgruber): We could avoid the flattening (done by the caller) as well
+@@ -1392,12 +1259,6 @@
+ 
+   *processed_until_out = 0;
+ 
+-#ifdef DEBUG
+-  // Checked by the caller, see CompareStringsOptionsFor.
+-  SLOW_DCHECK(CollatorAllowsFastComparison(icu_collator));
+-  USE(CollatorAllowsFastComparison);
+-#endif  // DEBUG
+-
+   DCHECK(!SharedStringAccessGuardIfNeeded::IsNeeded(*string1));
+   DCHECK(!SharedStringAccessGuardIfNeeded::IsNeeded(*string2));
+ 
+@@ -1458,7 +1319,7 @@
+ const int Intl::kAsciiCollationWeightsLength = kCollationWeightsLength;
+ 
+ // ecma402/#sec-collator-comparestrings
+-int Intl::CompareStrings(Isolate* isolate, const icu::Collator& icu_collator,
++int Intl::CompareStrings(Isolate* isolate, const RustCollator& collator,
+                          DirectHandle<String> string1,
+                          DirectHandle<String> string2,
+                          CompareStringsOptions compare_strings_options) {
+@@ -1476,30 +1337,25 @@
+   uint32_t processed_until = 0;
+   if (compare_strings_options == CompareStringsOptions::kTryFastPath) {
+     std::optional<int> maybe_result = TryFastCompareStrings(
+-        isolate, icu_collator, string1, string2, &processed_until);
++        isolate, string1, string2, &processed_until);
+     if (maybe_result.has_value()) return maybe_result.value();
+   }
+ 
+-  UCollationResult result;
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::StringPiece string_piece1 =
+-      ToICUStringPiece(isolate, string1, processed_until);
+-  if (!string_piece1.empty()) {
+-    icu::StringPiece string_piece2 =
+-        ToICUStringPiece(isolate, string2, processed_until);
+-    if (!string_piece2.empty()) {
+-      result = icu_collator.compareUTF8(string_piece1, string_piece2, status);
+-      DCHECK(U_SUCCESS(status));
+-      return result;
+-    }
+-  }
+-
+-  icu::UnicodeString string_val1 =
+-      Intl::ToICUUnicodeString(isolate, string1, processed_until);
+-  icu::UnicodeString string_val2 =
+-      Intl::ToICUUnicodeString(isolate, string2, processed_until);
+-  result = icu_collator.compare(string_val1, string_val2, status);
+-  DCHECK(U_SUCCESS(status));
++  DisallowGarbageCollection no_gc;
++  const auto left = string1->GetFlatContent(no_gc);
++  const auto right = string2->GetFlatContent(no_gc);
++  const auto data = [](const String::FlatContent& flat, uint32_t offset) -> const void* {
++    SBXCHECK_LE(offset, flat.length());
++    if (offset == flat.length()) return nullptr;
++    if (flat.IsOneByte()) return flat.ToOneByteVector().begin() + offset;
++    return flat.ToUC16Vector().begin() + offset;
++  };
++  const int result = node_icu4x_collator_compare(
++      collator.handle(), data(left, processed_until),
++      left.length() - processed_until, left.IsOneByte(),
++      data(right, processed_until), right.length() - processed_until,
++      right.IsOneByte());
++  CHECK_LE(result, 1);
+   return result;
+ }
+ 
+@@ -2408,9 +2264,11 @@
+ 
+ bool Intl::IsValidCollation(const icu::Locale& locale,
+                             const std::string& value) {
+-  std::set<std::string> invalid_values = {"standard", "search"};
+-  if (invalid_values.find(value) != invalid_values.end()) return false;
+-  return IsValidExtension<icu::Collator>(locale, "collation", value);
++  auto tag = ToLanguageTag(icu::Locale(locale.getBaseName()));
++  if (tag.IsNothing()) return false;
++  const auto& name = tag.FromJust();
++  return node_icu4x_collation_valid(name.data(), name.size(), value.data(),
++                                    value.size());
+ }
+ 
+ bool Intl::IsWellFormedCalendar(std::string_view value) {
+--- a/deps/v8/src/objects/intl-objects.h
++++ b/deps/v8/src/objects/intl-objects.h
+@@ -32,7 +32,6 @@
+ class SimpleDateFormat;
+ class DateIntervalFormat;
+ class PluralRules;
+-class Collator;
+ class FormattedValue;
+ class StringEnumeration;
+ class TimeZone;
+@@ -45,6 +44,8 @@
+ 
+ namespace v8::internal {
+ 
++class RustCollator;
++
+ #define ICU_EXTERNAL_POINTER_TAG_LIST(V)                              \
+   V(icu::UnicodeString, kIcuUnicodeStringTag)                         \
+   V(icu::BreakIterator, kIcuBreakIteratorTag)                         \
+@@ -53,7 +54,7 @@
+   V(icu::DateIntervalFormat, kIcuDateIntervalFormatTag)               \
+   V(icu::RelativeDateTimeFormatter, kIcuRelativeDateTimeFormatterTag) \
+   V(icu::ListFormatter, kIcuListFormatterTag)                         \
+-  V(icu::Collator, kIcuCollatorTag)                                   \
++  V(RustCollator, kIcuCollatorTag)                                    \
+   V(icu::PluralRules, kIcuPluralRulesTag)                             \
+   V(icu::number::LocalizedNumberFormatter, kIcuLocalizedNumberFormatterTag)
+ ICU_EXTERNAL_POINTER_TAG_LIST(ASSIGN_EXTERNAL_POINTER_TAG_FOR_MANAGED)
+@@ -190,7 +191,7 @@
+       IsolateT* isolate, DirectHandle<Object> locales,
+       DirectHandle<Object> options);
+   V8_EXPORT_PRIVATE V8_WARN_UNUSED_RESULT static int CompareStrings(
+-      Isolate* isolate, const icu::Collator& collator, DirectHandle<String> s1,
++      Isolate* isolate, const RustCollator& collator, DirectHandle<String> s1,
+       DirectHandle<String> s2,
+       CompareStringsOptions compare_strings_options =
+           CompareStringsOptions::kNone);
+--- a/deps/v8/src/objects/js-collator-inl.h
++++ b/deps/v8/src/objects/js-collator-inl.h
+@@ -24,8 +24,8 @@
+ 
+ TQ_OBJECT_CONSTRUCTORS_IMPL(JSCollator)
+ 
+-ACCESSORS(JSCollator, icu_collator, Tagged<Managed<icu::Collator>>,
+-          kIcuCollatorOffset)
++ACCESSORS(JSCollator, rust_collator, Tagged<Managed<RustCollator>>,
++          kRustCollatorOffset)
+ 
+ }  // namespace internal
+ }  // namespace v8
+--- a/deps/v8/src/objects/js-collator.cc
++++ b/deps/v8/src/objects/js-collator.cc
+@@ -7,6 +7,8 @@
+ #endif  // V8_INTL_SUPPORT
+ 
+ #include "src/objects/js-collator.h"
++
++#include <algorithm>
+ 
+ #include "src/execution/isolate.h"
+ #include "src/objects/js-collator-inl.h"
+@@ -14,12 +16,8 @@
+ #include "src/objects/managed-inl.h"
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/option-utils.h"
+-#include "unicode/coll.h"
++#include "src/objects/node-icu4x-collator.h"
+ #include "unicode/locid.h"
+-#include "unicode/strenum.h"
+-#include "unicode/ucol.h"
+-#include "unicode/udata.h"
+-#include "unicode/uloc.h"
+ #include "unicode/utypes.h"
+ 
+ namespace v8 {
+@@ -90,163 +88,23 @@
+   DirectHandle<JSObject> options =
+       isolate->factory()->NewJSObject(isolate->object_function());
+ 
+-  icu::Collator* icu_collator = collator->icu_collator()->raw();
+-  DCHECK_NOT_NULL(icu_collator);
+-
+-  UErrorCode status = U_ZERO_ERROR;
+-  bool numeric =
+-      icu_collator->getAttribute(UCOL_NUMERIC_COLLATION, status) == UCOL_ON;
+-  DCHECK(U_SUCCESS(status));
+-
+-  const char* case_first = nullptr;
+-  status = U_ZERO_ERROR;
+-  switch (icu_collator->getAttribute(UCOL_CASE_FIRST, status)) {
+-    case UCOL_LOWER_FIRST:
+-      case_first = "lower";
+-      break;
+-    case UCOL_UPPER_FIRST:
+-      case_first = "upper";
+-      break;
+-    default:
+-      case_first = "false";
+-  }
+-  DCHECK(U_SUCCESS(status));
+-
+-  const char* sensitivity = nullptr;
+-  status = U_ZERO_ERROR;
+-  switch (icu_collator->getAttribute(UCOL_STRENGTH, status)) {
+-    case UCOL_PRIMARY: {
+-      DCHECK(U_SUCCESS(status));
+-      status = U_ZERO_ERROR;
+-      // case level: true + s1 -> case, s1 -> base.
+-      if (UCOL_ON == icu_collator->getAttribute(UCOL_CASE_LEVEL, status)) {
+-        sensitivity = "case";
+-      } else {
+-        sensitivity = "base";
+-      }
+-      DCHECK(U_SUCCESS(status));
+-      break;
+-    }
+-    case UCOL_SECONDARY:
+-      sensitivity = "accent";
+-      break;
+-    case UCOL_TERTIARY:
+-      sensitivity = "variant";
+-      break;
+-    case UCOL_QUATERNARY:
+-      // We shouldn't get quaternary and identical from ICU, but if we do
+-      // put them into variant.
+-      sensitivity = "variant";
+-      break;
+-    default:
+-      sensitivity = "variant";
+-  }
+-  DCHECK(U_SUCCESS(status));
+-
+-  status = U_ZERO_ERROR;
+-  bool ignore_punctuation = icu_collator->getAttribute(UCOL_ALTERNATE_HANDLING,
+-                                                       status) == UCOL_SHIFTED;
+-  DCHECK(U_SUCCESS(status));
+-
+-  status = U_ZERO_ERROR;
+-
+-  icu::Locale icu_locale(icu_collator->getLocale(ULOC_VALID_LOCALE, status));
+-  DCHECK(U_SUCCESS(status));
+-
+-  const char* collation = "default";
+-  const char* usage = "sort";
+-  const char* collation_key = "co";
+-  status = U_ZERO_ERROR;
+-  std::string collation_value =
+-      icu_locale.getUnicodeKeywordValue<std::string>(collation_key, status);
+-
+-  std::string locale;
+-  if (U_SUCCESS(status)) {
+-    if (collation_value == "search") {
+-      usage = "search";
+-
+-      // Search is disallowed as a collation value per spec. Let's
+-      // use `default`, instead.
+-      //
+-      // https://tc39.github.io/ecma402/#sec-properties-of-intl-collator-instances
+-      collation = "default";
+-
+-      // We clone the icu::Locale because we don't want the
+-      // icu_collator to be affected when we remove the collation key
+-      // below.
+-      icu::Locale new_icu_locale = icu_locale;
+-
+-      // The spec forbids the search as a collation value in the
+-      // locale tag, so let's filter it out.
+-      status = U_ZERO_ERROR;
+-      new_icu_locale.setUnicodeKeywordValue(collation_key, nullptr, status);
+-      DCHECK(U_SUCCESS(status));
+-
+-      locale = Intl::ToLanguageTag(new_icu_locale).FromJust();
+-    } else {
+-      collation = collation_value.c_str();
+-      locale = Intl::ToLanguageTag(icu_locale).FromJust();
+-    }
+-  } else {
+-    // Find the default collator of the locale
+-    status = U_ZERO_ERROR;
+-    std::unique_ptr<icu::StringEnumeration> enumeration(
+-        icu::Collator::getKeywordValuesForLocale("collation", icu_locale, true,
+-                                                 status));
+-    if (U_SUCCESS(status)) {
+-      const char* item = enumeration->next(nullptr, status);
+-      if (U_SUCCESS(status) && std::strcmp(item, "standard") != 0) {
+-        collation_value = item;
+-        collation = collation_value.c_str();
+-      }
+-    }
+-    locale = Intl::ToLanguageTag(icu_locale).FromJust();
+-  }
+-
+-  // 5. For each row of Table 2, except the header row, in table order, do
+-  //    ...
+-  // Table 2: Resolved Options of Collator Instances
+-  //  Internal Slot            Property               Extension Key
+-  //    [[Locale]                "locale"
+-  //    [[Usage]                 "usage"
+-  //    [[Sensitivity]]          "sensitivity"
+-  //    [[IgnorePunctuation]]    "ignorePunctuation"
+-  //    [[Collation]]            "collation"
+-  //    [[Numeric]]              "numeric"              kn
+-  //    [[CaseFirst]]            "caseFirst"            kf
+-
+-  // If the collator return the locale differ from what got requested, we stored
+-  // it in the collator->locale. Otherwise, we just use the one from the
+-  // collator.
+-  if (collator->locale()->length() != 0) {
+-    // Get the locale from collator->locale() since we know in some cases
+-    // collator won't be able to return the requested one, such as zh_CN.
+-    DirectHandle<String> locale_from_collator(collator->locale(), isolate);
+-    Maybe<bool> maybe = JSReceiver::CreateDataProperty(
+-        isolate, options, isolate->factory()->locale_string(),
+-        locale_from_collator, Just(kDontThrow));
+-    DCHECK(maybe.FromJust());
+-    USE(maybe);
+-  } else {
+-    // Just return from the collator for most of the cases that we can recover
+-    // from the collator.
+-    CreateDataPropertyForOptions(
+-        isolate, options, isolate->factory()->locale_string(), locale.c_str());
+-  }
+-
+-  CreateDataPropertyForOptions(isolate, options,
+-                               isolate->factory()->usage_string(), usage);
+-  CreateDataPropertyForOptions(
+-      isolate, options, isolate->factory()->sensitivity_string(), sensitivity);
+-  CreateDataPropertyForOptions(isolate, options,
+-                               isolate->factory()->ignorePunctuation_string(),
+-                               ignore_punctuation);
+-  CreateDataPropertyForOptions(
+-      isolate, options, isolate->factory()->collation_string(), collation);
+-  CreateDataPropertyForOptions(isolate, options,
+-                               isolate->factory()->numeric_string(), numeric);
+-  CreateDataPropertyForOptions(
+-      isolate, options, isolate->factory()->caseFirst_string(), case_first);
++  const auto& rust = *collator->rust_collator()->raw();
++  const auto& opts = rust.resolved();
++  JSReceiver::CreateDataProperty(isolate, options,
++      isolate->factory()->locale_string(),
++      direct_handle(collator->locale(), isolate), Just(kDontThrow)).Check();
++  CreateDataPropertyForOptions(isolate, options, isolate->factory()->usage_string(),
++                               rust.search() ? "search" : "sort");
++  CreateDataPropertyForOptions(isolate, options, isolate->factory()->sensitivity_string(),
++                               std::array{"variant", "base", "accent", "case", "variant"}[opts.sensitivity]);
++  CreateDataPropertyForOptions(isolate, options, isolate->factory()->ignorePunctuation_string(),
++                               opts.punctuation != 0);
++  CreateDataPropertyForOptions(isolate, options, isolate->factory()->collation_string(),
++                               rust.collation().c_str());
++  CreateDataPropertyForOptions(isolate, options, isolate->factory()->numeric_string(),
++                               opts.numeric != 0);
++  CreateDataPropertyForOptions(isolate, options, isolate->factory()->caseFirst_string(),
++                               std::array{"false", "upper", "lower"}[opts.case_first]);
+   return options;
+ }
+ 
+@@ -257,34 +115,6 @@
+   if (strcmp(str, "lower") == 0) return CaseFirst::kLower;
+   if (strcmp(str, "false") == 0) return CaseFirst::kFalse;
+   return CaseFirst::kUndefined;
+-}
+-
+-UColAttributeValue ToUColAttributeValue(CaseFirst case_first) {
+-  switch (case_first) {
+-    case CaseFirst::kUpper:
+-      return UCOL_UPPER_FIRST;
+-    case CaseFirst::kLower:
+-      return UCOL_LOWER_FIRST;
+-    case CaseFirst::kFalse:
+-    case CaseFirst::kUndefined:
+-      return UCOL_OFF;
+-  }
+-}
+-
+-void SetNumericOption(icu::Collator* icu_collator, bool numeric) {
+-  DCHECK_NOT_NULL(icu_collator);
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu_collator->setAttribute(UCOL_NUMERIC_COLLATION,
+-                             numeric ? UCOL_ON : UCOL_OFF, status);
+-  DCHECK(U_SUCCESS(status));
+-}
+-
+-void SetCaseFirstOption(icu::Collator* icu_collator, CaseFirst case_first) {
+-  DCHECK_NOT_NULL(icu_collator);
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu_collator->setAttribute(UCOL_CASE_FIRST, ToUColAttributeValue(case_first),
+-                             status);
+-  DCHECK(U_SUCCESS(status));
+ }
+ 
+ }  // anonymous namespace
+@@ -344,6 +174,10 @@
+           NewRangeError(MessageTemplate::kInvalid,
+                         isolate->factory()->collation_string(), collation_str));
+     }
++    std::transform(collation_stdstr.begin(), collation_stdstr.end(),
++                   collation_stdstr.begin(), [](char c) {
++                     return 'A' <= c && c <= 'Z' ? c - 'A' + 'a' : c;
++                   });
+   }
+   // x. Set _opt_.[[co]] to _collation_.
+ 
+@@ -432,31 +266,6 @@
+     }
+   }
+ 
+-  // 20. If collation is null, let collation be "default".
+-  // 21. Set collator.[[Collation]] to collation.
+-  //
+-  // We don't store the collation value as per the above two steps
+-  // here. The collation value can be looked up from icu::Collator on
+-  // demand, as part of Intl.Collator.prototype.resolvedOptions.
+-
+-  std::unique_ptr<icu::Collator> icu_collator(
+-      icu::Collator::createInstance(data_locale, status));
+-  if (U_FAILURE(status) || icu_collator == nullptr) {
+-    status = U_ZERO_ERROR;
+-    // Remove extensions and try again.
+-    icu::Locale no_extension_locale(data_locale.getBaseName());
+-    icu_collator.reset(
+-        icu::Collator::createInstance(no_extension_locale, status));
+-
+-    if (U_FAILURE(status) || icu_collator == nullptr) {
+-      THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+-    }
+-  }
+-  DCHECK(U_SUCCESS(status));
+-
+-  icu::Locale collator_locale(
+-      icu_collator->getLocale(ULOC_VALID_LOCALE, status));
+-
+   // 22. If relevantExtensionKeys contains "kn", then
+   //     a. Set collator.[[Numeric]] to ! SameValue(r.[[kn]], "true").
+   //
+@@ -466,15 +275,11 @@
+   status = U_ZERO_ERROR;
+   auto kn_extension_it = r.extensions.find("kn");
+   if (found_numeric.FromJust()) {
+-    SetNumericOption(icu_collator.get(), numeric);
++    data_locale.setUnicodeKeywordValue("kn", numeric ? "true" : "false", status);
+     if (kn_extension_it != r.extensions.end() &&
+         (kn_extension_it->second == "false") == numeric) {
+       icu_locale.setUnicodeKeywordValue("kn", nullptr, status);
+       DCHECK(U_SUCCESS(status));
+-    }
+-  } else {
+-    if (kn_extension_it != r.extensions.end()) {
+-      SetNumericOption(icu_collator.get(), (kn_extension_it->second == "true"));
+     }
+   }
+ 
+@@ -486,25 +291,15 @@
+   // passed in through the unicode extensions.
+   auto kf_extension_it = r.extensions.find("kf");
+   if (case_first != CaseFirst::kUndefined) {
+-    SetCaseFirstOption(icu_collator.get(), case_first);
++    data_locale.setUnicodeKeywordValue(
++        "kf", case_first == CaseFirst::kUpper ? "upper" :
++              case_first == CaseFirst::kLower ? "lower" : "false", status);
+     if (kf_extension_it != r.extensions.end() &&
+         case_first != ToCaseFirst(kf_extension_it->second.c_str())) {
+       icu_locale.setUnicodeKeywordValue("kf", nullptr, status);
+       DCHECK(U_SUCCESS(status));
+     }
+-  } else {
+-    if (kf_extension_it != r.extensions.end()) {
+-      SetCaseFirstOption(icu_collator.get(),
+-                         ToCaseFirst(kf_extension_it->second.c_str()));
+-    }
+-  }
+-
+-  // Normalization is always on, by the spec. We are free to optimize
+-  // if the strings are already normalized (but we don't have a way to tell
+-  // that right now).
+-  status = U_ZERO_ERROR;
+-  icu_collator->setAttribute(UCOL_NORMALIZATION_MODE, UCOL_ON, status);
+-  DCHECK(U_SUCCESS(status));
++  }
+ 
+   // 24. Let sensitivity be ? GetOption(options, "sensitivity",
+   // "string", « "base", "accent", "case", "variant" », undefined).
+@@ -526,27 +321,6 @@
+       sensitivity = Sensitivity::kVariant;
+     }
+   }
+-  // 26. Set collator.[[Sensitivity]] to sensitivity.
+-  switch (sensitivity) {
+-    case Sensitivity::kBase:
+-      icu_collator->setStrength(icu::Collator::PRIMARY);
+-      break;
+-    case Sensitivity::kAccent:
+-      icu_collator->setStrength(icu::Collator::SECONDARY);
+-      break;
+-    case Sensitivity::kCase:
+-      icu_collator->setStrength(icu::Collator::PRIMARY);
+-      status = U_ZERO_ERROR;
+-      icu_collator->setAttribute(UCOL_CASE_LEVEL, UCOL_ON, status);
+-      DCHECK(U_SUCCESS(status));
+-      break;
+-    case Sensitivity::kVariant:
+-      icu_collator->setStrength(icu::Collator::TERTIARY);
+-      break;
+-    case Sensitivity::kUndefined:
+-      break;
+-  }
+-
+   // 27.Let ignorePunctuation be ? GetOption(options,
+   // "ignorePunctuation", "boolean", undefined, false).
+   bool ignore_punctuation = false;
+@@ -557,22 +331,32 @@
+ 
+   // 28. Set collator.[[IgnorePunctuation]] to ignorePunctuation.
+ 
+-  // Note: The following implementation does not strictly follow the spec text
+-  // due to https://github.com/tc39/ecma402/issues/832
+-  // If the ignorePunctuation is not defined, instead of fall back
+-  // to default false, we just depend on ICU to default based on the
+-  // built in locale collation rule, which in "th" locale that is true
+-  // but false on other locales.
+-  if (found_ignore_punctuation.FromJust()) {
+-    status = U_ZERO_ERROR;
+-    icu_collator->setAttribute(
+-        UCOL_ALTERNATE_HANDLING,
+-        ignore_punctuation ? UCOL_SHIFTED : UCOL_NON_IGNORABLE, status);
+-    DCHECK(U_SUCCESS(status));
+-  }
+-
+-  DirectHandle<Managed<icu::Collator>> managed_collator =
+-      Managed<icu::Collator>::From(isolate, 0, std::move(icu_collator));
++  const bool search = usage == Usage::SEARCH;
++  status = U_ZERO_ERROR;
++  std::string collation = search ? "default" :
++      data_locale.getUnicodeKeywordValue<std::string>("co", status);
++  if (collation.empty()) {
++    collation = "default";
++    if (std::string_view(data_locale.getLanguage()) == "zh") {
++      const std::string_view script(data_locale.getScript());
++      const std::string_view region(data_locale.getCountry());
++      collation = script == "Hant" || (script.empty() &&
++          (region == "HK" || region == "MO" || region == "TW"))
++          ? "stroke" : "pinyin";
++    }
++  }
++  auto data_tag = Intl::ToLanguageTag(data_locale);
++  MAYBE_RETURN(data_tag, MaybeHandle<JSCollator>());
++  auto rust = std::make_unique<RustCollator>(
++      data_tag.FromJust(),
++      sensitivity == Sensitivity::kUndefined ? 0 : static_cast<uint8_t>(sensitivity) + 1,
++      found_ignore_punctuation.FromJust() ? (ignore_punctuation ? 2 : 1) : 0,
++      std::move(collation), search);
++  if (!rust->handle()) {
++    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
++  }
++  DirectHandle<Managed<RustCollator>> managed_collator =
++      Managed<RustCollator>::From(isolate, 0, std::move(rust));
+ 
+   Maybe<std::string> maybe_locale_str = Intl::ToLanguageTag(icu_locale);
+   MAYBE_RETURN(maybe_locale_str, MaybeHandle<JSCollator>());
+@@ -583,44 +367,42 @@
+   Handle<JSCollator> collator =
+       Cast<JSCollator>(isolate->factory()->NewFastOrSlowJSObjectFromMap(map));
+   DisallowGarbageCollection no_gc;
+-  collator->set_icu_collator(*managed_collator);
++  collator->set_rust_collator(*managed_collator);
+   collator->set_locale(*locale_str);
+ 
+   // 29. Return collator.
+   return collator;
+ }
+ 
+-namespace {
+-
+-class CollatorAvailableLocales {
+- public:
+-  CollatorAvailableLocales() {
+-    int32_t num_locales = 0;
+-    const icu::Locale* icu_available_locales =
+-        icu::Collator::getAvailableLocales(num_locales);
+-    std::vector<std::string> locales;
+-    locales.reserve(num_locales);
+-    for (int32_t i = 0; i < num_locales; ++i) {
+-      locales.push_back(
+-          Intl::ToLanguageTag(icu_available_locales[i]).FromJust());
+-    }
+-#define U_ICUDATA_COLL U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "coll"
+-    set_ = Intl::BuildLocaleSet(locales, U_ICUDATA_COLL, nullptr);
+-#undef U_ICUDATA_COLL
+-  }
+-  virtual ~CollatorAvailableLocales() = default;
+-  const std::set<std::string>& Get() const { return set_; }
+-
+- private:
+-  std::set<std::string> set_;
+-};
+-
+-}  // namespace
+-
+ const std::set<std::string>& JSCollator::GetAvailableLocales() {
+-  static base::LazyInstance<CollatorAvailableLocales>::type available_locales =
+-      LAZY_INSTANCE_INITIALIZER;
+-  return available_locales.Pointer()->Get();
++  static constexpr const char* kLocales[] = {
++      "af", "am", "ar", "ar-SA", "as", "az", "be",
++      "bg", "blo", "bn", "bo", "br", "bs", "bs-Cyrl",
++      "ca", "ceb", "chr", "cs", "cy", "da", "de",
++      "de-AT", "dsb", "dz", "ee", "el", "en", "en-US",
++      "en-US-u-va-posix", "eo", "es", "et", "fa", "fa-AF", "ff",
++      "ff-Adlm", "fi", "fil", "fo", "fr", "fr-CA", "fy",
++      "ga", "gl", "gu", "ha", "haw", "he", "he-IL",
++      "hi", "hr", "hsb", "hu", "hy", "id", "id-ID",
++      "ig", "is", "it", "ja", "ka", "kk", "kk-Arab",
++      "kl", "km", "kn", "ko", "kok", "ku", "ky",
++      "lb", "lij", "lkt", "ln", "lo", "lt", "lv",
++      "mk", "ml", "mn", "mr", "ms", "mt", "my",
++      "nb", "nb-NO", "ne", "nl", "nn", "no", "nso",
++      "om", "or", "pa", "pa-Guru", "pa-Guru-IN", "pl", "ps",
++      "pt", "ro", "ru", "sa", "se", "si", "sk",
++      "sl", "smn", "sq", "sr", "sr-Cyrl", "sr-Cyrl-BA", "sr-Cyrl-ME",
++      "sr-Cyrl-RS", "sr-Latn", "sr-Latn-BA", "sr-Latn-RS", "st", "sv", "sw",
++      "ta", "te", "th", "tk", "tn", "to", "tr",
++      "ug", "uk", "ur", "uz", "vi", "wae", "wo",
++      "xh", "yi", "yo", "zh", "zh-Hans", "zh-Hans-CN", "zh-Hans-SG",
++      "zh-Hant", "zh-Hant-HK", "zh-Hant-MO", "zh-Hant-TW", "zu",
++  };
++  static const auto* locales = new std::set<std::string>(
++      Intl::BuildLocaleSet(std::vector<std::string>(std::begin(kLocales),
++                                                    std::end(kLocales)),
++                           nullptr, nullptr));
++  return *locales;
+ }
+ 
+ }  // namespace internal
+--- a/deps/v8/src/objects/js-collator.h
++++ b/deps/v8/src/objects/js-collator.h
+@@ -22,12 +22,10 @@
+ // Has to be the last include (doesn't have include guards):
+ #include "src/objects/object-macros.h"
+ 
+-namespace U_ICU_NAMESPACE {
+-class Collator;
+-}  // namespace U_ICU_NAMESPACE
+-
+ namespace v8 {
+ namespace internal {
++
++class RustCollator;
+ 
+ #include "torque-generated/src/objects/js-collator-tq.inc"
+ 
+@@ -46,7 +44,7 @@
+ 
+   DECL_PRINTER(JSCollator)
+ 
+-  DECL_ACCESSORS(icu_collator, Tagged<Managed<icu::Collator>>)
++  DECL_ACCESSORS(rust_collator, Tagged<Managed<RustCollator>>)
+ 
+   TQ_OBJECT_CONSTRUCTORS(JSCollator)
+ };
+--- a/deps/v8/src/objects/js-collator.tq
++++ b/deps/v8/src/objects/js-collator.tq
+@@ -5,7 +5,7 @@
+ #include 'src/objects/js-collator.h'
+ 
+ extern class JSCollator extends JSObject {
+-  icu_collator: Foreign;  // Managed<icu::Collator>
++  rust_collator: Foreign;  // Managed<RustCollator>
+   bound_compare: Undefined|JSFunction;
+   locale: String;
+ }
+--- /dev/null
++++ b/deps/v8/src/objects/node-icu4x-collator.h
+@@ -0,0 +1,59 @@
++#ifndef V8_OBJECTS_NODE_ICU4X_COLLATOR_H_
++#define V8_OBJECTS_NODE_ICU4X_COLLATOR_H_
++
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <string>
++#include <string_view>
++#include <utility>
++
++namespace v8::internal {
++
++struct CollationHandle;
++struct CollationOptions {
++  uint8_t sensitivity;
++  uint8_t punctuation;
++  uint8_t numeric;
++  uint8_t case_first;
++};
++
++extern "C" {
++CollationHandle* node_icu4x_collator_new(const char* locale, size_t length,
++                                        uint8_t sensitivity,
++                                        uint8_t punctuation,
++                                        CollationOptions* resolved);
++void node_icu4x_collator_drop(CollationHandle* collator);
++bool node_icu4x_collation_valid(const char* locale, size_t locale_length,
++                               const char* collation, size_t collation_length);
++int32_t node_icu4x_collator_compare(const CollationHandle* collator,
++                                    const void* left, size_t left_length,
++                                    bool left_latin1, const void* right,
++                                    size_t right_length, bool right_latin1);
++}
++
++class RustCollator {
++ public:
++  RustCollator(std::string_view locale, uint8_t sensitivity, uint8_t punctuation,
++               std::string collation, bool search)
++      : handle_(node_icu4x_collator_new(locale.data(), locale.size(), sensitivity,
++                                       punctuation, &resolved_),
++                node_icu4x_collator_drop),
++        collation_(std::move(collation)),
++        search_(search) {}
++
++  const CollationHandle* handle() const { return handle_.get(); }
++  const CollationOptions& resolved() const { return resolved_; }
++  const std::string& collation() const { return collation_; }
++  bool search() const { return search_; }
++
++ private:
++  CollationOptions resolved_{};
++  std::unique_ptr<CollationHandle, decltype(&node_icu4x_collator_drop)> handle_;
++  std::string collation_;
++  bool search_;
++};
++
++}  // namespace v8::internal
++
++#endif  // V8_OBJECTS_NODE_ICU4X_COLLATOR_H_
+--- a/deps/v8/src/profiler/heap-snapshot-generator.cc
++++ b/deps/v8/src/profiler/heap-snapshot-generator.cc
+@@ -1075,7 +1075,7 @@
+         name = "system / Managed<icu::PluralRules>";
+         break;
+       case kIcuCollatorTag:
+-        name = "system / Managed<icu::Collator>";
++        name = "system / Managed<RustCollator>";
+         break;
+       case kDisplayNamesInternalTag:
+         name = "system / Managed<DisplayNamesInternal>";

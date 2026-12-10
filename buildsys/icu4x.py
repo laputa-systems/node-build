@@ -19,6 +19,7 @@ WORKSPACE = Path("rust/icu4x")
 VENDOR = "icu4x-vendor"
 UCD = "unicode-ucd"
 ICU_EXPORT = "icu4x-icuexport"
+COLLATOR_PATCH = Path(__file__).resolve().parents[1] / "patches/node/icu4x-collator-wtf16.patch"
 
 
 class ICU4XError(Exception):
@@ -79,6 +80,17 @@ def _vendor(crates: list[CachedInput], vendor: Path) -> None:
     for crate, path in crates:
         inputs.safe_extract(path, vendor)
         root = vendor / f"{crate.name}-{crate.version}"
+        if crate.name == "icu_collator":
+            try:
+                subprocess.run(
+                    ["git", "apply", "--whitespace=nowarn", COLLATOR_PATCH],
+                    cwd=root, env={**os.environ, "GIT_CEILING_DIRECTORIES": str(vendor.resolve())},
+                    capture_output=True, text=True, check=True, timeout=60,
+                )
+            except subprocess.CalledProcessError as error:
+                raise ICU4XError(f"{COLLATOR_PATCH.name} failed: {error.stderr}") from error
+            except subprocess.TimeoutExpired as error:
+                raise ICU4XError(f"applying {COLLATOR_PATCH.name} timed out") from error
         inputs.render_json({
             "package": crate.sha256,
             "files": {

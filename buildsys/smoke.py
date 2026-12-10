@@ -35,10 +35,12 @@ EXPECTED_IDENTITY = {
 }
 
 
-def run_node(node: Path, args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+def run_node(
+    node: Path, args: list[str], cwd: Path, *, env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [str(node), *args], cwd=cwd,
-        capture_output=True, text=True, timeout=CHECK_TIMEOUT, check=False,
+        capture_output=True, text=True, timeout=CHECK_TIMEOUT, check=False, env=env,
     )
 
 

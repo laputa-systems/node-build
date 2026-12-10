@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -62,6 +63,13 @@ def check_regexp_case_contract(node: Path, work: Path, tests: Path) -> smoke.Smo
     return _check_contract(node, work, tests, "regexp-case", "regexp-case-contract", "RegExp Unicode semantics")
 
 
+def check_collation_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    return _check_contract(
+        node, work, tests, "collation", "collation-contract", "collation",
+        env={**os.environ, "LC_ALL": "C"},
+    )
+
+
 def _check_string_contract(node: Path, work: Path, tests: Path, feature: str) -> smoke.SmokeFinding:
     return _check_contract(node, work, tests, feature, f"string-{feature}-contract", f"UTF-16 {feature}")
 
@@ -69,9 +77,12 @@ def _check_string_contract(node: Path, work: Path, tests: Path, feature: str) ->
 def _check_contract(
     node: Path, work: Path, tests: Path, feature: str, name: str, description: str,
     flags: tuple[str, ...] = (),
+    *,
+    env: dict[str, str] | None = None,
 ) -> smoke.SmokeFinding:
     try:
-        completed = smoke.run_node(node, [*flags, str(tests / f"{feature}-contract.cjs")], work)
+        args = [*flags, str(tests / f"{feature}-contract.cjs")]
+        completed = smoke.run_node(node, args, work, env=env) if env is not None else smoke.run_node(node, args, work)
         if completed.returncode != 0:
             return smoke.SmokeFinding(name, False, f"exit {completed.returncode}: {completed.stderr[:300]}")
         actual = json.loads(completed.stdout)
@@ -121,6 +132,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
     smoke_findings.append(check_casing_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_properties_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_regexp_case_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_collation_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     reloc_findings = relocate.verify_relocation(
         extracted,
         work / "reloc-a",

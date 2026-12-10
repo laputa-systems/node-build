@@ -495,10 +495,10 @@ class ExtractedSourceTest(unittest.TestCase):
                 self.assertEqual([call.args for call in apply.call_args_list], [
                     (source, node.NORMALIZATION_PATCH), (source, node.CASING_PATCH),
                     (source, node.PROPERTIES_PATCH),
-                    (source, node.REGEXP_PATCH),
+                    (source, node.REGEXP_PATCH), (source, node.COLLATION_PATCH),
                     (source, node.NORMALIZATION_PATCH), (source, node.CASING_PATCH),
                     (source, node.PROPERTIES_PATCH),
-                    (source, node.REGEXP_PATCH),
+                    (source, node.REGEXP_PATCH), (source, node.COLLATION_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -626,6 +626,7 @@ class ConfigureMarkerTest(unittest.TestCase):
             "casing_patch_sha256": hashlib.sha256(node.CASING_PATCH.read_bytes()).hexdigest(),
             "properties_patch_sha256": hashlib.sha256(node.PROPERTIES_PATCH.read_bytes()).hexdigest(),
             "regexp_patch_sha256": hashlib.sha256(node.REGEXP_PATCH.read_bytes()).hexdigest(),
+            "collation_patch_sha256": hashlib.sha256(node.COLLATION_PATCH.read_bytes()).hexdigest(),
             "patch_level": 4,
             "recipe": recipe,
         }, sort_keys=True).encode()

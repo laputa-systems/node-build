@@ -8,6 +8,7 @@ use icu_provider::DataError;
 use icu_segmenter::{GraphemeClusterSegmenter, SentenceSegmenter, WordSegmenter};
 
 mod casing;
+mod collation;
 mod normalize;
 mod properties;
 
