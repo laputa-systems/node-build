@@ -70,6 +70,16 @@ def check_collation_contract(node: Path, work: Path, tests: Path) -> smoke.Smoke
     )
 
 
+def check_collation_keywords_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    env = {**os.environ, "LC_ALL": "C"}
+    env.pop("NODE_ICU_DATA", None)
+    env.pop("NODE_OPTIONS", None)
+    return _check_contract(
+        node, work, tests, "collation-keywords", "collation-keywords-contract",
+        "collation keywords", env=env, baseline="small-icu",
+    )
+
+
 def _check_string_contract(node: Path, work: Path, tests: Path, feature: str) -> smoke.SmokeFinding:
     return _check_contract(node, work, tests, feature, f"string-{feature}-contract", f"UTF-16 {feature}")
 
@@ -212,6 +222,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
     smoke_findings.append(check_properties_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_regexp_case_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_collation_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_collation_keywords_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_list_format_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_plural_rules_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_relative_time_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))

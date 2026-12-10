@@ -1,0 +1,140 @@
+diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -43,7 +43,7 @@
+ #include "unicode/basictz.h"
+ #include "unicode/brkiter.h"
+ #include "unicode/calendar.h"
+-#include "unicode/coll.h"
++#include "unicode/ucol.h"
+ #include "unicode/datefmt.h"
+ #include "unicode/decimfmt.h"
+ #include "unicode/formattedvalue.h"
+@@ -2033,21 +2033,7 @@
+ 
+ namespace {
+ 
+-MaybeDirectHandle<JSArray> AvailableCollations(Isolate* isolate) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  std::unique_ptr<icu::StringEnumeration> enumeration(
+-      icu::Collator::getKeywordValues("collation", status));
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+-  }
+-  return Intl::ToJSArray(
+-      isolate,
+-      [](const char* value) {
+-        return std::string(uloc_toUnicodeLocaleType("co", value));
+-      },
+-      enumeration.get(), Intl::RemoveCollation, true);
+-}
+-
++#include "node-collation-keywords.h"
+ MaybeDirectHandle<JSArray> VectorToJSArray(
+     Isolate* isolate, const std::vector<std::string>& array) {
+   Factory* factory = isolate->factory();
+@@ -2061,6 +2046,29 @@
+   return factory->NewJSArrayWithElements(fixed_array);
+ }
+ 
++bool HasFullCollationData() {
++  UErrorCode status = U_ZERO_ERROR;
++  ures_close(ures_openDirect(U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "coll",
++                             "de", &status));
++  return U_SUCCESS(status);
++}
++
++void AddCollations(std::set<std::string>& result, std::string_view keywords) {
++  while (!keywords.empty()) {
++    const size_t separator = keywords.find(' ');
++    result.emplace(keywords.substr(0, separator));
++    if (separator == std::string_view::npos) break;
++    keywords.remove_prefix(separator + 1);
++  }
++}
++
++MaybeDirectHandle<JSArray> AvailableCollations(Isolate* isolate) {
++  std::set<std::string> keywords;
++  AddCollations(keywords, HasFullCollationData() ? kAllCollations
++                                                : kRootCollations);
++  return VectorToJSArray(isolate, {keywords.begin(), keywords.end()});
++}
++
+ namespace {
+ 
+ class ResourceAvailableCurrencies {
+@@ -2797,8 +2805,37 @@
+   return VectorToJSArray(isolate, array);
+ }
+ 
+-bool Intl::RemoveCollation(const char* collation) {
+-  return strcmp("standard", collation) == 0 || strcmp("search", collation) == 0;
++MaybeDirectHandle<JSArray> Intl::CollationsForLocale(Isolate* isolate,
++                                                   const icu::Locale& locale) {
++  UErrorCode status = U_ZERO_ERROR;
++  auto extension = locale.getUnicodeKeywordValue<std::string>("co", status);
++  if (!extension.empty()) return VectorToJSArray(isolate, {extension});
++  std::set<std::string> keywords;
++  AddCollations(keywords, kRootCollations);
++  if (HasFullCollationData()) {
++    auto tag = ToLanguageTag(icu::Locale(locale.getBaseName()));
++    if (tag.IsNothing()) {
++      THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
++    }
++    const auto name = tag.FromJust();
++    const std::string_view script = locale.getScript();
++    std::string_view parent = name;
++    while (!parent.empty()) {
++      const auto* row = std::lower_bound(
++          std::begin(kLocaleCollations), std::end(kLocaleCollations), parent,
++          [](const auto& item, std::string_view value) {
++            return item[0] < value;
++          });
++      if (row != std::end(kLocaleCollations) && (*row)[0] == parent &&
++          (script.empty() || (*row)[1].find(script) != std::string_view::npos)) {
++        AddCollations(keywords, (*row)[2]);
++      }
++      const size_t separator = parent.rfind('-');
++      if (separator == std::string_view::npos) break;
++      parent = parent.substr(0, separator);
++    }
++  }
++  return VectorToJSArray(isolate, {keywords.begin(), keywords.end()});
+ }
+ 
+ // See the list in ecma402 #sec-issanctionedsimpleunitidentifier
+diff --git a/deps/v8/src/objects/intl-objects.h b/deps/v8/src/objects/intl-objects.h
+--- a/deps/v8/src/objects/intl-objects.h
++++ b/deps/v8/src/objects/intl-objects.h
+@@ -433,7 +433,8 @@
+       icu::StringEnumeration* enumeration,
+       const std::function<bool(const char*)>& removes, bool sort);
+ 
+-  static bool RemoveCollation(const char* collation);
++  static MaybeDirectHandle<JSArray> CollationsForLocale(Isolate* isolate,
++                                                      const icu::Locale& locale);
+ 
+   static std::set<std::string> SanctionedSimpleUnits();
+ 
+diff --git a/deps/v8/src/objects/js-locale.cc b/deps/v8/src/objects/js-locale.cc
+--- a/deps/v8/src/objects/js-locale.cc
++++ b/deps/v8/src/objects/js-locale.cc
+@@ -23,7 +23,6 @@
+ #include "src/objects/option-utils.h"
+ #include "unicode/calendar.h"
+ #include "unicode/char16ptr.h"
+-#include "unicode/coll.h"
+ #include "unicode/dtptngen.h"
+ #include "unicode/localebuilder.h"
+ #include "unicode/locid.h"
+@@ -634,9 +633,7 @@
+ MaybeDirectHandle<JSArray> JSLocale::GetCollations(
+     Isolate* isolate, DirectHandle<JSLocale> locale) {
+   icu::Locale icu_locale(*(locale->icu_locale()->raw()));
+-  return GetKeywordValuesFromLocale<icu::Collator>(
+-      isolate, "collations", "co", icu_locale, Intl::RemoveCollation, true,
+-      true);
++  return Intl::CollationsForLocale(isolate, icu_locale);
+ }
+ 
+ MaybeDirectHandle<JSArray> JSLocale::GetHourCycles(

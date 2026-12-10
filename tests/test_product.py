@@ -237,6 +237,10 @@ class QualificationReceiptTest(unittest.TestCase):
                 return_value=smoke.SmokeFinding("collation-contract", True, "stock collation matches"),
             ) as collation,
             patch.object(
+                qualify_runner, "check_collation_keywords_contract",
+                return_value=smoke.SmokeFinding("collation-keywords-contract", True, "shipped collation keywords match"),
+            ) as collation_keywords,
+            patch.object(
                 qualify_runner, "check_list_format_contract",
                 return_value=smoke.SmokeFinding("list-format-contract", True, "stock list formatting matches"),
             ) as list_format,
@@ -300,6 +304,7 @@ class QualificationReceiptTest(unittest.TestCase):
             properties.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             regexp_case.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             collation.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
+            collation_keywords.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             list_format.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             plural_rules.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             relative_time.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
@@ -334,6 +339,7 @@ class QualificationReceiptTest(unittest.TestCase):
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
                     {"name": "compile addon", "ok": True, "detail": "compiled"},
                     {"name": "collation-contract", "ok": True, "detail": "stock collation matches"},
+                    {"name": "collation-keywords-contract", "ok": True, "detail": "shipped collation keywords match"},
                     {"name": "list-format-contract", "ok": True, "detail": "stock list formatting matches"},
                     {"name": "plural-rules-contract", "ok": True, "detail": "stock plural rules matches"},
                     {"name": "relative-time-contract", "ok": True, "detail": "stock relative time formatting matches"},
@@ -347,8 +353,8 @@ class QualificationReceiptTest(unittest.TestCase):
                      "detail": "stock Temporal time-zone conversions matches"},
                 ],
                 "relocation": [{"name": "run after move", "ok": True, "detail": "executed"}],
-                "smoke_passed": 16,
-                "smoke_total": 17,
+                "smoke_passed": 17,
+                "smoke_total": 18,
             })
             validate.return_value = [validate_product.ProductFinding("native image", False, "wrong platform")]
             move.return_value = [relocate.RelocationFinding("run after move", False, "missing binary")]
@@ -359,8 +365,8 @@ class QualificationReceiptTest(unittest.TestCase):
             move.return_value = [moved]
             result = qualify_runner.qualify(self.root, self.triple)
             self.assertEqual(result, json.loads(self.receipt.read_text(encoding="utf-8")))
-            self.assertEqual(result["smoke_total"], 16)
-            self.assertEqual(result["smoke_passed"], 16)
+            self.assertEqual(result["smoke_total"], 17)
+            self.assertEqual(result["smoke_passed"], 17)
 
 
 class DisplayRegionCalendarContractTest(unittest.TestCase):

@@ -39,13 +39,15 @@ class ICU4XProducerTest(unittest.TestCase):
         ucd = io.BytesIO()
         with zipfile.ZipFile(ucd, "w") as archive:
             archive.writestr("auxiliary/GraphemeBreakTest.txt", "test cases")
+            for name in ("root_emoji", "root_eor", "root_search", "ar_compat", "de_phonebook"):
+                archive.writestr(f"collation/unihan/{name}_meta.toml", "")
             archive.writestr(
                 "cldr-core/supplemental/parentLocales.json",
                 '{"supplemental":{"parentLocales":{"parentLocale":{"en-GB":"en-001"}}}}',
             )
             archive.writestr(
                 "cldr-core/supplemental/likelySubtags.json",
-                '{"supplemental":{"likelySubtags":{}}}',
+                '{"supplemental":{"likelySubtags":{"de":"de-Latn-DE"}}}',
             )
             archive.writestr("cldr-core/defaultContent.json", '{"defaultContent":[]}')
             archive.writestr(
@@ -176,6 +178,11 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertIn('"Myanmar"', names)
         self.assertIn('"Minguo"', names)
         self.assertNotIn('"not a calendar"', names)
+        keywords = result.with_name("node-collation-keywords.h").read_text()
+        self.assertIn('kAllCollations = "compat emoji eor phonebk"', keywords)
+        self.assertIn('kRootCollations = "emoji eor"', keywords)
+        self.assertIn('{"de", "Latn", "phonebk"}', keywords)
+        self.assertNotIn("search", keywords)
         self.assertEqual(result.with_name(icu4x.regexp_data.PROPERTY_HEADER).read_text(), "generated properties")
         self.assertEqual(list(result.parent.glob("build-*")), [])
 

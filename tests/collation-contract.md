@@ -14,3 +14,10 @@ supported locales, and invalid option errors.
 The comparison pairs cover numeric ordering, canonical equivalents, case
 and accent sensitivity, locale-specific ordering, and UTF-16 with paired
 and unpaired surrogates.
+
+The separate `collation-keywords-contract.cjs` probe records
+`Intl.supportedValuesOf("collation")` and `Intl.Locale.prototype.getCollations()`.
+Its stock snapshot uses the same upstream archive; its small-ICU snapshot
+uses the published Node build. Package qualification uses the small-ICU
+snapshot because shipped packages expose only root collation keywords when
+no external ICU data is supplied.

@@ -13,6 +13,7 @@ from buildlib import hashing, locks
 
 from buildsys import (
     bootstrap,
+    collation_keywords,
     display_fields,
     display_locale_names,
     inputs,
@@ -190,6 +191,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             _generate_currency_digits(cldr[1], data / "currency_digits.rs")
             display_fields.generate(cldr[1], data / "display_fields.rs")
             display_locale_names.generate(cldr[1], data / "display_locale_names.rs")
+            collation_keywords.generate(export[1], cldr[1], data / "node-collation-keywords.h")
             if target.is_linux:
                 env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f-Clink-arg=-fuse-ld=mold"
             else:

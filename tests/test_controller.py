@@ -386,6 +386,7 @@ class PatchTest(unittest.TestCase):
             archive = source / "libnode_icu4x.a"
             archive.write_bytes(b"first archive")
             archive.with_name(node.REGEXP_CASE_DATA).write_bytes(b"case data")
+            archive.with_name("node-collation-keywords.h").write_bytes(b"keywords")
             property_header = node.regexp_data.PROPERTY_HEADER
             archive.with_name(property_header).write_bytes(b"property data")
             triple = "x86_64-unknown-linux-musl"
@@ -503,6 +504,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.DISPLAY_NAMES_PATCH),
                     (source, node.DISPLAY_REGION_CALENDAR_PATCH),
                     (source, node.TEMPORAL_ZONEINFO_PATCH), (source, node.TRACING_PATCH),
+                    (source, node.COLLATION_KEYWORDS_PATCH),
                     (source, node.NORMALIZATION_PATCH), (source, node.CASING_PATCH),
                     (source, node.PROPERTIES_PATCH),
                     (source, node.REGEXP_PATCH), (source, node.COLLATION_PATCH),
@@ -513,6 +515,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.DISPLAY_NAMES_PATCH),
                     (source, node.DISPLAY_REGION_CALENDAR_PATCH),
                     (source, node.TEMPORAL_ZONEINFO_PATCH), (source, node.TRACING_PATCH),
+                    (source, node.COLLATION_KEYWORDS_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -653,6 +656,7 @@ class ConfigureMarkerTest(unittest.TestCase):
             "display_region_calendar_patch_sha256": hashlib.sha256(node.DISPLAY_REGION_CALENDAR_PATCH.read_bytes()).hexdigest(),
             "temporal_zoneinfo_patch_sha256": hashlib.sha256(node.TEMPORAL_ZONEINFO_PATCH.read_bytes()).hexdigest(),
             "tracing_patch_sha256": hashlib.sha256(node.TRACING_PATCH.read_bytes()).hexdigest(),
+            "collation_keywords_patch_sha256": hashlib.sha256(node.COLLATION_KEYWORDS_PATCH.read_bytes()).hexdigest(),
             "patch_level": 4,
             "recipe": recipe,
         }, sort_keys=True).encode()
