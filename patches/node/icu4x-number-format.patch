@@ -1,9 +1,7 @@
 diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-number-format.cc
 --- a/deps/v8/src/objects/js-number-format.cc
 +++ b/deps/v8/src/objects/js-number-format.cc
-@@ -11,5 +11,6 @@
- #include <set>
- #include <string>
+@@ -13,3 +13,4 @@
  
 +#include "node-icu4x.h"
  #include "src/execution/isolate.h"
