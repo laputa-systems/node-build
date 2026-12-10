@@ -172,6 +172,33 @@ def _generate_numbering_digits(cldr: Path, output: Path) -> None:
     )
 
 
+def _generate_number_affixes(cldr: Path, output: Path) -> None:
+    rows = {}
+    with zipfile.ZipFile(cldr) as archive:
+        for member in archive.namelist():
+            if not member.startswith("cldr-numbers-full/main/") or not member.endswith("/numbers.json"):
+                continue
+            for locale, data in json.loads(archive.read(member))["main"].items():
+                numbers = data["numbers"]
+                for key, symbols in numbers.items():
+                    if not key.startswith("symbols-numberSystem-") or not isinstance(symbols, dict):
+                        continue
+                    system = key.removeprefix("symbols-numberSystem-")
+                    pattern = numbers.get(f"percentFormats-numberSystem-{system}", {}).get("standard", "")
+                    rows[locale, system] = (
+                        pattern, symbols["percentSign"], symbols["exponential"],
+                        symbols["infinity"], symbols["nan"],
+                    )
+    output.write_text(
+        "const NUMBER_AFFIXES: &[((&str, &str), Affixes)] = &[\n" + "".join(
+            f"    (({json.dumps(locale)}, {json.dumps(system)}), "
+            f"Affixes({', '.join(json.dumps(value, ensure_ascii=False) for value in values)})),\n"
+            for (locale, system), values in sorted(rows.items())
+        ) + "];\n",
+        encoding="utf-8",
+    )
+
+
 def _generate_locale_aliases(cldr: Path, output: Path) -> None:
     aliases: dict[tuple[str, str, str], str] = {}
     with zipfile.ZipFile(cldr) as archive:
@@ -231,6 +258,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             regexp_data.generate(ucd[1], export[1], data / regexp_data.PROPERTY_HEADER)
             _generate_currency_digits(cldr[1], data / "currency_digits.rs")
             _generate_numbering_digits(cldr[1], data / "numbering_digits.rs")
+            _generate_number_affixes(cldr[1], data / "number_affixes.rs")
             _generate_locale_aliases(cldr[1], data / "locale_aliases.rs")
             display_fields.generate(cldr[1], data / "display_fields.rs")
             display_locale_names.generate(cldr[1], data / "display_locale_names.rs")

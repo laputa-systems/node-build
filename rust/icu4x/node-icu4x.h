@@ -40,6 +40,8 @@ typedef struct {
   uint8_t rounding_mode;
   bool strip_if_integer;
   uint16_t increment;
+  bool percent;
+  uint8_t exponent_interval;
 } node_icu4x_digit_options;
 
 enum {
@@ -50,6 +52,12 @@ enum {
   NODE_ICU4X_NUMBER_FRACTION,
   NODE_ICU4X_NUMBER_PLUS_SIGN,
   NODE_ICU4X_NUMBER_MINUS_SIGN,
+  NODE_ICU4X_NUMBER_PERCENT_SIGN,
+  NODE_ICU4X_NUMBER_EXPONENT_SEPARATOR,
+  NODE_ICU4X_NUMBER_EXPONENT_MINUS_SIGN,
+  NODE_ICU4X_NUMBER_EXPONENT_INTEGER,
+  NODE_ICU4X_NUMBER_NAN,
+  NODE_ICU4X_NUMBER_INFINITY,
 };
 
 typedef void (*node_icu4x_decimal_part)(void*, uint8_t, const char*, size_t);

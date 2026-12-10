@@ -6,12 +6,44 @@ use fixed_decimal::{
 use icu_decimal::{DecimalFormatter, options::GroupingStrategy, parts,
     provider::{DecimalDigitsV1, DecimalSymbolsV1}};
 use icu_locale_core::Locale;
+use icu_locale_core::extensions::unicode::key;
 use icu_provider::prelude::*;
 use writeable::{Part, PartsWrite, Writeable};
 
 use crate::relative::RelativeData;
 
 include!(concat!(env!("NODE_ICU4X_DATA"), "/numbering_digits.rs"));
+include!(concat!(env!("NODE_ICU4X_DATA"), "/number_affixes.rs"));
+
+#[derive(Clone, Copy)]
+struct Affixes(&'static str, &'static str, &'static str, &'static str, &'static str);
+
+fn affixes(locale: &Locale, system: &str) -> Affixes {
+    let lookup = |locale: &str, system: &str| {
+        NUMBER_AFFIXES.binary_search_by(|(key, _)| key.cmp(&(locale, system)))
+            .ok().map(|index| NUMBER_AFFIXES[index].1)
+    };
+    let mut id = locale.id.clone();
+    let local = loop {
+        let tag = id.to_string();
+        if let Some(value) = lookup(&tag, system) {
+            return value;
+        }
+        if let Some(value) = lookup(&tag, "latn") {
+            break value;
+        }
+        if !id.variants.is_empty() {
+            id.variants.clear();
+        } else if id.region.take().is_none() && id.script.take().is_none() {
+            break lookup("und", "latn").unwrap_or(Affixes("#,##0%", "%", "E", "∞", "NaN"));
+        }
+    };
+    match system {
+        "arab" => Affixes(local.0, "٪\u{061c}", "اس", local.3, local.4),
+        "arabext" => Affixes(local.0, "٪", "×۱۰^", local.3, local.4),
+        _ => local,
+    }
+}
 
 struct NumberData;
 
@@ -72,13 +104,28 @@ enum NumberPart {
     Fraction,
     PlusSign,
     MinusSign,
+    PercentSign,
+    ExponentSeparator,
+    ExponentMinusSign,
+    ExponentInteger,
+    Nan,
+    Infinity,
 }
 
 struct NumberParts(Vec<(NumberPart, String)>, NumberPart);
 
+impl NumberParts {
+    fn push(&mut self, kind: NumberPart, text: &str) -> fmt::Result {
+        let previous = std::mem::replace(&mut self.1, kind);
+        let result = fmt::Write::write_str(self, text);
+        self.1 = previous;
+        result
+    }
+}
+
 impl fmt::Write for NumberParts {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        if matches!(self.1, NumberPart::PlusSign | NumberPart::MinusSign)
+        if matches!(self.1, NumberPart::PlusSign | NumberPart::MinusSign | NumberPart::PercentSign)
             && text.contains(['\u{061c}', '\u{200e}', '\u{200f}'])
         {
             let sign = self.1;
@@ -137,6 +184,8 @@ pub struct DigitOptions {
     pub rounding_mode: u8,
     pub strip_if_integer: bool,
     pub increment: u16,
+    pub percent: bool,
+    pub exponent_interval: u8,
 }
 
 impl DigitOptions {
@@ -291,18 +340,110 @@ fn render_decimal(
         4 => SignDisplay::Negative,
         _ => return None,
     };
-    let input = increment_input(numeric_input, digits.increment).or_else(|| parse_decimal(text))?;
-    let mut value = digits.round(input)?;
-    value.apply_sign_display(sign);
     let formatter = DecimalFormatter::try_new_unstable(
         &NumberData, locale.into(), grouping.into(),
     ).ok()?;
+    let system = locale.extensions.unicode.keywords.get(&key!("nu"))
+        .and_then(|v| v.as_single_subtag()).map_or("latn", |v| v.as_str());
+    let Affixes(pattern, percent, exponential, infinity, nan) = affixes(locale, system);
     let mut output = NumberParts(Vec::new(), NumberPart::Literal);
-    formatter.format(&value).write_to_parts(&mut output).ok()?;
+    let (prefix, suffix) = if digits.percent {
+        let start = pattern.find('#')?;
+        let end = pattern.rfind('0')? + 1;
+        if pattern.contains(';') || end < start {
+            return None;
+        }
+        (&pattern[..start], &pattern[end..])
+    } else {
+        ("", "")
+    };
+    let write_affix = |output: &mut NumberParts, pattern: &str| {
+        if let Some((before, after)) = pattern.split_once('%') {
+            output.push(NumberPart::Literal, before)?;
+            output.push(NumberPart::PercentSign, percent)?;
+            output.push(NumberPart::Literal, after)?;
+        }
+        Ok::<(), fmt::Error>(())
+    };
+    let mut number = NumberParts(Vec::new(), NumberPart::Literal);
+    if matches!(text, "NaN" | "Infinity" | "-Infinity") {
+        let mut value = Decimal::from(match text {
+            "-Infinity" => -1,
+            "Infinity" => 1,
+            _ => 0,
+        });
+        value.apply_sign_display(sign);
+        formatter.format(&value).write_to_parts(&mut number).ok()?;
+        let (kind, symbol) = if text == "NaN" {
+            (NumberPart::Nan, nan)
+        } else {
+            (NumberPart::Infinity, infinity)
+        };
+        for (part, text) in &mut number.0 {
+            if *part == NumberPart::Integer {
+                *part = kind;
+                *text = symbol.to_owned();
+            }
+        }
+    } else {
+        let mut input = increment_input(numeric_input, digits.increment).or_else(|| parse_decimal(text))?;
+        if digits.percent {
+            input.nonzero_magnitude_start().checked_add(2)?;
+            input.trim_start();
+            input.trim_end();
+            input.multiply_pow10(2);
+        }
+        let interval = i16::from(digits.exponent_interval);
+        let mut exponent = 0;
+        if interval != 0 {
+            let magnitude = input.nonzero_magnitude_start();
+            exponent = magnitude.div_euclid(interval).checked_mul(interval)?;
+        }
+        let round = |exponent: i16| {
+            let mut value = input.clone();
+            value.trim_start();
+            value.trim_end();
+            value.multiply_pow10(exponent.checked_neg()?);
+            digits.round(value)
+        };
+        let mut value = round(exponent)?;
+        if interval != 0 && value.nonzero_magnitude_start() >= interval {
+            exponent = exponent.checked_add(interval)?;
+            value = round(exponent)?;
+        }
+        value.apply_sign_display(sign);
+        formatter.format(&value).write_to_parts(&mut number).ok()?;
+        if interval != 0 {
+            number.push(NumberPart::ExponentSeparator, exponential).ok()?;
+            let ungrouped = DecimalFormatter::try_new_unstable(
+                &NumberData, locale.into(), GroupingStrategy::Never.into(),
+            ).ok()?;
+            let mut parts = NumberParts(Vec::new(), NumberPart::Literal);
+            ungrouped.format(&Decimal::from(exponent)).write_to_parts(&mut parts).ok()?;
+            for (kind, text) in parts.0 {
+                let kind = match kind {
+                    NumberPart::Integer => NumberPart::ExponentInteger,
+                    NumberPart::MinusSign => NumberPart::ExponentMinusSign,
+                    kind => kind,
+                };
+                number.push(kind, &text).ok()?;
+            }
+        }
+    }
+    let prefix_index = number.0.iter().position(|(kind, _)| {
+        matches!(kind, NumberPart::Integer | NumberPart::Nan | NumberPart::Infinity)
+    })?;
+    for (index, (kind, text)) in number.0.into_iter().enumerate() {
+        if index == prefix_index {
+            write_affix(&mut output, prefix).ok()?;
+        }
+        output.push(kind, &text).ok()?;
+    }
+    write_affix(&mut output, suffix).ok()?;
     Some(output)
 }
 
-/// Formats a finite decimal without converting its significant digits to a double.
+/// Formats a decimal without converting its significant digits to a double.
 ///
 /// # Safety
 /// The locale and decimal must be readable UTF-8 buffers of their given lengths,
@@ -354,6 +495,8 @@ mod tests {
             rounding_mode: 6,
             strip_if_integer: false,
             increment: 25,
+            percent: false,
+            exponent_interval: 0,
         };
         let format = |options: &DigitOptions, input| {
             options.round(parse_decimal(input).unwrap()).unwrap().to_string()
@@ -375,5 +518,37 @@ mod tests {
         assert_eq!(decimal.to_string(), "0.075");
         assert!(increment_input(input, 5).is_none());
         assert!(increment_input(f64::NAN, 50).is_none());
+    }
+
+    #[test]
+    fn percent_scientific_and_nonfinite_parts() {
+        let mut options = DigitOptions {
+            minimum_integer_digits: 1,
+            minimum_fraction_digits: 0,
+            maximum_fraction_digits: 2,
+            minimum_significant_digits: 1,
+            maximum_significant_digits: 21,
+            rounding_type: 0,
+            rounding_mode: 6,
+            strip_if_integer: false,
+            increment: 1,
+            percent: true,
+            exponent_interval: 0,
+        };
+        let locale = "en-u-nu-arab".parse().unwrap();
+        let format = |options: &DigitOptions, value: &str, sign| {
+            render_decimal(&locale, options, 0, sign, value, f64::NAN).unwrap().0
+        };
+        let percent = format(&options, "-.023", 0);
+        assert_eq!(percent.iter().map(|(_, s)| s.as_str()).collect::<String>(), "؜-٢٫٣٪؜");
+        assert!(percent.iter().any(|(p, s)| *p == NumberPart::PercentSign && s == "٪"));
+        let special = format(&options, "NaN", 2);
+        assert!(special.iter().any(|(p, s)| *p == NumberPart::Nan && s == "NaN"));
+        options.percent = false;
+        options.exponent_interval = 3;
+        let engineering = format(&options, "999.999", 0);
+        assert!(engineering.iter().any(|(p, s)| *p == NumberPart::ExponentInteger && s == "٣"));
+        let fractional = format(&options, ".000012345", 0);
+        assert!(fractional.iter().any(|(p, s)| *p == NumberPart::ExponentMinusSign && s == "-"));
     }
 }

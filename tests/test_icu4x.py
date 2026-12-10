@@ -117,6 +117,12 @@ class ICU4XProducerTest(unittest.TestCase):
                 '"fullwide":{"_type":"numeric","_digits":"０１２３４５６７８９"},'
                 '"roman":{"_type":"algorithmic"}}}}',
             )
+            archive.writestr(
+                "cldr-numbers-full/main/fr/numbers.json",
+                '{"main":{"fr":{"numbers":{"symbols-numberSystem-latn":'
+                '{"percentSign":"%","exponential":"E","infinity":"∞","nan":"NaN"},'
+                '"percentFormats-numberSystem-latn":{"standard":"#,##0 %"}}}}}',
+            )
         self.ucd = ucd.getvalue()
         inputs.render_json({"schema_version": 1, "inputs": [{
             "name": "unicode-ucd", "version": "17.0.0",
@@ -225,6 +231,8 @@ class ICU4XProducerTest(unittest.TestCase):
         digits = result.with_name("numbering_digits.rs").read_text()
         self.assertIn(r"""("fullwide", ['\u{ff10}'""", digits)
         self.assertNotIn("roman", digits)
+        affixes = result.with_name("number_affixes.rs").read_text(encoding="utf-8")
+        self.assertIn('(("fr", "latn"), Affixes("#,##0 %", "%", "E", "∞", "NaN"))', affixes)
         names = result.with_name("display_locale_names.rs").read_text()
         self.assertIn('"Myanmar"', names)
         self.assertIn('"Minguo"', names)
