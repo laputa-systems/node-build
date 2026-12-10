@@ -8,7 +8,7 @@
  #include <utility>
  #include <vector>
 
-@@ -1799,6 +1800,76 @@
+@@ -1799,6 +1800,72 @@
    return TryRustDate(*temporal, milliseconds);
  }
 
@@ -31,11 +31,7 @@
 +    if (!temporal) return std::nullopt;
 +    format = temporal.get();
 +  }
-+  const char* calendar = format->getCalendar()->getType();
-+  if (strcmp(calendar, "gregorian") != 0 && strcmp(calendar, "iso8601") != 0) {
-+    return std::nullopt;
-+  }
-+  auto tag = Intl::ToLanguageTag(format->getSmpFmtLocale());
++  auto tag = RustDateLocale(*format);
 +  if (tag.IsNothing()) return std::nullopt;
 +  icu::UnicodeString icu_pattern;
 +  format->toPattern(icu_pattern);

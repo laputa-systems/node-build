@@ -94,6 +94,11 @@ and pinned external-data profiles.
 Calendar validation, regional calendar preferences and week information use
 locked CLDR supplemental data. Region overrides and the ISO calendar and
 first-weekday overrides remain supported.
+Default hour cycles and writing direction use locked CLDR territory and
+script metadata. The default numbering system is frozen to shipped small
+ICU's Latin digits; explicit supported numbering systems still take
+precedence. Locale negotiation validates canonical Unicode extension
+subtags without converting the keywords to ICU legacy names.
 The locale and supported-values time-zone inventories are frozen from the
 shipped ICU 78.3 profile and no longer enumerate ICU resources at runtime.
 These lists retain legacy names such as `Asia/Katmandu`, independently of the
@@ -125,15 +130,17 @@ stock and shipped snapshots; its only digest change is in the Date and
 default-zone rows, where Temporal reports `Asia/Kathmandu` as the primary
 identifier instead of `Asia/Katmandu`.
 
-DateTimeFormat renders Gregorian and ISO dates and supported Temporal
-patterns through ICU4X, including annotated parts and zone names from
-locked CLDR 48 and TZDB 2026c. ICU4C still supplies the formatter pattern
-and zone offset, all non-Gregorian formatting, and h24 patterns. Gregorian
-and ISO ranges render both endpoints with ICU4X and join them with the
+DateTimeFormat renders dates and supported Temporal patterns through ICU4X,
+including calendar conversion, annotated parts and zone names from locked
+CLDR 48 and TZDB 2026c. ICU4C still supplies the formatter pattern
+and zone offset. Ranges render both endpoints with ICU4X and join them with the
 locked CLDR interval fallback pattern, rather than the ICU4C compact interval
 pattern. Overlapping display fields may repeat; identical displayed endpoints
-collapse to shared parts. Patterns that fail to load or cannot supply a requested
-zone label also fall back to ICU4C. In the shipped corpus, the new snapshot
+collapse to shared parts. For example, a Buddhist range in English can repeat
+the month, year, and era instead of collapsing them. Unsupported patterns
+(including h24), calendars without a matching ICU4X implementation, and
+patterns that cannot supply a requested zone label still fall back to ICU4C.
+In the shipped corpus, the ICU4X snapshot also
 changes zone labels, including generic UTC (`GMT+0` becomes `UTC`),
 generic names outside the metazone's historical coverage (numeric offsets
 instead of location names), and Eastern Time abbreviations at extended

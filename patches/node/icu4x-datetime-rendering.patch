@@ -8,21 +8,30 @@
  #include "src/base/bit-field.h"
  #include "src/date/date.h"
  #include "src/execution/isolate.h"
-@@ -1737,6 +1738,73 @@
+@@ -1737,6 +1738,82 @@
    return result;
  }
 
 +using RustDateParts = std::vector<std::pair<std::string, std::string>>;
 +
++Maybe<std::string> RustDateLocale(const icu::SimpleDateFormat& format) {
++  auto locale = format.getSmpFmtLocale();
++  std::string_view calendar = format.getCalendar()->getType();
++  if (calendar == "gregorian") {
++    calendar = "gregory";
++  } else if (calendar == "ethiopic-amete-alem") {
++    calendar = "ethioaa";
++  }
++  UErrorCode status = U_ZERO_ERROR;
++  locale.setUnicodeKeywordValue("ca", calendar, status);
++  if (U_FAILURE(status)) return Nothing<std::string>();
++  return Intl::ToLanguageTag(locale);
++}
++
 +std::optional<RustDateParts> TryRustDate(
 +    const icu::SimpleDateFormat& format, double milliseconds) {
 +  if (!DateCache::TryTimeClip(&milliseconds)) return std::nullopt;
-+  const char* calendar = format.getCalendar()->getType();
-+  if (strcmp(calendar, "gregorian") != 0 && strcmp(calendar, "iso8601") != 0) {
-+    return std::nullopt;
-+  }
-+  const auto& locale = format.getSmpFmtLocale();
-+  auto tag = Intl::ToLanguageTag(locale);
++  auto tag = RustDateLocale(format);
 +  if (tag.IsNothing()) return std::nullopt;
 +  icu::UnicodeString icu_pattern;
 +  format.toPattern(icu_pattern);

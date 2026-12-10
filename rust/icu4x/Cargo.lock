@@ -799,6 +799,7 @@ dependencies = [
 name = "node-icu4x-generator"
 version = "0.1.0"
 dependencies = [
+ "icu_calendar",
  "icu_casemap",
  "icu_collator",
  "icu_datetime",

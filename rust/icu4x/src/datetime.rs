@@ -4,13 +4,21 @@ use std::{
     sync::OnceLock,
 };
 
-use icu_calendar::Gregorian;
+use icu_calendar::cal::{
+    Buddhist, ChineseTraditional, Coptic, Ethiopian, EthiopianEraStyle, Gregorian, Hebrew, Hijri,
+    Indian, Japanese, KoreanTraditional, Persian, Roc,
+    hijri::{TabularAlgorithmEpoch, TabularAlgorithmLeapYears},
+};
+use icu_calendar::Calendar;
 use icu_datetime::{
     fieldsets::enums::CompositeFieldSet,
     input::{DateTime, ZonedDateTime},
     pattern::{DateTimePattern, FixedCalendarDateTimeNames},
+    scaffold::CldrCalendar,
 };
 use icu_locale_core::Locale;
+use icu_locale_core::extensions::unicode::key;
+use icu_provider::DataProvider;
 use icu_time::zone::{IanaParser, TimeZone, UtcOffset};
 use writeable::{Part, PartsWrite, TryWriteable};
 
@@ -81,7 +89,46 @@ impl PartsWrite for Parts {
     }
 }
 
+#[allow(deprecated)]
 fn render(locale: &Locale, pattern: &str, zone: &str, offset: i32, millis: i64) -> Option<Parts> {
+    let calendar = locale.extensions.unicode.keywords.get(&key!("ca"))
+        .map(ToString::to_string);
+    macro_rules! render_with {
+        ($calendar:expr) => {
+            render_calendar($calendar, locale, pattern, zone, offset, millis)
+        };
+    }
+    match calendar.as_deref() {
+        None | Some("gregory" | "iso8601") => render_with!(Gregorian),
+        Some("buddhist") => render_with!(Buddhist),
+        Some("chinese") => render_with!(ChineseTraditional::new()),
+        Some("coptic") => render_with!(Coptic),
+        Some("dangi") => render_with!(KoreanTraditional::new()),
+        Some("ethioaa") => render_with!(Ethiopian::new_with_era_style(EthiopianEraStyle::AmeteAlem)),
+        Some("ethiopic") => render_with!(Ethiopian::new()),
+        Some("hebrew") => render_with!(Hebrew),
+        Some("indian") => render_with!(Indian),
+        Some("islamic") => render_with!(Hijri::new_simulated_mecca()),
+        Some("islamic-civil") => render_with!(Hijri::new_tabular(
+            TabularAlgorithmLeapYears::TypeII, TabularAlgorithmEpoch::Friday,
+        )),
+        Some("islamic-tbla") => render_with!(Hijri::new_tabular(
+            TabularAlgorithmLeapYears::TypeII, TabularAlgorithmEpoch::Thursday,
+        )),
+        Some("islamic-umalqura") => render_with!(Hijri::new_umm_al_qura()),
+        Some("japanese") => render_with!(Japanese::try_new_unstable(&SegmenterData).ok()?),
+        Some("persian") => render_with!(Persian),
+        Some("roc") => render_with!(Roc),
+        _ => None,
+    }
+}
+
+fn render_calendar<C: Calendar + CldrCalendar>(
+    calendar: C, locale: &Locale, pattern: &str, zone: &str, offset: i32, millis: i64,
+) -> Option<Parts>
+where
+    SegmenterData: DataProvider<C::YearNamesV1> + DataProvider<C::MonthNamesV1>,
+{
     static IANA: OnceLock<Option<IanaParser>> = OnceLock::new();
     let mut quoted = false;
     let mut has_zone = false;
@@ -107,7 +154,7 @@ fn render(locale: &Locale, pattern: &str, zone: &str, offset: i32, millis: i64) 
             .parse(zone)
     };
     let datetime = ZonedDateTime {
-        date: local.date.to_calendar(Gregorian),
+        date: local.date.to_calendar(calendar),
         time: local.time,
         zone: zone.with_offset(Some(offset)).at_date_time(DateTime {
             date: local.date,
@@ -116,7 +163,7 @@ fn render(locale: &Locale, pattern: &str, zone: &str, offset: i32, millis: i64) 
     };
     let pattern: DateTimePattern = pattern.parse().ok()?;
     let mut names =
-        FixedCalendarDateTimeNames::<Gregorian, CompositeFieldSet>::new_without_number_formatting(
+        FixedCalendarDateTimeNames::<C, CompositeFieldSet>::new_without_number_formatting(
             locale.into(),
         );
     let formatter = names.load_for_pattern(&RelativeData, &pattern).ok()?;
@@ -307,6 +354,17 @@ mod tests {
             render(&locale, "'k' HH:mm", "UTC", 0, 0).unwrap().text,
             "k 00:00"
         );
+    }
+
+    #[test]
+    fn renders_non_gregorian_years() {
+        for (calendar, year) in [("buddhist", "2513"), ("hebrew", "5730"),
+                                 ("islamic-civil", "1389"), ("japanese", "45")] {
+            let locale = format!("en-u-ca-{calendar}").parse().unwrap();
+            let parts = render(&locale, "y", "UTC", 0, 0).unwrap();
+            assert_eq!(parts.text, year, "{calendar}");
+            assert_eq!(parts.fields, [(0, year.len(), "year")]);
+        }
     }
 
     #[test]

@@ -3,6 +3,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+HOUR_CYCLES = {"K": "h11", "h": "h12", "H": "h23", "k": "h24"}
 
 
 def generate(cldr: Path, output: Path) -> None:
@@ -13,6 +14,8 @@ def generate(cldr: Path, output: Path) -> None:
         preferences = supplemental("calendarPreferenceData")
         week = supplemental("weekData")
         territories = supplemental("territoryInfo")
+        time_data = supplemental("timeData")
+        scripts = json.loads(archive.read("cldr-core/scriptMetadata.json"))["scriptMetadata"]
         plurals = supplemental("plurals", "plurals-type-cardinal")
         calendars = json.loads(archive.read("cldr-bcp47/bcp47/calendar.json"))["keyword"]["u"]["ca"]
     aliases = {name: info.get("_preferred", name)
@@ -40,6 +43,12 @@ def generate(cldr: Path, output: Path) -> None:
             header.write(f'  {{"{region}", "{data}"}},\n')
         header.write("};\nconstexpr std::string_view kTerritories = "
                      + json.dumps(" ".join(sorted(code for code in territories if len(code) == 2))) + ";\n")
+        header.write("constexpr std::string_view kHourCycles[][2] = {\n")
+        for locale, values in sorted(time_data.items()):
+            header.write(f'  {{"{locale}", "{HOUR_CYCLES[values["_preferred"]]}"}},\n')
+        header.write("};\nconstexpr std::string_view kRightToLeftScripts = "
+                     + json.dumps(" ".join(sorted(code for code, info in scripts.items()
+                                                  if info.get("rtl") == "YES"))) + ";\n")
         header.write("constexpr const char* kPluralLocales[] = {\n")
         for locale in sorted(plurals):
             if locale != "und":

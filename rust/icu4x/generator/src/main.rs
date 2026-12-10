@@ -2,6 +2,7 @@ use std::env;
 use std::error::Error;
 use std::path::PathBuf;
 
+use icu_calendar::provider::CalendarJapaneseModernV1;
 use icu_casemap::provider::CaseMapV1;
 use icu_collator::provider::MARKERS as COLLATION_MARKERS;
 use icu_datetime::provider::{names::*, time_zones::*};
@@ -71,6 +72,29 @@ fn main() -> Result<(), Box<dyn Error>> {
             DatetimeNamesDayperiodV1::INFO,
             DatetimeNamesYearGregorianV1::INFO,
             DatetimeNamesMonthGregorianV1::INFO,
+            DatetimeNamesYearBuddhistV1::INFO,
+            DatetimeNamesMonthBuddhistV1::INFO,
+            DatetimeNamesYearChineseV1::INFO,
+            DatetimeNamesMonthChineseV1::INFO,
+            DatetimeNamesYearCopticV1::INFO,
+            DatetimeNamesMonthCopticV1::INFO,
+            DatetimeNamesYearDangiV1::INFO,
+            DatetimeNamesMonthDangiV1::INFO,
+            DatetimeNamesYearEthiopianV1::INFO,
+            DatetimeNamesMonthEthiopianV1::INFO,
+            DatetimeNamesYearHebrewV1::INFO,
+            DatetimeNamesMonthHebrewV1::INFO,
+            DatetimeNamesYearHijriV1::INFO,
+            DatetimeNamesMonthHijriV1::INFO,
+            DatetimeNamesYearIndianV1::INFO,
+            DatetimeNamesMonthIndianV1::INFO,
+            DatetimeNamesYearJapaneseV1::INFO,
+            DatetimeNamesMonthJapaneseV1::INFO,
+            CalendarJapaneseModernV1::INFO,
+            DatetimeNamesYearPersianV1::INFO,
+            DatetimeNamesMonthPersianV1::INFO,
+            DatetimeNamesYearRocV1::INFO,
+            DatetimeNamesMonthRocV1::INFO,
             TimezoneNamesLocationsOverrideV1::INFO,
             TimezoneNamesLocationsRootV1::INFO,
             TimezoneNamesCitiesOverrideV1::INFO,

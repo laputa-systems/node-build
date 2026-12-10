@@ -63,6 +63,14 @@ class ICU4XProducerTest(unittest.TestCase):
                 '{"supplemental":{"territoryInfo":{"US":{}}}}',
             )
             archive.writestr(
+                "cldr-core/supplemental/timeData.json",
+                '{"supplemental":{"timeData":{"001":{"_preferred":"H"},"US":{"_preferred":"h"}}}}',
+            )
+            archive.writestr(
+                "cldr-core/scriptMetadata.json",
+                '{"scriptMetadata":{"Arab":{"rtl":"YES"},"Latn":{"rtl":"NO"}}}',
+            )
+            archive.writestr(
                 "cldr-core/supplemental/plurals.json",
                 '{"supplemental":{"plurals-type-cardinal":{"en":{},"pt-PT":{},"und":{}}}}',
             )
@@ -271,6 +279,8 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertIn('kPluralLocales[] = {\n  "en",\n  "pt-PT",\n};', metadata)
         self.assertIn('{"001", "gregory"}', metadata)
         self.assertIn('{"US", "767"}', metadata)
+        self.assertIn('{"US", "h12"}', metadata)
+        self.assertIn('kRightToLeftScripts = "Arab"', metadata)
         self.assertEqual(result.with_name(icu4x.regexp_data.PROPERTY_HEADER).read_text(), "generated properties")
         self.assertEqual(list(result.parent.glob("build-*")), [])
 

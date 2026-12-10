@@ -1,0 +1,319 @@
+diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
+index e32a4a7..fdba51a 100644
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -465,15 +465,9 @@ MaybeDirectHandle<String> Intl::ConvertToUpper(Isolate* isolate,
+ }
+
+ std::string Intl::GetNumberingSystem(const icu::Locale& icu_locale) {
+-  // Ugly hack. ICU doesn't expose numbering system in any way, so we have
+-  // to assume that for given locale NumberingSystem constructor produces the
+-  // same digits as NumberFormat/Calendar would.
+   UErrorCode status = U_ZERO_ERROR;
+-  std::unique_ptr<icu::NumberingSystem> numbering_system(
+-      icu::NumberingSystem::createInstance(icu_locale, status));
+-  if (U_SUCCESS(status) && !numbering_system->isAlgorithmic()) {
+-    return numbering_system->getName();
+-  }
++  auto system = icu_locale.getUnicodeKeywordValue<std::string>("nu", status);
++  if (U_SUCCESS(status) && IsValidNumberingSystem(system)) return system;
+   return "latn";
+ }
+
+@@ -2106,83 +2100,51 @@ bool IsWellFormedNumberingSystem(const std::string& value) {
+ }
+
+ std::map<std::string, std::string> LookupAndValidateUnicodeExtensions(
+-    icu::Locale* icu_locale, const std::set<std::string>& relevant_keys) {
++    icu::Locale* icu_locale, const std::string& tag,
++    const std::set<std::string>& relevant_keys) {
+   std::map<std::string, std::string> extensions;
+-
+-  UErrorCode status = U_ZERO_ERROR;
+   icu::LocaleBuilder builder;
+   builder.setLocale(*icu_locale).clearExtensions();
+-  std::unique_ptr<icu::StringEnumeration> keywords(
+-      icu_locale->createKeywords(status));
+-  if (U_FAILURE(status)) return extensions;
+-
+-  if (!keywords) return extensions;
+-  char value[ULOC_FULLNAME_CAPACITY + 1];
+-
+-  int32_t length;
+-  status = U_ZERO_ERROR;
+-  for (const char* keyword = keywords->next(&length, status);
+-       keyword != nullptr; keyword = keywords->next(&length, status)) {
+-    // Ignore failures in ICU and skip to the next keyword.
+-    //
+-    // This is fine.™
+-    if (U_FAILURE(status)) {
+-      status = U_ZERO_ERROR;
+-      continue;
+-    }
+-
+-    const int32_t value_len = icu_locale->getKeywordValue(
+-        keyword, value, ULOC_FULLNAME_CAPACITY, status);
+
+-    // Ignore failures in ICU and skip to the next keyword.
+-    //
+-    // This is fine.™
+-    if (U_FAILURE(status)) {
+-      status = U_ZERO_ERROR;
+-      continue;
++  const auto parsed = ParseBCP47Locale(tag);
++  std::string_view subtags = parsed.extension;
++  if (!subtags.empty()) subtags.remove_prefix(3);
++  auto next = [](std::string_view& remaining) {
++    auto end = remaining.find('-');
++    auto result = remaining.substr(0, end);
++    remaining = end == std::string_view::npos ? std::string_view{}
++                                               : remaining.substr(end + 1);
++    return result;
++  };
++  while (!subtags.empty()) {
++    const auto key = next(subtags);
++    if (key.size() != 2) continue;
++    const auto start = subtags;
++    size_t length = 0;
++    while (!subtags.empty()) {
++      if (subtags.substr(0, subtags.find('-')).size() == 2) break;
++      if (length != 0) ++length;
++      length += next(subtags).size();
+     }
+-    // Ensure the `value` is null-terminated even when the `status` is
+-    // `U_STRING_NOT_TERMINATED_WARNING`.
+-    value[value_len] = '\0';
+-
+-    const char* bcp47_key = uloc_toUnicodeLocaleKey(keyword);
+-
+-    if (bcp47_key && (relevant_keys.find(bcp47_key) != relevant_keys.end())) {
+-      const char* bcp47_value = uloc_toUnicodeLocaleType(bcp47_key, value);
+-      bool is_valid_value = false;
+-      // 8.h.ii.1.a If keyLocaleData contains requestedValue, then
+-      if (strcmp("ca", bcp47_key) == 0) {
+-        is_valid_value = Intl::IsValidCalendar(bcp47_value);
+-      } else if (strcmp("co", bcp47_key) == 0) {
+-        is_valid_value = Intl::IsValidCollation(*icu_locale, bcp47_value);
+-      } else if (strcmp("hc", bcp47_key) == 0) {
+-        // https://www.unicode.org/repos/cldr/tags/latest/common/bcp47/calendar.xml
+-        std::set<std::string> valid_values = {"h11", "h12", "h23", "h24"};
+-        is_valid_value = valid_values.find(bcp47_value) != valid_values.end();
+-      } else if (strcmp("lb", bcp47_key) == 0) {
+-        // https://www.unicode.org/repos/cldr/tags/latest/common/bcp47/segmentation.xml
+-        std::set<std::string> valid_values = {"strict", "normal", "loose"};
+-        is_valid_value = valid_values.find(bcp47_value) != valid_values.end();
+-      } else if (strcmp("kn", bcp47_key) == 0) {
+-        // https://www.unicode.org/repos/cldr/tags/latest/common/bcp47/collation.xml
+-        std::set<std::string> valid_values = {"true", "false"};
+-        is_valid_value = valid_values.find(bcp47_value) != valid_values.end();
+-      } else if (strcmp("kf", bcp47_key) == 0) {
+-        // https://www.unicode.org/repos/cldr/tags/latest/common/bcp47/collation.xml
+-        std::set<std::string> valid_values = {"upper", "lower", "false"};
+-        is_valid_value = valid_values.find(bcp47_value) != valid_values.end();
+-      } else if (strcmp("nu", bcp47_key) == 0) {
+-        is_valid_value = Intl::IsValidNumberingSystem(bcp47_value);
+-      }
+-      if (is_valid_value) {
+-        extensions.insert(
+-            std::pair<std::string, std::string>(bcp47_key, bcp47_value));
+-        builder.setUnicodeLocaleKeyword(bcp47_key, bcp47_value);
+-      }
++    const std::string key_string(key);
++    if (!relevant_keys.contains(key_string)) continue;
++    const std::string value(length == 0 ? "true" : start.substr(0, length));
++    const bool valid =
++        key == "ca" ? Intl::IsValidCalendar(value)
++        : key == "co" ? Intl::IsValidCollation(*icu_locale, value)
++        : key == "hc" ? (value == "h11" || value == "h12" ||
++                         value == "h23" || value == "h24")
++        : key == "lb" ? (value == "strict" || value == "normal" || value == "loose")
++        : key == "kn" ? (value == "true" || value == "false")
++        : key == "kf" ? (value == "upper" || value == "lower" || value == "false")
++        : key == "nu" && Intl::IsValidNumberingSystem(value);
++    if (valid) {
++      extensions.emplace(key_string, value);
++      builder.setUnicodeLocaleKeyword(key_string, value);
+     }
+   }
+
+-  status = U_ZERO_ERROR;
++  UErrorCode status = U_ZERO_ERROR;
+   *icu_locale = builder.build(status);
+
+   return extensions;
+@@ -2238,15 +2200,6 @@ std::string LookupMatcher(Isolate* isolate,
+
+ }  // namespace
+
+-// This function doesn't correspond exactly with the spec. Instead
+-// we use ICU to do all the string manipulations that the spec
+-// performs.
+-//
+-// The spec uses this function to normalize values for various
+-// relevant extension keys (such as disallowing "search" for
+-// collation). Instead of doing this here, we let the callers of
+-// this method perform such normalization.
+-//
+ // ecma402/#sec-resolvelocale
+ Maybe<Intl::ResolvedLocale> Intl::ResolveLocale(
+     Isolate* isolate, const std::set<std::string>& available_locales,
+@@ -2264,7 +2217,8 @@ Maybe<Intl::ResolvedLocale> Intl::ResolveLocale(
+   MAYBE_RETURN(maybe_icu_locale, Nothing<Intl::ResolvedLocale>());
+   icu::Locale icu_locale = maybe_icu_locale.FromJust();
+   std::map<std::string, std::string> extensions =
+-      LookupAndValidateUnicodeExtensions(&icu_locale, relevant_extension_keys);
++      LookupAndValidateUnicodeExtensions(&icu_locale, locale,
++                                         relevant_extension_keys);
+
+   std::string canonicalized_locale = Intl::ToLanguageTag(icu_locale).FromJust();
+
+diff --git a/deps/v8/src/objects/js-locale.cc b/deps/v8/src/objects/js-locale.cc
+index 807c216..11e6930 100644
+--- a/deps/v8/src/objects/js-locale.cc
++++ b/deps/v8/src/objects/js-locale.cc
+@@ -565,6 +565,24 @@ namespace {
+ #include "node-locale-metadata.h"
+ #include "node-time-zone-inventory.h"
+
++icu::Locale LikelyLocale(const icu::Locale& locale) {
++  auto tag = Intl::ToLanguageTag(icu::Locale(locale.getBaseName()));
++  if (tag.IsNothing()) return locale;
++  const auto& input = tag.FromJust();
++  auto* bytes = reinterpret_cast<const uint8_t*>(input.data());
++  auto length = node_icu4x_locale_likely_subtags(bytes, input.size(), nullptr,
++                                               0, false);
++  if (length <= 0) return locale;
++  std::string expanded(static_cast<size_t>(length), '\0');
++  CHECK_EQ(node_icu4x_locale_likely_subtags(
++               bytes, input.size(), reinterpret_cast<uint8_t*>(expanded.data()),
++               expanded.size(), false),
++           length);
++  UErrorCode status = U_ZERO_ERROR;
++  auto result = icu::Locale::forLanguageTag(expanded, status);
++  return U_SUCCESS(status) ? result : locale;
++}
++
+ std::string SupplementalRegion(const icu::Locale& locale) {
+   auto from_key = [&](const char* key) -> std::string {
+     UErrorCode status = U_ZERO_ERROR;
+@@ -580,20 +598,34 @@ std::string SupplementalRegion(const icu::Locale& locale) {
+   if (auto region = from_key("rg"); !region.empty()) return region;
+   if (*locale.getCountry()) return locale.getCountry();
+   if (auto region = from_key("sd"); !region.empty()) return region;
+-  auto tag = Intl::ToLanguageTag(icu::Locale(locale.getBaseName()));
+-  if (tag.IsNothing()) return {};
+-  const auto& input = tag.FromJust();
+-  auto* bytes = reinterpret_cast<const uint8_t*>(input.data());
+-  auto length = node_icu4x_locale_likely_subtags(bytes, input.size(), nullptr,
+-                                               0, false);
+-  if (length <= 0) return {};
+-  std::string expanded(static_cast<size_t>(length), '\0');
+-  CHECK_EQ(node_icu4x_locale_likely_subtags(
+-               bytes, input.size(), reinterpret_cast<uint8_t*>(expanded.data()),
+-               expanded.size(), false),
+-           length);
+-  UErrorCode status = U_ZERO_ERROR;
+-  return icu::Locale::forLanguageTag(expanded, status).getCountry();
++  return LikelyLocale(locale).getCountry();
++}
++
++std::string_view DefaultHourCycle(const icu::Locale& locale) {
++  const std::string region = SupplementalRegion(locale);
++  const std::string language_region =
++      std::string(locale.getLanguage()) + "-" + region;
++  auto it = std::lower_bound(
++      std::begin(kHourCycles), std::end(kHourCycles), language_region,
++      [](const auto& row, std::string_view key) { return row[0] < key; });
++  if (it != std::end(kHourCycles) && (*it)[0] == language_region) {
++    return (*it)[1];
++  }
++  return ForRegion(kHourCycles, region);
++}
++
++bool IsRightToLeftScript(std::string_view script) {
++  if (script.size() != 4) return false;
++  for (size_t i = 0; i < kRightToLeftScripts.size(); i += 5) {
++    if (kRightToLeftScripts.substr(i, 4) == script) return true;
++  }
++  return false;
++}
++
++bool IsRightToLeft(const icu::Locale& locale) {
++  const std::string_view script = locale.getScript();
++  return script.empty() ? IsRightToLeftScript(LikelyLocale(locale).getScript())
++                        : IsRightToLeftScript(script);
+ }
+
+ DirectHandle<JSArray> SplitNameArray(Isolate* isolate, std::string_view names) {
+@@ -656,59 +688,11 @@ MaybeDirectHandle<JSArray> JSLocale::GetCollations(
+
+ MaybeDirectHandle<JSArray> JSLocale::GetHourCycles(
+     Isolate* isolate, DirectHandle<JSLocale> locale) {
+-  // Let preferred be loc.[[HourCycle]].
+-  // Let locale be loc.[[Locale]].
+-  icu::Locale icu_locale(*(locale->icu_locale()->raw()));
+-  Factory* factory = isolate->factory();
+-
+-  // Assert: locale matches the unicode_locale_id production.
+-
+-  // Let list be a List of 1 or more hour cycle identifiers, which must be
+-  // String values indicating either the 12-hour format ("h11", "h12") or the
+-  // 24-hour format ("h23", "h24"), sorted in descending preference of those in
+-  // common use in the locale for date and time formatting.
+-
+-  // Return CreateArrayFromListAndPreferred( list, preferred ).
+-  DirectHandle<FixedArray> fixed_array = factory->NewFixedArray(1);
++  const auto& icu_locale = *locale->icu_locale()->raw();
+   UErrorCode status = U_ZERO_ERROR;
+-  std::string ext =
+-      icu_locale.getUnicodeKeywordValue<std::string>("hc", status);
+-  if (!ext.empty()) {
+-    DirectHandle<String> str = factory->NewStringFromAsciiChecked(ext.c_str());
+-    fixed_array->set(0, *str);
+-    return factory->NewJSArrayWithElements(fixed_array);
+-  }
+-  status = U_ZERO_ERROR;
+-  std::unique_ptr<icu::DateTimePatternGenerator> generator(
+-      icu::DateTimePatternGenerator::createInstance(icu_locale, status));
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+-  }
+-
+-  UDateFormatHourCycle hc = generator->getDefaultHourCycle(status);
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+-  }
+-  DirectHandle<String> hour_cycle;
+-
+-  switch (hc) {
+-    case UDAT_HOUR_CYCLE_11:
+-      hour_cycle = factory->h11_string();
+-      break;
+-    case UDAT_HOUR_CYCLE_12:
+-      hour_cycle = factory->h12_string();
+-      break;
+-    case UDAT_HOUR_CYCLE_23:
+-      hour_cycle = factory->h23_string();
+-      break;
+-    case UDAT_HOUR_CYCLE_24:
+-      hour_cycle = factory->h24_string();
+-      break;
+-    default:
+-      break;
+-  }
+-  fixed_array->set(0, *hour_cycle);
+-  return factory->NewJSArrayWithElements(fixed_array);
++  auto ext = icu_locale.getUnicodeKeywordValue<std::string>("hc", status);
++  return SplitNameArray(isolate, ext.empty() ? DefaultHourCycle(icu_locale)
++                                              : std::string_view(ext));
+ }
+
+ MaybeDirectHandle<JSArray> JSLocale::GetNumberingSystems(
+@@ -770,6 +754,6 @@ MaybeDirectHandle<JSObject> JSLocale::GetTextInfo(
+       factory->NewJSObject(isolate->object_function());
+
+   // Let dir be "ltr".
+-  DirectHandle<String> dir = locale->icu_locale()->raw()->isRightToLeft()
++  DirectHandle<String> dir = IsRightToLeft(*locale->icu_locale()->raw())
+                                  ? factory->rtl_string()
+                                  : factory->ltr_string();

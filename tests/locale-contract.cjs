@@ -87,6 +87,23 @@ for (const [tag, calendars, firstDay, weekend] of [
 assert.equal(new Intl.DateTimeFormat('en', { calendar: 'Islamicc' })
   .resolvedOptions().calendar, 'islamic-civil');
 assert.equal(new Intl.DateTimeFormat('en-u-ca-foobar').resolvedOptions().calendar, 'gregory');
+for (const [tag, cycle, numbering, direction] of [
+  ['en-GB', 'h23', 'latn', 'ltr'],
+  ['en-u-rg-gbzzzz', 'h23', 'latn', 'ltr'],
+  ['ar', 'h12', 'latn', 'rtl'],
+  ['ar-Latn', 'h12', 'latn', 'ltr'],
+  ['und-Adlm', 'h23', 'latn', 'rtl'],
+  ['en-u-hc-h24-nu-arab', 'h24', 'arab', 'ltr'],
+]) {
+  const locale = new Intl.Locale(tag);
+  assert.deepEqual(locale.getHourCycles(), [cycle], tag);
+  assert.deepEqual(locale.getNumberingSystems(), [numbering], tag);
+  assert.deepEqual(locale.getTextInfo(), { direction }, tag);
+}
+const collator = new Intl.Collator('en-u-foo-kf-upper-kn-nu-arab-x-bar');
+assert.equal(collator.resolvedOptions().caseFirst, 'upper');
+assert.equal(collator.resolvedOptions().numeric, true);
+assert.ok(collator.compare('2', '10') < 0);
 const timeZoneHash = createHash('sha256');
 timeZoneHash.update(JSON.stringify(Intl.supportedValuesOf('timeZone')));
 for (const region of [
