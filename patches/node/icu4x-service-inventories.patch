@@ -286,8 +286,7 @@ index f08d326..6a9c85f 100644
  #include "unicode/uscript.h"
 
  namespace v8 {
-@@ -63,12 +61,6 @@ bool IsUnicodeRegionSubtag(const std::string& value) {
-   return U_SUCCESS(status);
+@@ -64,11 +62,5 @@ bool IsUnicodeRegionSubtag(const std::string& value) {
  }
 
 -bool HasNameData(const char* package, const char* locale) {

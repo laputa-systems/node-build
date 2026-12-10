@@ -1,3 +1,40 @@
+diff --git a/deps/v8/src/objects/js-display-names.cc b/deps/v8/src/objects/js-display-names.cc
+--- a/deps/v8/src/objects/js-display-names.cc
++++ b/deps/v8/src/objects/js-display-names.cc
+@@ -11,2 +11,3 @@
++#include <algorithm>
+ #include <memory>
+ #include <vector>
+@@ -49,14 +49,17 @@
+-bool IsUnicodeScriptSubtag(const std::string& value) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::LocaleBuilder builder;
+-  builder.setScript(value).build(status);
+-  return U_SUCCESS(status);
++bool IsAsciiLetter(char c) {
++  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+ }
+-
++
+-bool IsUnicodeRegionSubtag(const std::string& value) {
+-  if (value.empty()) return false;
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::LocaleBuilder builder;
+-  builder.setRegion(value).build(status);
+-  return U_SUCCESS(status);
++bool IsUnicodeScriptSubtag(std::string_view value) {
++  return value.empty() ||
++         (value.size() == 4 &&
++          std::all_of(value.begin(), value.end(), IsAsciiLetter));
++}
++
++bool IsUnicodeRegionSubtag(std::string_view value) {
++  return (value.size() == 2 &&
++          std::all_of(value.begin(), value.end(), IsAsciiLetter)) ||
++         (value.size() == 3 &&
++          std::all_of(value.begin(), value.end(),
++                      [](char c) { return c >= '0' && c <= '9'; }));
+ }
 diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
 index e32a4a7..fdba51a 100644
 --- a/deps/v8/src/objects/intl-objects.cc
