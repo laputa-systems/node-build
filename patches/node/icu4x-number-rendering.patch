@@ -66,7 +66,7 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
    }
 
    Maybe<icu::number::LocalizedNumberRangeFormatter> maybe_range_formatter =
-@@ -2110,6 +2147,145 @@
+@@ -2110,6 +2147,154 @@
    return FormatToString(isolate, formatted);
  }
 
@@ -79,9 +79,7 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
 +  const auto skeleton = format->icu_number_formatter()->raw()->toSkeleton(status);
 +  const Style style = StyleFromSkeleton(skeleton);
 +  const Intl::Notation notation = Intl::NotationFromSkeleton(skeleton);
-+  if (U_FAILURE(status) || style == Style::CURRENCY) {
-+    return false;
-+  }
++  if (U_FAILURE(status)) return false;
 +  int32_t min_fraction = 0, max_fraction = 0, min_significant = 1,
 +          max_significant = 21;
 +  const bool fraction = JSNumberFormat::FractionDigitsFromSkeleton(
@@ -154,12 +152,23 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
 +  auto langtag = Intl::ToLanguageTag(data_locale);
 +  if (langtag.IsNothing()) return false;
 +  const auto& tag = langtag.FromJust();
-+  const std::string unit = style == Style::UNIT ? UnitFromSkeleton(skeleton) : "";
-+  const uint8_t unit_width =
-+      skeleton.indexOf("unit-width-full-name") >= 0 ? 2 :
-+      skeleton.indexOf("unit-width-narrow") >= 0 ? 1 : 0;
++  std::string measure;
++  uint8_t measure_width = 0;
++  uint8_t measure_kind = 0;
++  if (style == Style::UNIT) {
++    measure = UnitFromSkeleton(skeleton);
++    measure_width = skeleton.indexOf("unit-width-full-name") >= 0 ? 2 :
++                    skeleton.indexOf("unit-width-narrow") >= 0 ? 1 : 0;
++  } else if (style == Style::CURRENCY) {
++    CurrencyFromSkeleton(skeleton).toUTF8String(measure);
++    measure_width = skeleton.indexOf("unit-width-full-name") >= 0 ? 3 :
++                    skeleton.indexOf("unit-width-iso-code") >= 0 ? 2 :
++                    skeleton.indexOf("unit-width-narrow") >= 0 ? 1 : 0;
++    measure_kind = skeleton.indexOf("sign-accounting") >= 0 ? 2 : 1;
++  }
 +  return node_icu4x_format_decimal(
-+      tag.data(), tag.size(), &digits, unit.data(), unit.size(), unit_width,
++      tag.data(), tag.size(), &digits, measure.data(), measure.size(),
++      measure_width, measure_kind,
 +      index(grouping, group), index(signs, sign),
 +      text.data(), text.size(), value.NumberOrNaN(),
 +      end ? end_text.data() : nullptr, end_text.size(),
@@ -180,11 +189,11 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
 +MaybeDirectHandle<JSArray> RustNumberArray(Isolate* isolate,
 +                                         const RustNumberParts& parts,
 +                                         bool range) {
-+  constexpr std::array<const char*, 16> types{
++  constexpr std::array<const char*, 17> types{
 +      "literal", "integer", "group", "decimal", "fraction", "plusSign",
 +      "minusSign", "percentSign", "exponentSeparator", "exponentMinusSign",
 +      "exponentInteger", "nan", "infinity", "approximatelySign", "compact",
-+      "unit",
++      "unit", "currency",
 +  };
 +  Factory* factory = isolate->factory();
 +  const std::array sources{factory->shared_string(), factory->startRange_string(),
@@ -212,7 +221,7 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
  MaybeDirectHandle<String> JSNumberFormat::NumberFormatFunction(
      Isolate* isolate, DirectHandle<JSNumberFormat> number_format,
      Handle<Object> value) {
-@@ -2119,6 +2288,10 @@
+@@ -2119,6 +2304,10 @@
                               IntlMathematicalValue::From(isolate, value));
 
    // 5. Return FormatNumeric(nf, x).
@@ -223,7 +232,7 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
    Maybe<icu::number::FormattedNumber> maybe_formatted =
        IntlMathematicalValue::FormatNumeric(
            isolate, number_format->icu_number_formatter()->get(), x);
-@@ -2135,6 +2308,11 @@
+@@ -2135,6 +2324,11 @@
    IntlMathematicalValue value;
    ASSIGN_RETURN_ON_EXCEPTION(isolate, value,
                               IntlMathematicalValue::From(isolate, numeric_obj));

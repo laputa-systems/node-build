@@ -269,6 +269,8 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertIn('(("en", 2, "meter", "other"), "{0} meters")', units)
         self.assertIn('(("en", 2, "second", "perUnitPattern"), "{0} per second")', units)
         self.assertIn('(("en", 2, "per", "compoundUnitPattern"), "{0} per {1}")', units)
+        currencies = result.with_name("number_currencies.rs").read_text(encoding="utf-8")
+        self.assertIn('(("en", "USD", "displayName"), "US Dollar")', currencies)
         ranges = result.with_name("date_range_patterns.rs").read_text(encoding="utf-8")
         self.assertIn('("fr", "{0} au {1}")', ranges)
         names = result.with_name("display_locale_names.rs").read_text()

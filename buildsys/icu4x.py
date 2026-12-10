@@ -281,6 +281,31 @@ def _generate_locale_aliases(cldr: Path, output: Path) -> None:
     output.write_text(f"const KEYWORD_ALIASES: &[((&str, &str, &str), &str)] = &[\n{rows}];\n", encoding="ascii")
 
 
+def _generate_number_currencies(cldr: Path, output: Path) -> None:
+    rows = {}
+    with zipfile.ZipFile(cldr) as archive:
+        for member in archive.namelist():
+            if not member.startswith("cldr-numbers-full/main/") or not member.endswith("/currencies.json"):
+                continue
+            locale = member.split("/")[2]
+            if locale not in {"en", "en-NH", "en-RH", "en-US-posix", "und"}:
+                continue
+            currencies = json.loads(archive.read(member))["main"][locale]["numbers"]["currencies"]
+            for code, fields in currencies.items():
+                for field, value in fields.items():
+                    if field in {"symbol", "symbol-alt-narrow", "displayName"} or field.startswith("displayName-count-"):
+                        rows[locale, code, field] = value
+    output.write_text(
+        "const CURRENCY_LABELS: &[((&str, &str, &str), &str)] = &[\n"
+        + "".join(
+            f"    (({json.dumps(locale)}, {json.dumps(code)}, {json.dumps(field)}), "
+            f"{json.dumps(value, ensure_ascii=False)}),\n"
+            for (locale, code, field), value in sorted(rows.items())
+        ) + "];\n",
+        encoding="utf-8",
+    )
+
+
 def build(repo_root: Path, triple: str, jobs: int) -> Path:
     if jobs < 1:
         raise ICU4XError("jobs must be positive")
@@ -323,6 +348,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             _generate_numbering_digits(cldr[1], data / "numbering_digits.rs")
             _generate_number_affixes(cldr[1], data / "number_affixes.rs")
             _generate_number_units(cldr[1], data / "number_units.rs")
+            _generate_number_currencies(cldr[1], data / "number_currencies.rs")
             _generate_date_range_patterns(cldr[1], data / "date_range_patterns.rs")
             _generate_locale_aliases(cldr[1], data / "locale_aliases.rs")
             display_fields.generate(cldr[1], data / "display_fields.rs")

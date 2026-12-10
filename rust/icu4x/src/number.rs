@@ -16,6 +16,13 @@ use crate::relative::RelativeData;
 include!(concat!(env!("NODE_ICU4X_DATA"), "/numbering_digits.rs"));
 include!(concat!(env!("NODE_ICU4X_DATA"), "/number_affixes.rs"));
 include!(concat!(env!("NODE_ICU4X_DATA"), "/number_units.rs"));
+include!(concat!(env!("NODE_ICU4X_DATA"), "/number_currencies.rs"));
+
+#[derive(Clone, Copy)]
+enum Measure<'a> {
+    Unit(&'a str, u8),
+    Currency(&'a str, u8, bool),
+}
 
 fn category_name(category: PluralCategory) -> &'static str {
     match category {
@@ -68,6 +75,55 @@ fn write_unit(output: &mut NumberParts, text: &str) -> fmt::Result {
     output.push(NumberPart::Literal, &text[..start])?;
     output.push(NumberPart::Unit, body)?;
     output.push(NumberPart::Literal, &text[start + body.len()..])
+}
+
+fn write_currency(
+    parts: NumberParts, locale: &Locale, code: &str, display: u8, accounting: bool,
+    compact: bool, category: PluralCategory,
+) -> Option<NumberParts> {
+    let locale = locale.id.to_string();
+    let lookup = |field: &str| {
+        [locale.as_str(), "en", "und"].into_iter().find_map(|locale| {
+            CURRENCY_LABELS.binary_search_by(|(key, _)| key.cmp(&(locale, code, field)))
+                .ok().map(|index| CURRENCY_LABELS[index].1)
+        })
+    };
+    let label = match display {
+        0 => lookup("symbol"),
+        1 => lookup("symbol-alt-narrow").or_else(|| lookup("symbol")),
+        2 => None,
+        3 => lookup(&format!("displayName-count-{}", category_name(category)))
+            .or_else(|| lookup("displayName-count-other")).or_else(|| lookup("displayName")),
+        _ => return None,
+    }.unwrap_or(code);
+    let accounting = accounting && display != 3 && !compact
+        && parts.0.iter().any(|(part, _)| *part == NumberPart::MinusSign);
+    let mut output = NumberParts(Vec::new(), NumberPart::Literal, parts.2);
+    if accounting {
+        output.push(NumberPart::Literal, "(").ok()?;
+    }
+    let mut currency = display != 3;
+    for (part, text) in parts.0 {
+        if accounting && part == NumberPart::MinusSign {
+            continue;
+        }
+        if currency && matches!(part, NumberPart::Integer | NumberPart::Infinity | NumberPart::Nan) {
+            output.push(NumberPart::Currency, label).ok()?;
+            if label.ends_with(char::is_alphabetic) {
+                output.push(NumberPart::Literal, "\u{a0}").ok()?;
+            }
+            currency = false;
+        }
+        output.push(part, &text).ok()?;
+    }
+    if display == 3 {
+        output.push(NumberPart::Literal, " ").ok()?;
+        output.push(NumberPart::Currency, label).ok()?;
+    }
+    if accounting {
+        output.push(NumberPart::Literal, ")").ok()?;
+    }
+    Some(output)
 }
 
 #[derive(Clone, Copy)]
@@ -188,6 +244,7 @@ enum NumberPart {
     ApproximatelySign,
     Compact,
     Unit,
+    Currency,
 }
 
 struct NumberParts(Vec<(NumberPart, String)>, NumberPart, bool);
@@ -402,7 +459,7 @@ type EmitPart = unsafe extern "C" fn(*mut c_void, u8, u8, *const c_char, usize);
 
 fn render_decimal(
     locale: &Locale, digits: &DigitOptions, grouping: u8, sign: u8, text: &str,
-    numeric_input: f64, unit: Option<(&str, u8)>,
+    numeric_input: f64, measure: Option<Measure<'_>>,
 ) -> Option<NumberParts> {
     let grouping = match grouping {
         0 => GroupingStrategy::Auto,
@@ -509,7 +566,7 @@ fn render_decimal(
             value = round(exponent)?;
         }
         output.2 = value.sign() == fixed_decimal::Sign::Negative && !value.is_zero();
-        if unit.is_some() {
+        if measure.is_some() {
             let mut plural_value = value.clone();
             if interval != 0 {
                 plural_value.multiply_pow10(exponent);
@@ -565,7 +622,10 @@ fn render_decimal(
         output.push(kind, &text).ok()?;
     }
     write_affix(&mut output, suffix).ok()?;
-    if let Some((unit, width)) = unit {
+    if let Some(Measure::Currency(code, display, accounting)) = measure {
+        return write_currency(output, locale, code, display, accounting, digits.compact != 0, category);
+    }
+    if let Some(Measure::Unit(unit, width)) = measure {
         let pattern = unit_pattern(locale, width, unit, category_name(category))?;
         let (before, after) = pattern.split_once("{0}")?;
         let mut decorated = NumberParts(Vec::new(), NumberPart::Literal, output.2);
@@ -620,7 +680,8 @@ fn render_range(
     let extents = |parts: &NumberParts| {
         let is_number = |(kind, _): &(NumberPart, String)| !matches!(
             kind, NumberPart::Literal | NumberPart::PlusSign | NumberPart::MinusSign |
-                NumberPart::PercentSign | NumberPart::Compact | NumberPart::Unit,
+                NumberPart::PercentSign | NumberPart::Compact | NumberPart::Unit |
+                NumberPart::Currency,
         );
         Some((parts.0.iter().position(is_number)?, parts.0.iter().rposition(is_number)? + 1))
     };
@@ -672,7 +733,7 @@ fn render_range(
 /// Formats a decimal or decimal range without losing significant digits.
 ///
 /// # Safety
-/// The locale, decimals, and any nonempty unit must be readable UTF-8 buffers
+/// The locale, decimals, and any nonempty measure must be readable UTF-8 buffers
 /// of their given lengths, each in one allocation. Options must reference a live
 /// shared-readable struct.
 /// A null end pointer requests single-value formatting.
@@ -680,7 +741,7 @@ fn render_range(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn node_icu4x_format_decimal(
     locale: *const c_char, locale_len: usize, digits: *const DigitOptions,
-    unit: *const c_char, unit_len: usize, unit_width: u8,
+    measure: *const c_char, measure_len: usize, measure_width: u8, measure_kind: u8,
     grouping: u8, sign: u8, text: *const c_char, text_len: usize, numeric_input: f64,
     end: *const c_char, end_len: usize, numeric_end: f64,
     emit: Option<EmitPart>, context: *mut c_void,
@@ -690,7 +751,7 @@ pub unsafe extern "C" fn node_icu4x_format_decimal(
         || text.is_null() || text_len == 0 || text_len > isize::MAX as usize
         || (!end.is_null() && (end_len == 0 || end_len > isize::MAX as usize))
         || digits.is_null() || !digits.is_aligned()
-        || unit_len > isize::MAX as usize || (unit_len != 0 && unit.is_null())
+        || measure_len > isize::MAX as usize || (measure_len != 0 && measure.is_null())
     {
         return false;
     }
@@ -702,14 +763,18 @@ pub unsafe extern "C" fn node_icu4x_format_decimal(
         };
         let Ok(text) = str::from_utf8(text) else { return false };
         let digits = unsafe { &*digits };
-        let unit = if unit_len == 0 {
+        let measure = if measure_len == 0 {
             None
         } else {
-            let unit = unsafe { slice::from_raw_parts(unit.cast::<u8>(), unit_len) };
-            let Ok(unit) = str::from_utf8(unit) else { return false };
-            Some((unit, unit_width))
+            let measure = unsafe { slice::from_raw_parts(measure.cast::<u8>(), measure_len) };
+            let Ok(measure) = str::from_utf8(measure) else { return false };
+            match measure_kind {
+                0 => Some(Measure::Unit(measure, measure_width)),
+                1 | 2 => Some(Measure::Currency(measure, measure_width, measure_kind == 2)),
+                _ => return false,
+            }
         };
-        let Some(parts) = render_decimal(&locale, digits, grouping, sign, text, numeric_input, unit) else {
+        let Some(parts) = render_decimal(&locale, digits, grouping, sign, text, numeric_input, measure) else {
             return false;
         };
         if end.is_null() {
@@ -719,7 +784,7 @@ pub unsafe extern "C" fn node_icu4x_format_decimal(
         } else {
             let end = unsafe { slice::from_raw_parts(end.cast::<u8>(), end_len) };
             let Ok(end) = str::from_utf8(end) else { return false };
-            let Some(last) = render_decimal(&locale, digits, grouping, sign, end, numeric_end, unit) else {
+            let Some(last) = render_decimal(&locale, digits, grouping, sign, end, numeric_end, measure) else {
                 return false;
             };
             let Some(range) = render_range(&locale, parts, last) else { return false };
@@ -734,6 +799,28 @@ pub unsafe extern "C" fn node_icu4x_format_decimal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn currency_affixes_preserve_accounting_and_plural_parts() {
+        let locale = "en".parse().unwrap();
+        let parts = || NumberParts(vec![
+            (NumberPart::MinusSign, "-".into()),
+            (NumberPart::Integer, "2".into()),
+        ], NumberPart::Literal, true);
+        let render = |code, display, accounting| {
+            write_currency(parts(), &locale, code, display, accounting, false, PluralCategory::Other)
+                .unwrap().0
+        };
+        let accounting = render("USD", 0, true);
+        assert!(accounting.iter().map(|(kind, text)| (*kind, text.as_str())).eq([
+            (NumberPart::Literal, "("),
+            (NumberPart::Currency, "$"),
+            (NumberPart::Integer, "2"),
+            (NumberPart::Literal, ")"),
+        ]));
+        assert_eq!(render("USD", 3, true).last().unwrap().1, "US dollars");
+        assert_eq!(render("ZZZ", 2, false)[2].1, "\u{a0}");
+    }
 
     #[test]
     fn units_use_rounded_plural_and_compound_patterns() {
@@ -753,7 +840,7 @@ mod tests {
         };
         let locale = "en".parse().unwrap();
         let render = |text, unit| {
-            render_decimal(&locale, &options, 0, 0, text, f64::NAN, Some((unit, 2)))
+            render_decimal(&locale, &options, 0, 0, text, f64::NAN, Some(Measure::Unit(unit, 2)))
                 .unwrap()
         };
         assert!(render("1.2", "meter-per-second").0.iter().map(|(kind, text)| {

@@ -61,8 +61,14 @@ inventory, including compound units. Compact units select the plural from
 the rounded mantissa (`1K day` instead of `1K days` in English). Unit
 ranges share identical affixes but repeat different ones (`1 day – 2 days`
 instead of `1–2 days`). The frozen ICU4X profile records these differences.
+Currency rendering uses locked CLDR symbols and names with the same rounded
+decimal and range adapter. Compact currency names also select the plural
+from the mantissa (English `-1K US dollar` rather than `-1K US dollars`).
+Alphabetic currency prefixes use a nonbreaking space even before a
+nonfinite value (English `USD ∞` rather than `USD∞`). Currency symbols
+in compact notation use the shared decimal compact scales.
 ICU4C still supplies the formatter's options and locale resolution and
-handles currency and inputs or patterns not represented by the Rust adapter.
+handles inputs or patterns not represented by the Rust adapter.
 
 The [date and time contract](../tests/date-time-format-contract.cjs) freezes
 stock Node and the pre-port small-ICU artifact separately. Run it with
