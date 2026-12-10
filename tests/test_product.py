@@ -239,6 +239,10 @@ class QualificationReceiptTest(unittest.TestCase):
                 qualify_runner, "check_number_format_contract",
                 return_value=smoke.SmokeFinding("number-format-contract", True, "stock currency precision matches"),
             ) as number_format,
+            patch.object(
+                qualify_runner, "check_decimal_rounding_contract",
+                return_value=smoke.SmokeFinding("decimal-rounding-contract", True, "stock decimal rounding matches"),
+            ) as decimal_rounding,
             patch.object(relocate, "verify_relocation", return_value=[moved]) as move,
         ):
             with self.assertRaisesRegex(qualify_runner.QualifyError, "qualification failed: loopback"):
@@ -263,6 +267,9 @@ class QualificationReceiptTest(unittest.TestCase):
             plural_rules.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             relative_time.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
             number_format.assert_called_once_with(extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests")
+            decimal_rounding.assert_called_once_with(
+                extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests",
+            )
             move.assert_called_once_with(
                 extracted, self.work / "reloc-a", self.work / "reloc b with spaces", [stage], [source],
             )
@@ -284,10 +291,11 @@ class QualificationReceiptTest(unittest.TestCase):
                     {"name": "plural-rules-contract", "ok": True, "detail": "stock plural rules matches"},
                     {"name": "relative-time-contract", "ok": True, "detail": "stock relative time formatting matches"},
                     {"name": "number-format-contract", "ok": True, "detail": "stock currency precision matches"},
+                    {"name": "decimal-rounding-contract", "ok": True, "detail": "stock decimal rounding matches"},
                 ],
                 "relocation": [{"name": "run after move", "ok": True, "detail": "executed"}],
-                "smoke_passed": 11,
-                "smoke_total": 12,
+                "smoke_passed": 12,
+                "smoke_total": 13,
             })
             validate.return_value = [validate_product.ProductFinding("native image", False, "wrong platform")]
             move.return_value = [relocate.RelocationFinding("run after move", False, "missing binary")]
@@ -298,8 +306,8 @@ class QualificationReceiptTest(unittest.TestCase):
             move.return_value = [moved]
             result = qualify_runner.qualify(self.root, self.triple)
             self.assertEqual(result, json.loads(self.receipt.read_text(encoding="utf-8")))
-            self.assertEqual(result["smoke_total"], 11)
-            self.assertEqual(result["smoke_passed"], 11)
+            self.assertEqual(result["smoke_total"], 12)
+            self.assertEqual(result["smoke_passed"], 12)
 
 
 class NormalizationContractTest(unittest.TestCase):

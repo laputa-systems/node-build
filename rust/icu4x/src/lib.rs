@@ -17,6 +17,7 @@ mod normalize;
 mod plurals;
 mod properties;
 mod relative;
+mod rounding;
 
 struct SegmenterData;
 
