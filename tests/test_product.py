@@ -170,6 +170,19 @@ class MachOPathTest(unittest.TestCase):
 class QualificationReceiptTest(unittest.TestCase):
     triple = "aarch64-apple-darwin"
 
+    def test_duration_contract_rejects_new_output(self):
+        tests = REPO_ROOT / "tests"
+        shipped = (tests / "duration-format-small-icu.json").read_text(encoding="utf-8")
+        stock = (tests / "duration-format-stock.json").read_text(encoding="utf-8")
+        for output, expected in ((shipped, True), (stock, False)):
+            with self.subTest(matches_shipped=expected), patch.object(
+                smoke, "run_node", return_value=subprocess.CompletedProcess([], 0, stdout=output),
+            ):
+                finding = qualify_runner.check_duration_format_contract(
+                    self.root / "node", self.work, tests,
+                )
+                self.assertEqual(finding.ok, expected)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work" / "tmp")
         self.addCleanup(temp.cleanup)
@@ -243,6 +256,12 @@ class QualificationReceiptTest(unittest.TestCase):
                 qualify_runner, "check_decimal_rounding_contract",
                 return_value=smoke.SmokeFinding("decimal-rounding-contract", True, "stock decimal rounding matches"),
             ) as decimal_rounding,
+            patch.object(
+                qualify_runner, "check_duration_format_contract",
+                return_value=smoke.SmokeFinding(
+                    "duration-format-contract", True, "shipped small-ICU duration formatting matches",
+                ),
+            ) as duration_format,
             patch.object(relocate, "verify_relocation", return_value=[moved]) as move,
         ):
             with self.assertRaisesRegex(qualify_runner.QualifyError, "qualification failed: loopback"):
@@ -270,6 +289,9 @@ class QualificationReceiptTest(unittest.TestCase):
             decimal_rounding.assert_called_once_with(
                 extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests",
             )
+            duration_format.assert_called_once_with(
+                extracted / "bin" / "node", self.work / "smoke-work", self.root / "tests",
+            )
             move.assert_called_once_with(
                 extracted, self.work / "reloc-a", self.work / "reloc b with spaces", [stage], [source],
             )
@@ -292,10 +314,11 @@ class QualificationReceiptTest(unittest.TestCase):
                     {"name": "relative-time-contract", "ok": True, "detail": "stock relative time formatting matches"},
                     {"name": "number-format-contract", "ok": True, "detail": "stock currency precision matches"},
                     {"name": "decimal-rounding-contract", "ok": True, "detail": "stock decimal rounding matches"},
+                    {"name": "duration-format-contract", "ok": True, "detail": "shipped small-ICU duration formatting matches"},
                 ],
                 "relocation": [{"name": "run after move", "ok": True, "detail": "executed"}],
-                "smoke_passed": 12,
-                "smoke_total": 13,
+                "smoke_passed": 13,
+                "smoke_total": 14,
             })
             validate.return_value = [validate_product.ProductFinding("native image", False, "wrong platform")]
             move.return_value = [relocate.RelocationFinding("run after move", False, "missing binary")]
@@ -306,8 +329,8 @@ class QualificationReceiptTest(unittest.TestCase):
             move.return_value = [moved]
             result = qualify_runner.qualify(self.root, self.triple)
             self.assertEqual(result, json.loads(self.receipt.read_text(encoding="utf-8")))
-            self.assertEqual(result["smoke_total"], 12)
-            self.assertEqual(result["smoke_passed"], 12)
+            self.assertEqual(result["smoke_total"], 13)
+            self.assertEqual(result["smoke_passed"], 13)
 
 
 class NormalizationContractTest(unittest.TestCase):

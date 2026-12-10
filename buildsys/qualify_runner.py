@@ -106,6 +106,24 @@ def check_decimal_rounding_contract(node: Path, work: Path, tests: Path) -> smok
     )
 
 
+def check_duration_format_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    name = "duration-format-contract"
+    env = {**os.environ, "LC_ALL": "C"}
+    env.pop("NODE_ICU_DATA", None)
+    env.pop("NODE_OPTIONS", None)
+    try:
+        completed = smoke.run_node(node, [str(tests / "duration-format-contract.cjs")], work, env=env)
+        if completed.returncode != 0:
+            return smoke.SmokeFinding(name, False, f"exit {completed.returncode}: {completed.stderr[:300]}")
+        actual = json.loads(completed.stdout)
+        shipped = json.loads((tests / "duration-format-small-icu.json").read_text(encoding="utf-8"))
+    except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+        return smoke.SmokeFinding(name, False, str(error)[:300])
+    if actual != shipped:
+        return smoke.SmokeFinding(name, False, "differs from shipped small-ICU duration formatting")
+    return smoke.SmokeFinding(name, True, "shipped small-ICU duration formatting matches")
+
+
 def _check_contract(
     node: Path, work: Path, tests: Path, feature: str, name: str, description: str,
     flags: tuple[str, ...] = (),
@@ -170,6 +188,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
     smoke_findings.append(check_relative_time_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_number_format_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_decimal_rounding_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_duration_format_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     reloc_findings = relocate.verify_relocation(
         extracted,
         work / "reloc-a",

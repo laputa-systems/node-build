@@ -61,8 +61,12 @@ quantities, applies carries and padding, and scales nontrivial increments
 before and after rounding. ICU build-time tools keep their original rounder.
 The [decimal rounding corpus](../tests/decimal-rounding-contract.md)
 covers the four Intl callers.
-`Intl.DurationFormat` still uses ICU4C for
-numbers and unit lists; it is a separate consumer. Legacy
+`Intl.DurationFormat` composes unit lists with the same ICU4X formatter as
+`Intl.ListFormat`, retaining the original number parts and digital-time
+separators. It still uses ICU4C for locale resolution, number rendering, and
+separator data. The [DurationFormat corpus](../tests/duration-format-contract.md)
+records stock and published small-ICU behavior; qualification requires the
+latter so pre-existing locale and number differences do not mask regressions. Legacy
 `Intl.v8BreakIterator` and other unmigrated Intl features still use ICU4C.
 
 Install the Rust channel in `bootstrap.lock.json` and its standard library

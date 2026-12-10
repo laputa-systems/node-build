@@ -1,0 +1,211 @@
+--- a/deps/v8/src/objects/js-duration-format.cc
++++ b/deps/v8/src/objects/js-duration-format.cc
+@@ -18,6 +18,7 @@
+ #include "src/heap/factory.h"
+ #include "src/objects/intl-objects.h"
+ #include "src/objects/js-duration-format-inl.h"
++#include "src/objects/js-list-format.h"
+ #include "src/objects/js-number-format.h"
+ #include "src/objects/js-temporal-helpers.h"
+ #include "src/objects/managed-inl.h"
+@@ -26,10 +27,8 @@
+ #pragma GCC diagnostic push
+ #pragma GCC diagnostic ignored "-Wshadow"
+ #include "unicode/dtfmtsym.h"
+-#include "unicode/listformatter.h"
+ #include "unicode/locid.h"
+ #include "unicode/numberformatter.h"
+-#include "unicode/ulistformatter.h"
+ #include "unicode/unumberformatter.h"
+ #ifdef V8_TEMPORAL_SUPPORT
+ #include "src/objects/js-temporal-objects.h"
+@@ -1028,56 +1027,76 @@
+       display_negative_sign, negative_duration, separator, parts, strings);
+ }
+ 
+-UListFormatterWidth StyleToWidth(JSDurationFormat::Style style) {
++JSListFormat::Style UnitListStyle(JSDurationFormat::Style style) {
+   switch (style) {
+     case JSDurationFormat::Style::kLong:
+-      return ULISTFMT_WIDTH_WIDE;
++      return JSListFormat::Style::LONG;
+     case JSDurationFormat::Style::kNarrow:
+-      return ULISTFMT_WIDTH_NARROW;
++      return JSListFormat::Style::NARROW;
+     case JSDurationFormat::Style::kShort:
+     case JSDurationFormat::Style::kDigital:
+-      return ULISTFMT_WIDTH_SHORT;
++      return JSListFormat::Style::SHORT;
+   }
+   UNREACHABLE();
+ }
+ 
+-// The last two arguments passed to the  Format function is only needed
+-// for Format function to output detail structure and not needed if the
+-// Format only needs to output a String.
++struct DurationListPart {
++  std::string literal;
++  size_t index;
++};
++
++using DurationList = std::vector<DurationListPart>;
++using UnitStrings = std::vector<icu::UnicodeString>;
++
++bool ComposeUnitList(const RustListFormatter& formatter,
++                     const UnitStrings& strings, DurationList* parts) {
++  std::vector<NodeIcu4xListElement> elements;
++  elements.reserve(strings.size());
++  for (const auto& string : strings) {
++    elements.push_back({reinterpret_cast<const uint16_t*>(string.getBuffer()),
++                        static_cast<size_t>(string.length())});
++  }
++  return node_icu4x_list_format(
++      formatter.handle(), elements.data(), elements.size(),
++      [](void* context, const char* literal, size_t size) {
++        auto& output = *static_cast<DurationList*>(context);
++        if (literal == nullptr) {
++          output.push_back({{}, size});
++        } else if (!output.empty() && !output.back().literal.empty()) {
++          output.back().literal.append(literal, size);
++        } else {
++          output.push_back({std::string(literal, size), 0});
++        }
++      },
++      parts);
++}
++
+ template <typename T, bool Details,
+-          MaybeDirectHandle<T> (*Format)(Isolate*, const icu::FormattedValue&,
++          MaybeDirectHandle<T> (*Format)(Isolate*, const DurationList&,
++                                         const UnitStrings&,
+                                          const std::vector<std::vector<Part>>*,
+                                          JSDurationFormat::Separator separator)>
+ MaybeDirectHandle<T> PartitionDurationFormatPattern(
+     Isolate* isolate, DirectHandle<JSDurationFormat> df,
+-    const DurationRecord& record, const char* method_name) {
+-  // 4. Let lfOpts be ! OrdinaryObjectCreate(null).
+-  // 5. Perform ! CreateDataPropertyOrThrow(lfOpts, "type", "unit").
+-  UListFormatterType type = ULISTFMT_TYPE_UNITS;
+-  // 6. Let listStyle be durationFormat.[[Style]].
+-  // 7. If listStyle is "digital", then
+-  // a. Set listStyle to "short".
+-  // 8. Perform ! CreateDataPropertyOrThrow(lfOpts, "style", listStyle).
+-  UListFormatterWidth list_style = StyleToWidth(df->style());
+-  // 9. Let lf be ! Construct(%ListFormat%, « durationFormat.[[Locale]], lfOpts
+-  // »).
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::Locale icu_locale = *df->icu_locale()->raw();
+-  std::unique_ptr<icu::ListFormatter> formatter(
+-      icu::ListFormatter::createInstance(icu_locale, type, list_style, status));
+-  DCHECK(U_SUCCESS(status));
+-
++    const DurationRecord& record) {
++  std::string locale;
++  if (!Intl::ToLanguageTag(*df->icu_locale()->raw()).To(&locale)) {
++    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
++  }
++  RustListFormatter formatter(locale, JSListFormat::Type::UNIT,
++                              UnitListStyle(df->style()));
+   std::vector<std::vector<Part>> list;
+   std::vector<std::vector<Part>>* parts = Details ? &list : nullptr;
+-  std::vector<icu::UnicodeString> string_list;
++  UnitStrings string_list;
+ 
+   DurationRecordToListOfFormattedNumber(
+       df, *(df->icu_number_formatter()->raw()), record, parts, &string_list);
+ 
+-  icu::FormattedList formatted = formatter->formatStringsToValue(
+-      string_list.data(), static_cast<int32_t>(string_list.size()), status);
+-  DCHECK(U_SUCCESS(status));
+-  return Format(isolate, formatted, parts, df->separator());
++  DurationList formatted;
++  if (!ComposeUnitList(formatter, string_list, &formatted)) {
++    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
++  }
++  return Format(isolate, formatted, string_list, parts, df->separator());
+ }
+ 
+ #ifndef V8_TEMPORAL_SUPPORT
+@@ -1116,7 +1135,8 @@
+ #endif  // V8_TEMPORAL_SUPPORT
+ 
+ template <typename T, bool Details,
+-          MaybeDirectHandle<T> (*Format)(Isolate*, const icu::FormattedValue&,
++          MaybeDirectHandle<T> (*Format)(Isolate*, const DurationList&,
++                                         const UnitStrings&,
+                                          const std::vector<std::vector<Part>>*,
+                                          JSDurationFormat::Separator)>
+ MaybeDirectHandle<T> FormatCommon(Isolate* isolate,
+@@ -1138,35 +1158,35 @@
+       ToDurationRecord(isolate, duration, {0, 0, 0, {0, 0, 0, 0, 0, 0, 0}}));
+ #endif
+   // 5. Let parts be ! PartitionDurationFormatPattern(df, record).
+-  return PartitionDurationFormatPattern<T, Details, Format>(isolate, df, record,
+-                                                            method_name);
++  return PartitionDurationFormatPattern<T, Details, Format>(isolate, df, record);
+ }
+ 
+-}  // namespace
+-
+ MaybeDirectHandle<String> FormattedToString(
+-    Isolate* isolate, const icu::FormattedValue& formatted,
++    Isolate* isolate, const DurationList& formatted, const UnitStrings& units,
+     const std::vector<std::vector<Part>>* parts, JSDurationFormat::Separator) {
+   DCHECK_NULL(parts);
+-  return Intl::FormattedToString(isolate, formatted);
++  icu::UnicodeString result;
++  for (const auto& part : formatted) {
++    if (part.literal.empty()) {
++      result.append(units[part.index]);
++    } else {
++      result.append(icu::UnicodeString::fromUTF8(part.literal));
++    }
++  }
++  return Intl::ToString(isolate, result);
+ }
+ 
+ MaybeDirectHandle<JSArray> FormattedListToJSArray(
+-    Isolate* isolate, const icu::FormattedValue& formatted,
++    Isolate* isolate, const DurationList& formatted, const UnitStrings&,
+     const std::vector<std::vector<Part>>* parts,
+     JSDurationFormat::Separator separator) {
+   DCHECK_NOT_NULL(parts);
+   Factory* factory = isolate->factory();
+   DirectHandle<JSArray> array = factory->NewJSArray(0);
+-  icu::ConstrainedFieldPosition cfpos;
+-  cfpos.constrainCategory(UFIELD_CATEGORY_LIST);
+   int index = 0;
+-  int part_index = 0;
+-  UErrorCode status = U_ZERO_ERROR;
+-  icu::UnicodeString string = formatted.toString(status);
+-  while (formatted.nextPosition(cfpos, status) && U_SUCCESS(status)) {
+-    if (cfpos.getField() == ULISTFMT_ELEMENT_FIELD) {
+-      for (auto& it : parts->at(part_index++)) {
++  for (const auto& part : formatted) {
++    if (part.literal.empty()) {
++      for (const auto& it : parts->at(part.index)) {
+         switch (it.part_type) {
+           case Part::Type::kSeparator: {
+             icu::UnicodeString sep(SeparatorToChar(separator));
+@@ -1190,18 +1210,17 @@
+       DirectHandle<String> substring;
+       ASSIGN_RETURN_ON_EXCEPTION(
+           isolate, substring,
+-          Intl::ToString(isolate, string, cfpos.getStart(), cfpos.getLimit()));
++          factory->NewStringFromUtf8(part.literal));
+       Intl::AddElement(isolate, array, index++, factory->literal_string(),
+                        substring);
+     }
+   }
+-  if (U_FAILURE(status)) {
+-    THROW_NEW_ERROR(isolate, NewTypeError(MessageTemplate::kIcuError));
+-  }
+   JSObject::ValidateElements(isolate, *array);
+   return array;
+ }
+ 
++}  // namespace
++
+ MaybeDirectHandle<String> JSDurationFormat::Format(
+     Isolate* isolate, DirectHandle<JSDurationFormat> df,
+     DirectHandle<Object> duration) {
