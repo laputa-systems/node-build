@@ -21,6 +21,17 @@ enum {
 uint8_t node_icu4x_currency_digits(uint8_t first, uint8_t second, uint8_t third);
 
 enum {
+  NODE_ICU4X_ROUND_RETRY_EXACT = -2,
+  NODE_ICU4X_ROUND_INEXACT = -1,
+  NODE_ICU4X_ROUND_TOWARD_ZERO = 0,
+  NODE_ICU4X_ROUND_AWAY_FROM_ZERO = 1,
+};
+
+int32_t node_icu4x_rounding_direction(
+    uint32_t mode, bool negative, bool nickel, uint8_t trailing, uint8_t leading,
+    bool uniform, bool approximate, bool trusted);
+
+enum {
   NODE_ICU4X_ID_START = 0,
   NODE_ICU4X_ID_CONTINUE = 1,
   NODE_ICU4X_SPACE_SEPARATOR = 2,

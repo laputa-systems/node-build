@@ -1,0 +1,84 @@
+diff --git a/tools/icu/icu-generic.gyp b/tools/icu/icu-generic.gyp
+--- a/tools/icu/icu-generic.gyp
++++ b/tools/icu/icu-generic.gyp
+@@ -108,8 +108,10 @@
+           ],
+           'include_dirs': [
+             '<(icu_path)/source/i18n',
++            '../../node-build-icu4x',
+           ],
+           'defines': [
+             'U_I18N_IMPLEMENTATION=1',
++            'NODE_HAVE_ICU4X_ROUNDING=1',
+           ],
+           'dependencies': [ 'icuucx', 'icu_implementation', 'icu_uconfig', 'icu_uconfig_target' ],
+diff --git a/deps/icu-small/source/i18n/number_decimalquantity.cpp b/deps/icu-small/source/i18n/number_decimalquantity.cpp
+--- a/deps/icu-small/source/i18n/number_decimalquantity.cpp
++++ b/deps/icu-small/source/i18n/number_decimalquantity.cpp
+@@ -21,6 +21,10 @@
+ #include "number_utils.h"
+ #include "uassert.h"
+ #include "util.h"
++#ifdef NODE_HAVE_ICU4X_ROUNDING
++#include "node-icu4x.h"
++#endif
++
+ 
+ using namespace icu;
+ using namespace icu::number;
+@@ -766,6 +770,47 @@
+         // Perform rounding logic.
+         // "leading" = most significant digit to the right of rounding
+         int8_t leadingDigit = getDigitPos(safeSubtract(position, 1));
++#ifdef NODE_HAVE_ICU4X_ROUNDING
++        static_assert(UNUM_ROUND_CEILING == 0 && UNUM_ROUND_FLOOR == 1 &&
++                      UNUM_ROUND_DOWN == 2 && UNUM_ROUND_UP == 3 &&
++                      UNUM_ROUND_HALFEVEN == 4 && UNUM_ROUND_HALFDOWN == 5 &&
++                      UNUM_ROUND_HALFUP == 6 && UNUM_ROUND_UNNECESSARY == 7 &&
++                      UNUM_ROUND_HALF_ODD == 8 && UNUM_ROUND_HALF_CEILING == 9 &&
++                      UNUM_ROUND_HALF_FLOOR == 10);
++        const bool nearest = !nickel || trailingDigit == 2 || trailingDigit == 7;
++        const bool scanZeros = (leadingDigit == 5 && nearest) ||
++            (isApproximate && leadingDigit == 0 && (!nickel || trailingDigit % 5 == 0));
++        const bool scanNines = isApproximate &&
++            ((leadingDigit == 4 && nearest) ||
++             (leadingDigit == 9 && (!nickel || trailingDigit % 5 == 4)));
++        bool uniform = true;
++        if (scanZeros || scanNines) {
++            const int8_t expected = scanZeros ? 0 : 9;
++            const int32_t minPos = isApproximate ? uprv_max(0, precision - 14) : 0;
++            for (int32_t p = safeSubtract(position, 2); p >= minPos; --p) {
++                if (getDigitPos(p) != expected) {
++                    uniform = false;
++                    break;
++                }
++            }
++        }
++        const int32_t decision = node_icu4x_rounding_direction(
++            roundingMode, isNegative(), nickel, trailingDigit, leadingDigit, uniform,
++            isApproximate, safeSubtract(position, 1) >= precision - 14);
++        if (decision == NODE_ICU4X_ROUND_RETRY_EXACT) {
++            convertToAccurateDouble();
++            roundToMagnitude(magnitude, roundingMode, nickel, status);
++            return;
++        }
++        if (isApproximate) {
++            isApproximate = false;
++            origDouble = 0.0;
++            origDelta = 0;
++            if (position <= 0 && (!nickel || trailingDigit % 5 == 0)) return;
++        }
++        if (decision == NODE_ICU4X_ROUND_INEXACT) status = U_FORMAT_INEXACT_ERROR;
++        const bool roundDown = decision == NODE_ICU4X_ROUND_TOWARD_ZERO;
++#else
+ 
+         // Compute which section of the number we are in.
+         // EDGE means we are at the bottom or top edge, like 1.000 or 1.999 (used by doubles)
+@@ -899,6 +944,7 @@
+                 section,
+                 roundingMode,
+                 status);
++#endif
+         if (U_FAILURE(status)) {
+             return;
+         }

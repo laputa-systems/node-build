@@ -51,8 +51,16 @@ checks both strings and parts.
 notation. The table preserves stock Node 26.14.0's two digits for the Serbian
 dinar (the CLDR JSON specifies zero). The
 [frozen currency precision contract](../tests/number-format-contract.md)
-covers all three-letter codes. Number rounding, rendering, and ranges
-still use ICU4C.
+covers all three-letter codes. ICU4C still selects precision and handles
+localized number rendering and ranges.
+The target build shares a Rust rounding decision kernel across NumberFormat,
+PluralRules, RelativeTimeFormat, and DurationFormat. It classifies discarded
+digits, applies the rounding mode, and requests an exact conversion at
+ambiguous floating-point boundaries. ICU4C still represents decimal
+quantities, applies carries and padding, and scales nontrivial increments
+before and after rounding. ICU build-time tools keep their original rounder.
+The [decimal rounding corpus](../tests/decimal-rounding-contract.md)
+covers the four Intl callers.
 `Intl.DurationFormat` still uses ICU4C for
 numbers and unit lists; it is a separate consumer. Legacy
 `Intl.v8BreakIterator` and other unmigrated Intl features still use ICU4C.
