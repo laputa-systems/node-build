@@ -511,25 +511,7 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.NUMBER_RENDERING_PATCH),
                     (source, node.DATETIME_RENDERING_PATCH),
                     (source, node.DATETIME_RANGE_PATCH),
-                    (source, node.NORMALIZATION_PATCH), (source, node.CASING_PATCH),
-                    (source, node.PROPERTIES_PATCH),
-                    (source, node.REGEXP_PATCH), (source, node.COLLATION_PATCH),
-                    (source, node.LIST_PATCH), (source, node.PLURAL_PATCH),
-                    (source, node.RELATIVE_PATCH),
-                    (source, node.NUMBER_PATCH), (source, node.ROUNDING_PATCH),
-                    (source, node.DURATION_PATCH),
-                    (source, node.DISPLAY_NAMES_PATCH),
-                    (source, node.DISPLAY_REGION_CALENDAR_PATCH),
-                    (source, node.DISPLAY_LANGUAGE_PATCH),
-                    (source, node.TEMPORAL_ZONEINFO_PATCH), (source, node.TRACING_PATCH),
-                    (source, node.COLLATION_KEYWORDS_PATCH), (source, node.TRANSCODE_PATCH),
-                    (source, node.LEGACY_BREAK_PATCH),
-                    (source, node.LOCALE_PATCH), (source, node.LOCALE_MATCH_PATCH),
-                    (source, node.TEMPORAL_LEGACY_PATCH), (source, node.DEFAULT_TIMEZONE_PATCH),
-                    (source, node.LOCALE_METADATA_PATCH),
-                    (source, node.NUMBER_RENDERING_PATCH),
-                    (source, node.DATETIME_RENDERING_PATCH),
-                    (source, node.DATETIME_RANGE_PATCH),
+                    (source, node.SERVICE_INVENTORIES_PATCH),
                 ])
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
@@ -682,6 +664,9 @@ class ConfigureMarkerTest(unittest.TestCase):
             "number_rendering_patch_sha256": hashlib.sha256(node.NUMBER_RENDERING_PATCH.read_bytes()).hexdigest(),
             "datetime_rendering_patch_sha256": hashlib.sha256(node.DATETIME_RENDERING_PATCH.read_bytes()).hexdigest(),
             "datetime_range_patch_sha256": hashlib.sha256(node.DATETIME_RANGE_PATCH.read_bytes()).hexdigest(),
+            "service_inventories_patch_sha256": hashlib.sha256(
+                node.SERVICE_INVENTORIES_PATCH.read_bytes()
+            ).hexdigest(),
             "patch_level": 5,
             "recipe": recipe,
         }, sort_keys=True).encode()

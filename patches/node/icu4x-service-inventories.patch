@@ -1,0 +1,468 @@
+diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-objects.cc
+index f93025f..80874cb 100644
+--- a/deps/v8/src/objects/intl-objects.cc
++++ b/deps/v8/src/objects/intl-objects.cc
+@@ -49,7 +49,6 @@
+ #endif
+ #include "unicode/calendar.h"
+ #include "unicode/ucol.h"
+-#include "unicode/udata.h"
+ #include "unicode/datefmt.h"
+ #include "unicode/decimfmt.h"
+ #include "unicode/formattedvalue.h"
+@@ -59,7 +58,6 @@
+ #include "unicode/numfmt.h"
+ #include "unicode/numsys.h"
+ #include "unicode/timezone.h"
+-#include "unicode/ures.h"
+ #include "unicode/uvernum.h"  // U_ICU_VERSION_MAJOR_NUM
+ #pragma GCC diagnostic pop
+
+@@ -585,57 +583,12 @@ bool RemoveLocaleScriptTag(const std::string& icu_locale,
+   return true;
+ }
+
+-bool ValidateResource(const icu::Locale locale, const char* path,
+-                      const char* key) {
+-  bool result = false;
+-  UErrorCode status = U_ZERO_ERROR;
+-  UResourceBundle* bundle = ures_open(path, locale.getName(), &status);
+-  if (bundle != nullptr && status == U_ZERO_ERROR) {
+-    if (key == nullptr) {
+-      result = true;
+-    } else {
+-      UResourceBundle* key_bundle =
+-          ures_getByKey(bundle, key, nullptr, &status);
+-      result = key_bundle != nullptr && (status == U_ZERO_ERROR);
+-      ures_close(key_bundle);
+-    }
+-  }
+-  ures_close(bundle);
+-  if (!result) {
+-    if ((locale.getCountry()[0] != '\0') && (locale.getScript()[0] != '\0')) {
+-      // Fallback to try without country.
+-      std::string without_country(locale.getLanguage());
+-      without_country = without_country.append("-").append(locale.getScript());
+-      return ValidateResource(without_country.c_str(), path, key);
+-    } else if ((locale.getCountry()[0] != '\0') ||
+-               (locale.getScript()[0] != '\0')) {
+-      // Fallback to try with only language.
+-      std::string language(locale.getLanguage());
+-      return ValidateResource(language.c_str(), path, key);
+-    }
+-  }
+-  return result;
+-}
+-
+ }  // namespace
+
+ std::set<std::string> Intl::BuildLocaleSet(
+-    const std::vector<std::string>& icu_available_locales, const char* path,
+-    const char* validate_key) {
++    const std::vector<std::string>& available_locales) {
+   std::set<std::string> locales;
+-  for (const std::string& locale : icu_available_locales) {
+-    if (path != nullptr || validate_key != nullptr) {
+-      if (!ValidateResource(icu::Locale(locale.c_str()), path, validate_key)) {
+-        // FIXME(chromium:1215606) Find a better fix for nb->no fallback
+-        if (locale != "nb") {
+-          continue;
+-        }
+-        // Try no for nb
+-        if (!ValidateResource(icu::Locale("no"), path, validate_key)) {
+-          continue;
+-        }
+-      }
+-    }
++  for (const std::string& locale : available_locales) {
+     locales.insert(locale);
+     std::string shortened_locale;
+     if (RemoveLocaleScriptTag(locale, &shortened_locale)) {
+@@ -1984,13 +1937,6 @@ MaybeDirectHandle<JSArray> VectorToJSArray(
+   return factory->NewJSArrayWithElements(fixed_array);
+ }
+
+-bool HasFullCollationData() {
+-  UErrorCode status = U_ZERO_ERROR;
+-  ures_close(ures_openDirect(U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "coll",
+-                             "de", &status));
+-  return U_SUCCESS(status);
+-}
+-
+ void AddCollations(std::set<std::string>& result, std::string_view keywords) {
+   while (!keywords.empty()) {
+     const size_t separator = keywords.find(' ');
+@@ -2002,8 +1948,7 @@ void AddCollations(std::set<std::string>& result, std::string_view keywords) {
+
+ MaybeDirectHandle<JSArray> AvailableCollations(Isolate* isolate) {
+   std::set<std::string> keywords;
+-  AddCollations(keywords, HasFullCollationData() ? kAllCollations
+-                                                : kRootCollations);
++  AddCollations(keywords, kRootCollations);
+   return VectorToJSArray(isolate, {keywords.begin(), keywords.end()});
+ }
+
+@@ -2591,24 +2536,23 @@ Maybe<bool> Intl::GetNumberingSystem(Isolate* isolate,
+ }
+
+ const std::set<std::string>& Intl::GetAvailableLocales() {
+-  static base::LazyInstance<Intl::AvailableLocales<>>::type available_locales =
+-      LAZY_INSTANCE_INITIALIZER;
+-  return available_locales.Pointer()->Get();
++  static base::LeakyObject<std::set<std::string>> locales(BuildLocaleSet({
++      "ars", "az-AZ", "bs-BA", "en", "en-NH", "en-RH", "ff-CM", "ff-GN",
++      "ff-MR", "ff-SN", "in", "in-ID", "iw", "iw-IL", "ks-IN", "ku-SY",
++      "kxv-IN", "mni-IN", "mo", "no-NO", "no-NO-NY", "pa-IN", "pa-PK",
++      "sat-IN", "sd-IN", "sd-PK", "sh", "sh-BA", "sh-CS", "sh-YU", "shi-MA",
++      "sr-BA", "sr-CS", "sr-Cyrl-CS", "sr-Cyrl-YU", "sr-Latn-CS", "sr-Latn-YU",
++      "sr-ME", "sr-RS", "sr-XK", "sr-YU", "su-ID", "tl", "tl-PH", "uz-AF",
++      "uz-UZ", "vai-LR", "yue-CN", "yue-HK", "zh-CN", "zh-HK", "zh-MO",
++      "zh-SG", "zh-TW",
++  }));
++  return *locales.get();
+ }
+
+-namespace {
+-
+-struct CheckCalendar {
+-  static const char* key() { return "calendar"; }
+-  static const char* path() { return nullptr; }
+-};
+-
+-}  // namespace
+-
+-const std::set<std::string>& Intl::GetAvailableLocalesForDateFormat() {
+-  static base::LazyInstance<Intl::AvailableLocales<CheckCalendar>>::type
+-      available_locales = LAZY_INSTANCE_INITIALIZER;
+-  return available_locales.Pointer()->Get();
++const std::set<std::string>& Intl::GetAvailableLocalesForNumberAndDate() {
++  static base::LeakyObject<std::set<std::string>> locales(
++      BuildLocaleSet({"en", "en-NH", "en-RH"}));
++  return *locales.get();
+ }
+
+ constexpr uint16_t kInfinityChar = 0x221e;
+@@ -2686,29 +2630,6 @@ MaybeDirectHandle<JSArray> Intl::CollationsForLocale(Isolate* isolate,
+   if (!extension.empty()) return VectorToJSArray(isolate, {extension});
+   std::set<std::string> keywords;
+   AddCollations(keywords, kRootCollations);
+-  if (HasFullCollationData()) {
+-    auto tag = ToLanguageTag(icu::Locale(locale.getBaseName()));
+-    if (tag.IsNothing()) {
+-      THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kIcuError));
+-    }
+-    const auto name = tag.FromJust();
+-    const std::string_view script = locale.getScript();
+-    std::string_view parent = name;
+-    while (!parent.empty()) {
+-      const auto* row = std::lower_bound(
+-          std::begin(kLocaleCollations), std::end(kLocaleCollations), parent,
+-          [](const auto& item, std::string_view value) {
+-            return item[0] < value;
+-          });
+-      if (row != std::end(kLocaleCollations) && (*row)[0] == parent &&
+-          (script.empty() || (*row)[1].find(script) != std::string_view::npos)) {
+-        AddCollations(keywords, (*row)[2]);
+-      }
+-      const size_t separator = parent.rfind('-');
+-      if (separator == std::string_view::npos) break;
+-      parent = parent.substr(0, separator);
+-    }
+-  }
+   return VectorToJSArray(isolate, {keywords.begin(), keywords.end()});
+ }
+
+diff --git a/deps/v8/src/objects/intl-objects.h b/deps/v8/src/objects/intl-objects.h
+index 0880068..600ad52 100644
+--- a/deps/v8/src/objects/intl-objects.h
++++ b/deps/v8/src/objects/intl-objects.h
+@@ -126,8 +126,7 @@ class Intl {
+   // script; eg, pa_Guru_IN (language=Panjabi, script=Gurmukhi, country-India)
+   // would include pa_IN.
+   static std::set<std::string> BuildLocaleSet(
+-      const std::vector<std::string>& locales, const char* path,
+-      const char* validate_key);
++      const std::vector<std::string>& locales);
+
+   static Maybe<std::string> ToLanguageTag(const icu::Locale& locale);
+
+@@ -351,48 +350,6 @@ class Intl {
+       const std::vector<std::string>& requested_locales, MatcherOption options,
+       const std::set<std::string>& relevant_extension_keys);
+
+-  // A helper template to implement the GetAvailableLocales
+-  // Usage in src/objects/js-XXX.cc
+-  // const std::set<std::string>& JSXxx::GetAvailableLocales() {
+-  //   static base::LazyInstance<Intl::AvailableLocales<icu::YYY>>::type
+-  //       available_locales = LAZY_INSTANCE_INITIALIZER;
+-  //   return available_locales.Pointer()->Get();
+-  // }
+-
+-  struct SkipResourceCheck {
+-    static const char* key() { return nullptr; }
+-    static const char* path() { return nullptr; }
+-  };
+-
+-  template <typename C = SkipResourceCheck>
+-  class AvailableLocales {
+-   public:
+-    AvailableLocales() {
+-      UErrorCode status = U_ZERO_ERROR;
+-      UEnumeration* uenum =
+-          uloc_openAvailableByType(ULOC_AVAILABLE_WITH_LEGACY_ALIASES, &status);
+-      DCHECK(U_SUCCESS(status));
+-
+-      std::vector<std::string> all_locales;
+-      const char* loc;
+-      while ((loc = uenum_next(uenum, nullptr, &status)) != nullptr) {
+-        DCHECK(U_SUCCESS(status));
+-        std::string locstr(loc);
+-        std::replace(locstr.begin(), locstr.end(), '_', '-');
+-        // Handle special case
+-        if (locstr == "en-US-POSIX") locstr = "en-US-u-va-posix";
+-        all_locales.push_back(locstr);
+-      }
+-      uenum_close(uenum);
+-
+-      set_ = Intl::BuildLocaleSet(all_locales, C::path(), C::key());
+-    }
+-    const std::set<std::string>& Get() const { return set_; }
+-
+-   private:
+-    std::set<std::string> set_;
+-  };
+-
+   // ecma262 #sec-string.prototype.normalize
+   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<String> Normalize(
+       Isolate* isolate, DirectHandle<String> string,
+@@ -415,7 +372,7 @@ class Intl {
+
+   static const std::set<std::string>& GetAvailableLocales();
+
+-  static const std::set<std::string>& GetAvailableLocalesForDateFormat();
++  static const std::set<std::string>& GetAvailableLocalesForNumberAndDate();
+
+   static MaybeDirectHandle<JSArray> CollationsForLocale(Isolate* isolate,
+                                                       const icu::Locale& locale);
+diff --git a/deps/v8/src/objects/js-collator.cc b/deps/v8/src/objects/js-collator.cc
+index 01a69a5..b9a0196 100644
+--- a/deps/v8/src/objects/js-collator.cc
++++ b/deps/v8/src/objects/js-collator.cc
+@@ -400,8 +400,7 @@ const std::set<std::string>& JSCollator::GetAvailableLocales() {
+   };
+   static const auto* locales = new std::set<std::string>(
+       Intl::BuildLocaleSet(std::vector<std::string>(std::begin(kLocales),
+-                                                    std::end(kLocales)),
+-                           nullptr, nullptr));
++                                                    std::end(kLocales))));
+   return *locales;
+ }
+
+diff --git a/deps/v8/src/objects/js-date-time-format.cc b/deps/v8/src/objects/js-date-time-format.cc
+index 2faa5c7..8871fc5 100644
+--- a/deps/v8/src/objects/js-date-time-format.cc
++++ b/deps/v8/src/objects/js-date-time-format.cc
+@@ -3499,7 +3499,7 @@ MaybeDirectHandle<JSArray> FieldPositionIteratorToArray(
+ }  // namespace
+
+ const std::set<std::string>& JSDateTimeFormat::GetAvailableLocales() {
+-  return Intl::GetAvailableLocalesForDateFormat();
++  return Intl::GetAvailableLocalesForNumberAndDate();
+ }
+
+ Handle<String> JSDateTimeFormat::HourCycleAsString(Isolate* isolate) const {
+diff --git a/deps/v8/src/objects/js-display-names.cc b/deps/v8/src/objects/js-display-names.cc
+index f08d326..6a9c85f 100644
+--- a/deps/v8/src/objects/js-display-names.cc
++++ b/deps/v8/src/objects/js-display-names.cc
+@@ -25,10 +25,8 @@
+ #include "unicode/measfmt.h"
+ #include "unicode/timezone.h"
+ #include "unicode/tznames.h"
+-#include "unicode/udata.h"
+ #include "unicode/uloc.h"
+ #include "unicode/unistr.h"
+-#include "unicode/ures.h"
+ #include "unicode/uscript.h"
+
+ namespace v8 {
+@@ -63,12 +61,6 @@ bool IsUnicodeRegionSubtag(const std::string& value) {
+   return U_SUCCESS(status);
+ }
+
+-bool HasNameData(const char* package, const char* locale) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  ures_close(ures_openDirect(package, locale, &status));
+-  return U_SUCCESS(status);
+-}
+-
+ }  // anonymous namespace
+
+ // Abstract class for all different types.
+@@ -94,11 +86,7 @@ class LanguageNames : public DisplayNamesInternal {
+         language_tag_(Intl::ToLanguageTag(locale).FromJust()),
+         short_style_(style != JSDisplayNames::Style::kLong),
+         fallback_(fallback),
+-        dialect_(dialect),
+-        has_language_data_(
+-            HasNameData(U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "lang", "root")),
+-        has_region_data_(
+-            HasNameData(U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "region", "root")) {}
++        dialect_(dialect) {}
+
+   ~LanguageNames() override = default;
+
+@@ -132,8 +120,7 @@ class LanguageNames : public DisplayNamesInternal {
+     const std::string_view id(l.getBaseName());
+     if (!node_icu4x_display_language(
+             language_tag_.data(), language_tag_.size(), id.data(), id.size(),
+-            short_style_, dialect_, fallback_, has_language_data_,
+-            has_region_data_,
++            short_style_, dialect_, fallback_, false, false,
+             [](void* context, const char* data, size_t size) {
+               *static_cast<icu::UnicodeString*>(context) =
+                   icu::UnicodeString::fromUTF8(
+@@ -152,8 +139,6 @@ class LanguageNames : public DisplayNamesInternal {
+   bool short_style_;
+   bool fallback_;
+   bool dialect_;
+-  bool has_language_data_;
+-  bool has_region_data_;
+ };
+
+ class StaticDisplayNames : public DisplayNamesInternal {
+@@ -161,30 +146,9 @@ class StaticDisplayNames : public DisplayNamesInternal {
+   StaticDisplayNames(const icu::Locale& locale, JSDisplayNames::Style style,
+                      bool fallback, Type type)
+       : locale_(locale),
+-        language_tag_(Intl::ToLanguageTag(locale).FromJust()),
+         short_style_(style != JSDisplayNames::Style::kLong),
+         fallback_(fallback),
+-        type_(type) {
+-    switch (type_) {
+-      case Type::kRegion:
+-        has_name_data_ = HasNameData(
+-            U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "region", "root");
+-        break;
+-      case Type::kCalendar:
+-      case Type::kScript:
+-        has_name_data_ = HasNameData(
+-            U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "lang", "root");
+-        break;
+-      case Type::kCurrency:
+-        has_name_data_ = true;
+-        if (!HasNameData(U_ICUDATA_NAME U_TREE_SEPARATOR_STRING "curr", "de")) {
+-          language_tag_ = "en";
+-        }
+-        break;
+-      default:
+-        UNREACHABLE();
+-    }
+-  }
++        type_(type) {}
+
+   const char* type() const override {
+     switch (type_) {
+@@ -240,9 +204,9 @@ class StaticDisplayNames : public DisplayNamesInternal {
+       }
+       key = upper;
+     }
+-    if (has_name_data_) {
++    if (type_ == Type::kCurrency) {
+       const auto name = node_icu4x_display_locale_name(
+-          language_tag_.data(), language_tag_.size(), key.data(), key.size(),
++          "en", 2, key.data(), key.size(),
+           kind, short_style_);
+       if (name.data) {
+         std::string_view label(name.data, name.length);
+@@ -263,18 +227,10 @@ class StaticDisplayNames : public DisplayNamesInternal {
+   }
+
+  private:
+-  static bool HasNameData(const char* package, const char* locale) {
+-    UErrorCode status = U_ZERO_ERROR;
+-    ures_close(ures_openDirect(package, locale, &status));
+-    return U_SUCCESS(status);
+-  }
+-
+   icu::Locale locale_;
+-  std::string language_tag_;
+   bool short_style_;
+   bool fallback_;
+   Type type_;
+-  bool has_name_data_;
+ };
+
+ class DateTimeFieldNames : public DisplayNamesInternal {
+@@ -556,19 +512,8 @@ MaybeDirectHandle<Object> JSDisplayNames::Of(
+   return Intl::ToString(isolate, result).ToHandleChecked();
+ }
+
+-namespace {
+-
+-struct CheckCalendar {
+-  static const char* key() { return "calendar"; }
+-  static const char* path() { return nullptr; }
+-};
+-
+-}  // namespace
+-
+ const std::set<std::string>& JSDisplayNames::GetAvailableLocales() {
+-  static base::LazyInstance<Intl::AvailableLocales<CheckCalendar>>::type
+-      available_locales = LAZY_INSTANCE_INITIALIZER;
+-  return available_locales.Pointer()->Get();
++  return Intl::GetAvailableLocalesForNumberAndDate();
+ }
+
+ Handle<String> JSDisplayNames::StyleAsString(Isolate* isolate) const {
+diff --git a/deps/v8/src/objects/js-list-format.cc b/deps/v8/src/objects/js-list-format.cc
+index 00a892e..d497628 100644
+--- a/deps/v8/src/objects/js-list-format.cc
++++ b/deps/v8/src/objects/js-list-format.cc
+@@ -275,7 +275,7 @@ const std::set<std::string>& JSListFormat::GetAvailableLocales() {
+       if (end == std::string_view::npos) break;
+       locales.remove_prefix(end + 1);
+     }
+-    return Intl::BuildLocaleSet(values, nullptr, nullptr);
++    return Intl::BuildLocaleSet(values);
+   }());
+   return *available_locales;
+ }
+diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-number-format.cc
+index d833d7f..db92e36 100644
+--- a/deps/v8/src/objects/js-number-format.cc
++++ b/deps/v8/src/objects/js-number-format.cc
+@@ -2344,19 +2344,8 @@ MaybeDirectHandle<JSArray> JSNumberFormat::FormatNumericRangeToParts(
+       "Intl.NumberFormat.prototype.formatRangeToParts");
+ }
+
+-namespace {
+-
+-struct CheckNumberElements {
+-  static const char* key() { return "NumberElements"; }
+-  static const char* path() { return nullptr; }
+-};
+-
+-}  // namespace
+-
+ const std::set<std::string>& JSNumberFormat::GetAvailableLocales() {
+-  static base::LazyInstance<Intl::AvailableLocales<CheckNumberElements>>::type
+-      available_locales = LAZY_INSTANCE_INITIALIZER;
+-  return available_locales.Pointer()->Get();
++  return Intl::GetAvailableLocalesForNumberAndDate();
+ }
+
+ }  // namespace internal
+diff --git a/deps/v8/src/objects/js-relative-time-format.cc b/deps/v8/src/objects/js-relative-time-format.cc
+index 7784abc..2d03978 100644
+--- a/deps/v8/src/objects/js-relative-time-format.cc
++++ b/deps/v8/src/objects/js-relative-time-format.cc
+@@ -431,7 +431,7 @@ const std::set<std::string>& JSRelativeTimeFormat::GetAvailableLocales() {
+       if (end == std::string_view::npos) break;
+       locales.remove_prefix(end + 1);
+     }
+-    return Intl::BuildLocaleSet(values, nullptr, nullptr);
++    return Intl::BuildLocaleSet(values);
+   }());
+   return *available_locales;
+ }
