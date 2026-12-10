@@ -1,0 +1,38 @@
+diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-number-format.cc
+--- a/deps/v8/src/objects/js-number-format.cc
++++ b/deps/v8/src/objects/js-number-format.cc
+@@ -11,5 +11,6 @@
+ #include <set>
+ #include <string>
+ 
++#include "node-icu4x.h"
+ #include "src/execution/isolate.h"
+ #include "src/numbers/conversions.h"
+@@ -27,5 +28,4 @@
+ #include "unicode/numberrangeformatter.h"
+ #include "unicode/numsys.h"
+-#include "unicode/ucurr.h"
+ #include "unicode/uloc.h"
+ #include "unicode/unumberformatter.h"
+@@ -305,13 +305,3 @@
+ }
+ 
+-// ecma-402/#sec-currencydigits
+-// The currency is expected to an all upper case string value.
+-int CurrencyDigits(const icu::UnicodeString& currency) {
+-  UErrorCode status = U_ZERO_ERROR;
+-  uint32_t fraction_digits = ucurr_getDefaultFractionDigits(
+-      reinterpret_cast<const UChar*>(currency.getBuffer()), &status);
+-  // For missing currency codes, default to the most common, 2
+-  return U_SUCCESS(status) ? fraction_digits : 2;
+-}
+-
+ bool IsAToZ(char ch) {
+@@ -1333,5 +1323,6 @@
+   if (style == Style::CURRENCY && notation == Intl::Notation::STANDARD) {
+     // b. Let cDigits be CurrencyDigits(currency).
+-    int c_digits = CurrencyDigits(currency_ustr);
++    int c_digits =
++        node_icu4x_currency_digits(currency[0], currency[1], currency[2]);
+     // c. Let mnfdDefault be cDigits.
+     // d. Let mxfdDefault be cDigits.

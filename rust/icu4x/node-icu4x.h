@@ -18,6 +18,8 @@ enum {
 
 #define NODE_ICU4X_WORD_LIKE UINT32_C(0x80000000)
 
+uint8_t node_icu4x_currency_digits(uint8_t first, uint8_t second, uint8_t third);
+
 enum {
   NODE_ICU4X_ID_START = 0,
   NODE_ICU4X_ID_CONTINUE = 1,

@@ -38,6 +38,12 @@ class ICU4XProducerTest(unittest.TestCase):
         ucd = io.BytesIO()
         with zipfile.ZipFile(ucd, "w") as archive:
             archive.writestr("auxiliary/GraphemeBreakTest.txt", "test cases")
+            archive.writestr(
+                "cldr-core/supplemental/currencyData.json",
+                '{"supplemental":{"currencyData":{"fractions":{'
+                '"DEFAULT":{"_digits":"2"},"JPY":{"_digits":"0"},"RSD":{"_digits":"0"},'
+                '"CHF":{"_digits":"2","_cashRounding":"5"}}}}}',
+            )
         self.ucd = ucd.getvalue()
         inputs.render_json({"schema_version": 1, "inputs": [{
             "name": "unicode-ucd", "version": "17.0.0",
@@ -105,6 +111,10 @@ class ICU4XProducerTest(unittest.TestCase):
                 self.assertTrue((work / icu4x.VENDOR / "sample-1.2.3/.cargo-checksum.json").is_file())
             if argv[-1] == "node-icu4x":
                 self.assertTrue(data.joinpath("mod.rs").is_file())
+                generated_digits = (data / "currency_digits.rs").read_text()
+                self.assertIn('(*b"JPY", 0)', generated_digits)
+                self.assertNotIn('b"RSD"', generated_digits)
+                self.assertNotIn('b"CHF"', generated_digits)
                 self.assertIn(TRIPLE, argv)
                 artifact = work / "target" / TRIPLE / "release/libnode_icu4x.a"
                 artifact.parent.mkdir(parents=True)

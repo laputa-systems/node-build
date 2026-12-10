@@ -11,6 +11,7 @@ use icu_segmenter::{GraphemeClusterSegmenter, SentenceSegmenter, WordSegmenter};
 
 mod casing;
 mod collation;
+mod currency;
 mod list;
 mod normalize;
 mod plurals;

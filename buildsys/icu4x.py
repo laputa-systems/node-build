@@ -127,6 +127,25 @@ def _cargo(
     ]
 
 
+def _generate_currency_digits(cldr: Path, output: Path) -> None:
+    with zipfile.ZipFile(cldr) as archive:
+        supplemental = json.loads(archive.read("cldr-core/supplemental/currencyData.json"))
+    fractions = supplemental["supplemental"]["currencyData"]["fractions"]
+    default = int(fractions["DEFAULT"]["_digits"])
+    # ICU 78.3 retains two standard fraction digits for the Serbian dinar.
+    digits = {code: int(value["_digits"]) for code, value in fractions.items() if code != "DEFAULT"}
+    digits["RSD"] = 2
+    entries = "".join(
+        f'    (*b"{code}", {count}),\n'
+        for code, count in sorted(digits.items()) if count != default
+    )
+    output.write_text(
+        f"const DEFAULT_DIGITS: u8 = {default};\n"
+        f"const CURRENCY_DIGITS: &[([u8; 3], u8)] = &[\n{entries}];\n",
+        encoding="ascii",
+    )
+
+
 def build(repo_root: Path, triple: str, jobs: int) -> Path:
     if jobs < 1:
         raise ICU4XError("jobs must be positive")
@@ -162,6 +181,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
                 [work / "target/release/node-icu4x-generator", rscd, export[1], cldr[1], data], env=env, check=True,
             )
             regexp_data.generate(ucd[1], export[1], data / regexp_data.PROPERTY_HEADER)
+            _generate_currency_digits(cldr[1], data / "currency_digits.rs")
             if target.is_linux:
                 env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f-Clink-arg=-fuse-ld=mold"
             else:

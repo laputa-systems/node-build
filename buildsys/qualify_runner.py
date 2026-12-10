@@ -95,6 +95,10 @@ def check_relative_time_contract(node: Path, work: Path, tests: Path) -> smoke.S
     )
 
 
+def check_number_format_contract(node: Path, work: Path, tests: Path) -> smoke.SmokeFinding:
+    return _check_contract(node, work, tests, "number-format", "number-format-contract", "currency precision")
+
+
 def _check_contract(
     node: Path, work: Path, tests: Path, feature: str, name: str, description: str,
     flags: tuple[str, ...] = (),
@@ -157,6 +161,7 @@ def qualify(repo_root: Path, triple: str) -> dict:
     smoke_findings.append(check_list_format_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_plural_rules_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     smoke_findings.append(check_relative_time_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
+    smoke_findings.append(check_number_format_contract(extracted / "bin" / "node", smoke_work, repo_root / "tests"))
     reloc_findings = relocate.verify_relocation(
         extracted,
         work / "reloc-a",
