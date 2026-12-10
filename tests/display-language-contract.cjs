@@ -25,7 +25,7 @@ for (const locale of locales) {
             type: 'language', localeMatcher, style, fallback, languageDisplay,
           });
           for (const invalid of ['', 'i-klingon', 'en_US', 'en-u-ca-gregory',
-                                 'en-x-private', 'de-1901-1901']) {
+                                 'en-x-private', 'de-1901-1901', 'en\0US']) {
             assert.throws(() => display.of(invalid), RangeError);
           }
           assert.equal(display.of({ toString: () => 'de-CH' }), display.of('de-CH'));

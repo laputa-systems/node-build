@@ -1,0 +1,321 @@
+diff --git a/deps/v8/src/objects/js-display-names.cc b/deps/v8/src/objects/js-display-names.cc
+index 6a2cf76..431933b 100644
+--- a/deps/v8/src/objects/js-display-names.cc
++++ b/deps/v8/src/objects/js-display-names.cc
+@@ -11,5 +11,5 @@
+ #include <algorithm>
+ #include <memory>
+-#include <vector>
++#include <optional>
+
+ #include "node-icu4x.h"
+@@ -22,12 +22,4 @@
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/option-utils.h"
+-#include "unicode/dtfmtsym.h"
+-#include "unicode/localebuilder.h"
+-#include "unicode/measfmt.h"
+-#include "unicode/timezone.h"
+-#include "unicode/tznames.h"
+-#include "unicode/uloc.h"
+-#include "unicode/unistr.h"
+-#include "unicode/uscript.h"
+
+ namespace v8 {
+@@ -76,17 +68,44 @@ class DisplayNamesInternal {
+   virtual ~DisplayNamesInternal() = default;
+   virtual const char* type() const = 0;
+-  virtual icu::Locale locale() const = 0;
+-  virtual Maybe<icu::UnicodeString> of(Isolate* isolate,
+-                                       const char* code) const = 0;
++  virtual const std::string& locale() const = 0;
++  virtual Maybe<std::optional<std::string>> of(
++      Isolate* isolate, std::string_view code) const = 0;
+ };
+
+ namespace {
+
++std::string DisplayLanguageId(std::string_view tag) {
++  auto next = [&] {
++    const size_t end = tag.find('-');
++    auto subtag = tag.substr(0, end);
++    tag = end == std::string_view::npos ? std::string_view{}
++                                       : tag.substr(end + 1);
++    return subtag;
++  };
++  const auto language = next();
++  std::string id(language == "und" ? "" : language);
++  auto subtag = next();
++  if (subtag.size() == 4 && IsAsciiLetter(subtag.front())) {
++    id.append("_").append(subtag);
++    subtag = next();
++  }
++  id += '_';
++  if (IsUnicodeRegionSubtag(subtag)) {
++    id.append(subtag);
++    subtag = next();
++  }
++  while (!subtag.empty()) {
++    id += '_';
++    for (char c : subtag) id += c >= 'a' && c <= 'z' ? c - ('a' - 'A') : c;
++    subtag = next();
++  }
++  return id;
++}
++
+ class LanguageNames : public DisplayNamesInternal {
+  public:
+-  LanguageNames(const icu::Locale& locale, JSDisplayNames::Style style,
++  LanguageNames(const std::string& locale, JSDisplayNames::Style style,
+                 bool fallback, bool dialect)
+       : locale_(locale),
+-        language_tag_(Intl::ToLanguageTag(locale).FromJust()),
+         short_style_(style != JSDisplayNames::Style::kLong),
+         fallback_(fallback),
+@@ -96,49 +115,39 @@ class LanguageNames : public DisplayNamesInternal {
+
+   const char* type() const override { return "language"; }
+-  icu::Locale locale() const override { return locale_; }
+-
+-  Maybe<icu::UnicodeString> of(Isolate* isolate,
+-                               const char* code) const override {
+-    UErrorCode status = U_ZERO_ERROR;
+-    // 1.a If code does not match the unicode_language_id production, throw a
+-    // RangeError exception.
+-    icu::Locale tagLocale = icu::Locale::forLanguageTag(code, status);
+-    icu::Locale l(tagLocale.getBaseName());
+-    if (U_FAILURE(status) || tagLocale != l ||
+-        !JSLocale::StartsWithUnicodeLanguageId(code)) {
+-      THROW_NEW_ERROR(isolate,
+-                      NewRangeError(MessageTemplate::kInvalidArgument));
+-    }
++  const std::string& locale() const override { return locale_; }
+
+-    // 1.b If IsStructurallyValidLanguageTag(code) is false, throw a RangeError
+-    // exception.
+-
+-    // 1.c Set code to CanonicalizeUnicodeLocaleId(code).
+-    l.canonicalize(status);
+-    if (U_FAILURE(status)) {
+-      THROW_NEW_ERROR(isolate,
+-                      NewRangeError(MessageTemplate::kInvalidArgument));
++  Maybe<std::optional<std::string>> of(
++      Isolate* isolate, std::string_view code) const override {
++    std::string tag;
++    if (!Intl::ValidateAndCanonicalizeUnicodeLocaleId(isolate, code).To(&tag)) {
++      return Nothing<std::optional<std::string>>();
++    }
++    for (size_t i = tag.find('-'); i != std::string::npos;
++         i = tag.find('-', i + 1)) {
++      if (i + 2 >= tag.size() || tag[i + 2] != '-') continue;
++      if (std::string_view(tag).substr(i) == "-u-va-posix") {
++        tag.replace(i, std::string::npos, "-posix");
++        break;
++      }
++      THROW_NEW_ERROR(isolate, NewRangeError(MessageTemplate::kInvalidArgument));
+     }
+
+-    icu::UnicodeString result;
+-    const std::string_view id(l.getBaseName());
++    std::string result;
++    const std::string id = DisplayLanguageId(tag);
+     if (!node_icu4x_display_language(
+-            language_tag_.data(), language_tag_.size(), id.data(), id.size(),
++            locale_.data(), locale_.size(), id.data(), id.size(),
+             short_style_, dialect_, fallback_, false, false,
+             [](void* context, const char* data, size_t size) {
+-              *static_cast<icu::UnicodeString*>(context) =
+-                  icu::UnicodeString::fromUTF8(
+-                      icu::StringPiece(data, static_cast<int32_t>(size)));
++              static_cast<std::string*>(context)->assign(data, size);
+             },
+             &result)) {
+-      result.setToBogus();
++      return Just(std::optional<std::string>());
+     }
+
+-    return Just(result);
++    return Just(std::optional(std::move(result)));
+   }
+
+  private:
+-  icu::Locale locale_;
+-  std::string language_tag_;
++  std::string locale_;
+   bool short_style_;
+   bool fallback_;
+@@ -148,5 +157,5 @@ class LanguageNames : public DisplayNamesInternal {
+ class StaticDisplayNames : public DisplayNamesInternal {
+  public:
+-  StaticDisplayNames(const icu::Locale& locale, JSDisplayNames::Style style,
++  StaticDisplayNames(const std::string& locale, JSDisplayNames::Style style,
+                      bool fallback, Type type)
+       : locale_(locale),
+@@ -165,9 +174,8 @@ class StaticDisplayNames : public DisplayNamesInternal {
+   }
+
+-  icu::Locale locale() const override { return locale_; }
++  const std::string& locale() const override { return locale_; }
+
+-  Maybe<icu::UnicodeString> of(Isolate* isolate,
+-                               const char* code) const override {
+-    std::string code_str(code);
++  Maybe<std::optional<std::string>> of(
++      Isolate* isolate, std::string_view code) const override {
+     uint32_t kind;
+     bool valid;
+@@ -175,17 +183,17 @@ class StaticDisplayNames : public DisplayNamesInternal {
+       case Type::kRegion:
+         kind = NODE_ICU4X_DISPLAY_REGION;
+-        valid = IsUnicodeRegionSubtag(code_str);
++        valid = IsUnicodeRegionSubtag(code);
+         break;
+       case Type::kCalendar:
+         kind = NODE_ICU4X_DISPLAY_CALENDAR;
+-        valid = Intl::IsWellFormedCalendar(code_str);
++        valid = Intl::IsWellFormedCalendar(code);
+         break;
+       case Type::kScript:
+         kind = NODE_ICU4X_DISPLAY_SCRIPT;
+-        valid = IsUnicodeScriptSubtag(code_str);
++        valid = IsUnicodeScriptSubtag(code);
+         break;
+       case Type::kCurrency:
+         kind = NODE_ICU4X_DISPLAY_CURRENCY;
+-        valid = Intl::IsWellFormedCurrency(code_str);
++        valid = Intl::IsWellFormedCurrency(code);
+         break;
+       default:
+@@ -197,5 +205,5 @@ class StaticDisplayNames : public DisplayNamesInternal {
+     }
+
+-    std::string_view key = code_str;
++    std::string_view key = code;
+     std::string upper;
+     if (type_ == Type::kCalendar) {
+@@ -203,5 +211,5 @@ class StaticDisplayNames : public DisplayNamesInternal {
+       if (key == "ethioaa") key = "ethiopic-amete-alem";
+     } else if (type_ == Type::kCurrency) {
+-      upper = code_str;
++      upper = code;
+       for (char& c : upper) {
+         if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+@@ -215,22 +223,18 @@ class StaticDisplayNames : public DisplayNamesInternal {
+       if (name.data) {
+         std::string_view label(name.data, name.length);
+-        if (type_ != Type::kCurrency || label != code_str || fallback_) {
+-          return Just(icu::UnicodeString::fromUTF8(
+-              icu::StringPiece(name.data, static_cast<int32_t>(name.length))));
++        if (label != code || fallback_) {
++          return Just(std::optional(std::string(label)));
+         }
+       }
+     }
+     if (fallback_) {
+-      if (type_ == Type::kCurrency) key = code_str;
+-      return Just(icu::UnicodeString(
+-          key.data(), static_cast<int32_t>(key.size()), US_INV));
++      if (type_ == Type::kCurrency) key = code;
++      return Just(std::optional(std::string(key)));
+     }
+-    icu::UnicodeString missing;
+-    missing.setToBogus();
+-    return Just(missing);
++    return Just(std::optional<std::string>());
+   }
+
+  private:
+-  icu::Locale locale_;
++  std::string locale_;
+   bool short_style_;
+   bool fallback_;
+@@ -240,8 +244,6 @@ class StaticDisplayNames : public DisplayNamesInternal {
+ class DateTimeFieldNames : public DisplayNamesInternal {
+  public:
+-  DateTimeFieldNames(const icu::Locale& locale, uint32_t width)
+-      : locale_(locale),
+-        language_tag_(Intl::ToLanguageTag(locale).FromJust()),
+-        width_(width) {}
++  DateTimeFieldNames(const std::string& locale, uint32_t width)
++      : locale_(locale), width_(width) {}
+
+   ~DateTimeFieldNames() override = default;
+@@ -249,11 +251,10 @@ class DateTimeFieldNames : public DisplayNamesInternal {
+   const char* type() const override { return "dateTimeField"; }
+
+-  icu::Locale locale() const override { return locale_; }
++  const std::string& locale() const override { return locale_; }
+
+-  Maybe<icu::UnicodeString> of(Isolate* isolate,
+-                               const char* code) const override {
+-    const std::string_view field(code);
++  Maybe<std::optional<std::string>> of(
++      Isolate* isolate, std::string_view code) const override {
+     const auto name = node_icu4x_display_field(
+-        language_tag_.data(), language_tag_.size(), field.data(), field.size(),
++        locale_.data(), locale_.size(), code.data(), code.size(),
+         width_);
+     if (!name.data) {
+@@ -261,15 +262,13 @@ class DateTimeFieldNames : public DisplayNamesInternal {
+                       NewRangeError(MessageTemplate::kInvalidArgument));
+     }
+-    return Just(icu::UnicodeString::fromUTF8(
+-        icu::StringPiece(name.data, static_cast<int32_t>(name.length))));
++    return Just(std::optional(std::string(name.data, name.length)));
+   }
+
+  private:
+-  icu::Locale locale_;
+-  std::string language_tag_;
++  std::string locale_;
+   uint32_t width_;
+ };
+
+-DisplayNamesInternal* CreateInternal(const icu::Locale& locale,
++DisplayNamesInternal* CreateInternal(const std::string& locale,
+                                      JSDisplayNames::Style style, Type type,
+                                      bool fallback, bool dialect) {
+@@ -338,6 +337,4 @@ MaybeDirectHandle<JSDisplayNames> JSDisplayNames::New(
+   }
+
+-  icu::Locale icu_locale = r.icu_locale;
+-
+   // 10. Let s be ? GetOption(options, "style", "string",
+   //                          «"long", "short", "narrow"», "long").
+@@ -423,5 +420,5 @@ MaybeDirectHandle<JSDisplayNames> JSDisplayNames::New(
+
+   std::shared_ptr<DisplayNamesInternal> internal{CreateInternal(
+-      icu_locale, style_enum, type_enum, fallback_enum == Fallback::kCode,
++      r.locale, style_enum, type_enum, fallback_enum == Fallback::kCode,
+       language_display_enum == LanguageDisplay::kDialect)};
+   if (internal == nullptr) {
+@@ -456,8 +453,6 @@ DirectHandle<JSObject> JSDisplayNames::ResolvedOptions(
+   DisplayNamesInternal* internal = display_names->internal()->raw();
+
+-  Maybe<std::string> maybe_locale = Intl::ToLanguageTag(internal->locale());
+-  DCHECK(maybe_locale.IsJust());
+   DirectHandle<String> locale = isolate->factory()->NewStringFromAsciiChecked(
+-      maybe_locale.FromJust().c_str());
++      internal->locale().c_str());
+   DirectHandle<String> style = display_names->StyleAsString(isolate);
+   DirectHandle<String> type =
+@@ -507,12 +502,10 @@ MaybeDirectHandle<Object> JSDisplayNames::Of(
+                              Object::ToString(isolate, code_obj));
+   DisplayNamesInternal* internal = display_names->internal()->raw();
+-  Maybe<icu::UnicodeString> maybe_result =
+-      internal->of(isolate, code->ToCString().get());
+-  MAYBE_RETURN(maybe_result, DirectHandle<Object>());
+-  icu::UnicodeString result = maybe_result.FromJust();
+-  if (result.isBogus()) {
++  std::optional<std::string> result;
++  if (!internal->of(isolate, code->ToStdString()).To(&result)) return {};
++  if (!result) {
+     return isolate->factory()->undefined_value();
+   }
+-  return Intl::ToString(isolate, result).ToHandleChecked();
++  return isolate->factory()->NewStringFromUtf8(*result);
+ }
+
+
+
+Exit code: 0
