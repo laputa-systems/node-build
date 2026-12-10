@@ -153,7 +153,7 @@
    } else {
      // 4. Else,
      //    a. Let supportedLocales be LookupSupportedLocales(availableLocales,
-@@ -2045,85 +2001,47 @@
+@@ -2045,83 +2001,45 @@
    return VectorToJSArray(isolate, {keywords.begin(), keywords.end()});
  }
 
@@ -275,8 +275,6 @@
 +  for (const auto name : kNumberingSystems) result.emplace_back(name);
 +  return VectorToJSArray(isolate, result);
  }
-
- MaybeDirectHandle<JSArray> AvailableTimeZones(Isolate* isolate) {
 @@ -2270,13 +2188,9 @@
  }
 

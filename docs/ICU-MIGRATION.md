@@ -80,6 +80,11 @@ and pinned external-data profiles.
 Calendar validation, regional calendar preferences and week information use
 locked CLDR supplemental data. Region overrides and the ISO calendar and
 first-weekday overrides remain supported.
+The locale and supported-values time-zone inventories are frozen from the
+shipped ICU 78.3 profile and no longer enumerate ICU resources at runtime.
+These lists retain legacy names such as `Asia/Katmandu`, independently of the
+primary identifier used by Temporal. The locale contract checks all two-letter
+and three-digit region inputs as well as the global inventory.
 
 The streaming TextDecoder contract freezes stock Node 26.14.0 and the
 published small-ICU runtime separately. Run `node tests/text-decoder-contract.cjs`
