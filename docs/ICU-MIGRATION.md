@@ -50,9 +50,11 @@ Decimal strings and BigInts retain their significant digits, and ordinary
 Numbers preserve the ICU 78.3 conversion used for explicit increments
 other than 1 or 5. Percent affixes and exponent symbols come from locked
 CLDR data with ICU compatibility overrides for Arabic numbering systems.
-ICU4C still supplies the formatter's options and locale resolution, handles
-unsupported inputs and percent patterns, and renders currency, units,
-compact notation and ranges.
+The decimal and percent range adapter uses locked CLDR separators and
+approximation signs, retaining start, end, and shared part annotations.
+ICU4C still supplies the formatter's options and locale resolution and
+handles currency, units, compact notation, and inputs or patterns not
+represented by the Rust adapter.
 
 The [date and time contract](../tests/date-time-format-contract.cjs) freezes
 stock Node and the pre-port small-ICU artifact separately. Run it with

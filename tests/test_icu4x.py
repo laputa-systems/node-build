@@ -232,7 +232,7 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertIn(r"""("fullwide", ['\u{ff10}'""", digits)
         self.assertNotIn("roman", digits)
         affixes = result.with_name("number_affixes.rs").read_text(encoding="utf-8")
-        self.assertIn('(("fr", "latn"), Affixes("#,##0 %", "%", "E", "∞", "NaN"))', affixes)
+        self.assertIn('(("fr", "latn"), Affixes("#,##0 %", "%", "E", "∞", "NaN", "~", "{0}–{1}"))', affixes)
         names = result.with_name("display_locale_names.rs").read_text()
         self.assertIn('"Myanmar"', names)
         self.assertIn('"Minguo"', names)

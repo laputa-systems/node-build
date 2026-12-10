@@ -185,9 +185,11 @@ def _generate_number_affixes(cldr: Path, output: Path) -> None:
                         continue
                     system = key.removeprefix("symbols-numberSystem-")
                     pattern = numbers.get(f"percentFormats-numberSystem-{system}", {}).get("standard", "")
+                    range_pattern = numbers.get(f"miscPatterns-numberSystem-{system}", {}).get("range", "{0}–{1}")
                     rows[locale, system] = (
                         pattern, symbols["percentSign"], symbols["exponential"],
-                        symbols["infinity"], symbols["nan"],
+                        symbols["infinity"], symbols["nan"], symbols.get("approximatelySign", "~"),
+                        range_pattern,
                     )
     output.write_text(
         "const NUMBER_AFFIXES: &[((&str, &str), Affixes)] = &[\n" + "".join(

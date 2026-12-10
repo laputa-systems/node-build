@@ -58,13 +58,15 @@ enum {
   NODE_ICU4X_NUMBER_EXPONENT_INTEGER,
   NODE_ICU4X_NUMBER_NAN,
   NODE_ICU4X_NUMBER_INFINITY,
+  NODE_ICU4X_NUMBER_APPROXIMATELY_SIGN,
 };
 
-typedef void (*node_icu4x_decimal_part)(void*, uint8_t, const char*, size_t);
+typedef void (*node_icu4x_decimal_part)(void*, uint8_t, uint8_t, const char*, size_t);
 bool node_icu4x_format_decimal(
     const char* locale, size_t locale_len, const node_icu4x_digit_options* digits,
     uint8_t grouping, uint8_t sign, const char* input, size_t input_len,
     double numeric_input,
+    const char* end, size_t end_len, double numeric_end,
     node_icu4x_decimal_part emit, void* context);
 
 /* Returns required UTF-8 bytes, or -1 for an invalid tag. */
