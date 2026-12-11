@@ -135,3 +135,26 @@ changes zone labels, including generic UTC (`GMT+0` becomes `UTC`),
 generic names outside the metazone's historical coverage (numeric offsets
 instead of location names), and Eastern Time abbreviations at extended
 dates. The ordinary Date digest does not change.
+
+## I6 preflight: published Linux baseline
+
+The tested x86-64 [owned v26.14.0 musl archive](https://github.com/laputa-systems/node-build/releases/tag/release-e82f968ba3a93a6979a9099b9448ced6dc10cc81)
+(`c05f4617182ab56c699da60e8c633d75427ab73fe9f1c2ad7c1b0a06f05c8537`)
+is 54 commits behind the checked I5 revision `01f8d800`. Its only ELF
+dynamic dependency is musl, but `readelf -Ws` shows defined
+`u_init_78`, `udata_setCommonData_78`, `u_setDataDirectory_78`,
+`uloc_getDefault_78`, and a 64-byte `icudt78_dat`. No dynamic ICU
+dependency is not proof of ICU4C removal.
+
+Against [stock Node v26.14.0 Linux x64](https://nodejs.org/dist/v26.14.0/)
+under `LC_ALL=C TZ=UTC`, the owned build fell back to `en-US` for the
+German, Arabic, and Japanese-calendar number/date cases. An explicit
+nonexistent directory through either `NODE_ICU_DATA` or `--icu-data-dir`
+exited 9 with `U_FILE_ACCESS_ERROR` on the owned build; stock exited 0
+with unchanged output. Keep these as distinct baseline behaviors, not a
+choice of future policy. A valid full ICU data file and exact current I5
+binaries were not tested. Next, inspect the exact unstripped `node`,
+`mksnapshot`, and `node_mksnapshot` symbols and link maps, and compare
+default, missing, and checksum-pinned full-data runs before choosing the
+external-data contract. This check does not change defaults or release
+qualification.
