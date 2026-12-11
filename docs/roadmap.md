@@ -4,6 +4,17 @@ This is the single plan for this repository: all current and future work, and th
 
 ## Status
 
+- **Static musl is a fleet requirement; Node migration is open.** The current
+  recipe still excludes `--fully-static` and the release smoke loads a native
+  N-API addon. The checksum-pinned Linux x86-64 historical release
+  `e82f968b` still used the musl interpreter; an addon built against its shipped
+  headers loaded and returned 42. Preserve addon behavior when qualifying a
+  static product. Verify final executable and helper ELF headers, pinned link
+  provenance, loader-free startup, native addon and real consumer smoke on
+  both Linux architectures. Do not change pins, drop the addon smoke, or
+  treat ICU4C symbol removal as proof of static musl.
+  See [fleet policy](https://github.com/laputa-systems/stuff/blob/main/docs/policy-development.md#static-musl-for-owned-linux-builds).
+
 **Owner direction 2026-12-04: finish Node.** This repository owns the Node completion campaign below, including all ICU work; Stuff keeps its other foundation work and does not touch node-build or ICU. Priorities: P0 ship and propagate the corrected release; P1 finish ICU4X and eliminate ICU4C, resume and finish the OpenSSL-free campaign, strengthen release qualification and performance gates, and publish the fully qualified Rust-backed distribution. Keep the ICU and crypto campaigns independently releasable; qualify their combined artifact at the end.
 
 - **P0 release (published; propagation in progress).** #110 keeps the small-ICU break-iterator data, so `Intl.Segmenter` no longer segfaults (Pi measures grapheme widths with it). Release run 47453247473 failed on macOS before compiling: the `xcode-27-arm64` image installs Xcode 27.0, 27.1 and 27.2 with 27.1 as default, and the lock pins 27.2. #111 (`e82f968`) selects the locked Xcode through `DEVELOPER_DIR` and fails if it is absent. [`release-0d7ecf8`](https://github.com/laputa-systems/node-build/releases/tag/release-0d7ecf8ade21af425f7a2c76b8edf74433f75d33) (Node 26.14.0) was assembled locally from `0d7ecf8`: macOS arm64 built on a native host with Xcode 27.2, arm64 musl in the pinned Alpine image, x86_64 musl from that run's qualified CI artifact. `published-smoke` passed 19/19 for every triple on the assembled bytes, the downloaded assets matched `SHA256SUMS`, and `Intl.Segmenter` returns three graphemes for the ZWJ fixture on each. Pins: Stuff policy [#233](https://github.com/laputa-systems/stuff/pull/233), usr `ad3f3848`. Next: land #233, run the `tools-lock` fixer for the remaining consumers and confirm usr's Pi offline CI. See [P0](#p0-corrected-release).
