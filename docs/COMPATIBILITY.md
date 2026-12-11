@@ -49,18 +49,20 @@ uses `node:sqlite` and FTS5. That campaign's reviewed runtime was Node 24.22.3.
 The [published owned Node 26.14.0 Linux artifacts](https://github.com/laputa-systems/node-build/releases/tag/release-e82f968ba3a93a6979a9099b9448ced6dc10cc81)
 have a separate dynamic x86-64 baseline. SQLite 3.54.1 created the fixture index,
 matched its passage after a read-only reopen, and returned the same passage
-in a fresh process after moving the packet. The fixture uses the consumer's
-FTS5 table shape, integrity check, and a source-filtered ranked query.
+in a fresh process after moving the packet on the same host. The fixture uses
+the consumer's FTS5 table shape, integrity check, and a source-filtered ranked query.
 It covers the storage operation. Full extensions CLI and MCP acceptance
 remains on the reviewed runtime.
 
-The x86-64 archive SHA-256 is
-`c05f4617182ab56c699da60e8c633d75427ab73fe9f1c2ad7c1b0a06f05c8537`.
-Its ELF declares `/lib/ld-musl-x86_64.so.1` and `libc.musl-x86_64.so.1`.
+| Linux target | Archive SHA-256 | `bin/node` SHA-256 | Runtime evidence |
+| --- | --- | --- | --- |
+| x86-64 | `c05f4617182ab56c699da60e8c633d75427ab73fe9f1c2ad7c1b0a06f05c8537` | `61c3718b2f40c949efac09779353490312a0ea977f53eb9d098aec1f219514df` | Dynamic SQLite replay passed |
+| ARM64 | `808cd0c86b101c4254fb1859a2d1222f1ad5a9b406e80cc49e68a7a5e764731a` | `4feb96b57eef38b274eadc47b2ebeb09c0224f76eafb03f2ed658d96c82c2ca7` | Checksums only |
+
+The x86-64 ELF declares `/lib/ld-musl-x86_64.so.1` and `libc.musl-x86_64.so.1`.
 The native Cloud replay used musl 1.2.6-r2 from the pinned Alpine amd64
 base manifest `sha256:d56c381f961d307a21b3ca004cf1e3910f106644aefb1f43e654c8a56c4fd395`,
 with loader SHA-256 `38d022ce7425ff105ccfb53598f606e6e5f5f0a34bfbc793d65e6f34c9d72806`.
-The pinned ARM64 archive's execution remains unverified.
 
 On each native Linux architecture, qualify the final static executable
 from the packaged archive. Verify the expected ELF machine, absence of
