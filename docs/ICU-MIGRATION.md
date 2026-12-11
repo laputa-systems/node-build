@@ -152,9 +152,14 @@ German, Arabic, and Japanese-calendar number/date cases. An explicit
 nonexistent directory through either `NODE_ICU_DATA` or `--icu-data-dir`
 exited 9 with `U_FILE_ACCESS_ERROR` on the owned build; stock exited 0
 with unchanged output. Keep these as distinct baseline behaviors, not a
-choice of future policy. A valid full ICU data file and exact current I5
-binaries were not tested. Next, inspect the exact unstripped `node`,
-`mksnapshot`, and `node_mksnapshot` symbols and link maps, and compare
-default, missing, and checksum-pinned full-data runs before choosing the
-external-data contract. This check does not change defaults or release
-qualification.
+choice of future policy. The [full-data follow-up](https://github.com/laputa-systems/node-build/blob/fb2c5a8b92d090dd5d7a62fea0468f194732a2e8/docs/ICU-I6-external-data-probe.md)
+used Unicode's checksum-pinned ICU 78.3 data. Both runtime options mapped the
+file, and either restored German, Arabic and Japanese-calendar results on the
+historical owned build. Stock output was already localized, so mapping alone
+does not prove the source of its output. The local musl loader was hash-pinned,
+but its package signature and native Alpine behavior were not verified.
+
+Next, inspect exact current unstripped `node`, `mksnapshot` and
+`node_mksnapshot` symbols and link maps, and repeat default, missing and
+full-data arms from the same build before choosing the external-data contract.
+These historical observations do not change defaults or qualify removal or release.
