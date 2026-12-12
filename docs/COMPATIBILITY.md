@@ -75,6 +75,11 @@ Behavior that differs from upstream:
 - AEAD decryption `update()` returns an empty buffer; `final()` returns the
   plaintext only after the tag verifies. One decrypted message is limited to
   2 GiB minus one byte.
+- `diffieHellman()` with keys of different types, or of a type without key
+  agreement, raises `ERR_CRYPTO_INCOMPATIBLE_KEY` for every key encoding.
+  Upstream raises it only when both keys are `KeyObject`s and reports
+  OpenSSL's `ERR_OSSL_EVP_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE` for PEM
+  and DER keys.
 - Rejected scrypt parameters throw `ERR_CRYPTO_INVALID_SCRYPT_PARAMS` without
   OpenSSL's reason text. An allocation failure inside an accepted scrypt
   call aborts the process.

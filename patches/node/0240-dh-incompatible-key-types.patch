@@ -1,0 +1,95 @@
+--- a/src/crypto/crypto_util.h
++++ b/src/crypto/crypto_util.h
+@@ -108,6 +108,7 @@
+   V(ENCAPSULATION_FAILED, "Encapsulation failed")                              \
+   V(ENGINE_NOT_FOUND, "Engine \"%s\" was not found")                           \
+   V(HKDF_FAILED, "HKDF derivation failed")                                     \
++  V(INCOMPATIBLE_DH_KEY_TYPES, "Incompatible key types for Diffie-Hellman: %s and %s") \
+   V(INVALID_KEY_TYPE, "Invalid key type")                                      \
+   V(KEY_OPERATION_UNSUPPORTED, "error:03000096:digital envelope routines::operation not supported for this keytype") \
+   V(KEY_GENERATION_JOB_FAILED, "Key generation job failed")                    \
+--- a/src/crypto/crypto_keys.h
++++ b/src/crypto/crypto_keys.h
+@@ -122,6 +122,7 @@
+   inline operator bool() const { return data_ != nullptr; }
+ 
+   KeyType GetKeyType() const;
++  const char* GetAsymmetricKeyTypeName() const;
+ 
+   // The key material is immutable and can be used concurrently by operations
+   // with separate contexts.
+--- a/src/crypto/crypto_keys.cc
++++ b/src/crypto/crypto_keys.cc
+@@ -2873,14 +2873,17 @@
+   }
+ }
+ 
++const char* KeyObjectData::GetAsymmetricKeyTypeName() const {
++  if (GetRsa()) return GetOwnedRsaPssInfo(GetRsa()).kind == 0 ? "rsa" : "rsa-pss";
++  if (GetEc()) return "ec";
++  if (GetEd25519()) return "ed25519";
++  if (GetMlkem()) return "ml-kem-768";
++  if (GetX25519()) return "x25519";
++  return GetAsymmetricKey().getKeyTypeName();
++}
++
+ Local<Value> KeyObjectHandle::GetAsymmetricKeyType() const {
+-  if (data_.GetRsa()) return OneByteString(env()->isolate(),
+-      GetOwnedRsaPssInfo(data_.GetRsa()).kind == 0 ? "rsa" : "rsa-pss");
+-  if (data_.GetEc()) return OneByteString(env()->isolate(), "ec");
+-  if (data_.GetEd25519()) return OneByteString(env()->isolate(), "ed25519");
+-  if (data_.GetMlkem()) return OneByteString(env()->isolate(), "ml-kem-768");
+-  if (data_.GetX25519()) return OneByteString(env()->isolate(), "x25519");
+-  const char* name = data_.GetAsymmetricKey().getKeyTypeName();
++  const char* name = data_.GetAsymmetricKeyTypeName();
+   if (name == nullptr) return Undefined(env()->isolate());
+   return OneByteString(
+       env()->isolate(), name, -1, NewStringType::kInternalized);
+--- a/src/crypto/crypto_dh.cc
++++ b/src/crypto/crypto_dh.cc
+@@ -32,6 +32,13 @@
+ 
+ namespace crypto {
+ namespace {
++bool IsDiffieHellmanKeyPair(const char* private_type, const char* public_type) {
++  if (private_type == nullptr || public_type == nullptr) return false;
++  const std::string_view type(private_type);
++  return type == public_type &&
++         (type == "dh" || type == "ec" || type == "x448" || type == "x25519");
++}
++
+ void DiffieHellmanGroup(const FunctionCallbackInfo<Value>& args) {
+   THROW_ERR_CRYPTO_UNSUPPORTED_OPERATION(
+       Environment::GetCurrent(args), "finite-field DH is not supported by this Node.js build");
+@@ -102,6 +109,15 @@
+                               ByteSource* out,
+                               CryptoJobMode mode,
+                               CryptoErrorStore* errors) {
++  const char* private_type = params.private_key.GetAsymmetricKeyTypeName();
++  const char* public_type = params.public_key.GetAsymmetricKeyTypeName();
++  if (!IsDiffieHellmanKeyPair(private_type, public_type)) {
++    errors->Insert(NodeCryptoError::INCOMPATIBLE_DH_KEY_TYPES,
++                   private_type == nullptr ? "undefined" : private_type,
++                   public_type == nullptr ? "undefined" : public_type);
++    errors->SetNodeErrorCode("ERR_CRYPTO_INCOMPATIBLE_KEY");
++    return false;
++  }
+   const auto* private_ec = params.private_key.GetEc();
+   const auto* public_ec = params.public_key.GetEc();
+   if (private_ec || public_ec) {
+@@ -111,7 +127,6 @@
+     const int nid = curve == 256 ? NID_X9_62_prime256v1 : curve == 384 ? NID_secp384r1 : NID_undef;
+     if (nid == NID_undef) return false;
+     if (!private_ec) {
+-      if (params.private_key.GetEd25519() || params.private_key.GetX25519() || params.private_key.GetRsa() || params.private_key.GetMlkem()) return false;
+       const auto& legacy = params.private_key.GetAsymmetricKey();
+       if (!legacy.isA(KeyAlgorithm::EC)) return false;
+       if (ncrypto::Ec::GetCurveId(legacy) != nid) {
+@@ -136,7 +151,6 @@
+       imported_public = DataPointer::Alloc(point_len);
+       if (!imported_public || gshim_ec_public(public_ec, imported_public.get<uint8_t>(), point_len) != point_len) return false;
+     } else {
+-      if (params.public_key.GetEd25519() || params.public_key.GetX25519() || params.public_key.GetRsa() || params.public_key.GetMlkem()) return false;
+       const auto& legacy = params.public_key.GetAsymmetricKey();
+       if (!legacy.isA(KeyAlgorithm::EC)) return false;
+       if (ncrypto::Ec::GetCurveId(legacy) != nid) {
