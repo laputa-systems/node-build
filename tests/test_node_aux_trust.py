@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 
 from tests.test_node_x509_native import tlv
@@ -11,12 +12,23 @@ from tests.test_node_x509_native import tlv
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures/tls"
 SERVER_AUTH = tlv(0x06, bytes.fromhex("2b06010505070301"))
+
+
+@dataclass(frozen=True)
+class Variant:
+    product: str
+    stock: str
+    alias: str | None = None
+    trust: bool = False
+    reject: bool = False
+
+
 VARIANTS = {
-    "alias": ({"alias": "ordinary alias"}, "ok", "ok"),
-    "alias-trust": ({"alias": "with trust", "trust": True}, "restricted", "ok"),
-    "alias-reject": ({"alias": "with reject", "reject": True}, "restricted", "rejected"),
-    "trust": ({"trust": True}, "restricted", "ok"),
-    "reject": ({"reject": True}, "restricted", "rejected"),
+    "alias": Variant(product="ok", stock="ok", alias="ordinary alias"),
+    "alias-trust": Variant(product="restricted", stock="ok", alias="with trust", trust=True),
+    "alias-reject": Variant(product="restricted", stock="rejected", alias="with reject", reject=True),
+    "trust": Variant(product="restricted", stock="ok", trust=True),
+    "reject": Variant(product="restricted", stock="rejected", reject=True),
 }
 
 
@@ -37,9 +49,10 @@ def trusted_certificate(pem: bytes, *, alias: str | None = None, trust: bool = F
 def write_variants(root: Path) -> dict[str, Path]:
     plain = (FIXTURES / "ca.pem").read_bytes()
     paths = {}
-    for name, (options, _, _) in VARIANTS.items():
+    for name, variant in VARIANTS.items():
         paths[name] = root / f"{name}.pem"
-        paths[name].write_bytes(trusted_certificate(plain, **options))
+        paths[name].write_bytes(trusted_certificate(plain, alias=variant.alias, trust=variant.trust,
+                                                    reject=variant.reject))
     return paths
 
 
@@ -61,7 +74,7 @@ class AuxiliaryTrustTest(unittest.TestCase):
             for name, path in write_variants(Path(temp)).items():
                 with self.subTest(case=name):
                     subprocess.run([reference, str(FIXTURES / "node-aux-trust.cjs"), str(FIXTURES), "explicit",
-                                    str(path), VARIANTS[name][2]], env=clean_env(), check=True, timeout=30)
+                                    str(path), VARIANTS[name].stock], env=clean_env(), check=True, timeout=30)
 
     def test_auxiliary_restrictions_preserve_each_certificate_source(self):
         binary = Path(os.environ.get("NODE_BUILD_TEST_BINARY", ROOT / "build/src/node-v26.14.0/out/Release/node"))
@@ -74,7 +87,7 @@ class AuxiliaryTrustTest(unittest.TestCase):
             plain = FIXTURES / "ca.pem"
             cases = {"plain": (plain, "ok")}
             for name, path in write_variants(root).items():
-                cases[name] = (path, VARIANTS[name][1])
+                cases[name] = (path, VARIANTS[name].product)
             duplicate = root / "duplicate.pem"
             duplicate.write_bytes(plain.read_bytes() + cases["reject"][0].read_bytes())
             cases["duplicate"] = (duplicate, "restricted")

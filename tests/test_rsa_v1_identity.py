@@ -14,7 +14,7 @@ from tests.test_node_x509_native import tlv
 RSA_ENCRYPTION = bytes.fromhex("300d06092a864886f70d0101010500")
 
 
-def pkcs8_der(pkcs1_pem: bytes) -> bytes:
+def pkcs8_der(pkcs1_pem: bytes):
     lines = pkcs1_pem.strip().splitlines()
     if lines[0] != b"-----BEGIN RSA PRIVATE KEY-----" or lines[-1] != b"-----END RSA PRIVATE KEY-----":
         raise ValueError("expected a PEM PKCS#1 RSA private key")

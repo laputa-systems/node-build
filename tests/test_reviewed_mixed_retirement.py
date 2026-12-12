@@ -110,7 +110,7 @@ class ReviewedMixedRetirementTest(unittest.TestCase):
         for result in ((1, '', 'AssertionError'), (0, 'output', ''), (0, '', 'warning')):
             with self.subTest(result=result), patch.object(
                     ratchets, '_run_suite_command',
-                    side_effect=lambda args, source, timeout: self.command(args, source, timeout, result)):
+                    side_effect=lambda args, source, timeout, result=result: self.command(args, source, timeout, result)):
                 proved, report = ratchets.reviewed_retirements(self.source, self.root, self.suite)
                 self.assertEqual(proved, set())
                 for name in CASES:
