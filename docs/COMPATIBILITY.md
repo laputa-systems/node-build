@@ -22,9 +22,14 @@ built-in SQLite.
 
 ## Crypto served by the Rust shim (aarch64-apple-darwin)
 
-Prime generation, PKCS#12 parsing, SPKAC, custom engines, FIPS mode, and
-Node's secure heap controls are unavailable. Their `node:crypto` entry points
-throw `ERR_CRYPTO_UNSUPPORTED_OPERATION`. Prime checking remains available.
+Prime generation, PKCS#12 parsing, SPKAC, custom engines, and Node's secure
+heap controls are unavailable. Their `node:crypto` entry points throw
+`ERR_CRYPTO_UNSUPPORTED_OPERATION`. Prime checking remains available.
+FIPS mode is unavailable. As in stock Node built without FIPS,
+`crypto.getFips()` and the deprecated `crypto.fips` getter return 0, disabling
+FIPS mode is a no-op, and workers cannot call `crypto.setFips()`. Enabling FIPS
+mode throws `ERR_CRYPTO_UNSUPPORTED_OPERATION`; stock Node without a FIPS
+provider instead reports FIPS mode and then fails digests.
 While OpenSSL remains linked, a native addon can initialize its secure heap;
 internal OpenSSL-backed buffers retain their allocation provenance. V8 sandbox
 backing stores copy such buffers into V8-managed memory and clear the original.
@@ -38,7 +43,10 @@ unavailable. For these retired raw-key JWKs, a private/public mismatch with
 correctly sized fields reports `ERR_CRYPTO_UNSUPPORTED_OPERATION` rather than
 `ERR_CRYPTO_INVALID_JWK`. EC keys whose curve cannot be determined are rejected.
 OpenSSL configuration, legacy provider, FIPS, and secure heap startup options
-are rejected. `OPENSSL_CONF` is ignored. `--use-openssl-ca` remains available.
+are rejected. Stock Node without a FIPS provider aborts at startup with
+`--enable-fips` or `--force-fips` and accepts `--enable-fips-indicator-events`,
+which publishes no events without FIPS mode. `OPENSSL_CONF` is ignored.
+`--use-openssl-ca` remains available.
 
 In the development build the `node:crypto` and WebCrypto entry points below call
 `rust` (Graviola 0.4.4 and RustCrypto) through the numbered Node patches.

@@ -186,11 +186,14 @@ def expectations() -> dict[str, Expectation]:
         "retired-sm2-ecdh": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
         "retired-sm2-convert": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION"),
         "retired-sm2-gost-hidden": Served(frozenset(), "6f6b"),
+        **{f"fips-{name}-off": Served(frozenset(), "00") for name in (
+            "get", "set", "property-get", "property-set",
+        )},
         "retired-gost-keygen": refused("ERR_INVALID_ARG_VALUE"),
         "retired-gost-hash": refused(None),
         **{f"retired-{name}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION") for name in (
-            "prime-sync", "prime-async", "pkcs12", "key-store", "engine", "secure-heap", "fips-get", "fips-set",
-            "fips-property-get", "fips-property-set",
+            "prime-sync", "prime-async", "pkcs12", "key-store", "engine", "secure-heap", "fips-enable",
+            "fips-property-enable",
             "spkac-static-verifySpkac", "spkac-instance-verifySpkac",
             "spkac-static-exportPublicKey", "spkac-instance-exportPublicKey",
             "spkac-static-exportChallenge", "spkac-instance-exportChallenge",

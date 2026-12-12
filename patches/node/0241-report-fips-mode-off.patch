@@ -1,0 +1,45 @@
+--- a/lib/crypto.js
++++ b/lib/crypto.js
+@@ -37,6 +37,7 @@
+ 
+ const {
+   ERR_CRYPTO_UNSUPPORTED_OPERATION,
++  ERR_WORKER_UNSUPPORTED_OPERATION,
+ } = require('internal/errors').codes;
+ const constants = internalBinding('constants').crypto;
+ const { getOptionValue } = require('internal/options');
+@@ -134,6 +135,12 @@
+ function lazyWebCrypto() {
+   webcrypto ??= require('internal/crypto/webcrypto');
+   return webcrypto;
++}
++
++let ownsProcessState;
++function lazyOwnsProcessState() {
++  ownsProcessState ??= require('internal/worker').ownsProcessState;
++  return ownsProcessState;
+ }
+ 
+ // These helper functions are needed because the constructors can
+@@ -254,11 +261,16 @@
+ };
+ 
+ function getFips() {
+-  throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('FIPS');
+-}
+-
+-function setFips() {
+-  throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('FIPS');
++  return 0;
++}
++
++function setFips(val) {
++  if (!lazyOwnsProcessState()) {
++    throw new ERR_WORKER_UNSUPPORTED_OPERATION('Calling crypto.setFips()');
++  }
++  if (val) {
++    throw new ERR_CRYPTO_UNSUPPORTED_OPERATION('FIPS');
++  }
+ }
+ 
+ function getRandomValues(array) {

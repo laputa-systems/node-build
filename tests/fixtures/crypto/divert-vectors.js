@@ -315,10 +315,12 @@ async function main() {
   await run('retired-key-store', () => crypto.createPrivateKey(pathToFileURL(path.join(fixtures, 'test-key.pem'))));
   await run('retired-engine', () => crypto.setEngine('dynamic'));
   await run('retired-secure-heap', () => crypto.secureHeapUsed());
-  await run('retired-fips-get', () => crypto.getFips());
-  await run('retired-fips-set', () => crypto.setFips(0));
-  await run('retired-fips-property-get', () => crypto.fips);
-  await run('retired-fips-property-set', () => { crypto.fips = 0; });
+  await run('fips-get-off', () => Buffer.from([crypto.getFips()]));
+  await run('fips-set-off', () => { crypto.setFips(0); return Buffer.from([crypto.getFips()]); });
+  await run('fips-property-get-off', () => Buffer.from([crypto.fips]));
+  await run('fips-property-set-off', () => { crypto.fips = 0; return Buffer.from([crypto.getFips()]); });
+  await run('retired-fips-enable', () => crypto.setFips(1));
+  await run('retired-fips-property-enable', () => { crypto.fips = 1; });
   for (const name of ['verifySpkac', 'exportPublicKey', 'exportChallenge']) {
     await run(`retired-spkac-static-${name}`, () => crypto.Certificate[name](Buffer.from('invalid')));
     await run(`retired-spkac-instance-${name}`, () => new crypto.Certificate()[name](Buffer.from('invalid')));
