@@ -25,8 +25,12 @@ server.listen(0, '127.0.0.1', () => {
     server.close();
   });
   client.once('error', (error) => {
-    assert.equal(expected, 'restricted');
-    assert.match(error.message, /auxiliary trust restrictions/);
+    if (expected === 'rejected') {
+      assert.equal(error.code, 'INVALID_PURPOSE');
+    } else {
+      assert.equal(expected, 'restricted');
+      assert.match(error.message, /auxiliary trust restrictions/);
+    }
     server.close();
   });
 });

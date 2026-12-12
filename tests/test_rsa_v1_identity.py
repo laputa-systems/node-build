@@ -1,3 +1,4 @@
+import base64
 import os
 import subprocess
 import sys
@@ -8,6 +9,17 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 from buildsys import rustls_adapter
+from tests.test_node_x509_native import tlv
+
+RSA_ENCRYPTION = bytes.fromhex("300d06092a864886f70d0101010500")
+
+
+def pkcs8_der(pkcs1_pem: bytes) -> bytes:
+    lines = pkcs1_pem.strip().splitlines()
+    if lines[0] != b"-----BEGIN RSA PRIVATE KEY-----" or lines[-1] != b"-----END RSA PRIVATE KEY-----":
+        raise ValueError("expected a PEM PKCS#1 RSA private key")
+    pkcs1 = base64.b64decode(b"".join(lines[1:-1]), validate=True)
+    return tlv(0x30, tlv(0x02, b"\x00") + RSA_ENCRYPTION + tlv(0x04, pkcs1))
 
 
 class RsaV1IdentityTest(unittest.TestCase):
@@ -27,8 +39,7 @@ class RsaV1IdentityTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=scratch) as temp:
             der = Path(temp) / "key.der"
             binary = Path(temp) / "identity"
-            subprocess.run(["openssl", "pkcs8", "-topk8", "-nocrypt", "-in", str(key),
-                            "-outform", "DER", "-out", str(der)], check=True, timeout=30)
+            der.write_bytes(pkcs8_der(key.read_bytes()))
             subprocess.run([
                 "clang++", "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror",
                 "-fno-exceptions", "-fno-rtti", "-pthread", "-I", str(REPO_ROOT / "tls"),
@@ -68,6 +79,18 @@ class RsaV1IdentityTest(unittest.TestCase):
                     else:
                         self.assertNotEqual(report["client.error_code"], "0", report)
                         self.assertEqual(report["client.received"], "0", report)
+
+    def test_pkcs8_wrapper_matches_stock_export(self):
+        reference = os.environ.get("NODE_REFERENCE")
+        if not reference:
+            self.skipTest("NODE_REFERENCE is not set")
+        key = REPO_ROOT / "tests/fixtures/tls/rsa-v1-key.pem"
+        script = ("const crypto = require('node:crypto'), fs = require('node:fs'); "
+                  "process.stdout.write(crypto.createPrivateKey(fs.readFileSync(process.argv[1]))"
+                  ".export({type: 'pkcs8', format: 'der'}).toString('hex'));")
+        stock = subprocess.run([reference, "-e", script, str(key)], capture_output=True, text=True,
+                               check=True, timeout=30)
+        self.assertEqual(bytes.fromhex(stock.stdout), pkcs8_der(key.read_bytes()))
 
     def test_reference_node_accepts_matching_identity(self):
         reference = os.environ.get("NODE_REFERENCE")

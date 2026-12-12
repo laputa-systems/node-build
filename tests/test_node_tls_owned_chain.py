@@ -1,6 +1,5 @@
 import json
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -35,13 +34,11 @@ class OwnedTlsChainTest(unittest.TestCase):
     def test_repeated_slot_updates_keep_the_existing_wire_chain(self):
         binary = Path(os.environ.get('NODE_BUILD_TEST_BINARY', ROOT / 'build/src/node-v26.14.0/out/Release/node'))
         reference = os.environ.get('NODE_REFERENCE')
-        openssl = shutil.which('openssl')
-        if not binary.is_file() or not reference or not openssl:
-            self.skipTest('native Node, stock Node and openssl s_client are required')
+        if not binary.is_file() or not reference:
+            self.skipTest('native Node and stock Node are required')
         fixture = ROOT / 'tests/fixtures/tls/certificate-chain-replacement.cjs'
         env = os.environ.copy()
         env.pop('NODE_OPTIONS', None)
-        env.pop('OPENSSL_CONF', None)
         expected = []
         for kind in ('ec', 'rsa'):
             expected.extend([
@@ -54,7 +51,7 @@ class OwnedTlsChainTest(unittest.TestCase):
         product_expected[2][4] = 'SELF_SIGNED_CERT_IN_CHAIN'
         for node, result in ((reference, expected), (str(binary), product_expected)):
             with self.subTest(node=node):
-                actual = subprocess.check_output([node, str(fixture), openssl], env=env, text=True, timeout=30)
+                actual = subprocess.check_output([node, str(fixture)], env=env, text=True, timeout=30)
                 self.assertEqual(json.loads(actual), result)
 
     def test_strict_input_uses_owned_parser_and_other_input_falls_back(self):

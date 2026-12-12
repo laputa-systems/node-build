@@ -1,5 +1,4 @@
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -29,10 +28,9 @@ class NodeOwnedEcTest(unittest.TestCase):
                                         capture_output=True, text=True, timeout=30, check=False)
                 self.assertEqual(native.returncode, 0, f"{name}: {native.stderr}")
                 self.assertEqual(native.stdout, stock.stdout, name)
-            if shutil.which("openssl"):
-                subprocess.run([str(binary), str(ROOT / "tests/fixtures/crypto/ec-owned-tls.cjs")],
-                               cwd=ROOT, env={**env, "GRAVIOLA_SHIM_MARKER": str(marker)},
-                               check=True, timeout=30)
+            subprocess.run([str(binary), str(ROOT / "tests/fixtures/crypto/ec-owned-tls.cjs")],
+                           cwd=ROOT, env={**env, "GRAVIOLA_SHIM_MARKER": str(marker)},
+                           check=True, timeout=30)
             services = marker.read_text(encoding="utf-8").splitlines()
             for service in ("ec-generate", "ec-derive", "ec-sign-digest", "ec-verify-digest",
                             "ec-kem-encapsulate", "ec-kem-decapsulate"):
