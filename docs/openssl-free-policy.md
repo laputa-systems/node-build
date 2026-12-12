@@ -347,8 +347,15 @@ OpenSSL-specific engine errors. Their separate retirement checks require the
 exact stock failure and verify that both engine options reject with the owned
 unsupported-operation error, including when the native engine methods are
 absent. Ordinary secure-context creation remains available.
-The stock prime test mixes retired generation with retained primality checks,
-so it remains unresolved. Mixed cases are not qualified.
+A stock test that mixes retired and retained behavior qualifies only through
+named retired blocks: its exact stock failure lies in one of them, a product
+proof checks the retirement error of each, and the pinned stock file with
+only those line ranges removed passes cleanly on the same binary.
+`parallel/test-crypto-dh-stateless` removes its finite-field DH and X448
+blocks, and `parallel/test-crypto-keygen` removes secp256k1 generation and
+the unknown finite-field DH group check; their retained ECDH, X25519,
+key-type mismatch and parameter validation cases still run. The stock prime
+test has no such review and remains unresolved.
 
 The owned TLS verifier enforces the nine pinned Node SPKI distrust entries,
 including its public test fixture. A match in the selected chain yields

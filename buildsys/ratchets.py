@@ -7,6 +7,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
@@ -201,11 +202,38 @@ def _dsa_tap_failure(tap: str) -> bool:
     return _reviewed_tap_failure(tap, _DSA_TEST, _dsa_failure)
 
 
+@dataclass(frozen=True)
+class RetiredBlock:
+    name: str
+    first_line: int
+    last_line: int
+
+
+def _run_without_retired_blocks(source: Path, repo_root: Path, binary: Path, test_name: str,
+                                blocks: tuple[RetiredBlock, ...]) -> subprocess.CompletedProcess[str]:
+    lines = (source / "test" / f"{test_name}.js").read_text(encoding="utf-8").splitlines(keepends=True)
+    retired = {number for block in blocks for number in range(block.first_line, block.last_line + 1)}
+    if any(not 1 <= block.first_line <= block.last_line <= len(lines) for block in blocks):
+        raise RatchetError(f"retired block lies outside {test_name}")
+    scratch = repo_root / ".work" / "tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=scratch) as directory:
+        tests = Path(directory) / "test"
+        remainder = tests / f"{test_name}.js"
+        remainder.parent.mkdir(parents=True)
+        for shared in ("common", "fixtures"):
+            (tests / shared).symlink_to(source / "test" / shared, target_is_directory=True)
+        remainder.write_text("".join(line for number, line in enumerate(lines, 1) if number not in retired),
+                             encoding="utf-8")
+        return _run_suite_command([str(binary), str(remainder)], source, timeout=60)
+
+
 def _reviewed_case(source: Path, repo_root: Path, suite: SuiteResult, *,
                    test_name: str, source_sha256: str, proof_name: str, proof_sha256: str,
                    proof_output: str, failure: Callable[[str], bool],
                    tap_failure: Callable[[str], bool], label: str,
-                   test_args: tuple[str, ...] = (), proof_args: tuple[str, ...] = ()) -> tuple[set[str], dict[str, str]]:
+                   test_args: tuple[str, ...] = (), proof_args: tuple[str, ...] = (),
+                   retired_blocks: tuple[RetiredBlock, ...] = ()) -> tuple[set[str], dict[str, str]]:
     if test_name not in suite.failures:
         return set(), {}
     def unresolved(reason: str) -> tuple[set[str], dict[str, str]]:
@@ -231,12 +259,17 @@ def _reviewed_case(source: Path, repo_root: Path, suite: SuiteResult, *,
         product = _run_suite_command([str(suite.binary), *proof_args, str(proof)], source, timeout=30)
         if product.returncode != 0 or product.stdout != proof_output or product.stderr:
             return unresolved("product retirement proof did not pass cleanly")
+        if retired_blocks:
+            remainder = _run_without_retired_blocks(source, repo_root, suite.binary, test_name, retired_blocks)
+            if remainder.returncode != 0 or remainder.stdout or remainder.stderr:
+                return unresolved("stock test without its retired blocks did not pass cleanly")
         if (_sha256(suite.binary) != suite.binary_sha256 or _sha256(test_file) != source_sha256
                 or _sha256(proof) != proof_sha256):
             return unresolved("Node binary, stock test or product proof changed during qualification")
     except (RatchetError, OSError, subprocess.SubprocessError) as error:
         return unresolved(f"reviewed retirement check failed: {error}")
-    return {test_name}, {test_name: f"reviewed {label} retirement proved"}
+    removed = f" without {'; '.join(block.name for block in retired_blocks)}" if retired_blocks else ""
+    return {test_name}, {test_name: f"reviewed {label} retirement proved{removed}"}
 
 
 _DH_TEST = "parallel/test-crypto-keygen-dh-classic"
@@ -377,6 +410,57 @@ def _tls_engine_failure(output: str, test_name: str, call_site: str) -> bool:
     return len(lines) == len(patterns) and all(re.fullmatch(pattern, line) for pattern, line in zip(patterns, lines))
 
 
+_DH_STATELESS_TEST = "parallel/test-crypto-dh-stateless"
+_DH_STATELESS_SOURCE_SHA256 = "5a88f600f8432d1164ed6b1138b11e989e880151e768557271e866063653e6f2"
+_DH_STATELESS_PROOF_SHA256 = "440880d63e8445f4617b07cdbfbcb86615a67fa7ac7b655b74227724f437e3ac"
+_DH_STATELESS_PROOF = "reviewed-retirement:dh-stateless\n"
+_DH_STATELESS_RETIRED = (
+    RetiredBlock("finite-field DH key import, generation and agreement", 242, 416),
+    RetiredBlock("X448 agreement", 436, 450),
+    RetiredBlock("X448 key generation for error cases", 554, 554),
+    RetiredBlock("X448 and X25519 key-type mismatch", 604, 610),
+)
+
+
+def _dh_stateless_failure(output: str) -> bool:
+    pattern = (
+        r"(?s)^\s*node:internal/crypto/keys:\d+\s*\n"
+        r"\s*handle\.init\(kKeyTypePrivate, data, format \?\? null,\s*\n\s*\^\s*\n\s*"
+        r"Error(?: \[ERR_CRYPTO_UNSUPPORTED_OPERATION\])?: "
+        r"key algorithm is not supported by this Node\.js build\s*\n"
+        r"\s*at Object\.createPrivateKey \(node:internal/crypto/keys:\d+:\d+\)\s*\n"
+        r"\s*at Object\.<anonymous> \([^\n]*test-crypto-dh-stateless\.js:246:34\)\s*\n"
+        r"(?:\s*at [^\n]+\n)+\s*code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION'\s*\n"
+        r"\s*}\s*\n\s*Node\.js v26\.14\.0\s*$"
+    )
+    return re.fullmatch(pattern, output) is not None
+
+
+_KEYGEN_TEST = "parallel/test-crypto-keygen"
+_KEYGEN_SOURCE_SHA256 = "11d27e8f49d1f2a0e00ccddf7d647111589bc22600802708208ea8ae1daecec9"
+_KEYGEN_PROOF_SHA256 = "efa1aabe91dd109f62a588351fcefd11c6d2b91aa4935166876363ff0ee19a15"
+_KEYGEN_PROOF = "reviewed-retirement:keygen\n"
+_KEYGEN_RETIRED = (
+    RetiredBlock("secp256k1 key generation", 522, 536),
+    RetiredBlock("finite-field DH group lookup", 557, 565),
+)
+
+
+def _keygen_failure(output: str) -> bool:
+    pattern = (
+        r"(?s)^\s*node:internal/crypto/keygen:\d+\s*\n"
+        r"\s*return new EcKeyPairGenJob\(\s*\n\s*\^\s*\n\s*"
+        r"Error(?: \[ERR_CRYPTO_UNSUPPORTED_OPERATION\])?: "
+        r"elliptic curve is not supported by this Node\.js build\s*\n"
+        r"\s*at createJob \(node:internal/crypto/keygen:\d+:\d+\)\s*\n"
+        r"\s*at generateKeyPair \(node:internal/crypto/keygen:\d+:\d+\)\s*\n"
+        r"\s*at Object\.<anonymous> \([^\n]*test-crypto-keygen\.js:526:5\)\s*\n"
+        r"(?:\s*at [^\n]+\n)+\s*code: 'ERR_CRYPTO_UNSUPPORTED_OPERATION'\s*\n"
+        r"\s*}\s*\n\s*Node\.js v26\.14\.0\s*$"
+    )
+    return re.fullmatch(pattern, output) is not None
+
+
 def reviewed_retirements(source: Path, repo_root: Path, suite: SuiteResult) -> tuple[set[str], dict[str, str]]:
     dsa, dsa_report = _reviewed_case(
         source, repo_root, suite, test_name=_DSA_TEST, source_sha256=_DSA_SOURCE_SHA256,
@@ -396,8 +480,20 @@ def reviewed_retirements(source: Path, repo_root: Path, suite: SuiteResult) -> t
         proof_name="reviewed-tls-finished.cjs", proof_sha256=_TLS_FINISHED_PROOF_SHA256,
         proof_output=_TLS_FINISHED_PROOF, failure=_tls_finished_failure,
         tap_failure=_tls_finished_tap_failure, label="TLS finished")
-    proved = dsa | dh | aes_kw | tls_finished
-    report = dsa_report | dh_report | aes_kw_report | tls_finished_report
+    dh_stateless, dh_stateless_report = _reviewed_case(
+        source, repo_root, suite, test_name=_DH_STATELESS_TEST, source_sha256=_DH_STATELESS_SOURCE_SHA256,
+        proof_name="reviewed-dh-stateless.cjs", proof_sha256=_DH_STATELESS_PROOF_SHA256,
+        proof_output=_DH_STATELESS_PROOF, failure=_dh_stateless_failure,
+        tap_failure=partial(_reviewed_tap_failure, test_name=_DH_STATELESS_TEST, failure=_dh_stateless_failure),
+        label="finite-field DH and X448", retired_blocks=_DH_STATELESS_RETIRED)
+    keygen, keygen_report = _reviewed_case(
+        source, repo_root, suite, test_name=_KEYGEN_TEST, source_sha256=_KEYGEN_SOURCE_SHA256,
+        proof_name="reviewed-keygen.cjs", proof_sha256=_KEYGEN_PROOF_SHA256, proof_output=_KEYGEN_PROOF,
+        failure=_keygen_failure,
+        tap_failure=partial(_reviewed_tap_failure, test_name=_KEYGEN_TEST, failure=_keygen_failure),
+        label="secp256k1 and finite-field DH keygen", retired_blocks=_KEYGEN_RETIRED)
+    proved = dsa | dh | aes_kw | tls_finished | dh_stateless | keygen
+    report = dsa_report | dh_report | aes_kw_report | tls_finished_report | dh_stateless_report | keygen_report
     for name, (source_hash, call_site) in _TLS_ENGINE_TESTS.items():
         failure = partial(_tls_engine_failure, test_name=name, call_site=call_site)
         engine, engine_report = _reviewed_case(
