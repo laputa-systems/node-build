@@ -28,11 +28,13 @@ DRIVER_SOURCE = "tests/tls/loopback.cc"
 FIXTURES = Path("tests") / "fixtures" / "tls"
 RUN_TIMEOUT = 60
 
-# `rustc --print native-static-libs` for the pinned native targets.
+# `rustc --print native-static-libs` for the pinned native targets. Its musl
+# `-lunwind` names the toolchain's self-contained libunwind.a, which
+# host_libraries() links by path because the Alpine build image has no libunwind.
 SYSTEM_LIBRARIES = {
     "aarch64-apple-darwin": ("-framework", "Security", "-framework", "CoreFoundation", "-liconv"),
-    "aarch64-unknown-linux-musl": ("-lunwind", "-lc"),
-    "x86_64-unknown-linux-musl": ("-lunwind", "-lc"),
+    "aarch64-unknown-linux-musl": ("-lc",),
+    "x86_64-unknown-linux-musl": ("-lc",),
 }
 
 
@@ -60,11 +62,20 @@ def host_target() -> str | None:
 
 
 def host_libraries() -> tuple[str, ...] | None:
-    return SYSTEM_LIBRARIES.get(host_target())
+    target = host_target()
+    if target is None:
+        return None
+    if target.endswith("-linux-musl"):
+        try:
+            unwind = crypto_shim.self_contained_unwind(target)
+        except crypto_shim.CryptoShimError as error:
+            raise AdapterError(str(error)) from error
+        return (str(unwind), *SYSTEM_LIBRARIES[target])
+    return SYSTEM_LIBRARIES[target]
 
 
 def unavailable_reason(repo_root: Path) -> str | None:
-    if host_libraries() is None:
+    if host_target() is None:
         return (f"rustls adapter requires a supported native Darwin or musl target, "
                 f"not {platform.system()} {platform.machine()} ({platform.libc_ver()[0] or 'unknown libc'})")
     if shutil.which("clang++") is None:

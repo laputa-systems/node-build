@@ -252,13 +252,17 @@ class LoopbackTest(unittest.TestCase):
 
 class HarnessTest(unittest.TestCase):
     def test_native_target_selects_archive_and_system_libraries(self):
+        def unwind(target):
+            return Path(f"/sysroot/lib/rustlib/{target}/lib/self-contained/libunwind.a")
+
         for target, libc, expected in (
             ("aarch64-apple-darwin", ("", ""), ("-framework", "Security", "-framework", "CoreFoundation", "-liconv")),
-            ("aarch64-unknown-linux-musl", ("musl", "1.2.6"), ("-lunwind", "-lc")),
-            ("x86_64-unknown-linux-musl", ("musl", "1.2.6"), ("-lunwind", "-lc")),
+            ("aarch64-unknown-linux-musl", ("musl", "1.2.6"), (str(unwind("aarch64-unknown-linux-musl")), "-lc")),
+            ("x86_64-unknown-linux-musl", ("musl", "1.2.6"), (str(unwind("x86_64-unknown-linux-musl")), "-lc")),
         ):
             with self.subTest(target=target), patch.object(rustls_adapter.targets, "native_target", return_value=SimpleNamespace(triple=target)), \
-                    patch.object(rustls_adapter.platform, "libc_ver", return_value=libc):
+                    patch.object(rustls_adapter.platform, "libc_ver", return_value=libc), \
+                    patch.object(rustls_adapter.crypto_shim, "self_contained_unwind", side_effect=unwind):
                 self.assertEqual(rustls_adapter.host_libraries(), expected)
                 self.assertEqual(rustls_adapter.archive_path(REPO_ROOT),
                                  REPO_ROOT / "build" / "crypto-shim" / target / "libgraviola_node_shim.a")

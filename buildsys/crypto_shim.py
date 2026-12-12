@@ -862,6 +862,16 @@ def _llvm_tool(env: dict[str, str], name: str) -> Path:
     return tool
 
 
+def self_contained_unwind(triple: str) -> Path:
+    env = dict(os.environ)
+    env["RUSTUP_TOOLCHAIN"] = TOOLCHAIN
+    sysroot = _run(["rustc", "--print", "sysroot"], Path.cwd(), env, "rustc --print sysroot").strip()
+    archive = Path(sysroot) / "lib" / "rustlib" / triple / "lib" / "self-contained" / "libunwind.a"
+    if not archive.is_file():
+        raise CryptoShimError(f"pinned toolchain has no self-contained libunwind for {triple}: {archive}")
+    return archive
+
+
 def _check_toolchain_identity(env: dict[str, str], toolchain: str) -> None:
     sysroot = _run(["rustc", "--print", "sysroot"], Path.cwd(), env, "rustc --print sysroot").strip()
     version = _run(["rustc", "-vV"], Path.cwd(), env, "rustc -vV")
