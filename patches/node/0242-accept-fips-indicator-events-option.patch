@@ -1,0 +1,27 @@
+--- a/src/node_options-inl.h
++++ b/src/node_options-inl.h
+@@ -395,8 +395,8 @@
+ 
+     if (name == "--openssl-config" || name == "--openssl-shared-config" ||
+         name == "--openssl-legacy-provider" || name == "--enable-fips" ||
+-        name == "--enable-fips-indicator-events" || name == "--force-fips" ||
+-        name == "--secure-heap" || name == "--secure-heap-min") {
++        name == "--force-fips" || name == "--secure-heap" ||
++        name == "--secure-heap-min") {
+       errors->push_back(name + " is not supported by this Node.js build");
+       break;
+     }
+--- a/src/node_options.cc
++++ b/src/node_options.cc
+@@ -1728,6 +1728,11 @@
+   AddOption("[ssl_openssl_cert_store]", "", BOOL_FIELD(ssl_openssl_cert_store));
+   Implies("--use-openssl-ca", "[ssl_openssl_cert_store]");
+   ImpliesNot("--use-bundled-ca", "[ssl_openssl_cert_store]");
++  AddOption("--enable-fips-indicator-events",
++            "publish FIPS indicator results to the "
++            "crypto.fips.indicator diagnostics channel",
++            BOOL_FIELD(enable_fips_indicator_events),
++            kAllowedInEnvvar);
+ #endif  // HAVE_OPENSSL
+   AddOption("--use-largepages",
+             "This option is no longer supported and a no-op. It still accepts"

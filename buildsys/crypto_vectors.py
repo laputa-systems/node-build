@@ -133,8 +133,10 @@ def expectations() -> dict[str, Expectation]:
         "aes-256-cbc-bad-padding": refused("ERR_OSSL_BAD_DECRYPT", "aes-256-cbc"),
         **{f"retired-option-{name}-{source}": refused("ERR_CRYPTO_UNSUPPORTED_OPERATION")
            for name in ("openssl-config", "openssl-shared-config", "openssl-legacy-provider", "enable-fips",
-                        "enable-fips-indicator-events", "force-fips", "secure-heap", "secure-heap-min",
-                        "normalized", "negated") for source in ("argv", "env")},
+                        "force-fips", "secure-heap", "secure-heap-min", "normalized", "negated")
+           for source in ("argv", "env")},
+        **{f"fips-indicator-events-option-accepted-{source}": Served(frozenset(), "6f6b")
+           for source in ("argv", "env")},
         "openssl-config-env-ignored": Served(frozenset(), "6f6b"),
         "openssl-ca-option-accepted": Served(frozenset(), "6f6b"),
         "retired-options-hidden": Served(frozenset(), "6f6b"),

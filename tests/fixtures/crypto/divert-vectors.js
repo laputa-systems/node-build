@@ -330,7 +330,6 @@ async function main() {
     ['openssl-shared-config', '--openssl-shared-config'],
     ['openssl-legacy-provider', '--openssl-legacy-provider'],
     ['enable-fips', '--enable-fips'],
-    ['enable-fips-indicator-events', '--enable-fips-indicator-events'],
     ['force-fips', '--force-fips=provider'],
     ['secure-heap', '--secure-heap=0'],
     ['secure-heap-min', '--secure-heap-min=2'],
@@ -360,6 +359,17 @@ async function main() {
     if (child.status !== 0) throw Object.assign(new Error(child.stderr), { code: 'OPENSSL_CONFIG_LOADED' });
     return Buffer.from('ok');
   });
+  for (const source of ['argv', 'env']) {
+    await run(`fips-indicator-events-option-accepted-${source}`, () => {
+      const option = '--enable-fips-indicator-events';
+      const child = spawnSync(process.execPath, source === 'argv' ? [option, '-e', ''] : ['-e', ''], {
+        encoding: 'utf8', timeout: 10000,
+        env: { ...process.env, OPENSSL_CONF: '', NODE_OPTIONS: source === 'env' ? option : '' },
+      });
+      if (child.status !== 0) throw Object.assign(new Error(child.stderr), { code: 'FIPS_INDICATOR_OPTION_REJECTED' });
+      return Buffer.from('ok');
+    });
+  }
   await run('openssl-ca-option-accepted', () => {
     const child = spawnSync(process.execPath, ['--use-openssl-ca', '-e', ''], {
       encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_OPTIONS: '', OPENSSL_CONF: '' },
@@ -369,12 +379,13 @@ async function main() {
   });
   await run('retired-options-hidden', () => {
     const options = ['--openssl-config', '--openssl-shared-config', '--openssl-legacy-provider', '--enable-fips',
-      '--enable-fips-indicator-events', '--force-fips', '--secure-heap', '--secure-heap-min'];
+      '--force-fips', '--secure-heap', '--secure-heap-min'];
     const help = spawnSync(process.execPath, ['--help'], {
       encoding: 'utf8', timeout: 10000, env: { ...process.env, NODE_OPTIONS: '' },
     });
+    const listed = new Set(help.stdout.match(/--[\w-]+/g));
     if (help.status !== 0 || options.some((option) => process.allowedNodeEnvironmentFlags.has(option) ||
-                                                     help.stdout.includes(option))) {
+                                                     listed.has(option))) {
       throw Object.assign(new Error('retired option is listed'), { code: 'RETIRED_OPTION_LISTED' });
     }
     return Buffer.from('ok');

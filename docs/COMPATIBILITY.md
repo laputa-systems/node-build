@@ -43,9 +43,10 @@ unavailable. For these retired raw-key JWKs, a private/public mismatch with
 correctly sized fields reports `ERR_CRYPTO_UNSUPPORTED_OPERATION` rather than
 `ERR_CRYPTO_INVALID_JWK`. EC keys whose curve cannot be determined are rejected.
 OpenSSL configuration, legacy provider, FIPS, and secure heap startup options
-are rejected. Stock Node without a FIPS provider aborts at startup with
-`--enable-fips` or `--force-fips` and accepts `--enable-fips-indicator-events`,
-which publishes no events without FIPS mode. `OPENSSL_CONF` is ignored.
+are rejected; stock Node without a FIPS provider aborts at startup with
+`--enable-fips` or `--force-fips`. As in stock Node without FIPS mode,
+`--enable-fips-indicator-events` is accepted and publishes no events.
+`OPENSSL_CONF` is ignored.
 `--use-openssl-ca` remains available.
 
 In the development build the `node:crypto` and WebCrypto entry points below call
