@@ -6,6 +6,11 @@ are relative to the extracted Node source. ICU4X coverage means the
 ECMA-402 parity. Freeze stock Node behavior and report small-ICU locale
 differences for each port; generate only the locked data markers it needs.
 
+The owner stopped this migration at its landed state on 2026-12-13 (see the
+[roadmap](roadmap.md#icu-icu4x-integration-fnd4-closed)). The order below is
+not scheduled; it remains the inventory of ICU4C entry points for a port that
+a named Manganese consumer needs.
+
 ## Migration order
 
 | Order and surface | Remaining ICU4C entry points and owners | ICU4X coverage and what remains to do |
