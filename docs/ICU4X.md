@@ -102,7 +102,10 @@ for the requested target. Put `rustup`, `kache` (with its companion
 `kache-engine`), and the target's native toolchain on `PATH`. On Linux the
 build uses `mold` to link Node and its snapshot tools. It keeps the dynamic
 symbol table but omits debug sections and the regular symbol table to meet
-the compressed size budget. The release workflow provisions these tools
+the compressed size budget. macOS packaging strips local symbols after
+checking the installed binary against the build receipt. `strip -x` preserves
+the private extern Node-API exports that addons resolve dynamically. The
+release workflow provisions these tools
 before building. `make build` fetches the locked inputs and builds the Node
 product; `make verify` checks the packaged binary against the frozen Segmenter
 and the normalization, casing, scalar Unicode property, RegExp and

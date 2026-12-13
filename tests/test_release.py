@@ -327,6 +327,44 @@ class PackageRecordTest(unittest.TestCase):
             package.package(self.root, TRIPLE, self.source)
         self.assert_unpublished()
 
+    def test_strip_local_symbols_applies_only_to_macos_images(self):
+        image = self.root / "bin" / "node"
+        image.parent.mkdir(parents=True)
+        image.write_bytes(b"fixture binary")
+        completed = subprocess.CompletedProcess([], 0, "", "")
+        with patch.object(package.subprocess, "run", return_value=completed) as run:
+            package.strip_local_symbols(image, family="macos")
+        run.assert_called_once_with(["strip", "-x", str(image)], capture_output=True, text=True, check=False, timeout=60)
+        with patch.object(package.subprocess, "run") as run:
+            package.strip_local_symbols(image, family="linux-musl")
+        run.assert_not_called()
+        failed = subprocess.CompletedProcess([], 9, "", "not a Mach-O")
+        with (
+            patch.object(package.subprocess, "run", return_value=failed),
+            self.assertRaisesRegex(package.PackageError, "strip failed"),
+        ):
+            package.strip_local_symbols(image, family="macos")
+
+    def test_packaging_strips_macos_binary_before_hardening(self):
+        self.receipt.write_text(self.valid_receipt, encoding="utf-8")
+        events = []
+
+        def stripped(image, *, family):
+            events.append(("strip", image, family))
+
+        def hardened(*args, **kwargs):
+            events.append(("hardening", args[0], kwargs["family"]))
+            return self.hardening
+
+        self.report.side_effect = hardened
+        with (
+            patch.object(package, "strip_local_symbols", side_effect=stripped) as strip,
+            patch.object(validate_product, "validate_install_tree", return_value=[self.finding]),
+        ):
+            package.package(self.root, TRIPLE, self.source)
+        strip.assert_called_once_with(self.node, family="macos")
+        self.assertEqual(events, [("strip", self.node, "macos"), ("hardening", self.stage, "macos")])
+
     def test_packaging_links_receipt_and_archive(self):
         self.receipt.write_text(self.valid_receipt, encoding="utf-8")
         for relative in ("share/doc/readme", "lib/node_modules/npm/index.js", "bin/npm", "bin/npx", "lib/temp.pyc"):
@@ -335,6 +373,7 @@ class PackageRecordTest(unittest.TestCase):
             item.write_bytes(b"unshipped file")
         epoch = 1_700_000_000
         with (
+            patch.object(package, "strip_local_symbols"),
             patch.object(validate_product, "validate_install_tree", return_value=[self.finding]) as validate,
             patch.dict(os.environ, {"SOURCE_DATE_EPOCH": str(epoch)}),
         ):

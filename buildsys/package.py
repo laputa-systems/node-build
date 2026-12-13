@@ -63,6 +63,16 @@ def prune_to_contract(install_root: Path) -> list[str]:
     return removed
 
 
+def strip_local_symbols(image: Path, *, family: str) -> None:
+    if family != "macos":
+        return
+    completed = subprocess.run(
+        ["strip", "-x", str(image)], capture_output=True, text=True, check=False, timeout=60,
+    )
+    if completed.returncode != 0:
+        raise PackageError(f"strip failed for {image}: {completed.stderr.strip()}")
+
+
 def write_hardening_report(
     install_root: Path, machine: str, deployment_target: str, destination: Path, *, family: str
 ) -> dict:
@@ -128,6 +138,7 @@ def package(repo_root: Path, triple: str, source: Path) -> dict:
     installed_node = install_root / "bin" / "node"
     if not installed_node.is_file() or hashing.sha256_file(installed_node) != binary_digest:
         raise PackageError(f"installed node does not match build receipt; rebuild: {installed_node}")
+    strip_local_symbols(installed_node, family=wanted.family)
     shutil.copyfile(source / "LICENSE", install_root / "LICENSE")
     removed = prune_to_contract(install_root)
     report = write_hardening_report(
