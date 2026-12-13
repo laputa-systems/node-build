@@ -310,6 +310,7 @@ class PackageRecordTest(unittest.TestCase):
         self.receipt.write_text(self.valid_receipt, encoding="utf-8")
         failure = validate_product.ProductFinding("fixture-layout", False, "missing")
         with (
+            patch.object(package, "strip_local_symbols"),
             patch.object(validate_product, "validate_install_tree", return_value=[failure]),
             self.assertRaisesRegex(validate_product.GateError, "fixture-layout"),
         ):
@@ -321,6 +322,7 @@ class PackageRecordTest(unittest.TestCase):
             return [self.finding]
 
         with (
+            patch.object(package, "strip_local_symbols"),
             patch.object(validate_product, "validate_install_tree", side_effect=change_receipt),
             self.assertRaisesRegex(package.PackageError, "build receipt changed while packaging"),
         ):
