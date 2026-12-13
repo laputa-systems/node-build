@@ -114,6 +114,26 @@ impl PluralRules {
     pub(crate) fn category(&self, operands: &[f64; 7]) -> PluralCategory {
         CATEGORIES[self.select(operands) as usize]
     }
+
+    fn range_category_index(&self, first: &[f64; 7], second: &[f64; 7]) -> u32 {
+        let start = self.select(first);
+        let end = self.select(second);
+        let pair = UnvalidatedPluralRange::from_range(
+            CATEGORIES[start as usize].into(),
+            CATEGORIES[end as usize].into(),
+        );
+        let Some(category) = self.ranges.get().ranges.get_copied(&pair) else {
+            return OTHER;
+        };
+        CATEGORIES
+            .iter()
+            .position(|&item| item == category.into())
+            .map_or(OTHER, |index| index as u32)
+    }
+
+    pub(crate) fn range_category(&self, first: &[f64; 7], second: &[f64; 7]) -> PluralCategory {
+        CATEGORIES[self.range_category_index(first, second) as usize]
+    }
 }
 
 /// Returns a new rule set, or null if the input or baked data is invalid.
@@ -203,18 +223,8 @@ pub unsafe extern "C" fn node_icu4x_plural_select(
             return start;
         }
         // SAFETY: the caller keeps the optional non-null second vector readable.
-        let end = rules.select(unsafe { &*second });
-        let pair = UnvalidatedPluralRange::from_range(
-            CATEGORIES[start as usize].into(),
-            CATEGORIES[end as usize].into(),
-        );
-        let Some(category) = rules.ranges.get().ranges.get_copied(&pair) else {
-            return OTHER;
-        };
-        CATEGORIES
-            .iter()
-            .position(|&item| item == category.into())
-            .map_or(OTHER, |i| i as u32)
+        let second = unsafe { &*second };
+        rules.range_category_index(first, second)
     })
     .unwrap_or(u32::MAX)
 }

@@ -44,6 +44,18 @@ typedef struct {
   uint8_t exponent_interval;
 } node_icu4x_digit_options;
 
+typedef struct {
+  uint8_t style;
+  uint8_t notation;
+  uint8_t compact_display;
+  uint8_t currency_display;
+  uint8_t currency_sign;
+  uint8_t unit_display;
+  uint8_t currency[3];
+  uint8_t unit_len;
+  uint8_t unit[64];
+} node_icu4x_style_options;
+
 enum {
   NODE_ICU4X_NUMBER_LITERAL,
   NODE_ICU4X_NUMBER_INTEGER,
@@ -59,15 +71,32 @@ enum {
   NODE_ICU4X_NUMBER_NAN,
   NODE_ICU4X_NUMBER_INFINITY,
   NODE_ICU4X_NUMBER_APPROXIMATELY_SIGN,
+  NODE_ICU4X_NUMBER_COMPACT,
+  NODE_ICU4X_NUMBER_CURRENCY,
+  NODE_ICU4X_NUMBER_UNIT,
 };
 
-typedef void (*node_icu4x_decimal_part)(void*, uint8_t, uint8_t, const char*, size_t);
-bool node_icu4x_format_decimal(
+typedef struct NodeIcu4xNumber NodeIcu4xNumber;
+typedef struct {
+  const char* text;
+  size_t text_len;
+  double numeric;
+  bool is_number;
+} node_icu4x_number_input;
+enum {
+  NODE_ICU4X_NUMBER_TEXT,
+  NODE_ICU4X_NUMBER_PARTS,
+};
+typedef void (*node_icu4x_number_part)(void*, uint8_t, uint8_t, const char*, size_t);
+
+NodeIcu4xNumber* node_icu4x_number_new(
     const char* locale, size_t locale_len, const node_icu4x_digit_options* digits,
-    uint8_t grouping, uint8_t sign, const char* input, size_t input_len,
-    double numeric_input,
-    const char* end, size_t end_len, double numeric_end,
-    node_icu4x_decimal_part emit, void* context);
+    const node_icu4x_style_options* style, uint8_t grouping, uint8_t sign);
+void node_icu4x_number_drop(NodeIcu4xNumber* formatter);
+bool node_icu4x_number_format(
+    const NodeIcu4xNumber* formatter, const node_icu4x_number_input* input,
+    const node_icu4x_number_input* end, uint8_t output,
+    node_icu4x_number_part emit, void* context);
 
 typedef void (*node_icu4x_datetime_part)(void*, const char*, size_t,
                                         const char*, size_t);

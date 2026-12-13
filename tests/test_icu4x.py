@@ -98,7 +98,46 @@ class ICU4XProducerTest(unittest.TestCase):
             )
             archive.writestr(
                 "cldr-numbers-full/main/en/currencies.json",
-                '{"main":{"en":{"numbers":{"currencies":{"USD":{"displayName":"US Dollar"}}}}}}',
+                '{"main":{"en":{"numbers":{"currencies":{"USD":{"displayName":"US Dollar",'
+                '"displayName-count-one":"US dollar","displayName-count-other":"US dollars",'
+                '"symbol":"$","symbol-alt-narrow":"$"}}}}}}',
+            )
+            archive.writestr(
+                "cldr-numbers-full/main/en/numbers.json",
+                json.dumps({"main": {"en": {"numbers": {
+                    "decimalFormats-numberSystem-latn": {
+                        "standard": "#,##0.###",
+                        "short": {"decimalFormat": {
+                            "1000-count-one": "0K", "1000-count-other": "0K",
+                        }},
+                        "long": {"decimalFormat": {
+                            "1000-count-one": "0 thousand", "1000-count-other": "0 thousand",
+                        }},
+                    },
+                    "currencyFormats-numberSystem-latn": {
+                        "standard": "¤#,##0.00",
+                        "accounting": "¤#,##0.00;(¤#,##0.00)",
+                        "short": {"standard": {
+                            "1000-count-one": "¤0K", "1000-count-other": "¤0K",
+                        }},
+                        "unitPattern-count-one": "{0} {1}",
+                        "unitPattern-count-other": "{0} {1}",
+                    },
+                }}}}),
+            )
+            archive.writestr(
+                "cldr-units-full/main/en/units.json",
+                json.dumps({"main": {"en": {"units": {
+                    width: {
+                        "per": {"compoundUnitPattern": "{0} per {1}"},
+                        "length-meter": {
+                            "unitPattern-count-one": "{0} meter",
+                            "unitPattern-count-other": "{0} meters",
+                            "perUnitPattern": "{0} per meter",
+                        },
+                    }
+                    for width in ("long", "short", "narrow")
+                }}}}),
             )
             for locale, fields in (
                 ("und", {field: {"displayName": field} for field in icu4x.display_fields.FIELDS}),
@@ -249,6 +288,12 @@ class ICU4XProducerTest(unittest.TestCase):
         self.assertNotIn("roman", digits)
         affixes = result.with_name("number_affixes.rs").read_text(encoding="utf-8")
         self.assertIn('(("fr", "latn"), Affixes("#,##0 %", "%", "E", "∞", "NaN", "~", "{0}–{1}"))', affixes)
+        number_format = result.with_name("number_format_data.rs").read_text(encoding="utf-8")
+        self.assertIn('("latn", NumberSystemPatterns("#,##0.###", "¤#,##0.00"', number_format)
+        self.assertIn('("USD", CurrencyNames(Some("$"), Some("$")', number_format)
+        self.assertIn('(3, -3, ["0K"', number_format)
+        self.assertIn('("meter", UnitPatterns(', number_format)
+        self.assertIn('Some("{0} per meter")', number_format)
         ranges = result.with_name("date_range_patterns.rs").read_text(encoding="utf-8")
         self.assertIn('("fr", "{0} au {1}")', ranges)
         names = result.with_name("display_locale_names.rs").read_text()

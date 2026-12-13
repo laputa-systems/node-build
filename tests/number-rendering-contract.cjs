@@ -24,6 +24,10 @@ const presentation = [
   { notation: 'compact', compactDisplay: 'long' },
   ...[false, 'auto', 'always', 'min2'].map(useGrouping =>
     ({ useGrouping, minimumIntegerDigits: 5 })),
+  ...['auto', 'always', 'min2'].map(useGrouping => ({
+    notation: 'compact', compactDisplay: 'short', useGrouping,
+    minimumIntegerDigits: 4, minimumSignificantDigits: 2, maximumSignificantDigits: 2,
+  })),
   ...['auto', 'always', 'exceptZero', 'negative', 'never'].map(signDisplay =>
     ({ signDisplay, maximumFractionDigits: 1 })),
   { numberingSystem: 'arabext', minimumFractionDigits: 2 },
@@ -37,6 +41,7 @@ const pairs = [
   [1, 1], [1.0001, 1.0002], [-0.001, -0.002], [-0, 0], [-1, 2],
   [1234.56, 999500], [2, 1], [-Infinity, 1], [1, Infinity],
   ['9007199254740993.1', 9007199254740994n], [NaN, 1], [1, NaN],
+  ['+1', 1], ['1.0', 1], ['1e0', 1], ['+0', 0], ['-0', 0], ['-0.01', 0],
 ];
 
 function capture(fn) {
@@ -68,6 +73,21 @@ const hashes = Object.fromEntries(locales.map(locale => {
           capture(() => formatter.formatRangeToParts(start, end))]);
       }
     }
+  }
+  const boundary = capture(() => new Intl.NumberFormat(locale, {
+    notation: 'scientific', maximumSignificantDigits: 4,
+  }));
+  if (!(boundary instanceof Intl.NumberFormat)) {
+    update(boundary);
+  } else {
+    for (const value of ['1e-32768', '1e-32769']) {
+      update(['fixed-decimal-boundary', value,
+        capture(() => boundary.format(value)),
+        capture(() => boundary.formatToParts(value))]);
+    }
+    update(['fixed-decimal-boundary-range',
+      capture(() => boundary.formatRange('1e-32768', '1e-32769')),
+      capture(() => boundary.formatRangeToParts('1e-32768', '1e-32769'))]);
   }
   return [locale, hash.digest('hex')];
 }));

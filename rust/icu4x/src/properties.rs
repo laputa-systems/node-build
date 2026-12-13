@@ -21,6 +21,10 @@ fn category(codepoint: u32) -> Option<GeneralCategory> {
         .as_ref().ok()?.as_borrowed().get32(codepoint))
 }
 
+pub(crate) fn general_category(codepoint: char) -> Option<GeneralCategory> {
+    category(codepoint as u32)
+}
+
 fn has_property(property: u32, codepoint: u32) -> Option<bool> {
     use GeneralCategory::*;
 

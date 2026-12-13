@@ -133,7 +133,7 @@
 +      if (static_cast<size_t>(count) <= arraysize(stack_output)) {
 +        output.assign(stack_output, stack_output + count);
 +      } else {
-+        output.resize(count);
++        output.resize(static_cast<size_t>(count));
 +        CHECK_EQ(count, node_icu4x_normalize(mode, units, length,
 +                                            output.data(), output.size()));
 +      }

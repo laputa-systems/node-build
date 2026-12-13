@@ -7,12 +7,13 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 
 from buildlib import hashing, locks
 
-from buildsys import icu4x, inputs, recipes, regexp_data, temporal_data
+from buildsys import bootstrap, icu4x, inputs, recipes, regexp_data, temporal_data
 from buildsys.product import NODE_VERSION
 from buildsys.release import clean_build_revision
 
@@ -236,6 +237,109 @@ def fetch_sources(repo_root: Path) -> list[Path]:
         raise BuildError(str(error)) from error
 
 
+def _segmenter_patches() -> tuple[Path, ...]:
+    return (GRAPHEME_PATCH, SEGMENTER_PATCH)
+
+
+def _post_segmenter_patches() -> tuple[Path, ...]:
+    return (
+        NORMALIZATION_PATCH, CASING_PATCH, PROPERTIES_PATCH, REGEXP_PATCH,
+        COLLATION_PATCH, LIST_PATCH, PLURAL_PATCH, RELATIVE_PATCH, NUMBER_PATCH,
+        ROUNDING_PATCH, DURATION_PATCH, DISPLAY_NAMES_PATCH,
+        DISPLAY_REGION_CALENDAR_PATCH, DISPLAY_LANGUAGE_PATCH,
+        TEMPORAL_ZONEINFO_PATCH, TRACING_PATCH, COLLATION_KEYWORDS_PATCH,
+        TRANSCODE_PATCH, LEGACY_BREAK_PATCH, LOCALE_PATCH, LOCALE_MATCH_PATCH,
+        TEMPORAL_LEGACY_PATCH, DEFAULT_TIMEZONE_PATCH, LOCALE_METADATA_PATCH,
+        NUMBER_RENDERING_PATCH, DATETIME_RENDERING_PATCH, DATETIME_RANGE_PATCH,
+        SERVICE_INVENTORIES_PATCH,
+    )
+
+
+def _patch_series() -> tuple[Path, ...]:
+    return (*_segmenter_patches(), *_post_segmenter_patches())
+
+
+def _patch_controlled_files(source: Path, patches: tuple[Path, ...]) -> set[str]:
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": str(source.resolve().parent)}
+    files = set()
+    for patch in patches:
+        try:
+            completed = subprocess.run(
+                ["git", "apply", "--numstat", patch],
+                cwd=source, env=env, capture_output=True, text=True, check=False, timeout=60,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise BuildError(f"could not inspect {patch.name}: {error}") from error
+        if completed.returncode != 0:
+            raise BuildError(f"could not inspect {patch.name}: {completed.stderr}")
+        for line in completed.stdout.splitlines():
+            fields = line.split("\t")
+            if len(fields) < 3:
+                continue
+            path = fields[-1]
+            if " => " in path:
+                raise BuildError(f"rename in {patch.name} is unsupported: {path}")
+            files.add(path)
+    return files
+
+
+def _extract_archive_files(archive: Path, version: str, files: set[str], output: Path) -> None:
+    remaining = set(files)
+    prefix = f"node-v{version}/"
+    try:
+        with tarfile.open(archive, "r:gz") as package:
+            for member in package:
+                if not member.isreg() or not member.name.startswith(prefix):
+                    continue
+                relative = member.name[len(prefix):]
+                if relative not in remaining:
+                    continue
+                source = package.extractfile(member)
+                if source is None:
+                    raise BuildError(f"unreadable source archive member: {member.name}")
+                destination = output / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with source, destination.open("wb") as target:
+                    shutil.copyfileobj(source, target)
+                remaining.remove(relative)
+                if not remaining:
+                    break
+    except (OSError, tarfile.TarError) as error:
+        raise BuildError(f"could not inspect source archive {archive}: {error}") from error
+
+
+def _patch_stack_current(
+    repo_root: Path, source: Path, triple: str, archive: Path, version: str,
+    patches: tuple[Path, ...],
+) -> bool:
+    product_patches = HELP_PATCHES + ICU_PATCHES + (
+        PRODUCT_PATCHES if triple == "aarch64-apple-darwin" else ()
+    )
+    files = _patch_controlled_files(source, patches)
+    files.update(relative for relative, _, _ in product_patches)
+    scratch_parent = repo_root / ".work" / "tmp"
+    try:
+        scratch_parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="patch-stack-", dir=scratch_parent) as scratch_name:
+            scratch = Path(scratch_name)
+            for relative in files:
+                (scratch / relative).parent.mkdir(parents=True, exist_ok=True)
+            _extract_archive_files(archive, version, files, scratch)
+            apply_product_patches(scratch, triple)
+            for patch in patches:
+                _apply_patch(scratch, patch)
+            for relative in files:
+                expected = scratch / relative
+                actual = source / relative
+                if expected.is_file() != actual.is_file():
+                    return False
+                if expected.is_file() and expected.read_bytes() != actual.read_bytes():
+                    return False
+            return True
+    except OSError as error:
+        raise BuildError(f"could not validate the patch stack: {error}") from error
+
+
 def ensure_extracted(repo_root: Path, triple: str) -> Path:
     entry = locks.load_sources(repo_root / "sources.lock.json").get("node")
     archive = cached_source(repo_root, entry)
@@ -257,35 +361,14 @@ def ensure_extracted(repo_root: Path, triple: str) -> Path:
     apply_product_patches(target, triple)
     if stack_marker.is_file() and stack_marker.read_bytes() == stack_fingerprint:
         return target
+    if not fresh and _patch_stack_current(
+        repo_root, target, triple, archive, entry.version, _patch_series(),
+    ):
+        stack_marker.write_bytes(stack_fingerprint)
+        return target
     apply_segmenter_patches(target)
-    _apply_patch(target, NORMALIZATION_PATCH)
-    _apply_patch(target, CASING_PATCH)
-    _apply_patch(target, PROPERTIES_PATCH)
-    _apply_patch(target, REGEXP_PATCH)
-    _apply_patch(target, COLLATION_PATCH)
-    _apply_patch(target, LIST_PATCH)
-    _apply_patch(target, PLURAL_PATCH)
-    _apply_patch(target, RELATIVE_PATCH)
-    _apply_patch(target, NUMBER_PATCH)
-    _apply_patch(target, ROUNDING_PATCH)
-    _apply_patch(target, DURATION_PATCH)
-    _apply_patch(target, DISPLAY_NAMES_PATCH)
-    _apply_patch(target, DISPLAY_REGION_CALENDAR_PATCH)
-    _apply_patch(target, DISPLAY_LANGUAGE_PATCH)
-    _apply_patch(target, TEMPORAL_ZONEINFO_PATCH)
-    _apply_patch(target, TRACING_PATCH)
-    _apply_patch(target, COLLATION_KEYWORDS_PATCH)
-    _apply_patch(target, TRANSCODE_PATCH)
-    _apply_patch(target, LEGACY_BREAK_PATCH)
-    _apply_patch(target, LOCALE_PATCH)
-    _apply_patch(target, LOCALE_MATCH_PATCH)
-    _apply_patch(target, TEMPORAL_LEGACY_PATCH)
-    _apply_patch(target, DEFAULT_TIMEZONE_PATCH)
-    _apply_patch(target, LOCALE_METADATA_PATCH)
-    _apply_patch(target, NUMBER_RENDERING_PATCH)
-    _apply_patch(target, DATETIME_RENDERING_PATCH)
-    _apply_patch(target, DATETIME_RANGE_PATCH)
-    _apply_patch(target, SERVICE_INVENTORIES_PATCH)
+    for patch in _post_segmenter_patches():
+        _apply_patch(target, patch)
     stack_marker.write_bytes(stack_fingerprint)
     if fresh:
         archive_marker.write_bytes(entry.sha256.encode("ascii"))
@@ -423,11 +506,16 @@ def run_configure(source: Path, repo_root: Path, triple: str, recipe: dict, cach
     )
 
 
-def run_make(source: Path, recipe: dict, jobs: int, log_path: Path, cache: CompilerCache) -> None:
+def run_make(
+    source: Path, recipe: dict, jobs: int, log_path: Path, cache: CompilerCache,
+    rust_channel: str | None = None,
+) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # A TARGET=<triple> from our Makefile reaches Node's gyp sub-makes through MAKEFLAGS and overrides
     # their per-target TARGET assignments, collapsing every target into one object directory.
     env = compiler_cache_env(configure_env(recipe), cache, source)
+    if rust_channel is not None:
+        env["RUSTUP_TOOLCHAIN"] = rust_channel
     for name in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL", "MAKEOVERRIDES", "TARGET"):
         env.pop(name, None)
     with open(log_path, "w", encoding="utf-8") as log:
@@ -437,7 +525,10 @@ def run_make(source: Path, recipe: dict, jobs: int, log_path: Path, cache: Compi
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         assert process.stdout is not None
-        log.writelines(process.stdout)
+        try:
+            log.writelines(process.stdout)
+        finally:
+            process.stdout.close()
         if process.wait() != 0:
             raise BuildError(f"make failed; see {log_path}")
 
@@ -525,20 +616,15 @@ def build(repo_root: Path, triple: str, jobs: int, cache: CompilerCache) -> Path
         compiler_cache["version"] = kache_version()
     if needs_configure(source, repo_root, triple, recipe):
         run_configure(source, repo_root, triple, recipe, cache)
-    run_make(source, recipe, jobs, work_dir(repo_root, triple) / "make.log", cache)
+    rust_channel = bootstrap.rust_channel(bootstrap.load_bootstrap_lock(repo_root / "bootstrap.lock.json"))
+    run_make(
+        source, recipe, jobs, work_dir(repo_root, triple) / "make.log", cache,
+        rust_channel=rust_channel,
+    )
     binary = built_node(source)
     applied = [
-        *apply_product_patches(source, triple), GRAPHEME_PATCH.name, SEGMENTER_PATCH.name,
-        NORMALIZATION_PATCH.name, CASING_PATCH.name, PROPERTIES_PATCH.name,
-        REGEXP_PATCH.name, COLLATION_PATCH.name, LIST_PATCH.name, PLURAL_PATCH.name,
-        RELATIVE_PATCH.name, NUMBER_PATCH.name, ROUNDING_PATCH.name, DURATION_PATCH.name,
-        DISPLAY_NAMES_PATCH.name, DISPLAY_REGION_CALENDAR_PATCH.name, DISPLAY_LANGUAGE_PATCH.name,
-        TEMPORAL_ZONEINFO_PATCH.name, TRACING_PATCH.name,
-        COLLATION_KEYWORDS_PATCH.name, TRANSCODE_PATCH.name,
-        LEGACY_BREAK_PATCH.name, LOCALE_PATCH.name, LOCALE_MATCH_PATCH.name,
-        TEMPORAL_LEGACY_PATCH.name, DEFAULT_TIMEZONE_PATCH.name,
-        LOCALE_METADATA_PATCH.name, NUMBER_RENDERING_PATCH.name, DATETIME_RENDERING_PATCH.name,
-        DATETIME_RANGE_PATCH.name, SERVICE_INVENTORIES_PATCH.name,
+        *apply_product_patches(source, triple),
+        *(patch.name for patch in _patch_series()),
     ]
     details = {
         "built_node": str(binary),

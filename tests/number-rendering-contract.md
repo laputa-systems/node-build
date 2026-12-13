@@ -8,7 +8,10 @@ and the ordered results of `format`, `formatToParts`, `formatRange`, and
 The matrix crosses decimal, percent, currency, and units with notation,
 grouping, signs, and numbering systems. It includes negative zero, NaN,
 infinities, exact decimal strings and BigInts, rounded-equal endpoints,
-reversed ranges, and part source annotations.
+reversed ranges, and part source annotations. Separate boundary cases cover
+the last representable fixed-decimal exponent and the first exponent outside
+that range. Out-of-range inputs retain the ICU4C rendering path during the
+transition.
 
 Stock and small ICU already differ for 11 of the 16 locale requests.
 For example, `en-GB` resolves to `en` in small ICU and uses its number

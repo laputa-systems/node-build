@@ -1,4 +1,30 @@
+diff --git a/deps/v8/include/v8-internal.h b/deps/v8/include/v8-internal.h
+index 5191ada..81a7286 100644
+--- a/deps/v8/include/v8-internal.h
++++ b/deps/v8/include/v8-internal.h
+@@ -670,6 +670,7 @@ enum ExternalPointerTag : uint16_t {
+   kIcuDateIntervalFormatTag,
+   kIcuRelativeDateTimeFormatterTag,
+   kIcuLocalizedNumberFormatterTag,
++  kIcuRustNumberFormatterTag,
+   kIcuPluralRulesTag,
+   kIcuCollatorTag,
+   kTemporalDurationTag,
+diff --git a/deps/v8/src/objects/js-number-format-inl.h b/deps/v8/src/objects/js-number-format-inl.h
+index 1c5f3e0..cbfc3bc 100644
+--- a/deps/v8/src/objects/js-number-format-inl.h
++++ b/deps/v8/src/objects/js-number-format-inl.h
+@@ -27,6 +27,8 @@ TQ_OBJECT_CONSTRUCTORS_IMPL(JSNumberFormat)
+ ACCESSORS(JSNumberFormat, icu_number_formatter,
+           Tagged<Managed<icu::number::LocalizedNumberFormatter>>,
+           kIcuNumberFormatterOffset)
++ACCESSORS(JSNumberFormat, rust_number_formatter,
++          Tagged<Managed<RustNumberFormatter>>, kRustNumberFormatterOffset)
+
+ }  // namespace internal
+ }  // namespace v8
 diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-number-format.cc
+index 80a8134..04e82e0 100644
 --- a/deps/v8/src/objects/js-number-format.cc
 +++ b/deps/v8/src/objects/js-number-format.cc
 @@ -10,6 +10,7 @@
@@ -9,10 +35,134 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
 
  #include "node-icu4x.h"
  #include "src/execution/isolate.h"
-@@ -1505,6 +1506,18 @@
- }  // namespace
+@@ -93,6 +94,81 @@ enum class UseGrouping {
+   ALWAYS,
+ };
+
++uint8_t RustGrouping(UseGrouping grouping) {
++  switch (grouping) {
++    case UseGrouping::AUTO:
++      return 0;
++    case UseGrouping::OFF:
++      return 1;
++    case UseGrouping::ALWAYS:
++      return 2;
++    case UseGrouping::MIN2:
++      return 3;
++  }
++}
++
++uint8_t RustSign(SignDisplay sign) {
++  switch (sign) {
++    case SignDisplay::AUTO:
++      return 0;
++    case SignDisplay::NEVER:
++      return 1;
++    case SignDisplay::ALWAYS:
++      return 2;
++    case SignDisplay::EXCEPT_ZERO:
++      return 3;
++    case SignDisplay::NEGATIVE:
++      return 4;
++  }
++}
++
++node_icu4x_digit_options RustDigitOptions(
++    const Intl::NumberFormatDigitOptions& options, bool percent,
++    Intl::Notation notation) {
++  return {
++      static_cast<uint8_t>(options.minimum_integer_digits),
++      static_cast<uint8_t>(options.minimum_fraction_digits),
++      static_cast<uint8_t>(options.maximum_fraction_digits),
++      static_cast<uint8_t>(options.minimum_significant_digits),
++      static_cast<uint8_t>(options.maximum_significant_digits),
++      static_cast<uint8_t>(options.rounding_type),
++      static_cast<uint8_t>(options.rounding_mode),
++      options.trailing_zero_display ==
++          Intl::TrailingZeroDisplay::kStripIfInteger,
++      static_cast<uint16_t>(options.rounding_increment),
++      percent,
++      static_cast<uint8_t>(notation == Intl::Notation::SCIENTIFIC ? 1
++                           : notation == Intl::Notation::ENGINEERING ? 3
++                                                                     : 0),
++  };
++}
++
++node_icu4x_style_options RustStyleOptions(
++    Style style, Intl::Notation notation, Intl::CompactDisplay compact_display,
++    CurrencyDisplay currency_display, CurrencySign currency_sign,
++    UnitDisplay unit_display, const std::string& currency,
++    const std::string& unit) {
++  node_icu4x_style_options options{};
++  options.style = static_cast<uint8_t>(style);
++  options.notation = static_cast<uint8_t>(notation);
++  options.compact_display = static_cast<uint8_t>(compact_display);
++  options.currency_display = static_cast<uint8_t>(currency_display);
++  options.currency_sign = static_cast<uint8_t>(currency_sign);
++  options.unit_display = static_cast<uint8_t>(unit_display);
++  if (currency.size() == 3) {
++    for (size_t index = 0; index < currency.size(); index++) {
++      options.currency[index] = static_cast<uint8_t>(currency[index]);
++    }
++  }
++  if (unit.size() <= sizeof(options.unit)) {
++    options.unit_len = static_cast<uint8_t>(unit.size());
++    for (size_t index = 0; index < unit.size(); index++) {
++      options.unit[index] = static_cast<uint8_t>(unit[index]);
++    }
++  }
++  return options;
++}
++
+ UNumberUnitWidth ToUNumberUnitWidth(CurrencyDisplay currency_display) {
+   switch (currency_display) {
+     case CurrencyDisplay::SYMBOL:
+@@ -1210,9 +1286,11 @@ MaybeDirectHandle<JSNumberFormat> JSNumberFormat::New(
+   MAYBE_RETURN(found_unit, MaybeDirectHandle<JSNumberFormat>());
+
+   std::pair<icu::MeasureUnit, icu::MeasureUnit> unit_pair;
++  std::string unit_name;
+   // 11. If unit is not undefined, then
+   if (found_unit.FromJust()) {
+     std::string unit_stdstr = unit_str->ToStdString();
++    unit_name = unit_stdstr;
+     // 11.a If the result of IsWellFormedUnitIdentifier(unit) is false, throw a
+     // RangeError exception.
+     Maybe<std::pair<icu::MeasureUnit, icu::MeasureUnit>> maybe_wellformed_unit =
+@@ -1462,6 +1540,20 @@ MaybeDirectHandle<JSNumberFormat> JSNumberFormat::New(
+               isolate, 0,
+               std::make_shared<icu::number::LocalizedNumberFormatter>(fmt));
+
++  Maybe<std::string> maybe_rust_locale = Intl::ToLanguageTag(icu_locale);
++  MAYBE_RETURN(maybe_rust_locale, MaybeDirectHandle<JSNumberFormat>());
++  const node_icu4x_digit_options rust_digits = RustDigitOptions(
++      digit_options, style == Style::PERCENT, notation);
++  const node_icu4x_style_options rust_style = RustStyleOptions(
++      style, notation, compact_display, currency_display, currency_sign,
++      unit_display, currency, unit_name);
++  DirectHandle<Managed<RustNumberFormatter>> managed_rust_formatter =
++      Managed<RustNumberFormatter>::From(
++          isolate, 0,
++          std::make_shared<RustNumberFormatter>(
++              maybe_rust_locale.FromJust(), rust_digits, rust_style,
++              RustGrouping(use_grouping), RustSign(sign_display)));
++
+   // Now all properties are ready, so we can allocate the result object.
+   DirectHandle<JSNumberFormat> number_format = Cast<JSNumberFormat>(
+       isolate->factory()->NewFastOrSlowJSObjectFromMap(map));
+@@ -1469,6 +1561,7 @@ MaybeDirectHandle<JSNumberFormat> JSNumberFormat::New(
+   number_format->set_locale(*locale_str);
+
+   number_format->set_icu_number_formatter(*managed_number_formatter);
++  number_format->set_rust_number_formatter(*managed_rust_formatter);
+   number_format->set_bound_format(*factory->undefined_value());
+
+   // 31. Return numberFormat.
+@@ -1506,6 +1599,20 @@ icu::number::FormattedNumber FormatDecimalString(
 
  bool IntlMathematicalValue::IsNaN() const { return i::IsNaN(*value_); }
+
++bool IntlMathematicalValue::IsNumberValue() const { return i::IsNumber(*value_); }
 +
 +double IntlMathematicalValue::NumberOrNaN() const {
 +  return IsNumber(*value_) ? approx_ : std::numeric_limits<double>::quiet_NaN();
@@ -25,10 +175,11 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
 +  }
 +  return ToString(isolate);
 +}
-
++
  MaybeHandle<String> IntlMathematicalValue::ToString(Isolate* isolate) const {
    DirectHandle<String> string;
-@@ -1985,6 +1998,21 @@
+   if (IsNumber(*value_)) {
+@@ -1985,6 +2092,55 @@ Maybe<int> Intl::AddNumberElements(Isolate* isolate,
 
  namespace {
 
@@ -38,9 +189,43 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
 +  std::string text;
 +};
 +using RustNumberParts = std::vector<RustNumberPart>;
++enum class RustNumberOutput : uint8_t {
++  Text = NODE_ICU4X_NUMBER_TEXT,
++  Parts = NODE_ICU4X_NUMBER_PARTS,
++};
 +bool TryRustDecimal(Isolate* isolate, DirectHandle<JSNumberFormat> format,
 +                    const IntlMathematicalValue& value, RustNumberParts* out,
-+                    const IntlMathematicalValue* end = nullptr);
++                    RustNumberOutput output,
++                    const IntlMathematicalValue* end = nullptr) {
++  const NodeIcu4xNumber* formatter =
++      format->rust_number_formatter()->raw()->handle();
++  if (formatter == nullptr) return false;
++  Handle<String> input;
++  if (!value.ToDecimalString(isolate).ToHandle(&input)) return false;
++  const std::string text = input->ToStdString();
++  const node_icu4x_number_input input_value{
++      text.data(), text.size(), value.NumberOrNaN(), value.IsNumberValue(),
++  };
++  std::string end_text;
++  node_icu4x_number_input end_value{};
++  if (end != nullptr) {
++    if (!end->ToDecimalString(isolate).ToHandle(&input)) return false;
++    end_text = input->ToStdString();
++    end_value = {
++        end_text.data(), end_text.size(), end->NumberOrNaN(), end->IsNumberValue(),
++    };
++  }
++  return node_icu4x_number_format(
++      formatter, &input_value, end != nullptr ? &end_value : nullptr,
++      static_cast<uint8_t>(output),
++      [](void* context, uint8_t kind, uint8_t source, const char* str,
++         size_t len) {
++        static_cast<RustNumberParts*>(context)->push_back(
++            {kind, source, std::string(str, len)});
++      },
++      out);
++}
++
 +MaybeDirectHandle<String> RustNumberString(Isolate* isolate,
 +                                          const RustNumberParts& parts);
 +MaybeDirectHandle<JSArray> RustNumberArray(Isolate* isolate,
@@ -50,119 +235,28 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
  // #sec-partitionnumberrangepattern
  template <typename T,
            MaybeDirectHandle<T> (*F)(
-@@ -2015,6 +2043,15 @@
-     THROW_NEW_ERROR(
-         isolate, NewRangeError(MessageTemplate::kInvalid,
+@@ -2017,6 +2173,16 @@ MaybeDirectHandle<T> PartitionNumberRangePattern(
                                 factory->NewStringFromStaticChars("end"), end));
-+  }
-+
+   }
+
 +  RustNumberParts rust_parts;
-+  if (TryRustDecimal(isolate, number_format, x, &rust_parts, &y)) {
++  if (TryRustDecimal(isolate, number_format, x, &rust_parts,
++                   RustNumberOutput::Parts, &y)) {
 +    if constexpr (std::is_same_v<T, String>) {
 +      return RustNumberString(isolate, rust_parts);
 +    } else {
 +      return RustNumberArray(isolate, rust_parts, true);
 +    }
-   }
-
++  }
++
    Maybe<icu::number::LocalizedNumberRangeFormatter> maybe_range_formatter =
-@@ -2110,6 +2147,138 @@
+       JSNumberFormat::GetRangeFormatter(
+           isolate, number_format->locale(),
+@@ -2110,6 +2276,47 @@ MaybeDirectHandle<String> JSNumberFormat::FormatNumeric(
    return FormatToString(isolate, formatted);
  }
 
 +namespace {
-+
-+bool TryRustDecimal(Isolate* isolate, DirectHandle<JSNumberFormat> format,
-+                    const IntlMathematicalValue& value, RustNumberParts* out,
-+                    const IntlMathematicalValue* end) {
-+  UErrorCode status = U_ZERO_ERROR;
-+  const auto skeleton = format->icu_number_formatter()->raw()->toSkeleton(status);
-+  const Style style = StyleFromSkeleton(skeleton);
-+  const Intl::Notation notation = Intl::NotationFromSkeleton(skeleton);
-+  if (U_FAILURE(status) || (style != Style::DECIMAL && style != Style::PERCENT) ||
-+      notation == Intl::Notation::COMPACT) {
-+    return false;
-+  }
-+  int32_t min_fraction = 0, max_fraction = 0, min_significant = 1,
-+          max_significant = 21;
-+  const bool fraction = JSNumberFormat::FractionDigitsFromSkeleton(
-+      skeleton, &min_fraction, &max_fraction);
-+  const bool significant = JSNumberFormat::SignificantDigitsFromSkeleton(
-+      skeleton, &min_significant, &max_significant);
-+  Factory* factory = isolate->factory();
-+  uint8_t type = 0;
-+  if (significant) {
-+    type = 1;
-+    if (fraction) {
-+      auto precision_skeleton = skeleton;
-+      const int32_t trailing_zero = precision_skeleton.indexOf("/w");
-+      if (trailing_zero >= 0) precision_skeleton.remove(trailing_zero, 2);
-+      type = *JSNumberFormat::RoundingPriorityString(isolate, precision_skeleton) ==
-+                     *factory->morePrecision_string()
-+                 ? 2
-+                 : 3;
-+    }
-+  }
-+  const auto mode = JSNumberFormat::RoundingModeString(isolate, skeleton);
-+  const auto modes = std::array{
-+      factory->ceil_string(), factory->floor_string(), factory->expand_string(),
-+      factory->trunc_string(), factory->halfCeil_string(), factory->halfFloor_string(),
-+      factory->halfExpand_string(), factory->halfTrunc_string(), factory->halfEven_string(),
-+  };
-+  const auto group = UseGroupingFromSkeleton(isolate, skeleton);
-+  const auto grouping = std::array<DirectHandle<Object>, 4>{
-+      factory->auto_string(), factory->false_value(), factory->always_string(),
-+      factory->min2_string(),
-+  };
-+  const auto sign = SignDisplayString(isolate, skeleton);
-+  const auto signs = std::array{
-+      factory->auto_string(), factory->never_string(), factory->always_string(),
-+      factory->exceptZero_string(), factory->negative_string(),
-+  };
-+  const auto index = [](const auto& items, auto target) {
-+    return static_cast<uint8_t>(std::find_if(items.begin(), items.end(),
-+        [&](const auto& item) { return *item == *target; }) - items.begin());
-+  };
-+  const node_icu4x_digit_options digits{
-+      static_cast<uint8_t>(JSNumberFormat::MinimumIntegerDigitsFromSkeleton(skeleton)),
-+      static_cast<uint8_t>(min_fraction), static_cast<uint8_t>(max_fraction),
-+      static_cast<uint8_t>(min_significant), static_cast<uint8_t>(max_significant),
-+      type, index(modes, mode),
-+      *JSNumberFormat::TrailingZeroDisplayString(isolate, skeleton) ==
-+          *factory->stripIfInteger_string(),
-+      static_cast<uint16_t>(Object::NumberValue(
-+          *JSNumberFormat::RoundingIncrement(isolate, skeleton))),
-+      style == Style::PERCENT,
-+      static_cast<uint8_t>(notation == Intl::Notation::SCIENTIFIC ? 1 :
-+                           notation == Intl::Notation::ENGINEERING ? 3 : 0),
-+  };
-+  Handle<String> input;
-+  if (!value.ToDecimalString(isolate).ToHandle(&input)) return false;
-+  const std::string text = input->ToStdString();
-+  std::string end_text;
-+  if (end) {
-+    if (!end->ToDecimalString(isolate).ToHandle(&input)) return false;
-+    end_text = input->ToStdString();
-+  }
-+  std::string numbering;
-+  JSNumberFormat::NumberingSystemFromSkeleton(skeleton).toUTF8String(numbering);
-+  auto data_locale =
-+      icu::Locale::forLanguageTag(format->locale()->ToStdString(), status);
-+  data_locale.setUnicodeKeywordValue("nu", numbering, status);
-+  if (U_FAILURE(status)) return false;
-+  auto langtag = Intl::ToLanguageTag(data_locale);
-+  if (langtag.IsNothing()) return false;
-+  const auto& tag = langtag.FromJust();
-+  return node_icu4x_format_decimal(
-+      tag.data(), tag.size(), &digits, index(grouping, group), index(signs, sign),
-+      text.data(), text.size(), value.NumberOrNaN(),
-+      end ? end_text.data() : nullptr, end_text.size(),
-+      end ? end->NumberOrNaN() : 0.0,
-+      [](void* context, uint8_t kind, uint8_t source, const char* str, size_t len) {
-+        static_cast<RustNumberParts*>(context)->push_back(
-+            {kind, source, std::string(str, len)});
-+      }, out);
-+}
 +
 +MaybeDirectHandle<String> RustNumberString(Isolate* isolate,
 +                                          const RustNumberParts& parts) {
@@ -174,10 +268,11 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
 +MaybeDirectHandle<JSArray> RustNumberArray(Isolate* isolate,
 +                                         const RustNumberParts& parts,
 +                                         bool range) {
-+  constexpr std::array<const char*, 14> types{
++  constexpr std::array<const char*, 17> types{
 +      "literal", "integer", "group", "decimal", "fraction", "plusSign",
 +      "minusSign", "percentSign", "exponentSeparator", "exponentMinusSign",
-+      "exponentInteger", "nan", "infinity", "approximatelySign",
++      "exponentInteger", "nan", "infinity", "approximatelySign", "compact",
++      "currency", "unit",
 +  };
 +  Factory* factory = isolate->factory();
 +  const std::array sources{factory->shared_string(), factory->startRange_string(),
@@ -205,38 +300,120 @@ diff --git a/deps/v8/src/objects/js-number-format.cc b/deps/v8/src/objects/js-nu
  MaybeDirectHandle<String> JSNumberFormat::NumberFormatFunction(
      Isolate* isolate, DirectHandle<JSNumberFormat> number_format,
      Handle<Object> value) {
-@@ -2119,6 +2288,10 @@
+@@ -2119,6 +2326,11 @@ MaybeDirectHandle<String> JSNumberFormat::NumberFormatFunction(
                               IntlMathematicalValue::From(isolate, value));
 
    // 5. Return FormatNumeric(nf, x).
 +  RustNumberParts parts;
-+  if (TryRustDecimal(isolate, number_format, x, &parts)) {
++  if (TryRustDecimal(isolate, number_format, x, &parts,
++                   RustNumberOutput::Text)) {
 +    return RustNumberString(isolate, parts);
 +  }
    Maybe<icu::number::FormattedNumber> maybe_formatted =
        IntlMathematicalValue::FormatNumeric(
            isolate, number_format->icu_number_formatter()->get(), x);
-@@ -2135,6 +2308,11 @@
-   IntlMathematicalValue value;
+@@ -2136,6 +2348,12 @@ MaybeDirectHandle<JSArray> JSNumberFormat::FormatToParts(
    ASSIGN_RETURN_ON_EXCEPTION(isolate, value,
                               IntlMathematicalValue::From(isolate, numeric_obj));
-+
+
 +  RustNumberParts parts;
-+  if (TryRustDecimal(isolate, number_format, value, &parts)) {
++  if (TryRustDecimal(isolate, number_format, value, &parts,
++                   RustNumberOutput::Parts)) {
 +    return RustNumberArray(isolate, parts, false);
 +  }
-
++
    std::shared_ptr<icu::number::LocalizedNumberFormatter> lfmt(
        number_format->icu_number_formatter()->get());
+   Maybe<icu::number::FormattedNumber> maybe_formatted =
 diff --git a/deps/v8/src/objects/js-number-format.h b/deps/v8/src/objects/js-number-format.h
+index 60f0d31..f4e004a 100644
 --- a/deps/v8/src/objects/js-number-format.h
 +++ b/deps/v8/src/objects/js-number-format.h
-@@ -130,5 +130,8 @@
+@@ -9,9 +9,11 @@
+ #error Internationalization is expected to be enabled.
+ #endif  // V8_INTL_SUPPORT
+
++#include <memory>
+ #include <set>
+ #include <string>
+
++#include "../../../../node-build-icu4x/node-icu4x.h"
+ #include "src/base/bit-field.h"
+ #include "src/execution/isolate.h"
+ #include "src/heap/factory.h"
+@@ -37,6 +39,8 @@ class UnlocalizedNumberFormatter;
+ namespace v8 {
+ namespace internal {
+
++class RustNumberFormatter;
++
+ #include "torque-generated/src/objects/js-number-format-tq.inc"
+
+ class JSNumberFormat
+@@ -117,10 +121,30 @@ class JSNumberFormat
+
+   DECL_ACCESSORS(icu_number_formatter,
+                  Tagged<Managed<icu::number::LocalizedNumberFormatter>>)
++  DECL_ACCESSORS(rust_number_formatter,
++                 Tagged<Managed<RustNumberFormatter>>)
+
+   TQ_OBJECT_CONSTRUCTORS(JSNumberFormat)
+ };
+
++class RustNumberFormatter {
++ public:
++  static constexpr ExternalPointerTag kManagedTag = kIcuRustNumberFormatterTag;
++
++  RustNumberFormatter(const std::string& locale,
++                      const node_icu4x_digit_options& digits,
++                      const node_icu4x_style_options& style, uint8_t grouping,
++                      uint8_t sign)
++      : handle_(node_icu4x_number_new(locale.data(), locale.size(), &digits,
++                                      &style, grouping, sign),
++                node_icu4x_number_drop) {}
++
++  const NodeIcu4xNumber* handle() const { return handle_.get(); }
++
++ private:
++  std::unique_ptr<NodeIcu4xNumber, decltype(&node_icu4x_number_drop)> handle_;
++};
++
+ // IntlMathematicalValue is designed only to be used as part of
+ // JSNumberFormat and can only be allocate on the stack. We place this class in
+ // the header so we can write unit test code for it. Please do NOT use this
+@@ -129,6 +153,10 @@ class V8_NODISCARD IntlMathematicalValue {
+  public:
    IntlMathematicalValue() : approx_(0) {}
    V8_EXPORT_PRIVATE bool IsNaN() const;
-
++  bool IsNumberValue() const;
++
 +  double NumberOrNaN() const;
 +  MaybeHandle<String> ToDecimalString(Isolate* isolate) const;
-+
+
    V8_EXPORT_PRIVATE static Maybe<IntlMathematicalValue> From(
        Isolate* isolate, Handle<Object> value);
+diff --git a/deps/v8/src/objects/js-number-format.tq b/deps/v8/src/objects/js-number-format.tq
+index fe618da..657ae6a 100644
+--- a/deps/v8/src/objects/js-number-format.tq
++++ b/deps/v8/src/objects/js-number-format.tq
+@@ -8,5 +8,6 @@ extern class JSNumberFormat extends JSObject {
+   locale: String;
+   icu_number_formatter:
+       Foreign;  // Managed<icu::number::LocalizedNumberFormatter>
++  rust_number_formatter: Foreign;  // Managed<RustNumberFormatter>
+   bound_format: JSFunction|Undefined;
+ }
+diff --git a/deps/v8/src/profiler/heap-snapshot-generator.cc b/deps/v8/src/profiler/heap-snapshot-generator.cc
+index 3820246..e3ab216 100644
+--- a/deps/v8/src/profiler/heap-snapshot-generator.cc
++++ b/deps/v8/src/profiler/heap-snapshot-generator.cc
+@@ -1071,6 +1071,9 @@ HeapEntry* V8HeapExplorer::AddEntry(Tagged<HeapObject> object) {
+       case kIcuLocalizedNumberFormatterTag:
+         name = "system / Managed<icu::LocalizedNumberFormatter>";
+         break;
++      case kIcuRustNumberFormatterTag:
++        name = "system / Managed<RustNumberFormatter>";
++        break;
+       case kIcuPluralRulesTag:
+         name = "system / Managed<RustPluralRules>";
+         break;

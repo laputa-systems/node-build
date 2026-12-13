@@ -62,7 +62,7 @@ diff --git a/deps/v8/src/objects/intl-objects.cc b/deps/v8/src/objects/intl-obje
  
 -  return maybe_to_language_tag;
 +  const bool retry = static_cast<size_t>(length) > canonical.size();
-+  canonical.resize(length);
++  canonical.resize(static_cast<size_t>(length));
 +  if (retry) CHECK_EQ(canonicalize(), length);
 +  return Just(std::move(canonical));
  }
@@ -165,7 +165,7 @@ diff --git a/deps/v8/src/objects/js-locale.cc b/deps/v8/src/objects/js-locale.cc
 +    const ptrdiff_t length = transform();
 +    if (length >= 0) {
 +      const bool retry = static_cast<size_t>(length) > output.size();
-+      output.resize(length);
++      output.resize(static_cast<size_t>(length));
 +      if (retry) CHECK_EQ(transform(), length);
 +      if (output == tag) return Construct(isolate, source);
 +      UErrorCode status = U_ZERO_ERROR;

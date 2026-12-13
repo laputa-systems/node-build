@@ -287,10 +287,10 @@ index da71cb4..acb136e 100644
 +      mode, units.data(), length, offsets.data(), offsets.size());
 +  CHECK_GT(count, 0);
 +  CHECK_LE(static_cast<size_t>(count), offsets.size());
-+  offsets.resize(count);
++  offsets.resize(static_cast<size_t>(count));
 +  if (mode == NODE_ICU4X_LEGACY_WORD) {
 +    auto& statuses = iterator->statuses;
-+    statuses.resize(count);
++    statuses.resize(static_cast<size_t>(count));
 +    uint32_t start = 0;
 +    for (size_t i = 1; i < offsets.size(); ++i) {
 +      const uint32_t end = offsets[i] & ~NODE_ICU4X_WORD_LIKE;

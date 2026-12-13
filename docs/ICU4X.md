@@ -53,14 +53,25 @@ checks both strings and parts.
 notation. The table preserves stock Node 26.14.0's two digits for the Serbian
 dinar (the CLDR JSON specifies zero). The
 [frozen currency precision contract](../tests/number-format-contract.md)
-covers all three-letter codes. ICU4C still selects precision and handles
-localized number rendering and ranges.
+covers all three-letter codes.
+The Rust number adapter renders decimal, percent, currency and unit styles in
+standard, scientific, engineering and compact notation, including ranges and
+formatted parts. Locked CLDR data supplies currency symbols and display names,
+compact patterns, unit and per-unit patterns, and plural selections. Compound
+units not present as CLDR entries compose from their numerator and denominator
+patterns. Percent affixes and exponent symbols use locked CLDR data with the
+ICU compatibility overrides for Arabic numbering systems. The
+[number rendering contract](../tests/number-rendering-contract.md) freezes
+stock and shipped small-ICU behavior separately. V8 still uses ICU4C for
+constructor option interpretation and locale resolution. Inputs outside the
+fixed-decimal magnitude range also retain the ICU4C rendering path.
 The target build shares a Rust rounding decision kernel across NumberFormat,
 PluralRules, RelativeTimeFormat, and DurationFormat. It classifies discarded
 digits, applies the rounding mode, and requests an exact conversion at
-ambiguous floating-point boundaries. ICU4C still represents decimal
-quantities, applies carries and padding, and scales nontrivial increments
-before and after rounding. ICU build-time tools keep their original rounder.
+ambiguous floating-point boundaries. In NumberFormat's Rust rendering path,
+fixed decimals apply carries, padding and nontrivial-increment scaling.
+ICU4C still represents decimal quantities for the other callers and for the
+inputs that fall back. ICU build-time tools keep their original rounder.
 The [decimal rounding corpus](../tests/decimal-rounding-contract.md)
 covers the four Intl callers.
 `Intl.DurationFormat` composes unit lists with the same ICU4X formatter as

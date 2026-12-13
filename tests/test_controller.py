@@ -380,6 +380,32 @@ class PatchTest(unittest.TestCase):
                 with self.assertRaisesRegex(node.BuildError, r"grapheme\.patch failed"):
                     node.apply_segmenter_patches(source)
 
+    def test_patch_stack_current_accepts_overlapping_applied_patches(self):
+        with tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work" / "tmp") as scratch:
+            root = Path(scratch)
+            archive = root / "node-v1.tar.gz"
+            payload = b"icu\n"
+            with tarfile.open(archive, "w:gz") as tar:
+                info = tarfile.TarInfo("node-v1/v8.txt")
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
+            first = root / "first.patch"
+            first.write_text("--- a/v8.txt\n+++ b/v8.txt\n@@ -1 +1 @@\n-icu\n+rust\n", encoding="utf-8")
+            second = root / "second.patch"
+            second.write_text("--- a/v8.txt\n+++ b/v8.txt\n@@ -1 +1 @@\n-rust\n+rust-dict\n", encoding="utf-8")
+            source = root / "source"
+            source.mkdir()
+            target = source / "v8.txt"
+            target.write_text("rust-dict\n", encoding="utf-8")
+            with (
+                patch.object(node, "HELP_PATCHES", ()),
+                patch.object(node, "ICU_PATCHES", ()),
+                patch.object(node, "PRODUCT_PATCHES", ()),
+            ):
+                self.assertTrue(node._patch_stack_current(root, source, "aarch64-apple-darwin", archive, "1", (first, second)))
+                target.write_text("drift\n", encoding="utf-8")
+                self.assertFalse(node._patch_stack_current(root, source, "aarch64-apple-darwin", archive, "1", (first, second)))
+
     def test_grapheme_archive_staging_preserves_unchanged_link_input(self):
         with tempfile.TemporaryDirectory(dir=REPO_ROOT / ".work" / "tmp") as scratch:
             source = Path(scratch)
@@ -513,6 +539,13 @@ class ExtractedSourceTest(unittest.TestCase):
                     (source, node.DATETIME_RANGE_PATCH),
                     (source, node.SERVICE_INVENTORIES_PATCH),
                 ])
+                marker = source / ".node-build-patch-stack-sha256"
+                marker.unlink()
+                apply.reset_mock()
+                with patch.object(node, "_patch_stack_current", return_value=True) as current:
+                    self.assertEqual(node.ensure_extracted(root, triple), source)
+                apply.assert_not_called()
+                current.assert_called_once()
             pin_archive(b"new configure")
             with self.assertRaisesRegex(node.BuildError, "source archive.*clean build"):
                 node.ensure_extracted(root, triple)
@@ -552,7 +585,7 @@ class BuildReceiptTest(unittest.TestCase):
                 node.build(root, triple, 1, node.CompilerCache.NONE)
                 original = receipt.read_text()
                 self.assertEqual(json.loads(original)["source_revision"], revision)
-                make.side_effect = lambda *args: stray.write_text("edited during build")
+                make.side_effect = lambda *args, **kwargs: stray.write_text("edited during build")
                 with self.assertRaisesRegex(node.BuildError, "checkout changed during build"):
                     node.build(root, triple, 1, node.CompilerCache.NONE)
                 self.assertEqual(receipt.read_text(), original)
@@ -591,7 +624,7 @@ class BuildReceiptTest(unittest.TestCase):
                 self.assertEqual(
                     json.loads(original)["sources_lock_sha256"], hashlib.sha256(lock.read_bytes()).hexdigest()
                 )
-                make.side_effect = lambda *args: lock.write_text(lock.read_text() + "\n")
+                make.side_effect = lambda *args, **kwargs: lock.write_text(lock.read_text() + "\n")
                 with self.assertRaisesRegex(node.BuildError, "source lock changed during build"):
                     node.build(root, triple, 1, node.CompilerCache.NONE)
                 self.assertEqual(receipt.read_text(encoding="utf-8"), original)
@@ -978,17 +1011,26 @@ class RunMakeTest(unittest.TestCase):
             seen = root / "seen"
             make = bin_dir / "make"
             make.write_text(
-                f'#!/bin/sh\necho "$* TARGET=${{TARGET-unset}} MAKEFLAGS=${{MAKEFLAGS-unset}}" > "{seen}"\n',
+                f'#!/bin/sh\necho "$* TARGET=${{TARGET-unset}} MAKEFLAGS=${{MAKEFLAGS-unset}} RUSTUP_TOOLCHAIN=${{RUSTUP_TOOLCHAIN-unset}}" > "{seen}"\n',
                 encoding="utf-8",
             )
             make.chmod(0o755)
             recipe = {"configure": [], "cflags": []}
-            saved = {name: os.environ.get(name) for name in ("PATH", "TARGET", "MAKEFLAGS")}
+            saved = {name: os.environ.get(name) for name in ("PATH", "TARGET", "MAKEFLAGS", "RUSTUP_TOOLCHAIN")}
             os.environ["PATH"] = f"{bin_dir}:{saved['PATH']}"
             os.environ["TARGET"] = "x86_64-unknown-linux-musl"
             os.environ["MAKEFLAGS"] = " -- TARGET=x86_64-unknown-linux-musl"
+            os.environ.pop("RUSTUP_TOOLCHAIN", None)
             try:
                 node.run_make(root, recipe, 4, root / "make.log", node.CompilerCache.NONE)
+                self.assertEqual(
+                    seen.read_text(encoding="utf-8").strip(),
+                    "-j4 TARGET=unset MAKEFLAGS=unset RUSTUP_TOOLCHAIN=unset",
+                )
+                node.run_make(
+                    root, recipe, 4, root / "make.log", node.CompilerCache.NONE,
+                    rust_channel="nightly-2026-11-09",
+                )
             finally:
                 for name, value in saved.items():
                     if value is None:
@@ -996,4 +1038,7 @@ class RunMakeTest(unittest.TestCase):
                     else:
                         os.environ[name] = value
 
-            self.assertEqual(seen.read_text(encoding="utf-8").strip(), "-j4 TARGET=unset MAKEFLAGS=unset")
+            self.assertEqual(
+                seen.read_text(encoding="utf-8").strip(),
+                "-j4 TARGET=unset MAKEFLAGS=unset RUSTUP_TOOLCHAIN=nightly-2026-11-09",
+            )

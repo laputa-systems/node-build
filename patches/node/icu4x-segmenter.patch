@@ -332,7 +332,7 @@
 +      mode, units.data(), length, offsets.data(), offsets.size());
 +  CHECK_GT(count, 0);
 +  CHECK_LE(static_cast<size_t>(count), offsets.size());
-+  offsets.resize(count);
++  offsets.resize(static_cast<size_t>(count));
 +  const size_t bytes = offsets.capacity() * sizeof(offsets[0]);
 +  auto managed_boundaries =
 +      Managed<GraphemeBoundaries>::From(isolate, bytes, std::move(boundaries));

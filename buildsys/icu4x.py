@@ -203,6 +203,163 @@ def _generate_number_affixes(cldr: Path, output: Path) -> None:
     )
 
 
+def _generate_number_format_data(cldr: Path, output: Path) -> None:
+    categories = ("zero", "one", "two", "few", "many", "other")
+
+    def quoted(value: str) -> str:
+        return json.dumps(value, ensure_ascii=False)
+
+    def plural_array(values: dict[str, str], prefix: str) -> str:
+        other = values.get(f"{prefix}other")
+        if other is None:
+            raise ICU4XError(f"missing plural fallback in {values}")
+        return "[" + ", ".join(
+            quoted(values.get(f"{prefix}{category}", other)) for category in categories
+        ) + "]"
+
+    def compact_entries(values: dict[str, str]) -> dict[int, tuple[int, dict[str, str]]]:
+        entries: dict[int, dict[str, str]] = {}
+        multipliers: dict[int, int] = {}
+        for key, pattern in values.items():
+            if "alt" in key:
+                continue
+            power, plural = key.split("-count-", 1)
+            magnitude = len(power) - 1
+            entries.setdefault(magnitude, {})[plural] = pattern
+            zeros = 0
+            for char in pattern:
+                if char == "0":
+                    zeros += 1
+                elif zeros:
+                    break
+            multiplier = zeros - magnitude - 1 if zeros else 0
+            if magnitude in multipliers and multipliers[magnitude] != multiplier:
+                raise ICU4XError(f"inconsistent compact multiplier for {power}")
+            multipliers[magnitude] = multiplier
+        return {
+            magnitude: (multipliers[magnitude], patterns)
+            for magnitude, patterns in entries.items()
+        }
+
+    def compact_table(name: str, values: dict[str, str]) -> str:
+        rows = []
+        for magnitude, (multiplier, patterns) in sorted(compact_entries(values).items()):
+            rows.append(
+                f"    ({magnitude}, {multiplier}, {plural_array(patterns, '')}),\n"
+            )
+        return f"const {name}: &[(u8, i8, [&str; 6])] = &[\n" + "".join(rows) + "];\n"
+
+    with zipfile.ZipFile(cldr) as archive:
+        numbers = json.loads(archive.read("cldr-numbers-full/main/en/numbers.json"))["main"]["en"]["numbers"]
+        currencies = json.loads(archive.read("cldr-numbers-full/main/en/currencies.json"))["main"]["en"]["numbers"]["currencies"]
+        units = json.loads(archive.read("cldr-units-full/main/en/units.json"))["main"]["en"]["units"]
+
+    latn_decimal = numbers["decimalFormats-numberSystem-latn"]
+    latn_currency = numbers["currencyFormats-numberSystem-latn"]
+    unit_patterns = plural_array({
+        key: value for key, value in latn_currency.items() if key.startswith("unitPattern-count-")
+    }, "unitPattern-count-")
+    systems = {
+        "latn": (
+            latn_decimal["standard"],
+            latn_currency["standard"],
+            latn_currency["accounting"],
+        ),
+        "arab": (
+            "#,##0.###",
+            "#,##0.00 ¤",
+            "#,##0.00 ¤",
+        ),
+        "arabext": (
+            "#,##0.###",
+            "¤#,##0.00",
+            "¤#,##0.00;(¤#,##0.00)",
+        ),
+    }
+    system_rows = "".join(
+        f"    ({quoted(name)}, NumberSystemPatterns({quoted(decimal)}, {quoted(currency)}, "
+        f"{quoted(accounting)}, {unit_patterns})),\n"
+        for name, (decimal, currency, accounting) in sorted(systems.items())
+    )
+
+    currency_rows = []
+    for code, values in sorted(currencies.items()):
+        names = plural_array({
+            key.removeprefix("displayName-count-"): value
+            for key, value in values.items() if key.startswith("displayName-count-")
+        }, "")
+        symbol = values.get("symbol")
+        narrow = values.get("symbol-alt-narrow")
+        currency_rows.append(
+            f"    ({quoted(code)}, CurrencyNames("
+            f"{f'Some({quoted(symbol)})' if symbol is not None else 'None'}, "
+            f"{f'Some({quoted(narrow)})' if narrow is not None else 'None'}, {names})),\n"
+        )
+
+    width_names = ("long", "short", "narrow")
+    per_patterns = []
+    unit_rows = []
+    for width in width_names:
+        per_patterns.append(quoted(units[width]["per"]["compoundUnitPattern"]))
+    identifiers = sorted(
+        identifier
+        for identifier in set.intersection(*(set(units[width]) for width in width_names)) - {"per", "times"}
+        if all(
+            any(key.startswith("unitPattern-count-") for key in units[width][identifier])
+            for width in width_names
+        )
+    )
+    unit_values = []
+    for identifier in identifiers:
+        if identifier.startswith("durationUnit-type-"):
+            continue
+        width_values = []
+        for width in width_names:
+            values = units[width][identifier]
+            width_values.append(
+                "UnitWidthPatterns(" + plural_array({
+                    key.removeprefix("unitPattern-count-"): value
+                    for key, value in values.items() if key.startswith("unitPattern-count-")
+                }, "") + ", " + (
+                    f'Some({quoted(values["perUnitPattern"])})' if "perUnitPattern" in values else "None"
+                ) + ")"
+            )
+        subtype = identifier.split("-", 1)[1] if "-" in identifier else identifier
+        unit_values.append((subtype, width_values))
+    for subtype, width_values in sorted(unit_values):
+        unit_rows.append(
+            f"    ({quoted(subtype)}, UnitPatterns({width_values[0]}, {width_values[1]}, {width_values[2]})),\n"
+        )
+
+    output.write_text(
+        "#[derive(Clone, Copy)]\n"
+        "struct NumberSystemPatterns(&'static str, &'static str, &'static str, [&'static str; 6]);\n"
+        "const NUMBER_SYSTEM_PATTERNS: &[(&str, NumberSystemPatterns)] = &[\n"
+        + system_rows + "];\n"
+        "#[derive(Clone, Copy)]\n"
+        "struct CurrencyNames(Option<&'static str>, Option<&'static str>, [&'static str; 6]);\n"
+        "const CURRENCY_NAMES: &[(&str, CurrencyNames)] = &[\n"
+        + "".join(currency_rows) + "];\n"
+        + compact_table(
+            "COMPACT_DECIMAL_SHORT", latn_decimal["short"]["decimalFormat"],
+        ) + "\n"
+        + compact_table(
+            "COMPACT_DECIMAL_LONG", latn_decimal["long"]["decimalFormat"],
+        ) + "\n"
+        + compact_table(
+            "COMPACT_CURRENCY_SHORT", latn_currency["short"]["standard"],
+        ) + "\n"
+        "#[derive(Clone, Copy)]\n"
+        "struct UnitWidthPatterns([&'static str; 6], Option<&'static str>);\n"
+        "#[derive(Clone, Copy)]\n"
+        "struct UnitPatterns(UnitWidthPatterns, UnitWidthPatterns, UnitWidthPatterns);\n"
+        "const UNIT_PATTERNS: &[(&str, UnitPatterns)] = &[\n"
+        + "".join(unit_rows) + "];\n"
+        "const UNIT_PER_PATTERNS: [&str; 3] = [" + ", ".join(per_patterns) + "];\n",
+        encoding="utf-8",
+    )
+
+
 def _generate_date_range_patterns(cldr: Path, output: Path) -> None:
     rows = {}
     with zipfile.ZipFile(cldr) as archive:
@@ -288,6 +445,7 @@ def build(repo_root: Path, triple: str, jobs: int) -> Path:
             _generate_currency_digits(cldr[1], data / "currency_digits.rs")
             _generate_numbering_digits(cldr[1], data / "numbering_digits.rs")
             _generate_number_affixes(cldr[1], data / "number_affixes.rs")
+            _generate_number_format_data(cldr[1], data / "number_format_data.rs")
             _generate_date_range_patterns(cldr[1], data / "date_range_patterns.rs")
             _generate_locale_aliases(cldr[1], data / "locale_aliases.rs")
             display_fields.generate(cldr[1], data / "display_fields.rs")
