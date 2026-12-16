@@ -2,6 +2,7 @@ PYTHON ?= sh bootstrap/buildlib-run --
 TARGET ?= aarch64-apple-darwin
 JOBS ?= 10
 CC_CACHE ?= none
+export STATIC_MUSL_SPIKE ?= 0
 BOOTSTRAP ?= bootstrap/buildlib-run
 
 .PHONY: test coverage build verify package repro controller-test fetch doctor clean lint setup bench bench-check bench-list

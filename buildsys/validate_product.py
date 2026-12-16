@@ -6,7 +6,7 @@ from pathlib import Path
 from buildlib import elf, macho
 from buildlib import targets as shared_targets
 
-from buildsys import elf_policy, macho_paths
+from buildsys import elf_policy, macho_paths, recipes
 
 
 @dataclass(frozen=True)
@@ -164,6 +164,8 @@ def elf_tree_checks(install: Path, machine: str) -> list[ProductFinding]:
     install = install.resolve()
     required = (install / "bin" / "node",)
     images = elf.find_elfs(install)
+    static = recipes.static_musl_spike(machine)
+    expected = None if static else elf_policy.expected_interpreter(machine)
     findings: list[ProductFinding] = [
         ProductFinding("elf-image-count", bool(images), f"{len(images)} images"),
     ]
@@ -189,10 +191,10 @@ def elf_tree_checks(install: Path, machine: str) -> list[ProductFinding]:
             continue
         if header.arch != machine:
             buckets["elf-arch"].append(f"{name}: {header.arch}")
-        if (image in required or name == "bin/node") and interp != elf_policy.expected_interpreter(machine):
+        if (static or image in required or name == "bin/node") and interp != expected:
             buckets["elf-interp"].append(f"{name}: {interp}")
         for dependency in deps:
-            if not elf_policy.allowed_dependency(dependency):
+            if static or not elf_policy.allowed_dependency(dependency):
                 buckets["elf-deps"].append(f"{name} -> {dependency}")
             if image in required and dependency != elf_policy.musl_libc(machine):
                 buckets["elf-node-deps"].append(f"{name} -> {dependency}")

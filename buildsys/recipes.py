@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 from buildsys import targets
 
 
@@ -35,6 +37,10 @@ def macos_recipe() -> dict:
 
 
 def _linux_recipe(dest_cpu: str, target: targets.Target) -> dict:
+    linkage = (
+        ["-static-pie", "-Wl,--trace"] if static_musl_spike(target.machine)
+        else ["-static-libstdc++", "-static-libgcc"]
+    )
     return {
         "configure": [
             "--dest-os=linux",
@@ -43,10 +49,17 @@ def _linux_recipe(dest_cpu: str, target: targets.Target) -> dict:
             "--with-intl=small-icu",
         ],
         "cflags": target.cpu_baseline_cflag.split(),
-        "ldflags": ["-static-libstdc++", "-static-libgcc", "-fuse-ld=mold", "-Wl,--strip-all"],
+        "ldflags": [*linkage, "-fuse-ld=mold", "-Wl,--strip-all"],
         "optimization": "-O3",
         "deployment_target": "1.2.6",
     }
+
+
+def static_musl_spike(machine: str) -> bool:
+    value = os.environ.get("STATIC_MUSL_SPIKE", "0")
+    if value not in ("0", "1"):
+        raise BannedFlagError(f"expected STATIC_MUSL_SPIKE=0 or 1, got {value!r}")
+    return machine == targets.LINUX_X64_MUSL.machine and value == "1"
 
 
 def linux_recipe() -> dict:
