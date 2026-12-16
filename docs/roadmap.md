@@ -36,43 +36,9 @@ Require a named consumer and a demonstrated need before changing runtime interna
 
 Preserve `product/x25519-engine-integration` at [`9c205eb7`](https://github.com/laputa-systems/node-build/blob/9c205eb7d044bd9910b5c5bd1666a56b79724e97/docs/qualification-ae88a58-arm64.md). The integrated product passed native qualification against its baselines on all three targets. Each still has 362 baseline failures. OpenSSL remains linked, with 388 symbols on macOS and 387 on each Linux target. This branch has no release or promotion scheduled.
 
-The [historical handoff](https://github.com/laputa-systems/node-build/blob/4340838e58ae4d1f76f79963e42d82f147a6b84b/docs/roadmap.md#openssl-free-status) records the parked drafts, review gaps and previous native runs. All 101 saved product tips are on origin or in staging history. For historical comparisons use a detached checkout of `9c205eb7` and the inputs below.
+The [historical handoff](https://github.com/laputa-systems/node-build/blob/4340838e58ae4d1f76f79963e42d82f147a6b84b/docs/roadmap.md#openssl-free-status) records the parked drafts, review gaps and previous native runs. All 101 saved product tips are on origin or in staging history.
 
-### Frozen controller inputs
-
-On 2026-12-16, macOS arm64 staging `9c205eb7` passed 19/19 smoke checks, both size budgets and 488/488 controller tests with no skips. The seven recovered checks cover HMAC, two KDF comparisons, prime checking, partial chains, v1 certificates and TLS engine retirement. This run did not repeat the upstream Node suite or establish reproducibility.
-
-Private recovery records are under `~/Library/Application Support/node-build/recovery/2026-12-03`. Verify `SHA256SUMS` there before extracting. `zstd -dc records.tar.zst | tar -xf - ./node-build.bundle` recovers the historical refs and three stashes. The bundle SHA-256 is `c783e60f28254197eac20b47cfc7b0fbfc0a04338ab2d3a059d11f5d9351a52f`.
-
-On the Mac, the stock build, the cipher baseline (`31e4e27d`), the frozen product and its raw TAP (`9ed38322`) reproduce the historical comparisons. The same directory holds both Linux stock archives. After `make doctor build verify TARGET=aarch64-apple-darwin` in the staging checkout, run this from its root.
-
-```sh
-(
-set -eu
-inputs="$HOME/Library/Application Support/node-build/qualification/2026-12-03"
-(cd "$inputs" && shasum -a 256 -c SHA256SUMS)
-refs="$PWD/.work/tmp/controller-references"
-mkdir -p "$refs/stock" "$refs/cipher" "$refs/frozen"
-tar -xf "$inputs/stock-macos.tar.xz" -C "$refs/stock" node/bin/node
-tar -xf "$inputs/31e4e27d-macos.tar.xz" -C "$refs/cipher" node/bin/node
-tar -xf "$inputs/9ed38322-macos.tar.xz" -C "$refs/frozen" node/bin/node
-gzip -dc "$inputs/9ed38322.tap.gz" > "$refs/frozen/stdout.tap"
-export NODE_REFERENCE="$refs/stock/node/bin/node"
-export NODE_CIPHER_BASELINE="$refs/cipher/node/bin/node"
-export NODE_FROZEN_REFERENCE="$refs/frozen/node/bin/node"
-export NODE_FROZEN_TAP="$refs/frozen/stdout.tap"
-export NODE_SOURCE="$PWD/build/src/node-v26.14.0"
-export NODE_BUILD_TEST_BINARY="$NODE_SOURCE/out/Release/node"
-export NODE_TLS_KEY_FIXTURES="$NODE_SOURCE/test/fixtures/keys"
-export NODE_TEST_SOURCE="$NODE_SOURCE" NODE_TEST_PBE_SOURCE="$NODE_SOURCE"
-NODE_TEST_PBE_SHIM="$(jaq -er .crypto_shim.archive build/aarch64-apple-darwin/build-receipt.json)"
-export NODE_TEST_PBE_SHIM
-export NODE_BUILD_TEST_V1_ADMISSION=1
-make test
-)
-```
-
-The v1 check applies to staging with `c9dd169f` integrated. The historical TAP supplies the two TLS engine failures. The test reruns the retirement checks against the newly built executable.
+On 2026-12-16, macOS arm64 staging `9c205eb7` passed 19/19 smoke checks, both size budgets and 488/488 controller tests with no skips. The seven recovered checks cover HMAC, two KDF comparisons, prime checking, partial chains, v1 certificates and TLS engine retirement. This run did not repeat the upstream Node suite or establish reproducibility. The private vacation workspace and frozen inputs were retired after this run.
 
 ## Distribution maintenance
 
