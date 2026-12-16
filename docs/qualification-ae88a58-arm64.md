@@ -175,3 +175,45 @@ Both `openssl-census` runs removed five symbols from their baselines (`EVP_Diges
 from 393 to 388 and `baselines/openssl-census-aarch64-unknown-linux-musl.json` from 392 to 387.
 OpenSSL is still linked. Raw logs and the Linux archive records are under `.work/qual/` in the
 staging-int worktree.
+
+## x86_64 musl qualification at integrated staging fc9325b3
+
+Qualification run on 2026-12-16 on threadripper (Alpine x86_64). Staging is
+`fc9325b3c069cc0ebf9fdebe5af80b56f9a2829c`. A fresh container from the pinned amd64
+Alpine image `alpine@sha256:d56c381f961d307a21b3ca004cf1e3910f106644aefb1f43e654c8a56c4fd395`
+(Alpine 3.24.2) held only the release workflow apk pins from the signed stuff Alpine
+repository (`stuff-078fd572.rsa.pub`, SHA-256
+`720a05ea4b6dbac75d19bb8fd9540e5083a429f0023aeb2bb08f19f97a1eb8dd`) and Rust
+`nightly-2026-11-09` through `bootstrap/musl-rust`, with no `openssl` CLI and no
+`llvm-libunwind-dev`. Builds ran with `JOBS=16` under
+`flock /tmp/stuff-build-slot-2.lock`. The stock x86_64 `1be24` reference archive
+verified as SHA-256 `f8612497b45399fea4ee91b67c84b8681e8378a33c809c4863e7a8d3204e1d67`;
+its `bin/node` is SHA-256
+`a31a4237072045ed55dde0d61343be6c36f81249aef2a44d9a0ce67a222372ee` (v26.14.0,
+Linux x64, OpenSSL 3.5.9).
+
+| Gate | x86_64-unknown-linux-musl |
+| --- | --- |
+| `make doctor build verify` | exit 0 |
+| Archive SHA-256 | `ef9c3c1603c138226fc77d1485902c13659b518b5535c0155f27e6a381a5b9f6` |
+| Archive bytes / ceiling | 31,890,892 / 33,000,000 |
+| Installed payload bytes / ceiling | 202,155,376 / 210,000,000 |
+| `out/Release/node` SHA-256 | `810db732523bfdf794b6c393a5d3562a755618f1e31aa79f18dc3a17beb2f6a0` |
+| Packaged `bin/node` SHA-256 | `810db732523bfdf794b6c393a5d3562a755618f1e31aa79f18dc3a17beb2f6a0` |
+| Smoke | 19/19 (crypto divert 96 successful, 164 refused) |
+| Product checks / relocation | 18/18 / 4/4 |
+| `make test` | exit 0, 488 tests, 475 passed, 13 skipped |
+| `node-suite` | exit 0, 930 cases, 370 raw failures, `[]` |
+| `openssl-census` | exit 0, 387 symbols, `[]` |
+
+The packaged `bin/node` is byte-identical to `out/Release/node`. `make test` ran with
+`NODE_SOURCE`, `NODE_BUILD_TEST_BINARY` and `NODE_REFERENCE` set to the stock `1be24`
+reference; no skip is for a missing `openssl`. `node-suite` proved the eight reviewed
+retirements (DSA async keygen, DH classic keygen, AES-KW short input, TLS finished,
+finite-field DH and X448, secp256k1 and finite-field DH keygen, TLS key engine and TLS
+client-certificate engine). All 362 committed baseline entries still fail, none
+recovered, and no new failure was added. `openssl-census` removed the same five symbols
+as the integrated ARM64 runs (`EVP_Digest`, `EVP_md5`, `EVP_sha256`, `EVP_sha384`,
+`EVP_sha512`), adding none, lowering
+`baselines/openssl-census-x86_64-unknown-linux-musl.json` from 392 to 387. OpenSSL is
+still linked. Raw logs and records are under `.work/qual/` in the qualification worktree.
