@@ -6,7 +6,7 @@ Start at **Status**. The maintenance decision below supersedes the December 4 co
 
 **Owner decision, 2026-12-16. Maintain Node as a fleet dependency.** Ship one lean, relocatable, checksum-pinned distribution for macOS arm64 and both Linux musl architectures. Prioritize upstream security fixes, reproducible builds and compatibility with Pi, pnpm, Vite, Extensions and native addons. Use Buildlib, Kache and the owned toolchain where they help ship or qualify that distribution.
 
-Require a named consumer and a demonstrated need before changing runtime internals. Keep the landed ICU4X capabilities under their existing checks. ICU expansion is closed and the [OpenSSL-free campaign](#openssl-free-campaign) is parked. Do not commission further work on either campaign without a new owner decision. Routine security and compatibility fixes remain in scope.
+Require a named consumer and a demonstrated need before changing runtime internals, except for the explicitly authorized OpenSSL replacement objective. Keep landed ICU4X capabilities under their existing checks; ICU expansion remains closed. The [OpenSSL-free campaign](#openssl-free-campaign) is active by owner clarification on 2026-12-16. Routine security and compatibility fixes remain in scope. Static musl conversion and alternative native addon loader research remain parked.
 
 - **Static musl spike parked by owner decision, 2026-12-16.** Retain the existing musl-dynamic Node distribution and native addon ABI. No alternative loader or addon retirement research. The fleet permits a narrow product-contract exception; exact executable enforcement and normal release qualification must be reconciled before any new promotion. Historical spike evidence follows. The current
   recipe still excludes `--fully-static` and the release smoke loads a native
@@ -34,7 +34,7 @@ Require a named consumer and a demonstrated need before changing runtime interna
 
 ### OpenSSL-free status
 
-Preserve `product/x25519-engine-integration` at [`9c205eb7`](https://github.com/laputa-systems/node-build/blob/9c205eb7d044bd9910b5c5bd1666a56b79724e97/docs/qualification-ae88a58-arm64.md). The integrated product passed native qualification against its baselines on all three targets. Each still has 362 baseline failures. OpenSSL remains linked, with 388 symbols on macOS and 387 on each Linux target. This branch has no release or promotion scheduled.
+Preserve `product/x25519-engine-integration` at [`9c205eb7`](https://github.com/laputa-systems/node-build/blob/9c205eb7d044bd9910b5c5bd1666a56b79724e97/docs/qualification-ae88a58-arm64.md). The integrated product passed native qualification against its baselines on all three targets. Each still has 362 baseline failures. OpenSSL remains linked, with 388 symbols on macOS and 387 on each Linux target. Resume from this staging checkpoint; review the exact current baseline and existing acceptance gates before promotion.
 
 The [historical handoff](https://github.com/laputa-systems/node-build/blob/4340838e58ae4d1f76f79963e42d82f147a6b84b/docs/roadmap.md#openssl-free-status) records the parked drafts, review gaps and previous native runs. All 101 saved product tips are on origin or in staging history.
 
@@ -76,4 +76,4 @@ Prototype state: `feat/icu4x-adapter` (`01d7481`) has UTF-16 grapheme, word and 
 
 ## OpenSSL-free campaign
 
-**Parked by the owner on 2026-12-16.** The [original plan and acceptance gates](https://github.com/laputa-systems/node-build/blob/4340838e58ae4d1f76f79963e42d82f147a6b84b/docs/roadmap.md#openssl-free-campaign) are historical. A new owner decision must identify the fleet consumer, the problem it encounters and the scope to reopen. Improvements that belong in Graviola or Rustls can proceed independently in their owning repositories.
+**Active by owner clarification, 2026-12-16.** Resume the [original plan and acceptance gates](https://github.com/laputa-systems/node-build/blob/4340838e58ae4d1f76f79963e42d82f147a6b84b/docs/roadmap.md#openssl-free-campaign) from the preserved staging checkpoint. Reconcile the 362 baseline failures per target, classify each retirement against existing explicit product policy rather than silently dropping coverage, and prove the exact linked crypto closure and real consumers on each supported target. Prefer reusable improvements in Graviola and Rustls; Node owns only its required compatibility adapters. Existing native addon, ABI, and release gates remain binding. No ICU expansion or static loader research is reopened.
