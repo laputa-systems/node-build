@@ -1,0 +1,100 @@
+--- a/src/crypto/crypto_context.h
++++ b/src/crypto/crypto_context.h
+@@ -38,5 +38,5 @@
+ // Installs the certificate verification callback that applies the SPKI
+ // blocklist (and, on OpenSSL 4.1+, the CN name-constraint handling) to every
+ // chain verified through `ctx`. Must be called for every SSL_CTX Node.js
+-// creates, since SSL_CTX_set_cert_verify_callback replaces any earlier hook.
++// exposes to OpenSSL add-ons, since SSL_CTX_set_cert_verify_callback replaces any earlier hook.
+ void InstallCertVerifyCallback(SSL_CTX* ctx);
+@@ -57,7 +57,7 @@
+   const ncrypto::SSLCtxPointer& ctx() const { return ctx_; }
+   const KeyObjectData* rustls_owned_key() const;
+   X509* SelectedCertificate() const;
+-  SSL_CTX* ExposeSSLContext() { external_ctx_exposed_ = true; return ctx_.get(); }
++  SSL_CTX* ExposeSSLContext();
+   bool HasExposedSSLContext() const { return external_ctx_exposed_; }
+   bool HasSelectedCertificate() const;
+   bool HasClientIdentity() const;
+@@ -195,5 +195,6 @@
+   std::shared_ptr<node_rustls::ServerContext> rustls_server_cache_;
+   SelectedSlot selected_slot_ = SelectedSlot::kLegacy;
+   bool external_ctx_exposed_ = false;
++  bool legacy_ssl_context_initialized_ = false;
+   std::string exposed_identity_chain_;
+   std::optional<KeyObjectData> exposed_identity_owned_key_;
+--- a/src/crypto/crypto_context.cc
++++ b/src/crypto/crypto_context.cc
+@@ -1666,2 +1666,2 @@
+-// Installed with SSL_CTX_set_cert_verify_callback on every SSL_CTX Node.js
+-// creates. It wraps X509_verify_cert so that a chain through a blocked
++// Installed with SSL_CTX_set_cert_verify_callback when a SecureContext is
++// exposed to an OpenSSL add-on. It wraps X509_verify_cert so that a chain through a blocked
+@@ -1757,7 +1757,31 @@
+ }  // namespace
+ 
+ void InstallCertVerifyCallback(SSL_CTX* ctx) {
+   SSL_CTX_set_cert_verify_callback(ctx, CertVerifyCallback, nullptr);
+ }
++
++SSL_CTX* SecureContext::ExposeSSLContext() {
++  if (!ctx_) return nullptr;
++  external_ctx_exposed_ = true;
++  if (!legacy_ssl_context_initialized_) {
++    SSL_CTX_set_app_data(ctx_.get(), this);
++    InstallCertVerifyCallback(ctx_.get());
++
++    // Keep Node's legacy OpenSSL context defaults for native add-ons.
++    SSL_CTX_set_options(ctx_.get(), SSL_OP_NO_SSLv2);
++    SSL_CTX_set_options(ctx_.get(), SSL_OP_NO_SSLv3);
++#if OPENSSL_VERSION_MAJOR >= 3
++    SSL_CTX_set_options(ctx_.get(), SSL_OP_ALLOW_CLIENT_RENEGOTIATION);
++#endif
++    SSL_CTX_clear_mode(ctx_.get(), SSL_MODE_NO_AUTO_CHAIN);
++    SSL_CTX_set_session_cache_mode(ctx_.get(),
++                                   SSL_SESS_CACHE_CLIENT |
++                                   SSL_SESS_CACHE_SERVER |
++                                   SSL_SESS_CACHE_NO_INTERNAL |
++                                   SSL_SESS_CACHE_NO_AUTO_CLEAR);
++    legacy_ssl_context_initialized_ = true;
++  }
++  return ctx_.get();
++}
+ 
+ void SecureContext::Initialize(Environment* env, Local<Object> target) {
+@@ -1852,4 +1877,5 @@
+   selected_slot_ = SelectedSlot::kLegacy;
+   external_ctx_exposed_ = false;
++  legacy_ssl_context_initialized_ = false;
+   ClearIdentitySnapshots();
+   pending_ec_selected_ = false;
+@@ -1995,29 +2021,5 @@
+ 
+   env->external_memory_accounter()->Increase(env->isolate(), kExternalSize);
+-  SSL_CTX_set_app_data(sc->ctx_.get(), sc);
+-  InstallCertVerifyCallback(sc->ctx_.get());
+   rustls_node_cert_compression_register(CertCompressionBound, CertCompress, CertDecompress);
+ 
+-  // Disable SSLv2 in the case when method == TLS_method() and the
+-  // cipher list contains SSLv2 ciphers (not the default, should be rare.)
+-  // The bundled OpenSSL doesn't have SSLv2 support but the system OpenSSL may.
+-  // SSLv3 is disabled because it's susceptible to downgrade attacks (POODLE.)
+-  SSL_CTX_set_options(sc->ctx_.get(), SSL_OP_NO_SSLv2);
+-  SSL_CTX_set_options(sc->ctx_.get(), SSL_OP_NO_SSLv3);
+-#if OPENSSL_VERSION_MAJOR >= 3
+-  SSL_CTX_set_options(sc->ctx_.get(), SSL_OP_ALLOW_CLIENT_RENEGOTIATION);
+-#endif
+-
+-  // Enable automatic cert chaining. This is enabled by default in OpenSSL, but
+-  // disabled by default in BoringSSL. Enable it explicitly to make the
+-  // behavior match when Node is built with BoringSSL.
+-  SSL_CTX_clear_mode(sc->ctx_.get(), SSL_MODE_NO_AUTO_CHAIN);
+-
+-  // SSL session cache configuration
+-  SSL_CTX_set_session_cache_mode(sc->ctx_.get(),
+-                                 SSL_SESS_CACHE_CLIENT |
+-                                 SSL_SESS_CACHE_SERVER |
+-                                 SSL_SESS_CACHE_NO_INTERNAL |
+-                                 SSL_SESS_CACHE_NO_AUTO_CLEAR);
+-
+   sc->rustls_min_version_ = min_version;
