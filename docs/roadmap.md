@@ -124,3 +124,159 @@ Acceptance shorthand: **MT** is `make test`; **NB** is `make build verify TARGET
 - **G1–G4.** License record; FFI review plus cargo-fuzz on PEM/DER/X.509/cipher-string parsers; performance (Node's crypto and TLS benchmarks, stock vs product); all three targets qualified and reproducible.
 
 Known risks: OpenSSL-format certificate strings (`checkServerIdentity` parses `subjectaltname`); native addons linking node's exported OpenSSL symbols break at U1; AEAD `update()` returns nothing until C2c.
+
+## Static musl feasibility (spike)
+
+### x86_64 baseline
+
+On threadripper, revision `52ec47b75fa7`, the normal Node 26.14.0 archive passed
+42/42 smoke checks and both budgets. Stuff's strict verifier exited 1 with
+`declares a dynamic library dependency (DT_NEEDED)`. Scanning every regular
+tar member by ELF magic found only `node/bin/node` (x86-64 PIE). Its interpreter
+was `/lib/ld-musl-x86_64.so.1` and its only needed library was
+`libc.musl-x86_64.so.1`. No ELF helper shipped.
+
+- Archive 32,539,936 bytes, SHA-256 `1ac5ff1790ccbb1d01134df8d3e36965339ee79f92e1c5de73b555547ae1b535`.
+- Installed payload 187,921,502 bytes. Node 126,741,224 bytes, SHA-256
+  `7bc0d83ef94811b72e74f012db7348ebf342924b002b2e27426dc3b6f1876af9`.
+
+`buildsys/recipes.py` selects `./configure --dest-os=linux --dest-cpu=x64 --without-npm --with-intl=small-icu`
+and `-march=x86-64-v3 -madx -maes -mpclmul`. With `node_shared=false` and
+`node_enable_v8debughelper=false`, `common.gypi` supplies `-fPIE`, `-pie`
+and `-rdynamic`. Generated `out/node.target.mk` uses `-pthread`, noexecstack,
+RELRO, NOW and whole archives for node_base, v8_base_without_compiler, zlib,
+uv, v8_snapshot and openssl. The link group includes Node, ICU, V8, bundled
+dependencies, libnode_icu4x.a, `-ldl`, libnode_crates.a and `-lm`.
+`out/Makefile` inserts the recipe's `-static-libstdc++ -static-libgcc -fuse-ld=mold -Wl,--strip-all`
+after gyp flags. Replaying the saved final link with a map and trace gave
+byte-identical Node, using Scrt1.o, libstdc++.a and /usr/lib/libc.so.
+
+The baseline exported 145 `napi_*` symbols. Its 467 strong and four weak
+dynamic imports include dlopen, dlsym, dlerror, dlclose, dladdr and
+dl_iterate_phdr. The weak imports are __cxa_finalize, copy_file_range,
+gettid and renameat2. The sorted type/name inventory below hashes to
+`79ec2b24c363769a9b76685430f967eb3eddf57c4872489f416c2c689ae17a6b`.
+
+### Static link
+
+`STATIC_MUSL_SPIKE=1` on x86_64 Linux replaces both partial-static switches
+with `-static-pie -Wl,--trace`. This uses the Linux option from
+`configure.py:configure_static` without lifting the `--fully-static` ban.
+The spike requires absent PT_INTERP and no DT_NEEDED in the product gate.
+Other targets and default builds keep their existing linkage.
+
+Configure succeeded. Appending `-static-pie` to the original flags first
+produced broken build tools. GCC 15.2's `g++ -###` shows
+`-Bstatic -lstdc++ -Bdynamic` before `-lc`. Torque had DT_NEEDED for musl
+but no interpreter and segfaulted. icupkg and the bytecode generator also
+failed (make exit 2). A small g++ link with and without the partial flags
+reproduced and removed that dependency. The corrected build reused the
+same object tree.
+
+At `e7a9506afe75` the corrected link and package passed. The only ELF,
+`node/bin/node`, is an x86-64 PIE with NOW, no PT_INTERP, no DT_NEEDED and
+only the null entry in .dynsym. A byte-identical map replay traced /usr/lib/rcrt1.o,
+crtbeginS.o and /usr/lib/libc.a(dlopen.lo). The libc archive SHA-256 was
+`157676d6e39d0cee23cb58ef3e0c39192d40c340940c6027f3525e92c8bf8c6a`.
+In a chroot containing only Node, the addon and a JS probe, startup printed
+`v26.14.0 42` (exit 0). **Stuff still rejected it** with or without
+`--trace` (exit 1, `links GCC-built objects: .comment contains GCC: (Alpine 15.2.0) 15.2.0`).
+This check precedes trace validation. Keep the provenance and resolve the
+compiler requirement before qualification.
+
+- Archive 31,617,156 of 33,000,000 bytes, SHA-256 `be8a0c2a5ef5fc3205d0b666a6c35a387009fb1df85a5324cf5c63652de2ea34`.
+- Installed payload 183,567,838 of 210,000,000 bytes. Node 122,387,560 bytes,
+  SHA-256 `319850bd779f55186ca28053e7b415e26335bc3c64e8e863cf2ad1af4a3cddf7`.
+  There is no separate binary ceiling. The budget command passed independently
+  because make stopped at qualification.
+
+### Native addon contract and recommendation
+
+`make verify` exited 2 with 40/42 passing. Only `napi-addon` and the raw V8
+`legacy-break-contract` failed. Both load native modules. All product and
+relocation checks passed. The identical g++ smoke addon built against each
+installation's headers (SHA-256 `8ab95957bf7f38808d2cf07348d752a481500828aa9e83a4f3b6324525bc8e64`)
+needs libc.musl-x86_64.so.1 and imports __stack_chk_fail, napi_create_function,
+napi_create_int32 and napi_set_named_property plus weak CRT references.
+
+Both `process.dlopen` and `require` populated usable exports with answer 42
+on the baseline (exit 0). On static Node both threw `ERR_DLOPEN_FAILED`,
+`Dynamic loading not supported` (uncaught exit 1). Neither error had an
+own `errno` property, so reading it gave `undefined`. Requiring in the chroot
+failed identically. A diagnostic relink with `-Wl,--wrap=dlopen` logged
+errno immediately before and after calling __real_dlopen and restored it
+after logging. Both calls returned NULL with C errno 0 → 0. Node's
+`src/node_binding.cc` reads dlerror on failure. The CommonJS .node handler
+calls process.dlopen.
+
+**Keep the migration open.** Preserve runtime loading of independently built
+native modules through both APIs, including the raw V8 case. No tested option
+satisfies the [fleet policy](https://github.com/laputa-systems/stuff/blob/main/docs/policy-development.md#static-musl-for-owned-linux-builds).
+
+| Approach | Cost and policy consequence |
+| --- | --- |
+| Static musl dlopen, even with a dependency-free addon | Cheap, fails. Adding `-nostdlib` to the smoke compilation left just the three N-API imports and no needed libraries. Baseline require returned 42, static require still exited 1 with the same error. Exporting symbols alone cannot replace the stub. |
+| Link known addons into Node | Small per fixture, rebuild and register every addon. A scratch relink registered the smoke Init before startup. `process._linkedBinding('answer').answer()` printed 42 (exit 0), ordinary require still failed (1). A fixed catalog drops runtime functionality. |
+| Implement native module loading inside the static host | High cost. Potentially compatible only if integrated host support preserves both APIs without a packaged loader or host libc. It needs a symbol resolver for Node, V8 and a single libc, ELF relocations, TLS, constructors, lifetime and dependency handling. Prove ABI closure and real consumers on both architectures. If that design counts as bundling a loader, it is prohibited. Seek owner review before pursuing it. |
+| WASI or JS port | Per-addon rebuild or rewrite plus bindings. Useful for willing consumers, fails the existing native binary contract as a replacement. |
+| Host libc, bundled loader or dynamic helper | Explicitly prohibited, even if it can run the fixture. |
+
+No release or pin change. AArch64, loader-free consumer qualification and a
+compiler path accepted by Stuff remain unproved. No third full build was run.
+
+### Reproduction on threadripper
+
+Use the roadmap's Alpine amd64 digest `d56c381f961d307a21b3ca004cf1e3910f106644aefb1f43e654c8a56c4fd395`
+(`nb-crypto-x86-bare`, musl-dev 1.2.6-r3, GCC 15.2.0-r5, clang 22.1.3,
+nightly-2026-11-09). This container has the roadmap's Python APK 3.14.10-r2,
+while the current workflow lists 3.14.11-r0. The controller uses locked
+CPython 3.15.1. Put the branch's checksum-verified kache, kache-engine and
+mold 3.0.0 from `.github/workflows/scripts/build_native.py` on PATH. Use
+the worktree as cwd in the container, with its absolute path mounted unchanged,
+TMPDIR set to `$PWD/.work/tmp` and the slot lock taken on the host.
+
+Run the first command at the baseline, inspect before switching, and move
+the archive directory aside because packaging refuses overwrites. Run the
+second build on this branch. Commands below show make inside the container.
+The default exited 0, the spike 2, the standalone budget check 0.
+
+```sh
+make doctor build verify TARGET=x86_64-unknown-linux-musl JOBS=16
+mv dist "$TMPDIR/base-dist"
+make doctor build verify TARGET=x86_64-unknown-linux-musl JOBS=16 STATIC_MUSL_SPIKE=1
+sh bootstrap/buildlib-run -- build.py check-budgets --target x86_64-unknown-linux-musl
+```
+
+For each build, scan regular archive members for ELF magic and compare with
+the qualification extraction. On the host use Stuff's verifier (script SHA-256
+`fd5290a86575b23431508282379b174850cbe59aed99b5af2584a31e5801e631`).
+Use the corresponding Node digest above for `digest`.
+
+```sh
+q=build/x86_64-unknown-linux-musl/qualify
+n="$q/extracted/node/bin/node"
+a="$PWD/$q/smoke-work/addon.node"
+readelf -hWld "$n"
+nm -D -u "$n" | awk '{print $1,$2}' | LC_ALL=C sort | sha256sum
+"$HOME/repos/laputa-systems/stuff/docker/musl/verify-static-elf" --machine x86_64 --sha256 "$digest" "$n"
+"$n" -e 'process.dlopen(module, process.argv[1]); console.log(module.exports.answer())' "$a"
+"$n" -p 'require(process.argv[1]).answer()' "$a"
+```
+
+For the exact link and symbol map, set `out=$PWD/build/src/node-v26.14.0/out`.
+From that directory replay the command after `:=` in
+`$out/Release/.deps/${out#/}/Release/node.d` inside the container under
+`flock /tmp/stuff-build-slot-3.lock` on the host. Redirect `-o` to a scratch
+file, add `-Wl,--trace -Wl,-Map=$TMPDIR/node.map`, capture stdout for
+`--trace` and compare the output with the extracted Node using `cmp` (both 0).
+For the linked control only, insert an additional object compiled with
+`g++ -fPIE -Itests/fixtures/smoke -I"$q/extracted/node/include/node" -c`
+from the following source, then evaluate the linked binding and repeat require.
+
+```cpp
+#include "addon.cc"
+static napi_module binding = {NAPI_MODULE_VERSION, 0, "addon.cc", Init, "answer", nullptr, {}};
+__attribute__((constructor)) static void register_answer() {
+  napi_module_register(&binding);
+}
+```
