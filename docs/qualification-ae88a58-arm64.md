@@ -139,3 +139,39 @@ docker exec qual-arm64-linux sh -euc '
 
 The stock Linux reference archive was extracted to `/root/node26-reference` before the gates.
 Raw node-suite output and logs are under `.work/qual/` in the qualification worktree.
+
+## Integration addendum 2026-12-15
+
+Requalified on sentry (macOS arm64) at integrated head
+`6035093c97bfaa6d7b9dbea08a76ba202f9ec4c0`, which merges
+`product/tls-native-context-exposure` at `9225e27f119` (`0660ad78`) and
+`product/spki-owned-digest-cleanup` at `394c2d158fd` (`12ee10d8`) onto staging
+`c3bd4488d60cb6cc42ebf27076d34b328d61d419`. The merged SPKI patch was renumbered from `0240` to
+`0243-owned-spki-sha256.patch` because staging already uses `0240` for the DH incompatible key-type
+patch. Branch checks passed: the macOS native addon and rustls tests (42 tests), the legacy
+`CertVerifyCallback` check (blocked intermediate and leaf both returned `CERT_REVOKED` 23; the
+allowed chain completed with `ok`), the blocklist matrix, and the sealed archive.
+
+| Gate | aarch64-apple-darwin | aarch64-unknown-linux-musl |
+| --- | --- | --- |
+| `make doctor build verify` | exit 0 | exit 0 |
+| Archive SHA-256 | `24bb61c641747597165fe270a82c81aa6ea92700d35f4b55436493758ca0cbb1` | `fed055355cdce14fac4a312ef5effb31afeb6130012d9ef88e5c3056164321ed` |
+| Archive bytes / ceiling | 23,096,320 / 26,000,000 | 29,885,216 / 31,000,000 |
+| Installed payload bytes / ceiling | 184,786,909 / 207,000,000 | 195,110,813 / 206,000,000 |
+| `out/Release/node` SHA-256 | `680770501244ba7c3918f2fc902a3809d61efcd633ebcc4cb5e83304b57e2488` | `653636f07dccbbb347d36f30fe6a7ee42015ab2fb9e66c3562a63d53ddde3fde` |
+| Packaged `bin/node` SHA-256 | `680770501244ba7c3918f2fc902a3809d61efcd633ebcc4cb5e83304b57e2488` | `653636f07dccbbb347d36f30fe6a7ee42015ab2fb9e66c3562a63d53ddde3fde` |
+| Smoke | 19/19 (crypto divert 96 successful, 164 refused) | 19/19 (crypto divert 96 successful, 164 refused) |
+| Product checks / relocation | 23/23 / 4/4 | 18/18 / 4/4 |
+| `make test` | exit 0, 488 tests, 481 passed, 7 skipped | exit 0, 488 tests, 475 passed, 13 skipped |
+| `node-suite` | exit 0, 928 cases, 368 raw failures, `[]` | exit 0, 928 cases, 368 raw failures, `[]` |
+| `openssl-census` | exit 0, 388 symbols, `[]` | exit 0, 387 symbols, `[]` |
+
+Linux ARM64 ran in the same pinned Alpine arm64 container and toolchain with the same stock
+reference; macOS ran natively with the same pinned toolchain and stock reference described above.
+Both runs used `JOBS=10`. `node-suite` proved the same six reviewed retirements and had zero new
+failures and zero baseline recoveries; the remaining 362 raw failures are the existing entries.
+Both `openssl-census` runs removed five symbols from their baselines (`EVP_Digest`, `EVP_md5`,
+`EVP_sha256`, `EVP_sha384`, `EVP_sha512`), lowering `baselines/openssl-census-aarch64-apple-darwin.json`
+from 393 to 388 and `baselines/openssl-census-aarch64-unknown-linux-musl.json` from 392 to 387.
+OpenSSL is still linked. Raw logs and the Linux archive records are under `.work/qual/` in the
+staging-int worktree.
