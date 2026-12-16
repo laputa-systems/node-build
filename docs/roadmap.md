@@ -14,6 +14,19 @@ This is the single plan for this repository: all current and future work, and th
   both Linux architectures. Do not change pins, drop the addon smoke, or
   treat ICU4C symbol removal as proof of static musl.
   See [fleet policy](https://github.com/laputa-systems/stuff/blob/main/docs/policy-development.md#static-musl-for-owned-linux-builds).
+  The x86_64 spike (2026-12-16, parked on `lane/static-musl-spike` at
+  `7173642f165d`; [findings and reproduction](https://github.com/laputa-systems/node-build/blob/7173642f165d0b5f793a81efbd5a26b2458c538b/docs/roadmap.md#static-musl-feasibility-spike))
+  built a `-static-pie` node with no `PT_INTERP` or `DT_NEEDED` that starts
+  from an empty chroot and stays within both size budgets. Smoke passed 40/42.
+  The two failures are the native addon checks: musl's static `dlopen` returns
+  `ERR_DLOPEN_FAILED Dynamic loading not supported` for every addon. A
+  statically registered binding works only through `_linkedBinding`, not
+  `require()`. Stuff's `verify-static-elf` also rejects the binary because
+  its objects are GCC-built (`.comment` names Alpine GCC 15.2.0), so the
+  toolchain provenance needs its own migration. The migration stays open
+  pending an owner decision on the addon contract: an in-process module
+  loader (high cost, and it must clear the loader prohibition), dropping
+  native addons, or a WASI/JS addon path.
 
 **Owner direction 2026-12-04: finish Node.** This repository owns the Node completion campaign below, including all ICU work; Stuff keeps its other foundation work and does not touch node-build or ICU. Priorities: P0 ship and propagate the corrected release; P1 finish ICU4X and eliminate ICU4C, resume and finish the OpenSSL-free campaign, strengthen release qualification and performance gates, and publish the fully qualified Rust-backed distribution. Keep the ICU and crypto campaigns independently releasable; qualify their combined artifact at the end.
 
