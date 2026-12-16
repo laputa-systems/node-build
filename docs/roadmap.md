@@ -8,7 +8,7 @@ Start at **Status**. The maintenance decision below supersedes the December 4 co
 
 Require a named consumer and a demonstrated need before changing runtime internals. Keep the landed ICU4X capabilities under their existing checks. ICU expansion is closed and the [OpenSSL-free campaign](#openssl-free-campaign) is parked. Do not commission further work on either campaign without a new owner decision. Routine security and compatibility fixes remain in scope.
 
-- **Static musl is a fleet requirement; Node migration is open.** The current
+- **Static musl spike parked by owner decision, 2026-12-16.** Retain the existing musl-dynamic Node distribution and native addon ABI. No alternative loader or addon retirement research. The fleet permits a narrow product-contract exception; exact executable enforcement and normal release qualification must be reconciled before any new promotion. Historical spike evidence follows. The current
   recipe still excludes `--fully-static` and the release smoke loads a native
   N-API addon. The checksum-pinned Linux x86-64 historical release
   `e82f968b` still used the musl interpreter; an addon built against its shipped
@@ -27,10 +27,7 @@ Require a named consumer and a demonstrated need before changing runtime interna
   statically registered binding works only through `_linkedBinding`, not
   `require()`. Stuff's `verify-static-elf` also rejects the binary because
   its objects are GCC-built (`.comment` names Alpine GCC 15.2.0), so the
-  toolchain provenance needs its own migration. The migration stays open
-  pending an owner decision on the addon contract: an in-process module
-  loader (high cost, and it must clear the loader prohibition), dropping
-  native addons, or a WASI/JS addon path.
+  toolchain provenance needs its own migration. The migration is parked; do not pursue any of those incompatible alternatives without explicit owner approval.
 
 - **P0 release (published).** #110 keeps the small-ICU break-iterator data, so `Intl.Segmenter` no longer segfaults (Pi measures grapheme widths with it). Release run 47453247473 failed on macOS before compiling: the `xcode-27-arm64` image installs Xcode 27.0, 27.1 and 27.2 with 27.1 as default, and the lock pins 27.2. #111 (`e82f968`) selects the locked Xcode through `DEVELOPER_DIR` and fails if it is absent. [`release-0d7ecf8`](https://github.com/laputa-systems/node-build/releases/tag/release-0d7ecf8ade21af425f7a2c76b8edf74433f75d33) (Node 26.14.0) was assembled locally from `0d7ecf8`: macOS arm64 built on a native host with Xcode 27.2, arm64 musl in the pinned Alpine image, x86_64 musl from that run's qualified CI artifact. `published-smoke` passed 19/19 for every triple on the assembled bytes, the downloaded assets matched `SHA256SUMS`, and `Intl.Segmenter` returns three graphemes for the ZWJ fixture on each. Pins: Stuff policy [#233](https://github.com/laputa-systems/stuff/pull/233), usr `ad3f3848`.
 - **ICU reference (I1).** The [Segmenter corpus](../tests/segmenter-contract.md) freezes stock Node and the corrected small-ICU release. For `今日は天気`, stock returns `["今日","は","天気"]` while small ICU returns `["今日は天気"]`. Product smoke accepts the two exact outcomes and reports the small-ICU result as a known gap.
