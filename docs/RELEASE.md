@@ -32,7 +32,10 @@ from dirty trees or without Git can still run and produce development packages.
 
 ## Jobs
 
-`preflight` rejects any ref other than the default branch. `controller-test` runs
+`preflight` rejects any ref other than the default branch, then runs Buildlib's `release-gate`: the
+`ci` and `lint` push runs of the dispatched commit must have passed, every other run of it must be
+clear, and `release-<sha>` must not exist. A red or missing run or an existing tag fails the run before
+any job builds. `controller-test` runs
 `make controller-test`. `build` runs `make doctor build verify TARGET=<triple>` per target:
 `aarch64-apple-darwin` on the `xcode-27` runner, `x86_64-unknown-linux-musl` on
 `ubuntu-26.04`, and `aarch64-unknown-linux-musl` on `ubuntu-26.04-arm` (native arm64,

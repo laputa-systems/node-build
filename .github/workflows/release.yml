@@ -21,11 +21,13 @@ jobs:
   preflight:
     name: Validate release ref
     runs-on: ubuntu-26.04-arm
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
     outputs:
       default_branch: ${{ steps.ref.outputs.default_branch }}
+      publish: ${{ steps.gate.outputs.publish }}
     steps:
       - name: Require the default branch
         id: ref
@@ -41,19 +43,28 @@ jobs:
             exit 1
           fi
           echo "default_branch=$default_branch" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Require green CI and an unreleased commit
+        id: gate
+        uses: laputa-systems/buildlib/release-gate@ae5fd61a0425ddd345f3145f86882a5a5496db67 # release-ae5fd61a0425ddd345f3145f86882a5a5496db67
         with:
-          persist-credentials: false
-          ref: ${{ github.sha }}
-      - name: Require green CI for this commit
+          workflows: |
+            .github/workflows/ci.yml
+            .github/workflows/lint.yml
+          sha: ${{ github.sha }}
+          default-branch: ${{ steps.ref.outputs.default_branch }}
+          event-name: ${{ github.event_name }}
+          workflow: ${{ github.workflow }}
+      # The gate reports an existing release tag as publish=false. Fail the run instead of ending it green,
+      # so that an already released commit stays an explicit failure that needs inspection.
+      - name: Reject an already released commit
+        if: steps.gate.outputs.publish != 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.sha }}
-          WORKFLOW: ${{ github.workflow }}
-        run: sh .github/workflows/scripts/require-green-ci.sh
+          RELEASE_TAG: release-${{ github.sha }}
+        run: echo "Release rejected; tag $RELEASE_TAG already exists; inspect it before proceeding" >&2 && exit 1
   controller-test:
     name: Controller tests
     needs: preflight
+    if: needs.preflight.outputs.publish == 'true'
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     permissions:
@@ -74,6 +85,7 @@ jobs:
   build:
     name: Build (${{ matrix.target }})
     needs: [preflight, controller-test]
+    if: needs.preflight.outputs.publish == 'true'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -160,6 +172,7 @@ jobs:
   assemble:
     name: Assemble release assets
     needs: [preflight, build]
+    if: needs.preflight.outputs.publish == 'true'
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     permissions:
@@ -195,6 +208,7 @@ jobs:
   smoke:
     name: Smoke published bytes (${{ matrix.target }})
     needs: [preflight, assemble]
+    if: needs.preflight.outputs.publish == 'true'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -275,6 +289,7 @@ jobs:
   release:
     name: Create pre-release
     needs: [preflight, assemble, smoke]
+    if: needs.preflight.outputs.publish == 'true'
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 5
     permissions:
