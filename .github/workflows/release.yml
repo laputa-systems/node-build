@@ -75,7 +75,7 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      - uses: laputa-systems/buildlib/setup@v0.16.1  # [pin:v0.5.0]
+      - uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: cpython
           lock: .github/tools.lock.json
@@ -189,7 +189,7 @@ jobs:
           path: .
           merge-multiple: true
 
-      - uses: laputa-systems/buildlib/setup@v0.16.1  # [pin:v0.5.0]
+      - uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: cpython
           lock: .github/tools.lock.json
