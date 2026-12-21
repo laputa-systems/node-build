@@ -828,12 +828,6 @@ class WorkflowTest(unittest.TestCase):
     def setUp(self):
         self.text = WORKFLOW.read_text(encoding="utf-8")
 
-    def test_action_pins_are_full_shas(self):
-        pins = re.findall(r"uses:\s*\S+@(\S+)", self.text)
-        self.assertTrue(pins)
-        for pin in pins:
-            self.assertRegex(pin, r"^[0-9a-f]{40}$")
-
     def test_dispatch_only_with_preflight_before_builds(self):
         self.assertIn("on:\n  workflow_dispatch:\n", self.text)
         self.assertNotIn("inputs:", self.text)

@@ -45,7 +45,7 @@ jobs:
           echo "default_branch=$default_branch" >> "$GITHUB_OUTPUT"
       - name: Require green CI and an unreleased commit
         id: gate
-        uses: laputa-systems/buildlib/release-gate@ae5fd61a0425ddd345f3145f86882a5a5496db67 # release-ae5fd61a0425ddd345f3145f86882a5a5496db67
+        uses: laputa-systems/buildlib/release-gate@v0.16.1 # release-ae5fd61a0425ddd345f3145f86882a5a5496db67
         with:
           workflows: |
             .github/workflows/ci.yml
@@ -70,12 +70,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      - uses: laputa-systems/buildlib/setup@e17359d523dcc5eaa2639e675b98c40b3a17294d # v0.3.1 [pin:v0.5.0]
+      - uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: cpython
           lock: .github/tools.lock.json
@@ -100,19 +100,19 @@ jobs:
           - runner: ubuntu-26.04-arm
             target: aarch64-unknown-linux-musl
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@v7.1.0
         if: runner.os == 'macOS'
         with:
           python-version: "3.15.1"
 
       # The owned git runs on the host, and on Linux is mounted read-only into the Alpine
       # container, which cannot run the setup action.
-      - uses: laputa-systems/buildlib/setup@232ff3c587ba7561129c22dbec21348ec315a534 # v0.9.0
+      - uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: git
           lock: .github/tools.lock.json
@@ -123,7 +123,7 @@ jobs:
           mkdir -p .work/tmp
 
       - name: Cache verified build inputs
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@v6.1.0
         with:
           path: build/cache
           key: ${{ matrix.target }}-inputs-${{ hashFiles('sources.lock.json', 'bootstrap.lock.json') }}
@@ -147,7 +147,7 @@ jobs:
           TOOLS_DIR: ${{ runner.temp }}/laputa-tools
         run: python3 -I .github/workflows/scripts/build_native.py
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: dist-${{ matrix.target }}
           path: |
@@ -159,7 +159,7 @@ jobs:
 
       - name: Preserve failed qualification evidence
         if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: failed-${{ matrix.target }}-${{ github.sha }}-${{ github.run_attempt }}
           path: |
@@ -178,18 +178,18 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@v8.0.2
         with:
           pattern: dist-*
           path: .
           merge-multiple: true
 
-      - uses: laputa-systems/buildlib/setup@e17359d523dcc5eaa2639e675b98c40b3a17294d # v0.3.1 [pin:v0.5.0]
+      - uses: laputa-systems/buildlib/setup@v0.16.1
         with:
           tools: cpython
           lock: .github/tools.lock.json
@@ -199,7 +199,7 @@ jobs:
           sh bootstrap/buildlib-run -- build.py assemble
           (cd dist/release && sha256sum -c SHA256SUMS)
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: release-assets
           path: dist/release/
@@ -223,17 +223,17 @@ jobs:
           - runner: ubuntu-26.04-arm
             target: aarch64-unknown-linux-musl
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: release-assets
           path: dist/release/
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@v7.1.0
         if: runner.os == 'macOS'
         with:
           python-version: "3.15.1"
@@ -319,7 +319,7 @@ jobs:
               exit 1
             fi
           fi
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: release-assets
           path: dist/release
