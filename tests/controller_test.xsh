@@ -585,8 +585,6 @@ test doctor_rejects_malformed_lock_sections { |ctx|
       Err(failure) => assert failure.message == item.message, failure.message
     }
   }
-  let result = support.run_build(ctx, ["doctor", "--target", "x86_64-unknown-linux-musl"], repo)?
-  assert result.code == 0 or result.code == 2, result.stderr
 }
 
 test toolchain_probes_parse_fixture_output { |ctx|

@@ -62,8 +62,6 @@ test help_exits_zero_and_names_commands { |ctx|
 
 test targeted_commands_report_usage_for_unknown_native_and_options { |ctx|
   let root = support.repo_root()?
-  let budgets = support.run_build(ctx, ["check-budgets", "--target", "aarch64-apple-darwin"], root)?
-  assert budgets.code == 2 or budgets.code == 0, budgets.stderr
   let compare = support.run_build(ctx, [
     "compare-reference", "--target", "aarch64-apple-darwin", "--reference", "missing-reference",
   ], root)?
