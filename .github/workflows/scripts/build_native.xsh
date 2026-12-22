@@ -51,7 +51,7 @@ const MOLD_PINS: Map[MoldPin] = {
 
 proc fetch(url: Str, dest: Path, digest: Str) -> Result[Unit, Error] {
   dest.parent().mkdir(parents: true)?
-  let _ = net.download({url: url, dest: dest, timeout: 60s, redirects: 10})?
+  let _ = net.download({url: url, dest: dest, timeout: 60s, redirects: 10, overwrite: true})?
   if hashing.sha256_file(dest)? != digest {
     fail f"SHA-256 mismatch: {dest}"
   }
@@ -144,6 +144,7 @@ proc setup_icu4x(
     let directory = mold.directory
     let asset = f"{directory}.tar.xz"
     fetch(f"{MOLD_RELEASE}/{asset}", dest / asset, mold.digest)?
+    (dest / directory).remove(missing_ok: true)?
     archive.extract(dest / asset, dest, .Tar, compression: .Xz, links: .Contained)?
     let old_path = common.environment_text(updated, "PATH")
     let mold_bin = dest / directory / "bin"
