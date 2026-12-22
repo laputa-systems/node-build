@@ -2,7 +2,6 @@
 
 use common
 use elf_file
-use hashing
 use macho_file
 use targets_lib
 use time

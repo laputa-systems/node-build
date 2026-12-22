@@ -3,15 +3,6 @@ Next: 7
 
 # Open work
 
-### NODE-1 · P3 · Qualify remaining generic return and input shapes
-
-- **Area:** types
-- **Where:** scripts/node_lib.xsh; scripts/release_lib.xsh
-- **Problem:** The missing-type-argument candidate has open declarations in these modules. The comparison and assembly results have checked shapes and negative witnesses. Parsed release records and the build controller need separate evidence.
-- **Recommendation:** Work one producer and its consumers at a time, preserve the accepted JSON forms and add a negative witness where precise types reject an actual bad program.
-- **Fix with:** typing-audit
-- **Effort:** M
-
 ### NODE-2 · P3 · Cover representative runtime and build regressions
 
 - **Area:** bench

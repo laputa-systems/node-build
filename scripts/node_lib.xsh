@@ -180,25 +180,7 @@ export pure patch_series() -> List[Str] {
   segmenter_patches() + POST_SEGMENTER_PATCHES
 }
 
-proc count_occurrences(text: Str, needle: Str) -> Int {
-  if needle == "" {
-    return text.count_chars() + 1
-  }
-  var count = 0
-  var remaining = text
-  loop {
-    let found = remaining.find(needle)
-    if found == null {
-      break
-    }
-    let index = found ?? 0
-    count += 1
-    remaining = remaining.byte_slice(index + needle.byte_len())
-  }
-  count
-}
-
-## Apply the help, ICU and product text patches idempotently.
+## Check whether an existing source tree already carries the complete patch stack.
 export proc apply_product_patches(root: Path, source: Path, triple: Str) -> Result[List[Str], Error] {
   var patches: List[TextPatch] = []
   patches += HELP_PATCHES
@@ -210,11 +192,11 @@ export proc apply_product_patches(root: Path, source: Path, triple: Str) -> Resu
   for item in patches {
     let target = source / item.relative
     let text = target.read_text()?
-    if count_occurrences(text, item.new) == 1 and count_occurrences(text, item.old) == count_occurrences(item.new, item.old) {
+    if common.count_text(text, item.new) == 1 and common.count_text(text, item.old) == common.count_text(item.new, item.old) {
       applied += [f"{item.relative}: already applied"]
       continue
     }
-    if count_occurrences(text, item.old) != 1 {
+    if common.count_text(text, item.old) != 1 {
       fail f"patch target not found exactly once in {item.relative}"
     }
     target.write(text.replace(item.old, with: item.new))?

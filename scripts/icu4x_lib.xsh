@@ -193,17 +193,6 @@ proc rpartition_prefix(value: Str, separator: Str) -> Str {
   parts[0..last].join(separator: separator)
 }
 
-proc list_contains_threshold(parts: List[Str], values: List[Str]) -> Bool {
-  for value in values {
-    if value in parts {
-      return true
-    }
-  }
-  false
-}
-
-# ---- Collation keywords ----
-
 ## Generate the collation keyword header.
 export proc generate_collation_keywords(export_dir: Path, cldr_dir: Path, output: Path) -> Result[Unit, Error] {
   var by_locale: Map[List[Str]] = {}
@@ -1693,20 +1682,6 @@ export proc generate_number_format_data(cldr_dir: Path, output: Path) -> Result[
   Ok(())
 }
 
-proc count_text(text: Str, needle: Str) -> Int {
-  if needle == "" { return text.count_chars() + 1 }
-  var count = 0
-  var remaining = text
-  loop {
-    let found = remaining.find(needle)
-    if found == null { break }
-    let index = found ?? 0
-    count += 1
-    remaining = remaining.byte_slice(index + needle.byte_len())
-  }
-  count
-}
-
 ## Generate the date-range fallback pattern table.
 export proc generate_date_range_patterns(cldr_dir: Path, output: Path) -> Result[Unit, Error] {
   var rows: Map[Str] = {}
@@ -1731,7 +1706,7 @@ export proc generate_date_range_patterns(cldr_dir: Path, output: Path) -> Result
       let interval = common.field_map(formats, "intervalFormats")
       if "intervalFormatFallback" in interval {
         let pattern = common.field_text(interval, "intervalFormatFallback")
-        if count_text(pattern, "{0}") != 1 or count_text(pattern, "{1}") != 1 {
+        if common.count_text(pattern, "{0}") != 1 or common.count_text(pattern, "{1}") != 1 {
           fail f"invalid date range pattern for {locale}"
         }
         rows = rows.set(locale, pattern)

@@ -1,9 +1,7 @@
 ##! Shared paths, JSON, process and string helpers for the node-build controller.
 
 use archive
-use hashing
 use python_json
-use safe_extract
 use targets
 
 ## The message printed when an owned run is interrupted.
@@ -383,20 +381,6 @@ export pure truncate(value: Str, limit: Int) -> Str {
   } else {
     value[0..limit]
   }
-}
-
-## Convert one path or string command word to text.
-export pure command_text(item: Any) -> Str {
-  match item {
-    value is Path => value.display()
-    value is Str => value
-    else => json.encode(item) ?? "?"
-  }
-}
-
-## Convert command words to strings.
-export pure command_words(command: List[Any]) -> List[Str] {
-  [command_text(item) for item in command]
 }
 
 ## Read every environment variable into a raw-byte map.

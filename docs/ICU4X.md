@@ -130,9 +130,8 @@ sh bootstrap/buildlib-tasks build.xsh fetch --icu4x --target "$target"
 sh bootstrap/buildlib-tasks build.xsh icu4x-archive --target "$target" --jobs 4
 ```
 
-On a glibc development host without the sealed runner's musl loader, use
-`sh bootstrap/buildlib-tasks build.xsh` in place of any wrapper.
-commands on this page. The C++ witness still runs in Alpine.
+On any supported host, run the commands on this page through
+`sh bootstrap/buildlib-tasks build.xsh`. The C++ witness still runs in Alpine.
 
 The fetch step verifies the UCD, ICU export and CLDR ZIPs against `sources.lock.json` and every
 registry crate against `rust/icu4x/Cargo.lock`. The archive step verifies those
