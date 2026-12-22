@@ -34,7 +34,6 @@ sh bootstrap/buildlib-tasks build.xsh compare-reference --target <triple>
 sh bootstrap/buildlib-tasks build.xsh assemble
 sh bootstrap/buildlib-tasks build.xsh published-smoke --target <triple>
 sh bootstrap/buildlib-tasks build.xsh check-budgets --target <triple>
-sh bootstrap/buildlib-tasks build.xsh controller-test
 ```
 
 `assemble` defaults to all supported triples and refuses dirty checkouts

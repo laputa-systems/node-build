@@ -497,10 +497,13 @@ export proc needs_configure(root: Path, source: Path, triple: Str, recipe: Map[A
   Ok(false)
 }
 
+proc kache_shims(home: Str) -> Path {
+  Path(home) / ".local" / "lib" / "kache" / "shims"
+}
+
 ## The compiler-cache shim directory.
 export proc kache_shim_dir() [env, error] -> Result[Path, Error] {
-  let home = env.get_or("HOME", "")?
-  Ok(Path(home) / ".local" / "lib" / "kache" / "shims")
+  Ok(kache_shims(env.get_or("HOME", "")?))
 }
 
 ## Build the environment for configure and make with the selected compiler cache.
@@ -551,12 +554,8 @@ export proc compiler_cache_env(
     fail f"compiler variables name kache ({names}); use --cc-cache kache instead"
   }
   if cache == CACHE_KACHE {
-  let home = common.environment_text(result, "HOME")
-  let shims = if home != "" {
-    Path(home) / ".local" / "lib" / "kache" / "shims"
-  } else {
-    kache_shim_dir()?
-  }
+    let home = common.environment_text(result, "HOME")
+    let shims = if home != "" { kache_shims(home) } else { kache_shim_dir()? }
     if !common.is_file(shims / KACHE_SHIM_MARKER) {
       fail f"kache compiler shims not found at {shims}; run `kache init --shims`"
     }

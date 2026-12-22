@@ -42,11 +42,11 @@ on SIGTERM [fs, process, error] {
 
 const COMMANDS = [
   "doctor", "fetch", "build", "qualify", "package", "reproduce", "compare-reference",
-  "controller-test", "assemble", "published-smoke", "check-budgets", "icu4x-archive", "bench",
+  "assemble", "published-smoke", "check-budgets", "icu4x-archive", "bench",
 ]
 
 proc print_usage() {
-  print "usage: build.xsh [-h] {doctor,fetch,build,qualify,package,reproduce,compare-reference,controller-test,assemble,published-smoke,check-budgets,icu4x-archive} ..."
+  print "usage: build.xsh [-h] {doctor,fetch,build,qualify,package,reproduce,compare-reference,assemble,published-smoke,check-budgets,icu4x-archive} ..."
   print "Build, fetch, check, package and qualify the locked Node.js sources."
   print ""
   print "commands:"
@@ -57,7 +57,6 @@ proc print_usage() {
   print "  package            package a built target into dist/"
   print "  reproduce          build twice and compare the resulting node binaries"
   print "  compare-reference  compare runtime timings against a reference node"
-  print "  controller-test    run the native xsht suite"
   print "  assemble           assemble validated target artifacts into dist/release"
   print "  published-smoke    smoke the assembled release bytes"
   print "  check-budgets      check archive size budgets"
@@ -66,7 +65,7 @@ proc print_usage() {
 
 proc usage_text(command: Str) -> Str {
   if command == "" {
-    "usage: build.xsh [-h] {doctor,fetch,build,qualify,package,reproduce,compare-reference,controller-test,assemble,published-smoke,check-budgets,icu4x-archive} ..."
+    "usage: build.xsh [-h] {doctor,fetch,build,qualify,package,reproduce,compare-reference,assemble,published-smoke,check-budgets,icu4x-archive} ..."
   } else if command == "doctor" {
     "usage: build.xsh doctor [-h] [--target TARGET]"
   } else if command == "fetch" {
@@ -310,11 +309,6 @@ proc run_reproduce(target: Str, jobs: Int) -> Result[Int, Error] {
   Ok(0)
 }
 
-proc run_controller_test() -> Result[Int, Error] {
-  let code = common.run_inherited(["sh", "bootstrap/xsht", "test"], cwd: root)?
-  if code == 0 { Ok(0) } else { Ok(1) }
-}
-
 proc run_bench(arguments: List[Str]) -> Result[Int, Error] {
   bench_lib.run_main(arguments)
 }
@@ -347,7 +341,7 @@ proc build_main(argv: List[Str]) -> Result[Int, Error] {
       print_command_usage(command)
       exit 0
     }
-    if command != "controller-test" and (argument == "--target" or argument.starts_with("--target=")) {
+    if argument == "--target" or argument.starts_with("--target=") {
       if argument == "--target" {
         target = option_value(argv, index, "--target", command)
         index += 2
@@ -399,9 +393,6 @@ proc build_main(argv: List[Str]) -> Result[Int, Error] {
   if unknown.len() > 0 {
     let listed = unknown.join(separator: " ")
     parser_error(command, f"unrecognized arguments: {listed}")
-  }
-  if command == "controller-test" {
-    return run_controller_test()
   }
   if command == "assemble" {
     return run_assemble(target)

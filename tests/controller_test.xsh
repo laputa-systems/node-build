@@ -155,11 +155,11 @@ test product_names_and_release_assets {
   ], assets.join(separator: ",")
 }
 
-test render_json_and_safe_extract { |ctx|
+test write_json_sorts_keys_and_safe_extract_unpacks { |ctx|
   let root = support.scratch(ctx, "json")?
   let record = root / "metadata" / "stage" / "package.json"
   common.write_json_sorted(record, support.map_two("z", "café", "a", true))?
-  assert record.read_bytes()? == bytes.from_text("{\n  \"a\": true,\n  \"z\": \"caf\\u00e9\"\n}\n"), record.read_text()?
+  assert record.read_bytes()? == bytes.from_text("{\n  \"a\": true,\n  \"z\": \"café\"\n}\n"), record.read_text()?
   common.write_json_sorted(record, support.map_one("a", null))?
   assert record.read_bytes()? == bytes.from_text("{\n  \"a\": null\n}\n"), record.read_text()?
   let source = root / "source"
@@ -170,6 +170,15 @@ test render_json_and_safe_extract { |ctx|
   let destination = root / "cache" / "unpacked"
   common.safe_extract_archive(archive_path, destination)?
   assert (destination / "source" / "child" / "note.txt").read_bytes()? == bytes.from_text("fixture source"), "extracted bytes"
+}
+
+test decode_json_accepts_javascript_lone_surrogates { |ctx|
+  let decoded = common.decode_json_text(r"""["x\ud800y\udc00z","\ud83d\ude00","\\ud800"]""")?.require(List[Any])?
+  assert common.json_same(decoded, ["x\u{e000}y\u{e400}z", "😀", r"\ud800"]), json.encode(decoded)?
+  match common.decode_json_text("[1,") {
+    Ok(_) => { fail "truncated input decoded" }
+    Err(_) => {}
+  }
 }
 
 test safe_extract_rejects_escape_and_link { |ctx|

@@ -241,7 +241,7 @@ export proc macho_tree_checks(
     ProductFinding(name: "macho-image-count", ok: images.len() > 0, detail: f"{images.len()} images"),
     ProductFinding(
       name: "macho-no-universal", ok: universal.len() == 0,
-      detail: if universal.len() > 0 { "universal: " + common.python_str_list(universal_names) } else { "no fat images" },
+      detail: if universal.len() > 0 { "universal: " + universal_names.join(separator: ", ") } else { "no fat images" },
     ),
   ]
   var executables: List[Path] = []
@@ -426,7 +426,7 @@ export proc elf_tree_checks(install: Path, machine: Str) [fs, error] -> Result[L
   }
   findings += [ProductFinding(
     name: "elf-required-images", ok: missing.len() == 0,
-    detail: if missing.len() > 0 { "missing: " + common.python_str_list(missing) } else { "bin/node present" },
+    detail: if missing.len() > 0 { "missing: " + missing.join(separator: ", ") } else { "bin/node present" },
   )]
   let expected_interp = expected_interpreter(machine)?
   let expected_libc = musl_libc(machine)?
@@ -497,7 +497,8 @@ export proc elf_tree_checks(install: Path, machine: Str) [fs, error] -> Result[L
       }
     }
     if rpaths.len() > 0 {
-      rpath_entries += [f"{name}: {common.python_str_list(rpaths)}"]
+      let shown = rpaths.join(separator: ", ")
+      rpath_entries += [f"{name}: {shown}"]
     }
     for problem in hardening {
       hardening_entries += [f"{name}: {problem}"]
@@ -554,7 +555,7 @@ export proc validate_install_tree(
   let node = install_root / "bin" / "node"
   let stage_hits = scan_forbidden_refs(node, stage_prefixes)?
   if stage_hits.len() > 0 {
-    let shown = common.python_bytes_list(stage_hits)?
+    let shown = [hit.decode_lossy() for hit in stage_hits].join(separator: ", ")
     findings += [ProductFinding(name: "no-stage-refs", ok: false, detail: f"stage prefixes: {shown}")]
   } else {
     findings += [ProductFinding(name: "no-stage-refs", ok: true, detail: "no stage path leaks")]
@@ -609,7 +610,7 @@ export proc verify_relocation(
   let binary = install_root / "bin" / "node"
   let stage_hits = scan_forbidden_refs(binary, stage_prefixes)?
   if stage_hits.len() > 0 {
-    let shown = common.python_bytes_list(stage_hits)?
+    let shown = [hit.decode_lossy() for hit in stage_hits].join(separator: ", ")
     findings += [RelocationFinding(name: "no-stage-refs", ok: false, detail: f"stage prefixes: {shown}")]
   } else {
     findings += [RelocationFinding(name: "no-stage-refs", ok: true, detail: "no stage path leaks")]

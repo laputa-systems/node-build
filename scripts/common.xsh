@@ -1,7 +1,6 @@
 ##! Shared paths, JSON, process and string helpers for the node-build controller.
 
 use archive
-use python_json
 use targets
 
 ## The message printed when an owned run is interrupted.
@@ -161,55 +160,42 @@ proc hex4_at(data: Bytes, offset: Int) -> Int? {
   value
 }
 
-## Decode JSON text, mapping lone surrogate escapes to private-use scalars.
-export proc decode_json_text(text: Str) -> Result[Any, Error] {
+# JavaScript strings may hold lone surrogates, which JSON writes as \ud800 to \udfff and XSH text cannot hold.
+proc map_lone_surrogates(text: Str) -> Result[Str, Error] {
   let data = bytes.from_text(text)
-  var output = bytes.from_text("")
+  var kept: List[Bytes] = []
+  var copied = 0
   var index = 0
-  while index < data.len() {
-    let byte = data.byte_at(index) ?? 0
-    if byte != 92 {
-      output = bytes.concat([output, data.slice(index, 1)])
+  while index + 1 < data.len() {
+    if data.byte_at(index) != 92 {
       index += 1
       continue
     }
-    if index + 1 < data.len() and (data.byte_at(index + 1) ?? 0) == 117 {
-      if let unit = hex4_at(data, index + 2) {
-        if unit >= 55296 and unit <= 56319 {
-          let paired = index + 12 <= data.len()
-            and (data.byte_at(index + 6) ?? 0) == 92 and (data.byte_at(index + 7) ?? 0) == 117
-          if paired {
-            if let low = hex4_at(data, index + 8) {
-              if low >= 56320 and low <= 57343 {
-                output = bytes.concat([output, data.slice(index, 12)])
-                index += 12
-                continue
-              }
-            }
-          }
-          output = bytes.concat([output, bytes.from_text("\\u" + hex4(57344 + unit - 55296))])
-          index += 6
-          continue
-        }
-        if unit >= 56320 and unit <= 57343 {
-          output = bytes.concat([output, bytes.from_text("\\u" + hex4(57344 + unit - 55296))])
-          index += 6
-          continue
-        }
-        output = bytes.concat([output, data.slice(index, 6)])
-        index += 6
-        continue
-      }
-    }
-    if index + 1 < data.len() {
-      output = bytes.concat([output, data.slice(index, 2)])
+    let unit = if data.byte_at(index + 1) == 117 { hex4_at(data, index + 2) ?? 0 } else { 0 }
+    if unit < 55296 or unit > 57343 {
       index += 2
-    } else {
-      output = bytes.concat([output, data.slice(index, 1)])
-      index += 1
+      continue
     }
+    let paired = unit <= 56319 and data.byte_at(index + 6) == 92 and data.byte_at(index + 7) == 117
+    let low = if paired { hex4_at(data, index + 8) ?? 0 } else { 0 }
+    if low >= 56320 and low <= 57343 {
+      index += 12
+      continue
+    }
+    kept += [data.slice(copied, index - copied), bytes.from_text("\\u" + hex4(unit + 2048))]
+    index += 6
+    copied = index
   }
-  json.decode(output.utf8()?)
+  kept += [data.slice(copied, data.len() - copied)]
+  bytes.concat(kept).utf8()
+}
+
+## Decode JSON text, mapping lone surrogate escapes to private-use scalars.
+export proc decode_json_text(text: Str) -> Result[Any, Error] {
+  match json.decode(text) {
+    Ok(value) => Ok(value)
+    Err(_) => json.decode(map_lone_surrogates(text)?)
+  }
 }
 
 ## Read and decode one JSON document.
@@ -226,7 +212,7 @@ export proc read_json(path: Path) -> Result[Any, Error] {
 
 ## Write JSON with sorted keys, two-space indentation and a trailing newline.
 export proc write_json_sorted(path: Path, value: Any) -> Result[Unit, Error] {
-  let rendered = python_json.render(value)?
+  let rendered = json.encode(value, pretty: true)?
   path.parent().mkdir(parents: true)?
   path.write(rendered + "\n")?
   Ok(())
@@ -315,44 +301,6 @@ export pure listed(values: List[Str]) -> Str {
 ## Compare two JSON values structurally.
 export pure json_same(left: Any, right: Any) -> Bool {
   (json.encode(left) ?? "!") == (json.encode(right) ?? "?")
-}
-
-## Render a Python list of strings for a record detail.
-export pure python_str_list(values: List[Str]) -> Str {
-  "[" + [targets.quoted(value) for value in values].join(separator: ", ") + "]"
-}
-
-proc byte_repr(data: Bytes) -> Result[Str, Error] {
-  var text = "b'"
-  for index in range(data.len()) {
-    let value = data.byte_at(index) ?? 0
-    if value == 39 {
-      text = text + "\\'"
-    } else if value == 92 {
-      text = text + "\\\\"
-    } else if value == 10 {
-      text = text + "\\n"
-    } else if value == 13 {
-      text = text + "\\r"
-    } else if value == 9 {
-      text = text + "\\t"
-    } else if value >= 32 and value < 127 {
-      text = text + bytes.from_ints([value])?.utf8()?
-    } else {
-      let hex = "0123456789abcdef"
-      text = text + "\\x" + hex[value / 16..value / 16 + 1] + hex[value % 16..value % 16 + 1]
-    }
-  }
-  text + "'"
-}
-
-## Render a Python list of bytes for a record detail.
-export proc python_bytes_list(values: List[Bytes]) -> Result[Str, Error] {
-  var parts: List[Str] = []
-  for value in values {
-    parts += [byte_repr(value)?]
-  }
-  Ok("[" + parts.join(separator: ", ") + "]")
 }
 
 ## Count non-overlapping occurrences of a substring.

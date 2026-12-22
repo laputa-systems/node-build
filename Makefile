@@ -1,12 +1,11 @@
 export TMPDIR := $(CURDIR)/.work/tmp
 XSH ?= sh bootstrap/buildlib-tasks
 XSHT ?= sh bootstrap/xsht
-BOOTSTRAP ?= sh bootstrap/buildlib-tasks
 TARGET ?= aarch64-apple-darwin
 JOBS ?= 10
 CC_CACHE ?= none
 
-.PHONY: test controller-test build verify package repro controller-test fetch doctor clean lint setup bench bench-check bench-list
+.PHONY: test controller-test build verify package repro fetch doctor clean lint setup bench bench-check bench-list
 
 fetch:
 	mkdir -p "$(TMPDIR)"
@@ -34,9 +33,7 @@ repro:
 	mkdir -p "$(TMPDIR)"
 	$(XSH) build.xsh reproduce --target $(TARGET) --jobs $(JOBS)
 
-controller-test:
-	mkdir -p "$(TMPDIR)"
-	$(XSH) build.xsh controller-test
+controller-test: test
 
 setup:
 	sh scripts/setup-dev

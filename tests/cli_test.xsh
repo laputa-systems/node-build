@@ -40,7 +40,6 @@ test parser_rejects_missing_and_unknown_arguments { |ctx|
     ["build", "--cc-cache", "bad", "--target", "aarch64-apple-darwin"],
     ["doctor", "--unknown"],
     ["fetch", "--target"],
-    ["controller-test", "--target", "x86_64-unknown-linux-musl"],
   ] {
     let shown = arguments.join(separator: " ")
     let result = support.run_build(ctx, arguments, root)?

@@ -278,7 +278,7 @@ test relocation_runs_and_reports_failures { |ctx|
   let bad = product_lib.verify_relocation(
     bad_stage, existing, fresh, [bytes.from_text("/fixture/stage")], [],
   )?
-  assert !bad[0].ok and "stage prefixes: [b'/fixture/stage']" == bad[0].detail, bad[0].detail
+  assert !bad[0].ok and "stage prefixes: /fixture/stage" == bad[0].detail, bad[0].detail
   assert bad[1].ok and bad[1].detail == "none", bad[1].detail
   assert !bad[2].ok and "refusing to overwrite existing directory" in bad[2].detail, bad[2].detail
   assert !bad[3].ok and "--version failed: fixture failure" in bad[3].detail, bad[3].detail

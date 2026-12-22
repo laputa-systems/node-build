@@ -1,7 +1,6 @@
 ##! Tiered benchmark entrypoint and workload selection.
 
 use common
-use python_json
 use shlex
 use targets_lib
 use time
@@ -229,56 +228,6 @@ export proc preflight(chosen: List[Workload], root: Path) -> Result[List[Str], E
   Ok(failures)
 }
 
-proc quote(text: Str) -> Result[Str, Error] {
-  json.encode(text, ensure_ascii: true)
-}
-
-proc render_summary(
-  excluded: List[Exclusion],
-  names: List[Str],
-  records: List[Map[Any]],
-) -> Result[Str, Error] {
-  var lines: List[Str] = ["{"]
-  if excluded.len() == 0 {
-    lines += ["  \"exclusions\": {},"]
-  } else {
-    lines += ["  \"exclusions\": {"]
-    var index = 0
-    for item in excluded {
-      let comma = if index + 1 < excluded.len() { "," } else { "" }
-      let key = quote(item.name)?
-      let reason = quote(item.reason)?
-      lines += ["    " + key + ": " + reason + comma]
-      index += 1
-    }
-    lines += ["  },"]
-  }
-  if names.len() == 0 {
-    lines += ["  \"workloads\": {}", "}"]
-  } else {
-    lines += ["  \"workloads\": {"]
-    var index = 0
-    for name in names {
-      let record = records[index]
-      let comma = if index + 1 < names.len() { "," } else { "" }
-      let key = quote(name)?
-      lines += ["    " + key + ": {"]
-      let exit_value = python_json.render(record.get("exit_status") ?? null)?
-      lines += ["      \"exit_status\": " + exit_value + ","]
-      let duration_value = python_json.render(record.get("duration_seconds") ?? null)?
-      lines += ["      \"duration_seconds\": " + duration_value + ","]
-      let timing_value = python_json.render(record.get("timing_validity") ?? null)?
-      lines += ["      \"timing_validity\": " + timing_value + ","]
-      let verdict_value = python_json.render(record.get("verdict") ?? null)?
-      lines += ["      \"verdict\": " + verdict_value]
-      lines += ["    }" + comma]
-      index += 1
-    }
-    lines += ["  }", "}"]
-  }
-  Ok(lines.join(separator: "\n") + "\n")
-}
-
 ## Run the benchmark entrypoint with parsed arguments.
 export proc run_main(arguments: List[Str]) -> Result[Int, Error] {
   if arguments.len() == 0 {
@@ -380,8 +329,7 @@ export proc run_main(arguments: List[Str]) -> Result[Int, Error] {
   let stamp = time.format_ms(time.now(), "%Y%m%d-%H%M%S-%f")?
   let output = root / ".work" / "benchmark" / stamp
   output.mkdir(parents: true)?
-  var names_run: List[Str] = []
-  var records_run: List[Map[Any]] = []
+  var workloads: Map[Any] = {}
   var failing = false
   for workload in selection.chosen {
     let started = time.monotonic()?
@@ -426,12 +374,14 @@ export proc run_main(arguments: List[Str]) -> Result[Int, Error] {
     summary_entry = summary_entry.set("duration_seconds", duration)
     summary_entry = summary_entry.set("timing_validity", timing)
     summary_entry = summary_entry.set("verdict", verdict_text)
-    names_run += [workload.name]
-    records_run += [summary_entry]
+    workloads = workloads.set(workload.name, summary_entry)
   }
   let summary_path = output / "summary.json"
-  let text = render_summary(selection.excluded, names_run, records_run)?
-  summary_path.write(text)?
+  var exclusions: Map[Any] = {}
+  for item in selection.excluded {
+    exclusions = exclusions.set(item.name, item.reason)
+  }
+  common.write_json_sorted(summary_path, {exclusions: exclusions, workloads: workloads})?
   print f"summary: {summary_path}"
   Ok(if failing { 1 } else { 0 })
 }

@@ -9,8 +9,7 @@ SHA-256 before executing the controller. Upstream Node's `./configure`, gyp and
 `tools/install.py` still need the `python3` on `PATH`.
 
 ```sh
-sh bootstrap/buildlib-tasks build.xsh controller-test
-sh bootstrap/xsht test
+make test
 ```
 
 Arguments after the catalog go to the controller. The bootstrap targets Apple Silicon macOS and
