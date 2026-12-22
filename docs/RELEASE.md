@@ -15,7 +15,7 @@ Each supported triple produces:
   record.
 
 `SHA256SUMS` covers every other asset, sorted by file name. Local builds write the archive to
-`dist/<triple>/` with the same name; `build.py assemble` copies the archives, writes the
+`dist/<triple>/` with the same name; `build.xsh assemble` copies the archives, writes the
 manifests and `SHA256SUMS` into `dist/release/`, and refuses dirty checkouts, unqualified
 archives, receipts missing or mismatching the current source lock, and an existing
 `dist/release/`. Older unbound receipts require a rebuild. The build checks that the
@@ -45,9 +45,9 @@ policy; `doctor` fails closed if the container toolchain drifts from
 `bootstrap.lock.json`). Each build uploads `dist/<triple>` plus the build receipt, package
 record, and qualify record, and preserves logs plus qualification evidence when it fails.
 
-`assemble` downloads every triple, runs `build.py assemble`, checks `SHA256SUMS` with
+`assemble` downloads every triple, runs `build.xsh assemble`, checks `SHA256SUMS` with
 `sha256sum -c`, and uploads `dist/release/`. `smoke` verifies the checksums again and runs
-`build.py published-smoke --target <triple>` against the exact assembled bytes (Linux inside
+`build.xsh published-smoke --target <triple>` against the exact assembled bytes (Linux inside
 the same Alpine container for the target's architecture). Linux smoke also runs the assembled node executable
 in Ubuntu 26.04 with its distribution musl package on the matching architecture. `release` rechecks the ref, refuses an existing
 `release-<sha>` tag, creates the tag at `$GITHUB_SHA` through the GitHub API, writes the

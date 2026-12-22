@@ -1,0 +1,241 @@
+##! Runtime comparison, sample verdicts and reproduction records.
+
+use compare_lib
+use common
+use elf_file
+use macho_file
+use support
+use targets_lib
+
+proc fake_node(path: Path, version: Str) -> Result[Unit, Error] {
+  let script = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '%s\\n' \"" + version + "\"; exit 0; fi\nif [ \"$1\" = \"-e\" ]; then printf '10\\n'; exit 0; fi\nexit 8\n"
+  support.write_text(path, script)?
+  path.chmod(0o755)?
+  Ok(())
+}
+
+proc fake_builder(root: Path, triple: Str, jobs: Int, cache: Str) -> Result[Path, Error] {
+  let _ = jobs
+  let _ = cache
+  let keep = root / "build" / "reproduce-keep"
+  let attempt = if common.exists(keep / "attempt-1-node") { 2 } else { 1 }
+  let image = root / f"fixture-binary-{attempt}"
+  let work = root / "build" / triple
+  work.mkdir(parents: true)?
+  let output = work / "node"
+  let _ = fs.copy_file(image, output, overwrite: true)?
+  Ok(output)
+}
+
+test verdict_samples_median_spread_and_record_json { |ctx|
+  let faster = compare_lib.verdict(
+    compare_lib.Samples(label: "reference", values_ms: [100.0, 101.0, 100.5, 99.5, 100.2]),
+    compare_lib.Samples(label: "candidate", values_ms: [80.0, 81.0, 80.5, 79.5, 80.2]),
+  )
+  assert faster == "faster", faster
+  let slower = compare_lib.verdict(
+    compare_lib.Samples(label: "reference", values_ms: [80.0, 81.0, 80.5, 79.5, 80.2]),
+    compare_lib.Samples(label: "candidate", values_ms: [100.0, 101.0, 100.5, 99.5, 100.2]),
+  )
+  assert slower == "slower", slower
+  let overlap = compare_lib.verdict(
+    compare_lib.Samples(label: "reference", values_ms: [100.0, 110.0, 105.0, 95.0, 102.0]),
+    compare_lib.Samples(label: "candidate", values_ms: [101.0, 109.0, 104.0, 96.0, 103.0]),
+  )
+  assert overlap == "no-measurable-difference", overlap
+  let empty = compare_lib.verdict(
+    compare_lib.Samples(label: "a", values_ms: []),
+    compare_lib.Samples(label: "b", values_ms: [1.0]),
+  )
+  assert empty == "inconclusive", empty
+  let samples = compare_lib.Samples(label: "x", values_ms: [3.0, 1.0, 2.0])
+  let mid = compare_lib.median(samples)
+  let range = compare_lib.spread(samples)
+  assert mid == 2.0, f"{mid}"
+  assert range == 2.0, f"{range}"
+  let root = support.repo_root()?
+  let path = root / ".work" / "tmp" / "record.json"
+  let _ = compare_lib.record_json(support.map_one("verdict", "faster"), path)?
+  assert common.read_json(path)?.require(Map[Any])?.get("verdict")? == "faster", "record"
+  path.remove(missing_ok: true)?
+}
+
+test reference_resolution_and_version_errors { |ctx|
+  let root = support.scratch(ctx, "compare-errors")?
+  let missing = root / "missing-node"
+  match compare_lib.resolve_reference(missing.display()) {
+    Ok(_) => test.fail("missing reference accepted")
+    Err(failure) => assert failure.message == f"reference binary not found: {missing.display()}", failure.message
+  }
+  let node = root / "node"
+  let reference = root / "reference-node"
+  fake_node(reference, "v26.14.0")?
+  node.symlink(to: reference)?
+  env ({PATH: root.display()}) {
+    assert compare_lib.resolve_reference(null)? == root / "node", "path lookup"
+    assert compare_lib.resolve_reference(reference.display())? == reference, "explicit"
+    match compare_lib.resolve_reference(null) {
+      Ok(_) => {}
+      Err(_) => test.fail("reference resolution failed")
+    }
+  }?
+  let failing = root / "failing-node"
+  support.write_text(failing, "#!/bin/sh\nexit 7\n")?
+  failing.chmod(0o755)?
+  match compare_lib.binary_version(failing, root) {
+    Ok(_) => test.fail("nonzero version accepted")
+    Err(failure) => assert failure.message == f"{failing.display()} --version failed", failure.message
+  }
+  match compare_lib.binary_version(root / "absent", root) {
+    Ok(_) => test.fail("missing binary accepted")
+    Err(failure) => assert "could not run" in failure.message, failure.message
+  }
+  let _ = node
+}
+
+test comparison_preserves_sides_and_reuses_work_directory { |ctx|
+  let root = support.scratch(ctx, "compare-run")?
+  let triple = "aarch64-apple-darwin"
+  let candidate = common.source_dir(root) / "out" / "Release" / "node"
+  let reference = root / "reference-node"
+  candidate.parent().mkdir(parents: true)?
+  let log = root / "compare.log"
+  let script = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then cat \"" + (root / "version.txt").display() + "\"; exit 0; fi\nif [ \"$1\" = \"-e\" ]; then printf '%s\\n' \"$0\" >> \"" + log.display() + "\"; printf '10\\n'; exit 0; fi\nexit 8\n"
+  (root / "version.txt").write("v26.14.0\n")?
+  support.write_text(candidate, script)?
+  support.write_text(reference, script)?
+  candidate.chmod(0o755)?
+  reference.chmod(0o755)?
+  let record = compare_lib.compare(root, triple, reference.display())?
+  assert common.field_text(record, "node_version") == "v26.14.0", "version"
+  assert common.field_text(record, "toolchain") == "as recorded in build-receipt.json", "toolchain"
+  assert "host-shared timing" in common.field_text(record, "limiter_note"), "limiter"
+  let probes = common.field_map(record, "probes")
+  assert common.field_text(common.field_map(probes, "startup"), "verdict") in ["faster", "slower", "no-measurable-difference"], "startup verdict"
+  assert common.field_text(common.field_map(probes, "json"), "verdict") == "no-measurable-difference", "json verdict"
+  let report = root / "build" / triple / "compare-work" / "compare-record.json"
+  assert common.exists(report), "report written"
+  let lines = log.read_text()?.lines()
+  assert lines.len() == 20, f"{lines.len()}"
+  assert lines[0] == reference.display(), lines[0]
+  assert lines[1] == candidate.display(), lines[1]
+  assert lines[2] == reference.display(), lines[2]
+  (root / "version.txt").write("v26.14.1\n")?
+  let second = compare_lib.compare(root, triple, reference.display())?
+  assert common.field_text(second, "node_version") == "v26.14.1", "replaced record"
+  assert common.field_text(common.read_json(report)?.require(Map[Any])?, "node_version") == "v26.14.1", "report replaced"
+}
+
+test mismatched_versions_stop_before_sampling { |ctx|
+  let root = support.scratch(ctx, "compare-mismatch")?
+  let triple = "aarch64-apple-darwin"
+  let candidate = common.source_dir(root) / "out" / "Release" / "node"
+  let reference = root / "reference-node"
+  candidate.parent().mkdir(parents: true)?
+  let log = root / "compare.log"
+  let reference_script = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'v25.0.0\\n'; exit 0; fi\nprintf '%s\\n' \"$0\" >> \"" + log.display() + "\"\n"
+  let candidate_script = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'v26.14.0\\n'; exit 0; fi\nprintf '%s\\n' \"$0\" >> \"" + log.display() + "\"\n"
+  support.write_text(candidate, candidate_script)?
+  support.write_text(reference, reference_script)?
+  candidate.chmod(0o755)?
+  reference.chmod(0o755)?
+  match compare_lib.compare(root, triple, reference.display()) {
+    Ok(_) => test.fail("mismatched versions accepted")
+    Err(failure) => assert failure.message == "version mismatch: candidate v26.14.0 vs reference v25.0.0", failure.message
+  }
+  assert !common.exists(log), "sampling ran after mismatch"
+}
+
+proc macho_uuid_image(uuid_bytes: Bytes, extra: Bytes?) -> Result[Bytes, Error] {
+  var commands = [support.uuid_command(uuid_bytes)?]
+  if let extra_bytes = extra {
+    commands += [extra_bytes]
+  }
+  support.make_macho(commands)
+}
+
+proc check_reproduce(ctx: TestContext, triple: Str, images: List[Bytes], normalized: List[Bytes], verdict: Str, offsets: List[Int]) -> Result[Unit, Error] {
+  let root = support.scratch(ctx, "reproduce")?
+  let _ = fs.copy_file(support.repo_root()? / "bootstrap.lock.json", root / "bootstrap.lock.json", overwrite: true)?
+  let _ = fs.copy_file(support.repo_root()? / "sources.lock.json", root / "sources.lock.json", overwrite: true)?
+  (root / "fixture-binary-1").write(images[0])?
+  (root / "fixture-binary-2").write(images[1])?
+  let old_source = root / "build" / "src"
+  old_source.mkdir(parents: true)?
+  (old_source / "old").write("previous")?
+  let old_work = root / "build" / triple
+  old_work.mkdir(parents: true)?
+  (old_work / "old").write("previous")?
+  let old_keep = root / "build" / "reproduce-keep"
+  old_keep.mkdir(parents: true)?
+  (old_keep / "old").write("previous")?
+  let unrelated = root / "build" / "other-target"
+  unrelated.mkdir(parents: true)?
+  (unrelated / "old").write("previous")?
+  let result = compare_lib.reproduce(root, triple, 3, fake_builder)?
+  assert (unrelated / "old").read_text()? == "previous", "unrelated target"
+  let retained = root / "build" / "reproduce-keep"
+  assert common.exists(retained / "attempt-1-node"), "attempt 1"
+  assert common.exists(retained / "attempt-2-node"), "attempt 2"
+  assert (retained / "attempt-1-node").read_bytes()? == images[0], "kept raw 1"
+  assert (retained / "attempt-2-node").read_bytes()? == images[1], "kept raw 2"
+  assert common.field_text(result, "verdict") == verdict, common.field_text(result, "verdict")
+  assert common.field_list(result, "differing_chunk_offsets").len() == offsets.len(), "offsets length"
+  let record = common.read_json(root / "build" / triple / "reproduce-record.json")?.require(Map[Any])?
+  assert common.json_same(record, result), "record bytes"
+  let attempts = common.field_list(result, "attempts")
+  assert attempts.len() == 2, "attempts"
+  let first = attempts[0].require(Map[Any])?
+  assert common.field_text(first, "raw_sha256") == hash.sha256(images[0]).hex(), "raw sha"
+  assert common.field_text(first, "normalized_sha256") == hash.sha256(normalized[0]).hex(), "normalized sha"
+  Ok(())
+}
+
+test reproduce_persists_macho_and_elf_verdicts { |ctx|
+  let uuid_a = bytes.from_ints([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15])?
+  let uuid_b = bytes.from_ints([15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0])?
+  let zero = bytes.zero(16)?
+  let first = macho_uuid_image(uuid_a, null)?
+  let relink = macho_uuid_image(uuid_b, null)?
+  let clean = macho_uuid_image(zero, null)?
+  let clean_len = clean.len()
+  check_reproduce(ctx, "aarch64-apple-darwin", [first, first], [clean, clean], "bit-for-bit reproducible", [])?
+  check_reproduce(
+    ctx, "aarch64-apple-darwin", [first, relink], [clean, clean],
+    "content identical outside Mach-O signing metadata (UUID and ad-hoc signature regenerate per link)", [],
+  )?
+  check_reproduce(
+    ctx, "aarch64-apple-darwin", [relink, bytes.concat([relink, bytes.from_text("changed")])],
+    [clean, clean],
+    "content differs beyond signing metadata; not reproducible", [0, clean_len],
+  )?
+  let elf_first = support.standard_image()?
+  let elf_second = bytes.concat([
+    elf_first.slice(0, elf_first.len() - 20),
+    bytes.from_ints([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19])?,
+  ])
+  let elf_clean = bytes.concat([elf_first.slice(0, elf_first.len() - 20), bytes.zero(20)?])
+  check_reproduce(
+    ctx, "x86_64-unknown-linux-musl", [elf_first, elf_second], [elf_clean, elf_clean],
+    "content identical outside ELF build-ID (NT_GNU_BUILD_ID regenerates per link)", [],
+  )?
+}
+
+test reproduce_diff_chunks { |ctx|
+  let _ = ctx
+  let data = support.repeated("abcdefgh", 1024)
+  let first = bytes.from_text(data)
+  let second_bytes = first
+  assert compare_lib.differing_chunks(first, second_bytes) == [], "identical"
+  let bigger = bytes.concat([first, bytes.from_text("abcd")])
+  let chunks = compare_lib.differing_chunks(bytes.from_text("abc"), bigger)
+  let _ = chunks
+  let prefix_chunks = compare_lib.differing_chunks(first, bigger)
+  assert prefix_chunks.len() == 2 and prefix_chunks[0] == 0 and prefix_chunks[1] == first.len(), f"{prefix_chunks.len()}"
+  let one = bytes.from_text("abc")
+  let two = bytes.from_text("abd")
+  let different = compare_lib.differing_chunks(one, two)
+  assert different == [0], f"{different.len()}"
+  let short = compare_lib.differing_chunks(bytes.from_text("abc"), bytes.from_text("abcd"))
+  assert short == [0, 3], f"{short.len()}"
+}

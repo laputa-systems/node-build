@@ -6,7 +6,7 @@ version, workload, environment, and warmup. Control CPU baseline and
 report the machine. On a busy host, interleave sides (A/B/A/B) and say so.
 
 ```sh
-sh bootstrap/buildlib-run -- build.py compare-reference --target aarch64-apple-darwin [--reference /path/to/node]
+sh bootstrap/buildlib-tasks build.xsh compare-reference --target aarch64-apple-darwin [--reference /path/to/node]
 ```
 
 Defaults to `node` on `PATH`; refuses version mismatches. Minimum 5 runs
@@ -66,7 +66,7 @@ to Edit; `bench` defaults to Full. Dry runs do not preflight or write files.
 
 | Workloads | Tier and area | Purpose and estimated cost | Requirements | Output |
 | --- | --- | --- | --- | --- |
-| `harness-tests` | Edit, harness | Comparison and budget correctness, seconds | Locked Python environment | Run log |
+| `harness-tests` | Edit, harness | Comparison and budget correctness, seconds | Pinned XSH runtime | Run log |
 | `size-darwin`, `size-musl`, `size-musl-arm64` | Change, size | Compressed and installed size, seconds | Target archive in `dist/` | Run log and size verdict |
 | `compare-darwin`, `compare-musl`, `compare-musl-arm64` | Scenario, runtime | Five interleaved startup and JSON pairs, minutes | Native candidate and reference Node 26.14.0, `perf-gate-ready` | Run log and comparison record |
 | `build-darwin`, `build-musl`, `build-musl-arm64` | Full, build | Native build and packaging elapsed time, two hours | Locked native toolchain, cached inputs, disk space, `perf-gate-ready` | Run log and build outputs |

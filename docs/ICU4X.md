@@ -126,13 +126,12 @@ To build just the archive, run:
 
 ```sh
 target=x86_64-unknown-linux-musl
-sh bootstrap/buildlib-run -- build.py fetch --icu4x --target "$target"
-sh bootstrap/buildlib-run -- build.py icu4x-archive --target "$target" --jobs 4
+sh bootstrap/buildlib-tasks build.xsh fetch --icu4x --target "$target"
+sh bootstrap/buildlib-tasks build.xsh icu4x-archive --target "$target" --jobs 4
 ```
 
-On a glibc development host without the sealed runner's musl loader, use
-`uv run --frozen python` in place of `sh bootstrap/buildlib-run --` in the
-commands on this page. The C++ witness still runs in Alpine.
+On any supported host, run the commands on this page through
+`sh bootstrap/buildlib-tasks build.xsh`. The C++ witness still runs in Alpine.
 
 The fetch step verifies the UCD, ICU export and CLDR ZIPs against `sources.lock.json` and every
 registry crate against `rust/icu4x/Cargo.lock`. The archive step verifies those
@@ -155,7 +154,7 @@ small-ICU reference:
 mkdir -p .work/icu4x-witness
 unzip -p build/cache/icu4x/ucd-2066d1909b2ea93916ce092da1c0ee4808ea3ef8407c94b4f14f5b7eb263d28e.zip \
   auxiliary/GraphemeBreakTest.txt > .work/icu4x-witness/unicode.txt
-sh bootstrap/buildlib-run -- tests/icu4x_reference.py > .work/icu4x-witness/i1.txt
+sh bootstrap/xsht scripts/icu4x_reference.xsh > .work/icu4x-witness/i1.txt
 ```
 
 In pinned amd64 Alpine

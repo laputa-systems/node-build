@@ -1,58 +1,67 @@
-PYTHON ?= sh bootstrap/buildlib-run --
+export TMPDIR := $(CURDIR)/.work/tmp
+XSH ?= sh bootstrap/buildlib-tasks
+XSHT ?= sh bootstrap/xsht
 TARGET ?= aarch64-apple-darwin
 JOBS ?= 10
 CC_CACHE ?= none
-BOOTSTRAP ?= bootstrap/buildlib-run
 
-.PHONY: test coverage build verify package repro controller-test fetch doctor clean lint setup bench bench-check bench-list
+.PHONY: test controller-test build verify package repro fetch doctor clean lint setup bench bench-check bench-list
 
 fetch:
-	$(PYTHON) build.py fetch --target $(TARGET)
+	mkdir -p "$(TMPDIR)"
+	$(XSH) build.xsh fetch --target $(TARGET)
 
 doctor:
-	$(PYTHON) build.py doctor --target $(TARGET)
+	mkdir -p "$(TMPDIR)"
+	$(XSH) build.xsh doctor --target $(TARGET)
 
 build: fetch
-	$(PYTHON) build.py build --target $(TARGET) --jobs $(JOBS) --cc-cache $(CC_CACHE)
-	$(PYTHON) build.py package --target $(TARGET)
+	mkdir -p "$(TMPDIR)"
+	$(XSH) build.xsh build --target $(TARGET) --jobs $(JOBS) --cc-cache $(CC_CACHE)
+	$(XSH) build.xsh package --target $(TARGET)
 
 package:
-	$(PYTHON) build.py package --target $(TARGET)
+	mkdir -p "$(TMPDIR)"
+	$(XSH) build.xsh package --target $(TARGET)
 
 verify:
-	$(PYTHON) build.py qualify --target $(TARGET)
-	$(PYTHON) build.py check-budgets --target $(TARGET)
+	mkdir -p "$(TMPDIR)"
+	$(XSH) build.xsh qualify --target $(TARGET)
+	$(XSH) build.xsh check-budgets --target $(TARGET)
 
 repro:
-	$(PYTHON) build.py reproduce --target $(TARGET) --jobs $(JOBS)
+	mkdir -p "$(TMPDIR)"
+	$(XSH) build.xsh reproduce --target $(TARGET) --jobs $(JOBS)
 
-controller-test:
-	$(PYTHON) build.py controller-test
+controller-test: test
 
 setup:
 	sh scripts/setup-dev
 
 clean:
-	@for artifact in ./build ./dist ./.ruff_cache; do \
+	@for artifact in ./build ./dist ./.work/benchmark ./.ruff_cache; do \
 	  if test -L "$$artifact" || { test -e "$$artifact" && ! test -d "$$artifact"; }; then \
 	    printf '%s\n' "make clean: $$artifact must be a local build directory" >&2; exit 1; \
 	  fi; \
 	done
-	rm -rf -- ./build ./dist ./.ruff_cache
+	rm -rf -- ./build ./dist ./.work/benchmark ./.ruff_cache
 
-# Ruff and ty are development tools pinned in uv.lock (`make setup` installs
-# them); the controller runs through the vendored buildlib bootstrap.
 lint:
-	uv run --frozen ruff check build.py buildsys tests
-	uv run --frozen ty check build.py buildsys tests
+	mkdir -p "$(TMPDIR)"
+	$(XSHT) check build.xsh scripts tests .github/workflows/scripts
 
-test: controller-test
+test:
+	mkdir -p "$(TMPDIR)"
+	$(XSHT) test
 
 bench:
-	$(PYTHON) -m buildsys.bench run $(BENCH_ARGS)
+	mkdir -p "$(TMPDIR)"
+	$(XSH) build.xsh bench run $(BENCH_ARGS)
 
 bench-check:
-	$(PYTHON) -m buildsys.bench check $(BENCH_ARGS)
+	mkdir -p "$(TMPDIR)"
+	$(XSH) build.xsh bench check $(BENCH_ARGS)
 
 bench-list:
-	$(PYTHON) -m buildsys.bench list
+	mkdir -p "$(TMPDIR)"
+	$(XSH) build.xsh bench list

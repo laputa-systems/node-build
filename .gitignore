@@ -1,13 +1,6 @@
 build/
 dist/
 .work/
-__pycache__/
-*.pyc
 .DS_Store
 *.orig
 *.rej
-.venv/
-.tox/
-.mypy_cache/
-.pytest_cache/
-.ruff_cache/
