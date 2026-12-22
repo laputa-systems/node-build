@@ -44,7 +44,8 @@ with the `python3` on `PATH`.
 
 ## Verification
 
-- `make test` runs the native `xsht` suite under `tests/*_test.xsh`.
+- `make test` runs the native `xsht` suite under `tests/*_test.xsh`; `make coverage` runs it with
+  line coverage and writes `.work/tmp/coverage/coverage.json`.
 - `make lint` runs `xsht check` over `build.xsh` and the script and test directories.
 - `tests/controller_test.xsh` checks target selection, configure recipes, toolchain and source locks, input handling, and patch application. The macOS host probe requires the Xcode and SDK versions in `bootstrap.lock.json`.
 - `tests/release_test.xsh` checks assembly, checksums and clean-checkout requirements for the release workflow. The workflow checks built archives and published-asset layout.
