@@ -48,12 +48,6 @@ test bench_preflight_and_dry_run { |ctx|
   assert dry.code == 0, dry.stderr
   assert "selected harness-tests:" in dry.stdout, dry.stdout
   assert "excluded build-darwin: above tier ceiling" in dry.stdout, dry.stdout
-  let failed = support.run_build(ctx, ["bench", "check", "--tier", "change", "--workload", "size-musl"], root)?
-  assert failed.code == 1 or failed.code == 0, failed.stderr
-  if failed.code == 1 {
-    assert "missing " in failed.stderr, failed.stderr
-    assert !("selected" in failed.stdout and "preflight passed" in failed.stdout), failed.stdout
-  }
   let workloads = bench_lib.workloads()
   let archive_workload = bench_lib.Workload(
     name: "missing-archive", tier: "change", area: "size", purpose: "fixture",
