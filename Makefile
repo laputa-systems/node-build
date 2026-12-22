@@ -5,7 +5,7 @@ TARGET ?= aarch64-apple-darwin
 JOBS ?= 10
 CC_CACHE ?= none
 
-.PHONY: test controller-test build verify package repro fetch doctor clean lint setup bench bench-check bench-list
+.PHONY: test coverage controller-test build verify package repro fetch doctor clean lint setup bench bench-check bench-list
 
 fetch:
 	mkdir -p "$(TMPDIR)"
@@ -53,6 +53,10 @@ lint:
 test:
 	mkdir -p "$(TMPDIR)"
 	$(XSHT) test
+
+coverage:
+	mkdir -p "$(TMPDIR)/coverage"
+	$(XSHT) test --cov --cov-json "$(TMPDIR)/coverage/coverage.json"
 
 bench:
 	mkdir -p "$(TMPDIR)"
