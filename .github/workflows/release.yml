@@ -75,11 +75,6 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
 
-      - uses: laputa-systems/buildlib/setup@v0.16.1
-        with:
-          tools: cpython
-          lock: .github/tools.lock.json
-
       - run: make controller-test
 
   build:
@@ -131,21 +126,21 @@ jobs:
 
       - name: Select the locked Xcode
         if: runner.os == 'macOS'
-        run: python3 -I .github/workflows/scripts/select_locked_xcode.py
+        run: sh bootstrap/buildlib-tasks .github/workflows/scripts/select_locked_xcode.xsh
 
       - name: Build and verify on macOS
         if: runner.os == 'macOS'
         env:
           TARGET: ${{ matrix.target }}
           TMPDIR: ${{ github.workspace }}/.work/tmp
-        run: python3 -I .github/workflows/scripts/build_native.py
+        run: sh bootstrap/buildlib-tasks .github/workflows/scripts/build_native.xsh
 
       - name: Build and verify in Alpine musl
         if: runner.os == 'Linux'
         env:
           TARGET: ${{ matrix.target }}
           TOOLS_DIR: ${{ runner.temp }}/laputa-tools
-        run: python3 -I .github/workflows/scripts/build_native.py
+        run: sh bootstrap/buildlib-tasks .github/workflows/scripts/build_native.xsh
 
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -189,14 +184,9 @@ jobs:
           path: .
           merge-multiple: true
 
-      - uses: laputa-systems/buildlib/setup@v0.16.1
-        with:
-          tools: cpython
-          lock: .github/tools.lock.json
-
       - name: Assemble and checksum release assets
         run: |
-          sh bootstrap/buildlib-run -- build.py assemble
+          sh bootstrap/buildlib-tasks build.xsh assemble
           (cd dist/release && sha256sum -c SHA256SUMS)
 
       - uses: actions/upload-artifact@v7.0.2
@@ -233,11 +223,6 @@ jobs:
           name: release-assets
           path: dist/release/
 
-      - uses: actions/setup-python@v7.1.0
-        if: runner.os == 'macOS'
-        with:
-          python-version: "3.15.1"
-
       - name: Smoke exact assembled bytes on macOS
         if: runner.os == 'macOS'
         env:
@@ -262,8 +247,8 @@ jobs:
             "$image" sh -ec '
               wget -q -O /etc/apk/keys/stuff-078fd572.rsa.pub https://mirror.17166969.xyz/current/alpine/keys/stuff-078fd572.rsa.pub
               echo "720a05ea4b6dbac75d19bb8fd9540e5083a429f0023aeb2bb08f19f97a1eb8dd  /etc/apk/keys/stuff-078fd572.rsa.pub" | sha256sum -c -
-              apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community curl=8.23.0-r0 python3=3.14.10-r2 g++=15.2.0-r5
-              sh bootstrap/buildlib-run -- build.py published-smoke --target "$TARGET"
+              apk add --no-cache --repository=https://mirror.17166969.xyz/current/alpine/v3.24/main --repository=https://mirror.17166969.xyz/current/alpine/v3.24/community curl=8.23.0-r0 g++=15.2.0-r5
+              sh bootstrap/buildlib-tasks build.xsh published-smoke --target "$TARGET"
             '
 
       - name: Run Linux node with Ubuntu musl

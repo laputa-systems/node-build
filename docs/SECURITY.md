@@ -3,7 +3,7 @@
 ## Hardening enforced by the release gate (macOS)
 
 Every shipped Mach-O image is scanned from its own headers and load commands
-(`buildlib.macho`, categories in `buildsys/validate_product.py`):
+(Buildlib Mach-O module, categories in `scripts/product_lib.xsh`):
 
 - Thin images are 64-bit arm64; fat/universal images are rejected.
 - `bin/node` is present as an `MH_EXECUTE` image; every `MH_EXECUTE` image has `MH_PIE`.
@@ -33,7 +33,7 @@ headers, and dynamic section (`buildlib.elf`, no external tools):
 - The `bin/node` interpreter is exactly the target's musl loader
   (`/lib/ld-musl-x86_64.so.1` or `/lib/ld-musl-aarch64.so.1`).
 - Every `DT_NEEDED` entry is in the allowlist
-  (`ALLOWED_NEEDED` in `buildsys/elf_policy.py`); absolute paths and `..`
+  (`ALLOWED_NEEDED` in `scripts/product_lib.xsh`); absolute paths and `..`
   escapes are rejected. `bin/node` may need only the matching
   `libc.musl-<arch>.so.1`. No `DT_RPATH`/`DT_RUNPATH` may be present.
 - `buildlib.elf.hardening_violations` is empty: `PT_GNU_RELRO` present,
@@ -59,6 +59,6 @@ validator fails when it should.
   and checks the package and qualification records against the archive. The
   reproducibility command measures bit equality in two rebuilds.
 - Network access exists only in acquisition (`fetch`) and the interpreter
-  bootstrap (`bootstrap/buildlib-run` fetching the pinned CPython archive and
+  bootstrap (`bootstrap/buildlib-tasks` fetching the pinned XSH runtime and
   `laputa-buildlib` wheel). The interpreter archive is verified by size and SHA-256,
   and the wheel by SHA-256. Compilation runs from verified cached inputs.

@@ -60,16 +60,6 @@
       "role": "icu4x",
       "license": "Public Domain",
       "purpose": "ICU4X time-zone name and metazone data"
-    },
-    {
-      "name": "laputa-buildlib",
-      "version": "0.16.1",
-      "url": "https://pypi.17166969.xyz/current/wheels/laputa_buildlib-0.16.1-py3-none-any.whl",
-      "sha256": "452bf33d3d7e9b9f653bad99358724db2394446dfad5f6b17b004f9be60fd71e",
-      "size": 178629,
-      "role": "tool",
-      "license": "Apache-2.0",
-      "purpose": "Shared build helpers, imported from the verified wheel when the uv environment is absent"
     }
   ]
 }

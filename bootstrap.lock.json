@@ -28,7 +28,7 @@
     }
   },
   "linux_requirements": {
-    "build_python": "3.15.1",
+    "build_python": "3.14.11",
     "machine": "x86_64",
     "system": "Linux"
   },

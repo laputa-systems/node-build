@@ -45,7 +45,7 @@ On 2026-12-16, macOS arm64 staging `9c205eb7` passed 19/19 smoke checks, both si
 ### P0: corrected release
 
 1. Build `make doctor build verify` for all three triples at a clean default-branch commit; Linux in the pinned Alpine images.
-2. `build.py assemble`, `sha256sum -c SHA256SUMS`, `build.py published-smoke` per triple on the assembled bytes, then publish the `release-<sha>` prerelease.
+2. `build.xsh assemble`, `sha256sum -c SHA256SUMS`, `build.xsh published-smoke` per triple on the assembled bytes, then publish the `release-<sha>` prerelease.
 3. Download the published assets, verify `SHA256SUMS` and run `Intl.Segmenter` on each native architecture.
 4. Propagate the pin: Stuff `fleet/policy/tools-lock.toml` (approval), then usr `tools/sync/tools.lock.json`; Buildlib resolves Node from consumer locks and holds no pin. Usr's Pi offline CI must pass on the new pin.
 
