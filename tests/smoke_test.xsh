@@ -44,7 +44,7 @@ test version_and_help_footer_probe_statuses_and_contents { |ctx|
   let node = root / "node fixture"
   let script = r"""#!/bin/sh -e
 case "$1" in
-  --version) cat version;;
+  --version) cat version; if [ -t 1 ] && [ -f footer ]; then cat footer; fi;;
   -h|--help) cat "help.$1";;
   -p) test "$2" = 'JSON.stringify({answer:42})'; cat evaluate;;
   --completion-bash) cat completion;;
@@ -55,6 +55,7 @@ if [ -f "status.$1" ]; then exit "$(cat "status.$1")"; fi
 """
   write_script(node, script)?
   (work / "version").write("v26.14.0\n")?
+  (work / "footer").write(qualify_lib.OWNED_FOOTER + "\n")?
   (work / "evaluate").write("{\"answer\":42}\n")?
   (work / "completion").write("complete -F _node node\n")?
   assert qualify_lib.check_version(node, work, work)? == "v26.14.0", "version"
@@ -64,6 +65,7 @@ if [ -f "status.$1" ]; then exit "$(cat "status.$1")"; fi
     {file: "help.--help", content: "header\n" + help_text, error: "-h and --help differ"},
     {file: "help.-h", content: help_text + help_text, error: "-h footer or help unexpected"},
     {file: "version", content: "v26.12.0\n", error: "unexpected output for --version"},
+    {file: "footer", content: "", error: "unexpected terminal output for --version"},
     {file: "evaluate", content: "{\"answer\":41}\n", error: "unexpected output for -p"},
     {file: "completion", content: qualify_lib.OWNED_FOOTER, error: "completion output unexpected"},
   ] {

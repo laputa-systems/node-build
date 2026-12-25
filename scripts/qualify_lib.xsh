@@ -97,7 +97,16 @@ export proc check_version(node: Path, work: Path, fixtures: Path) -> Result[Str,
   Ok(version)
 }
 
-## Check the owned help footer, version, JSON evaluation and completion.
+proc terminal_output(node: Path, flag: Str, cwd: Path) -> Result[Str, Error] {
+  let pty = unix.open_pty()?
+  defer unix.close_fd(pty.master)
+  defer unix.close_fd(pty.replica)
+  let status = process.run(process.command_argv(node, [node.display(), flag], cwd:, stdout: Path(pty.name)))?
+  if !status.exited_with(0) { fail f"{flag} failed on a terminal" }
+  Ok(unix.read_fd(pty.master, 8192)?.decode_lossy().replace("\r\n", with: "\n"))
+}
+
+## Check the owned footer in help and terminal version output, plain version output, JSON evaluation and completion.
 export proc check_help_footer(node: Path, work: Path, fixtures: Path) -> Result[Str, Error] {
   let _ = fixtures
   var outputs: List[Str] = []
@@ -123,6 +132,9 @@ export proc check_help_footer(node: Path, work: Path, fixtures: Path) -> Result[
     if result.code != 0 or result.stderr != "" or result.stdout != item.expected {
       fail f"unexpected output for {item.args[0]}"
     }
+  }
+  if terminal_output(node, "--version", work)? != expected_version + OWNED_FOOTER + "\n" {
+    fail "unexpected terminal output for --version"
   }
   let completion = run_node(node, ["--completion-bash"], work)?
   if completion.code != 0 or "Maintained by Joshua Li:" in completion.stdout + completion.stderr {

@@ -37,7 +37,7 @@ each release platform provides: the pinned Alpine `python3` package on Linux and
 
 ## Vendored-source patches
 
-The help footer patch applies on every target. The macOS
+The help and version footer patches apply on every target. The macOS
 deployment floor is hardcoded in `common.gypi`. At extraction an exact-match
 patch sets that floor (see `PRODUCT_PATCHES` in `scripts/node_lib.xsh`, patch level
 recorded in the build receipt):
