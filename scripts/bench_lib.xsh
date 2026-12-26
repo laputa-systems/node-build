@@ -291,6 +291,23 @@ export proc preflight(chosen: List[Workload], root: Path) -> Result[List[Str], E
   Ok(failures)
 }
 
+# Read and bind the two files from the invocation before copying either
+# into the benchmark run. The historical latest file is never consulted.
+proc copy_comparison_receipts(record: Path, output: Path, workload: Str) {
+  let sidecar = record.parent() / "compare-inputs.json"
+  if !common.is_file(record) or !common.is_file(sidecar) {
+    fail f"comparison completed without its run record and input receipt: {record}"
+  }
+  let record_bytes = record.read_bytes()?
+  let inputs_bytes = sidecar.read_bytes()?
+  let evidence = common.decode_json_text(inputs_bytes as Str)?.require(Map[Any])?
+  if common.field_text(evidence, "comparison_record_sha256") != hash.sha256(record_bytes).hex() {
+    fail f"comparison input receipt does not match run record: {record}"
+  }
+  (output / f"{workload}-inputs.json").write_atomic(inputs_bytes)?
+  (output / f"{workload}-record.json").write_atomic(record_bytes)?
+}
+
 ## Run the benchmark entrypoint with parsed arguments.
 export proc run_main(arguments: List[Str]) -> Result[Int, Error] {
   if arguments.len() == 0 {
@@ -426,11 +443,12 @@ export proc run_main(arguments: List[Str]) -> Result[Int, Error] {
     if let id = run_id {
       if code == 0 {
         let record = compare_lib.run_record(root, workload.target, id)?
-        if common.is_file(record) {
-          let _ = fs.copy_file(record, output / f"{workload.name}-record.json")?
-        } else {
-          eprint f"{workload.name}: comparison completed without its run record: {record}"
-          code = 1
+        match copy_comparison_receipts(record, output, workload.name) {
+          Ok(_) => {}
+          Err(failure) => {
+            eprint f"{workload.name}: {failure.message}"
+            code = 1
+          }
         }
       }
     }
