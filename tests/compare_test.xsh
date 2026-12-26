@@ -102,8 +102,8 @@ test comparison_preserves_sides_and_reuses_work_directory { |ctx|
   let log = root / "compare.log"
   let script = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then cat \"" + (root / "version.txt").display() + "\"; exit 0; fi\nif [ \"$1\" = \"-e\" ]; then printf '%s\\n' \"$0\" >> \"" + log.display() + "\"; printf '10\\n'; exit 0; fi\nexit 8\n"
   (root / "version.txt").write("v26.14.0\n")?
-  support.write_text(candidate, script)?
-  support.write_text(reference, script)?
+  support.write_text(candidate, script.replace("printf '10", with: "printf '20.25"))?
+  support.write_text(reference, script.replace("printf '10", with: "printf '10.125"))?
   candidate.chmod(0o755)?
   reference.chmod(0o755)?
   let record = compare_lib.compare(root, triple, reference.display())?
@@ -112,14 +112,17 @@ test comparison_preserves_sides_and_reuses_work_directory { |ctx|
   assert "host-shared timing" in common.field_text(record, "limiter_note"), "limiter"
   let probes = common.field_map(record, "probes")
   assert common.field_text(common.field_map(probes, "startup"), "verdict") in ["faster", "slower", "no-measurable-difference"], "startup verdict"
-  assert common.field_text(common.field_map(probes, "json"), "verdict") == "no-measurable-difference", "json verdict"
+  let json_probe = common.field_map(probes, "json")
+  assert common.field_text(json_probe, "verdict") == "slower", "json verdict"
+  assert json_probe.get("reference_ms")?.require(List[Float])? == [10.125, 10.125, 10.125, 10.125, 10.125]
+  assert json_probe.get("candidate_ms")?.require(List[Float])? == [20.25, 20.25, 20.25, 20.25, 20.25]
   let report = root / "build" / triple / "compare-work" / "compare-record.json"
   assert common.exists(report), "report written"
   let lines = log.read_text()?.lines()
   assert lines.len() == 20, f"{lines.len()}"
-  assert lines[0] == reference.display(), lines[0]
-  assert lines[1] == candidate.display(), lines[1]
-  assert lines[2] == reference.display(), lines[2]
+  let a = reference.display()
+  let b = candidate.display()
+  assert lines == [a, b, b, a, a, b, b, a, a, b, b, a, a, b, b, a, a, b, b, a], "sample order"
   (root / "version.txt").write("v26.14.1\n")?
   let second = compare_lib.compare(root, triple, reference.display())?
   assert common.field_text(second, "node_version") == "v26.14.1", "replaced record"

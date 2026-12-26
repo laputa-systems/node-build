@@ -16,7 +16,7 @@ export type Interleaved = {baseline: Samples, candidate: Samples}
 export type Builder = proc(root: Path, triple: Str, jobs: Int, cache: Str) -> Result[Path, Error]
 
 ## The JSON parsing benchmark probe.
-export const JSON_PROBE = "const input = JSON.stringify({a: Array.from({length: 500}, (_, i) => ({i, s: 'x'.repeat(40)}))});let n = 0;const start = Date.now();for (let i = 0; i < 60; i++) { n += JSON.parse(input).a.length; }if (n !== 30000) { process.exit(1); }console.log(Date.now() - start);"
+export const JSON_PROBE = "const input = JSON.stringify({a: Array.from({length: 500}, (_, i) => ({i, s: 'x'.repeat(40)}))});let n = 0;const start = process.hrtime.bigint();for (let i = 0; i < 60; i++) { n += JSON.parse(input).a.length; }if (n !== 30000) { process.exit(1); }console.log(Number(process.hrtime.bigint() - start) / 1e6);"
 
 ## The startup benchmark probe.
 export const STARTUP_PROBE = "1"
@@ -119,13 +119,19 @@ proc measure(mode: Str, binary: Path, work: Path) -> Result[Float, Error] {
 }
 
 proc interleave(
-  reference: Path, candidate: Path, repeats: Int, mode: Str, work: Path,
+  reference: Path, candidate: Path, repeats: Int, mode: Str, work: Path, reference_first: Bool,
 ) -> Result[Interleaved, Error] {
   var baseline_values: List[Float] = []
   var candidate_values: List[Float] = []
-  for _ in range(repeats) {
-    baseline_values += [measure(mode, reference, work)?]
-    candidate_values += [measure(mode, candidate, work)?]
+  for round in range(repeats) {
+    let even = round % 2 == 0
+    if even == reference_first {
+      baseline_values += [measure(mode, reference, work)?]
+      candidate_values += [measure(mode, candidate, work)?]
+    } else {
+      candidate_values += [measure(mode, candidate, work)?]
+      baseline_values += [measure(mode, reference, work)?]
+    }
   }
   Ok(Interleaved(
     baseline: Samples(label: "reference", values_ms: baseline_values),
@@ -197,8 +203,8 @@ export proc compare(root: Path, triple: Str, reference: Str?) -> Result[Map[Any]
   if candidate_version != reference_version {
     fail f"version mismatch: candidate {candidate_version} vs reference {reference_version}"
   }
-  let startup = interleave(reference_binary, candidate, 5, "startup", work)?
-  let json_probe = interleave(reference_binary, candidate, 5, "json", work)?
+  let startup = interleave(reference_binary, candidate, 5, "startup", work, reference_first: true)?
+  let json_probe = interleave(reference_binary, candidate, 5, "json", work, reference_first: false)?
   let uname = system.uname()?
   let cpu = processor_name()?
   var startup_entry: Map[Any] = {}
