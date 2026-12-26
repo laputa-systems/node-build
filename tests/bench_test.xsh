@@ -197,7 +197,18 @@ test bench_copies_its_run_record_not_the_compatibility_latest { |ctx|
   let root = support.scratch(ctx, "bench-isolation")?
   fixture_controller(root)?
   let revision = fixture_repo(root)?
-  let triple = "x86_64-unknown-linux-musl"
+  let triple = targets_lib.native_target()?.triple
+  let runtime_workloads = [item for item in bench_lib.workloads() if item.requirement == "nodes"]
+  for expected in [
+    {target: "aarch64-apple-darwin", name: "compare-darwin"},
+    {target: "x86_64-unknown-linux-musl", name: "compare-musl"},
+    {target: "aarch64-unknown-linux-musl", name: "compare-musl-arm64"},
+  ] {
+    assert [item.name for item in runtime_workloads if item.target == expected.target] == [expected.name]
+  }
+  let selected = [item.name for item in runtime_workloads if item.target == triple]
+  assert selected.len() == 1, "one native runtime workload"
+  let workload = selected[0]
   let work = common.work_dir(root, triple)
   let binary = common.source_dir(root) / "out" / "Release" / "node"
   let measure = work / "measurement"
@@ -222,16 +233,16 @@ test bench_copies_its_run_record_not_the_compatibility_latest { |ctx|
     built_node_sha256: hashing.sha256_file(binary)?,
   })?
   env ({PATH: support.path_with(bin)?}) {
-    let command = ["bench", "run", "--tier", "scenario", "--workload", "compare-musl"]
+    let command = ["bench", "run", "--tier", "scenario", "--workload", workload]
     let first = summary_path(support.run_build(ctx, command, root)?)?
-    let first_copy = first.parent() / "compare-musl-record.json"
+    let first_copy = first.parent() / f"{workload}-record.json"
     let first_bytes = first_copy.read_bytes()?
     let first_probe = common.field_map(common.field_map(common.read_json(first_copy)?.require(Map[Any])?, "probes"), "json")
     assert first_probe.get("candidate_ms")?.require(List[Float])? == [20.25, 20.25, 20.25, 20.25, 20.25]
     assert common.read_json(latest)?.require(Map[Any])?.get("sentinel")? == true, "latest control not planted"
     measure.write("30.25\n")?
     let second = summary_path(support.run_build(ctx, command, root)?)?
-    let second_copy = second.parent() / "compare-musl-record.json"
+    let second_copy = second.parent() / f"{workload}-record.json"
     assert first.parent() != second.parent(), "benchmark run directories collide"
     assert first_copy.read_bytes()? == first_bytes, "first record overwritten"
     let second_probe = common.field_map(common.field_map(common.read_json(second_copy)?.require(Map[Any])?, "probes"), "json")
