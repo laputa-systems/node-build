@@ -108,7 +108,13 @@ export proc time_probe(binary: Path, probe: Str, cwd: Path) -> Result[Float, Err
   if fields.len() == 0 {
     fail f"probe failed on {binary}: no timing output"
   }
-  fields[fields.len() - 1].parse_float()?
+  let sample = fields[fields.len() - 1].parse_float()?
+  # Elapsed time is finite and nonnegative. Both comparisons also reject NaN;
+  # the upper endpoint is the largest finite binary64, not a timing budget.
+  if !(sample >= 0.0 and sample <= 1.7976931348623157e308) {
+    fail f"probe failed on {binary}: nonfinite or negative timing sample"
+  }
+  Ok(sample)
 }
 
 proc measure(mode: Str, binary: Path, work: Path) -> Result[Float, Error] {
