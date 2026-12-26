@@ -45,7 +45,7 @@ jobs:
           echo "default_branch=$default_branch" >> "$GITHUB_OUTPUT"
       - name: Require green CI and an unreleased commit
         id: gate
-        uses: laputa-systems/buildlib/release-gate@v0.16.1 # release-ae5fd61a0425ddd345f3145f86882a5a5496db67
+        uses: laputa-systems/buildlib/release-gate@v0.17.0
         with:
           workflows: |
             .github/workflows/ci.yml
@@ -107,7 +107,7 @@ jobs:
 
       # The owned git runs on the host, and on Linux is mounted read-only into the Alpine
       # container, which cannot run the setup action.
-      - uses: laputa-systems/buildlib/setup@v0.16.1
+      - uses: laputa-systems/buildlib/setup@v0.17.0
         with:
           tools: git
           lock: .github/tools.lock.json
