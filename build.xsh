@@ -75,7 +75,7 @@ proc usage_text(command: Str) -> Str {
   } else if command == "reproduce" or command == "icu4x-archive" {
     f"usage: build.xsh {command} [-h] [--target TARGET] [--jobs JOBS]"
   } else if command == "compare-reference" {
-    "usage: build.xsh compare-reference [-h] [--target TARGET] [--reference REFERENCE]"
+    "usage: build.xsh compare-reference [-h] [--target TARGET] [--reference REFERENCE] [--run-id RUN_ID]"
   } else if command == "assemble" {
     "usage: build.xsh assemble [-h] [--target TARGET]"
   } else if command == "published-smoke" or command == "check-budgets" {
@@ -272,8 +272,8 @@ proc run_published_smoke(target: Str) -> Result[Int, Error] {
   Ok(0)
 }
 
-proc run_compare(target: Str, reference: Str?) -> Result[Int, Error] {
-  let record = compare_lib.compare(root, target, reference)?
+proc run_compare(target: Str, reference: Str?, run_id: Str?) -> Result[Int, Error] {
+  let record = compare_lib.compare(root, target, reference, run_id)?
   let probes = common.field_map(record, "probes")
   var names: List[Str] = []
   for name in ["startup", "json"] {
@@ -330,6 +330,7 @@ proc build_main(argv: List[Str]) -> Result[Int, Error] {
   }
   var target: Str? = null
   var reference: Str? = null
+  var run_id: Str? = null
   var jobs = 10
   var icu_only = false
   var cc_cache = node_lib.CACHE_NONE
@@ -385,6 +386,14 @@ proc build_main(argv: List[Str]) -> Result[Int, Error] {
         reference = argument.byte_slice(12)
         index += 1
       }
+    } else if command == "compare-reference" and (argument == "--run-id" or argument.starts_with("--run-id=")) {
+      if argument == "--run-id" {
+        run_id = option_value(argv, index, "--run-id", command)
+        index += 2
+      } else {
+        run_id = argument.byte_slice(9)
+        index += 1
+      }
     } else {
       unknown += [argument]
       index += 1
@@ -420,7 +429,7 @@ proc build_main(argv: List[Str]) -> Result[Int, Error] {
     return run_published_smoke(chosen_target)
   }
   if command == "compare-reference" {
-    return run_compare(chosen_target, reference)
+    return run_compare(chosen_target, reference, run_id)
   }
   if command == "check-budgets" {
     return run_budgets(chosen_target)

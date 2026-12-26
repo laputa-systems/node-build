@@ -66,11 +66,11 @@ test bench_preflight_and_dry_run { |ctx|
 }
 
 proc fixture_repo(root: Path) -> Result[Str, Error] {
-  (root / ".gitignore").write("/build/\n/dist/\n")?
+  (root / ".gitignore").write("/build/\n/dist/\n/.work/\n")?
   (root / "sources.lock.json").write("locked sources\n")?
   for command in [
     ["git", "init", "-q"],
-    ["git", "add", ".gitignore", "sources.lock.json"],
+    ["git", "add", "."],
     ["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"],
   ] {
     let result = common.run_capture(command, cwd: root)?
@@ -165,5 +165,80 @@ test bench_candidate_rejects_unbound_executable_before_probe { |ctx|
     binary.write(script + "# altered\n")?
     assert has_failure(bench_lib.preflight([workload], root)?, "binary bytes"), "mutated binary"
     assert !common.exists(marker), "mutated binary executed"
+  }?
+}
+
+proc fixture_controller(root: Path) -> Result[Unit, Error] {
+  let source = support.repo_root()?
+  for name in ["build.xsh", "bootstrap/buildlib-tasks", "bootstrap/buildlib-tasks.lock"] {
+    let destination = root / name
+    destination.parent().mkdir(parents: true)?
+    let _ = fs.copy_file(source / name, destination)?
+  }
+  let scripts = root / "scripts"
+  scripts.mkdir()?
+  for module in (source / "scripts").glob("*.xsh")? {
+    let _ = fs.copy_file(module, scripts / module.name())?
+  }
+  Ok(())
+}
+
+proc summary_path(result: support.RunResult) -> Result[Path, Error] {
+  assert result.code == 0, result.stderr + result.stdout
+  for line in result.stdout.lines() {
+    if line.starts_with("summary: ") {
+      return Ok(fp"{line.byte_slice(9)}")
+    }
+  }
+  fail "benchmark printed no summary"
+}
+
+test bench_copies_its_run_record_not_the_compatibility_latest { |ctx|
+  let root = support.scratch(ctx, "bench-isolation")?
+  fixture_controller(root)?
+  let revision = fixture_repo(root)?
+  let triple = "x86_64-unknown-linux-musl"
+  let work = common.work_dir(root, triple)
+  let binary = common.source_dir(root) / "out" / "Release" / "node"
+  let measure = work / "measurement"
+  let bin = work / "bin"
+  let reference = bin / "node"
+  let gate = bin / "perf-gate-ready"
+  let latest = work / "compare-work" / "compare-record.json"
+  support.write_text(measure, "20.25\n")?
+  let version = "v" + targets_lib.NODE_VERSION
+  let header = "#!/bin/sh\nif [ \"$1\" = --version ]; then printf '" + version + "\\n'; exit 0; fi\n"
+  support.write_text(binary, header + "cat \"" + measure.display() + "\"\n")?
+  support.write_text(reference, header + "printf '10.125\\n'\n")?
+  # Deliberately replace the compatibility latest after each comparison
+  # but before the driver copies its record. These bytes are not the run's.
+  support.write_text(gate, "#!/bin/sh\nif [ \"\${1-}\" = -1 ]; then printf '%s\\n' '{\"sentinel\":true}' > \"" + latest.display() + "\"; fi\nexit 0\n")?
+  binary.chmod(0o755)?
+  reference.chmod(0o755)?
+  gate.chmod(0o755)?
+  common.write_json_sorted(work / "build-receipt.json", {
+    node_version: targets_lib.NODE_VERSION, target: triple, source_revision: revision,
+    sources_lock_sha256: hashing.sha256_file(root / "sources.lock.json")?,
+    built_node_sha256: hashing.sha256_file(binary)?,
+  })?
+  env ({PATH: support.path_with(bin)?}) {
+    let command = ["bench", "run", "--tier", "scenario", "--workload", "compare-musl"]
+    let first = summary_path(support.run_build(ctx, command, root)?)?
+    let first_copy = first.parent() / "compare-musl-record.json"
+    let first_bytes = first_copy.read_bytes()?
+    let first_probe = common.field_map(common.field_map(common.read_json(first_copy)?.require(Map[Any])?, "probes"), "json")
+    assert first_probe.get("candidate_ms")?.require(List[Float])? == [20.25, 20.25, 20.25, 20.25, 20.25]
+    assert common.read_json(latest)?.require(Map[Any])?.get("sentinel")? == true, "latest control not planted"
+    measure.write("30.25\n")?
+    let second = summary_path(support.run_build(ctx, command, root)?)?
+    let second_copy = second.parent() / "compare-musl-record.json"
+    assert first.parent() != second.parent(), "benchmark run directories collide"
+    assert first_copy.read_bytes()? == first_bytes, "first record overwritten"
+    let second_probe = common.field_map(common.field_map(common.read_json(second_copy)?.require(Map[Any])?, "probes"), "json")
+    assert second_probe.get("candidate_ms")?.require(List[Float])? == [30.25, 30.25, 30.25, 30.25, 30.25]
+    let run_dirs = (work / "compare-work").glob("run-*")? |> collect()
+    assert run_dirs.len() == 2, "both invocation records retained"
+    let run_bytes = [(directory / "compare-record.json").read_bytes()? for directory in run_dirs]
+    assert first_bytes in run_bytes and second_copy.read_bytes()? in run_bytes, "copies bind to invocation records"
   }?
 }
