@@ -1,6 +1,7 @@
 ##! Tiered benchmark entrypoint and workload selection.
 
 use common
+use compare_lib
 use hashing
 use shlex
 use targets_lib
@@ -389,14 +390,18 @@ export proc run_main(arguments: List[Str]) -> Result[Int, Error] {
   }
   let root = fs.cwd()?
   let stamp = time.format_ms(time.now(), "%Y%m%d-%H%M%S-%f")?
-  let output = root / ".work" / "benchmark" / stamp
-  output.mkdir(parents: true)?
+  let nonce = hash.sha256(random.bytes(16)?).hex()[0..16]
+  let output = root / ".work" / "benchmark" / f"{stamp}-{nonce}"
+  output.parent().mkdir(parents: true)?
+  output.mkdir(parents: false)?
   var workloads: Map[Any] = {}
   var failing = false
   for workload in selection.chosen {
-    let started = time.monotonic()?
     let log = output / f"{workload.name}.log"
-    let code = match common.run_logged(workload.command, log, cwd: root) {
+    let run_id = if workload.requirement == "nodes" { hash.sha256(random.bytes(16)?).hex()[0..16] } else { null }
+    let command = if let id = run_id { [@workload.command, "--run-id", id] } else { workload.command }
+    let started = time.monotonic()?
+    var code = match common.run_logged(command, log, cwd: root) {
       Ok(value) => value
       Err(_) => 127
     }
@@ -418,18 +423,23 @@ export proc run_main(arguments: List[Str]) -> Result[Int, Error] {
         "inconclusive: perf gate deferred: host busy"
       }
     }
+    if let id = run_id {
+      if code == 0 {
+        let record = compare_lib.run_record(root, workload.target, id)?
+        if common.is_file(record) {
+          let _ = fs.copy_file(record, output / f"{workload.name}-record.json")?
+        } else {
+          eprint f"{workload.name}: comparison completed without its run record: {record}"
+          code = 1
+        }
+      }
+    }
     var verdict_text = "completion is not a performance verdict"
     if workload.area == "size" {
       verdict_text = if code == 0 { "within budget" } else { "regression or error; inspect log" }
     }
     if code != 0 or timing.starts_with("inconclusive") {
       failing = true
-    }
-    if workload.requirement == "nodes" and code == 0 {
-      let record = root / "build" / workload.target / "compare-work" / "compare-record.json"
-      if common.is_file(record) {
-        let _ = fs.copy_file(record, output / f"{workload.name}-record.json", overwrite: true)?
-      }
     }
     var summary_entry: Map[Any] = {}
     summary_entry = summary_entry.set("exit_status", code)

@@ -73,7 +73,8 @@ to Edit; `bench` defaults to Full. Dry runs do not preflight or write files.
 | `compare-darwin`, `compare-musl`, `compare-musl-arm64` | Scenario, runtime | Five interleaved startup and JSON pairs, minutes | Native candidate and reference Node 26.14.0, `perf-gate-ready` | Run log and comparison record |
 | `build-darwin`, `build-musl`, `build-musl-arm64` | Full, build | Native build and packaging elapsed time, two hours | Locked native toolchain, cached inputs, disk space, `perf-gate-ready` | Run log and build outputs |
 
-`make bench-list` prints each exact command. A run writes logs and `summary.json`
+`make bench-list` prints each command (runtime comparisons add a run ID at
+dispatch). A run writes logs and `summary.json`
 to a dated directory in `.work/benchmark/`. A successful size check means the
 archive is within the existing ceilings. Other completions are not performance
 verdicts. The driver checks selected inputs before running any workload:
@@ -84,11 +85,17 @@ the candidate binary digest to match the receipt before executing it. A direct
 `compare-reference` invocation remains an exploratory comparison without this
 benchmark-driver provenance gate. The driver checks the timing gate before
 and after timed workloads. A failed post-check makes timing inconclusive.
-The comparison harness also writes `build/<target>/compare-work/compare-record.json`
-and the driver copies it into the run directory. Build outputs stay in
-`build/` and `dist/`. Preflight does not verify free disk or stale processes,
-nor does it isolate inputs from concurrent edits after the check. Inspect
-those before a long run.
+Each comparison reserves a new directory under
+`build/<target>/compare-work/run-<id>/`, where its probes run and its
+`compare-record.json` is retained. An explicit `--run-id` must be 16 lowercase
+hexadecimal digits and refuses an existing directory; without it the harness
+generates an ID. The historical `compare-work/compare-record.json` remains an
+atomic copy of the latest completed result. The benchmark driver supplies
+its own unique ID and copies only its invocation's record into its dated,
+unique run directory; a missing record is an error. It never uses the shared
+latest file. Build outputs stay in `build/` and `dist/`. Preflight does not
+verify free disk or stale processes, nor does it isolate inputs from concurrent
+edits after the check. Inspect those before a long run.
 
 The JSON probe uses monotonic `process.hrtime.bigint()` converted to fractional
 milliseconds and validates 30,000 parsed items; startup

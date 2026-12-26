@@ -93,14 +93,15 @@ test reference_resolution_and_version_errors { |ctx|
   let _ = node
 }
 
-test comparison_preserves_sides_and_reuses_work_directory { |ctx|
+test comparison_preserves_sides_and_isolates_work_directories { |ctx|
   let root = support.scratch(ctx, "compare-run")?
   let triple = "aarch64-apple-darwin"
   let candidate = common.source_dir(root) / "out" / "Release" / "node"
   let reference = root / "reference-node"
   candidate.parent().mkdir(parents: true)?
   let log = root / "compare.log"
-  let script = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then cat \"" + (root / "version.txt").display() + "\"; exit 0; fi\nif [ \"$1\" = \"-e\" ]; then printf '%s\\n' \"$0\" >> \"" + log.display() + "\"; printf '10\\n'; exit 0; fi\nexit 8\n"
+  let directories = root / "directories.log"
+  let script = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then cat \"" + (root / "version.txt").display() + "\"; exit 0; fi\nif [ \"$1\" = \"-e\" ]; then printf '%s\\n' \"$0\" >> \"" + log.display() + "\"; printf '%s\\n' \"$PWD\" >> \"" + directories.display() + "\"; printf '10\\n'; exit 0; fi\nexit 8\n"
   (root / "version.txt").write("v26.14.0\n")?
   support.write_text(candidate, script.replace("printf '10", with: "printf '20.25"))?
   support.write_text(reference, script.replace("printf '10", with: "printf '10.125"))?
@@ -127,6 +128,32 @@ test comparison_preserves_sides_and_reuses_work_directory { |ctx|
   let second = compare_lib.compare(root, triple, reference.display())?
   assert common.field_text(second, "node_version") == "v26.14.1", "replaced record"
   assert common.field_text(common.read_json(report)?.require(Map[Any])?, "node_version") == "v26.14.1", "report replaced"
+  let working_dirs = directories.read_text()?.lines()
+  assert working_dirs.len() == 40, "two sets of actual probes"
+  assert working_dirs[0] != working_dirs[20], "comparison runs share a working directory"
+  assert [name for name in working_dirs[0..20] if name != working_dirs[0]].is_empty(), "first work directory"
+  assert [name for name in working_dirs[20..40] if name != working_dirs[20]].is_empty(), "second work directory"
+  let first_report = fp"{working_dirs[0]}" / "compare-record.json"
+  let second_report = fp"{working_dirs[20]}" / "compare-record.json"
+  assert common.field_text(common.read_json(first_report)?.require(Map[Any])?, "node_version") == "v26.14.0", "first report retained"
+  assert second_report.read_bytes()? == report.read_bytes()?, "latest matches second complete report"
+  let chosen = "0123456789abcdef"
+  let selected = compare_lib.compare(root, triple, reference.display(), chosen)?
+  let selected_report = compare_lib.run_record(root, triple, chosen)?
+  assert common.field_text(selected, "node_version") == "v26.14.1", "selected run"
+  let before = selected_report.read_bytes()?
+  let probes_before = directories.read_text()?
+  match compare_lib.compare(root, triple, reference.display(), chosen) {
+    Ok(_) => test.fail("existing run accepted")
+    Err(failure) => assert "cannot reserve comparison run" in failure.message, failure.message
+  }
+  assert selected_report.read_bytes()? == before, "collision overwrote report"
+  assert directories.read_text()? == probes_before, "collision ran probes"
+  match compare_lib.compare(root, triple, reference.display(), "../outside") {
+    Ok(_) => test.fail("invalid run ID accepted")
+    Err(failure) => assert "16 lowercase hexadecimal digits" in failure.message, failure.message
+  }
+  assert directories.read_text()? == probes_before, "invalid run ID ran probes"
 }
 
 test mismatched_versions_stop_before_sampling { |ctx|

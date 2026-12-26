@@ -192,12 +192,31 @@ proc processor_name() -> Result[Str, Error] {
   Ok(text)
 }
 
+## The result path for one comparison invocation. A caller-supplied ID
+## is a fixed-size token, never a path.
+export proc run_record(root: Path, triple: Str, run_id: Str) -> Result[Path, Error] {
+  if !rx"^[0-9a-f]{16}$".matches(run_id) {
+    fail "comparison run ID must be 16 lowercase hexadecimal digits"
+  }
+  Ok(common.work_dir(root, triple) / "compare-work" / f"run-{run_id}" / "compare-record.json")
+}
+
+proc reserve_work(root: Path, triple: Str, requested: Str?) -> Result[Path, Error] {
+  let run_id = requested ?? hash.sha256(random.bytes(16)?).hex()[0..16]
+  let record = run_record(root, triple, run_id)?
+  let work = record.parent()
+  work.parent().mkdir(parents: true)?
+  match work.mkdir(parents: false) {
+    Ok(_) => Ok(work)
+    Err(failure) => { fail f"cannot reserve comparison run {run_id}: {failure.message}" }
+  }
+}
+
 ## Compare a built candidate with a reference node.
-export proc compare(root: Path, triple: Str, reference: Str?) -> Result[Map[Any], Error] {
+export proc compare(root: Path, triple: Str, reference: Str?, run_id: Str? = null) -> Result[Map[Any], Error] {
   let candidate = node_binary(root)?
   let reference_binary = resolve_reference(reference)?
-  let work = root / "build" / triple / "compare-work"
-  work.mkdir(parents: true)?
+  let work = reserve_work(root, triple, run_id)?
   let candidate_version = binary_version(candidate, work)?
   let reference_version = binary_version(reference_binary, work)?
   if candidate_version != reference_version {
@@ -225,7 +244,11 @@ export proc compare(root: Path, triple: Str, reference: Str?) -> Result[Map[Any]
   record = record.set("toolchain", "as recorded in build-receipt.json")
   record = record.set("probes", probes)
   record = record.set("limiter_note", "host-shared timing; interleave sides and treat gaps inside run-to-run spread as no-measurable-difference")
-  let _ = record_json(record, work / "compare-record.json")?
+  let receipt = work / "compare-record.json"
+  let _ = record_json(record, receipt)?
+  # Keep the historical latest-record location, atomically replaced, for
+  # direct callers. The benchmark driver uses only its own run's record.
+  (work.parent() / "compare-record.json").write_atomic(receipt.read_bytes()?)?
   Ok(record)
 }
 
