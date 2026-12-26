@@ -3,14 +3,16 @@
 Compare against the trustworthy contemporary reference on the same native
 machine: the official `node-v26.14.0-darwin-arm64` binary, same Node
 version, workload, environment, and warmup. Control CPU baseline and
-report the machine. On a busy host, interleave sides (A/B/A/B) and say so.
+report the machine. On a busy host, interleave paired sides (AB/BA) and say so.
 
 ```sh
 sh bootstrap/buildlib-tasks build.xsh compare-reference --target aarch64-apple-darwin [--reference /path/to/node]
 ```
 
 Defaults to `node` on `PATH`; refuses version mismatches. Minimum 5 runs
-per side, alternating. Reports per-probe samples, median, spread, and one
+per side, alternating which runs first within each pair. Startup starts with
+the reference and JSON with the candidate, so the two five-pair probes give
+each side five first positions. Reports per-probe samples, median, spread, and one
 verdict: faster, slower, no-measurable-difference, or inconclusive. A gap
 inside the run-to-run spread is no measurable difference. Error counts and
 output correctness are always checked; a fast wrong answer proves nothing.
@@ -82,7 +84,8 @@ driver copies it into the run directory. Build outputs stay in `build/` and
 `dist/`. Preflight does not verify free disk, stale processes, or artifact
 provenance; inspect those before a long run.
 
-The JSON probe uses `Date.now()` and validates 30,000 parsed items; startup
+The JSON probe uses monotonic `process.hrtime.bigint()` converted to fractional
+milliseconds and validates 30,000 parsed items; startup
 checks the process exit. Neither represents a complete application. The runtime
 comparison uses an upstream reference rather than an accepted prior build. It
 has no release timing gate. The size gate uses the archived file length and sum
