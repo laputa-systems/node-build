@@ -93,9 +93,23 @@ generates an ID. The historical `compare-work/compare-record.json` remains an
 atomic copy of the latest completed result. The benchmark driver supplies
 its own unique ID and copies only its invocation's record into its dated,
 unique run directory; a missing record is an error. It never uses the shared
-latest file. Build outputs stay in `build/` and `dist/`. Preflight does not
-verify free disk or stale processes, nor does it isolate inputs from concurrent
-edits after the check. Inspect those before a long run.
+latest file. Each invocation also writes a sibling `compare-inputs.json`
+that binds the exact comparison-record SHA-256 to the reference and candidate
+executable paths, sizes and SHA-256 values. The driver copies the sibling
+receipt with the matching record and refuses a missing or mismatched pair.
+The existing comparison JSON and latest-record payload are unchanged.
+
+The comparison snapshots file metadata before the version checks and samples,
+then requires unchanged identity/size/timestamps while hashing both executable
+files after the probes. This catches ordinary mutations without reading binary
+contents into cache before startup samples. Hashing is included in the whole
+command duration, not in individual probe timings. It is not a guarantee
+against concurrent mutations restored between checks, changes before the
+invocation, or changes to dynamic dependencies. Direct exploratory comparisons
+still do not require a build receipt. Build outputs stay in `build/` and
+`dist/`. Preflight does not verify free disk or stale processes, nor does it
+isolate inputs from concurrent edits after the check. Inspect those before a
+long run.
 
 The JSON probe uses monotonic `process.hrtime.bigint()` converted to fractional
 milliseconds and validates 30,000 parsed items; startup

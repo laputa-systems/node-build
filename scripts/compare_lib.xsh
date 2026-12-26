@@ -2,6 +2,7 @@
 
 use common
 use elf_file
+use hashing
 use macho_file
 use targets_lib
 use time
@@ -212,11 +213,42 @@ proc reserve_work(root: Path, triple: Str, requested: Str?) -> Result[Path, Erro
   }
 }
 
+# Snapshot metadata before probes, not file contents: hashing the binaries
+# first would warm pages in the startup samples.
+type BinaryStamp = {
+  path: Str, resolved_path: Str, dev: Int, ino: Int, size: Int,
+  mtime_ns: Int, ctime_ns: Int, mode: Int,
+}
+type BinaryIdentity = {path: Str, resolved_path: Str, size: Int, sha256: Str}
+
+proc binary_stamp(binary: Path) -> Result[BinaryStamp, Error] {
+  let stat = fs.stat(binary, follow_symlinks: true)?
+  if stat.kind != "file" { fail f"comparison input is not a regular file: {binary}" }
+  Ok(BinaryStamp(
+    path: binary.display(), resolved_path: binary.resolve()?.display(),
+    dev: stat.dev, ino: stat.ino, size: stat.size,
+    mtime_ns: stat.mtime_ns, ctime_ns: stat.ctime_ns, mode: stat.mode,
+  ))
+}
+
+proc attest_binary(binary: Path, before: BinaryStamp, label: Str) -> Result[BinaryIdentity, Error] {
+  if binary_stamp(binary)? != before {
+    fail f"{label} binary changed during comparison: {binary}"
+  }
+  let digest = hashing.digest_file(binary)?
+  if digest.size != before.size or binary_stamp(binary)? != before {
+    fail f"{label} binary changed during comparison: {binary}"
+  }
+  Ok(BinaryIdentity(path: before.path, resolved_path: before.resolved_path, size: digest.size, sha256: digest.sha256))
+}
+
 ## Compare a built candidate with a reference node.
 export proc compare(root: Path, triple: Str, reference: Str?, run_id: Str? = null) -> Result[Map[Any], Error] {
   let candidate = node_binary(root)?
   let reference_binary = resolve_reference(reference)?
   let work = reserve_work(root, triple, run_id)?
+  let candidate_before = binary_stamp(candidate)?
+  let reference_before = binary_stamp(reference_binary)?
   let candidate_version = binary_version(candidate, work)?
   let reference_version = binary_version(reference_binary, work)?
   if candidate_version != reference_version {
@@ -224,6 +256,14 @@ export proc compare(root: Path, triple: Str, reference: Str?, run_id: Str? = nul
   }
   let startup = interleave(reference_binary, candidate, 5, "startup", work, reference_first: true)?
   let json_probe = interleave(reference_binary, candidate, 5, "json", work, reference_first: false)?
+  let candidate_identity = attest_binary(candidate, candidate_before, "candidate")?
+  let reference_identity = attest_binary(reference_binary, reference_before, "reference")?
+  if binary_stamp(candidate)? != candidate_before {
+    fail f"candidate binary changed during comparison: {candidate}"
+  }
+  if binary_stamp(reference_binary)? != reference_before {
+    fail f"reference binary changed during comparison: {reference_binary}"
+  }
   let uname = system.uname()?
   let cpu = processor_name()?
   var startup_entry: Map[Any] = {}
@@ -244,11 +284,18 @@ export proc compare(root: Path, triple: Str, reference: Str?, run_id: Str? = nul
   record = record.set("toolchain", "as recorded in build-receipt.json")
   record = record.set("probes", probes)
   record = record.set("limiter_note", "host-shared timing; interleave sides and treat gaps inside run-to-run spread as no-measurable-difference")
-  let receipt = work / "compare-record.json"
-  let _ = record_json(record, receipt)?
+  # Preserve the comparison record's schema and exact serialization. The
+  # sibling identity receipt binds the exact bytes before they are published.
+  let receipt_bytes = bytes.from_text(json.encode(record, pretty: true)? + "\n")
+  let inputs = {
+    comparison_record_sha256: hash.sha256(receipt_bytes).hex(),
+    candidate: candidate_identity, reference: reference_identity,
+  }
+  (work / "compare-inputs.json").write_atomic(json.encode(inputs, pretty: true)? + "\n")?
+  (work / "compare-record.json").write_atomic(receipt_bytes)?
   # Keep the historical latest-record location, atomically replaced, for
   # direct callers. The benchmark driver uses only its own run's record.
-  (work.parent() / "compare-record.json").write_atomic(receipt.read_bytes()?)?
+  (work.parent() / "compare-record.json").write_atomic(receipt_bytes)?
   Ok(record)
 }
 

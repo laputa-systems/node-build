@@ -2,6 +2,7 @@
 
 use compare_lib
 use common
+use hashing
 use elf_file
 use macho_file
 use support
@@ -137,6 +138,19 @@ test comparison_preserves_sides_and_isolates_work_directories { |ctx|
   let second_report = fp"{working_dirs[20]}" / "compare-record.json"
   assert common.field_text(common.read_json(first_report)?.require(Map[Any])?, "node_version") == "v26.14.0", "first report retained"
   assert second_report.read_bytes()? == report.read_bytes()?, "latest matches second complete report"
+  assert first_report.read_text()? == json.encode(record, pretty: true)? + "\n", "legacy comparison bytes"
+  assert common.sorted_strings(record.keys()) == ["cpu", "limiter_note", "machine", "node_version", "probes", "toolchain"]
+  let first_inputs = common.read_json(first_report.parent() / "compare-inputs.json")?.require(Map[Any])?
+  assert common.field_text(first_inputs, "comparison_record_sha256") == hashing.sha256_file(first_report)?
+  let reference_identity = common.field_map(first_inputs, "reference")
+  let candidate_identity = common.field_map(first_inputs, "candidate")
+  assert common.field_text(reference_identity, "sha256") == hashing.sha256_file(reference)?
+  assert common.field_text(candidate_identity, "sha256") == hashing.sha256_file(candidate)?
+  assert common.field(reference_identity, "size") == fs.stat(reference, follow_symlinks: true)?.size
+  assert common.field(candidate_identity, "size") == fs.stat(candidate, follow_symlinks: true)?.size
+  assert common.field_text(reference_identity, "path") == reference.display()
+  assert common.field_text(candidate_identity, "path") == candidate.display()
+  assert !common.exists(common.work_dir(root, triple) / "build-receipt.json"), "exploratory pair remains receiptless"
   let chosen = "0123456789abcdef"
   let selected = compare_lib.compare(root, triple, reference.display(), chosen)?
   let selected_report = compare_lib.run_record(root, triple, chosen)?
@@ -154,6 +168,59 @@ test comparison_preserves_sides_and_isolates_work_directories { |ctx|
     Err(failure) => assert "16 lowercase hexadecimal digits" in failure.message, failure.message
   }
   assert directories.read_text()? == probes_before, "invalid run ID ran probes"
+}
+
+test comparison_refuses_ordinary_binary_mutation_without_publishing { |ctx|
+  let triple = "aarch64-apple-darwin"
+  for label in ["candidate", "reference"] {
+    let root = support.scratch(ctx, f"compare-mutation-{label}")?
+    let candidate = common.source_dir(root) / "out" / "Release" / "node"
+    let reference = root / "reference-node"
+    let header = "#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'v26.14.0\\n'; exit 0; fi\n"
+    let stable = "printf '10.125\\n'\n"
+    let altered = "offset=$(($(wc -c < \"$0\") - 2)); printf B | dd of=\"$0\" bs=1 seek=\"$offset\" conv=notrunc 2>/dev/null\nprintf '10.125\\n'\n# A\n"
+    support.write_text(candidate, header + (if label == "candidate" { altered } else { stable }))?
+    support.write_text(reference, header + (if label == "reference" { altered } else { stable }))?
+    candidate.chmod(0o755)?
+    reference.chmod(0o755)?
+    let latest = common.work_dir(root, triple) / "compare-work" / "compare-record.json"
+    support.write_text(latest, "previous record")?
+    let mutated = if label == "candidate" { candidate } else { reference }
+    let before = hashing.digest_file(mutated)?
+    let id = "fedcba9876543210"
+    let invocation = compare_lib.run_record(root, triple, id)?
+    match compare_lib.compare(root, triple, reference.display(), id) {
+      Ok(_) => test.fail(f"mutating {label} accepted")
+      Err(failure) => assert f"{label} binary changed during comparison" in failure.message, failure.message
+    }
+    let after = hashing.digest_file(mutated)?
+    assert before.size == after.size and before.sha256 != after.sha256, "same-size binary mutation was exercised"
+    assert !common.exists(invocation) and !common.exists(invocation.parent() / "compare-inputs.json"), "failed comparison published evidence"
+    assert latest.read_text()? == "previous record", "failed comparison replaced latest"
+  }
+}
+
+test failed_input_receipt_does_not_publish_successful_comparison { |ctx|
+  let root = support.scratch(ctx, "compare-receipt-failure")?
+  let triple = "aarch64-apple-darwin"
+  let candidate = common.source_dir(root) / "out" / "Release" / "node"
+  let reference = root / "reference-node"
+  let header = "#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'v26.14.0\\n'; exit 0; fi\n"
+  support.write_text(candidate, header + "mkdir -p compare-inputs.json\nprintf '10.125\\n'\n")?
+  support.write_text(reference, header + "printf '10.125\\n'\n")?
+  candidate.chmod(0o755)?
+  reference.chmod(0o755)?
+  let latest = common.work_dir(root, triple) / "compare-work" / "compare-record.json"
+  support.write_text(latest, "previous record")?
+  let id = "1111111111111111"
+  let invocation = compare_lib.run_record(root, triple, id)?
+  match compare_lib.compare(root, triple, reference.display(), id) {
+    Ok(_) => test.fail("unwritable input receipt accepted")
+    Err(failure) => assert "compare-inputs.json" in failure.message, failure.message
+  }
+  assert common.is_dir(invocation.parent() / "compare-inputs.json"), "sidecar obstacle was created"
+  assert !common.exists(invocation), "failed input receipt left a successful comparison record"
+  assert latest.read_text()? == "previous record", "failed input receipt replaced latest"
 }
 
 test mismatched_versions_stop_before_sampling { |ctx|

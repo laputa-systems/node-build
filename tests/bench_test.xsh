@@ -183,8 +183,8 @@ proc fixture_controller(root: Path) -> Result[Unit, Error] {
   Ok(())
 }
 
-proc summary_path(result: support.RunResult) -> Result[Path, Error] {
-  assert result.code == 0, result.stderr + result.stdout
+proc summary_path(result: support.RunResult, expected: Int = 0) -> Result[Path, Error] {
+  assert result.code == expected, result.stderr + result.stdout
   for line in result.stdout.lines() {
     if line.starts_with("summary: ") {
       return Ok(fp"{line.byte_slice(9)}")
@@ -223,7 +223,10 @@ test bench_copies_its_run_record_not_the_compatibility_latest { |ctx|
   support.write_text(reference, header + "printf '10.125\\n'\n")?
   # Deliberately replace the compatibility latest after each comparison
   # but before the driver copies its record. These bytes are not the run's.
-  support.write_text(gate, "#!/bin/sh\nif [ \"\${1-}\" = -1 ]; then printf '%s\\n' '{\"sentinel\":true}' > \"" + latest.display() + "\"; fi\nexit 0\n")?
+  let corrupt = work / "corrupt"
+  let gate_script = "#!/bin/sh\nif [ \"\${1-}\" = -1 ]; then printf '%s\\n' '{\"sentinel\":true}' > \"" + latest.display() + "\";\n" +
+    "if [ -f \"" + corrupt.display() + "\" ]; then for d in \"" + latest.parent().display() + "\"/run-*; do [ -d \"$d\" ] || continue; [ -e \"$d/fixture-kept\" ] && continue; printf '%s\\n' '{\"comparison_record_sha256\":\"wrong\"}' > \"$d/compare-inputs.json\"; done; fi; fi\nexit 0\n"
+  support.write_text(gate, gate_script)?
   binary.chmod(0o755)?
   reference.chmod(0o755)?
   gate.chmod(0o755)?
@@ -237,6 +240,12 @@ test bench_copies_its_run_record_not_the_compatibility_latest { |ctx|
     let first = summary_path(support.run_build(ctx, command, root)?)?
     let first_copy = first.parent() / f"{workload}-record.json"
     let first_bytes = first_copy.read_bytes()?
+    let first_inputs = first.parent() / f"{workload}-inputs.json"
+    let first_inputs_bytes = first_inputs.read_bytes()?
+    let first_evidence = common.read_json(first_inputs)?.require(Map[Any])?
+    assert common.field_text(first_evidence, "comparison_record_sha256") == hashing.sha256_file(first_copy)?
+    assert common.field_text(common.field_map(first_evidence, "candidate"), "sha256") == hashing.sha256_file(binary)?
+    assert common.field_text(common.field_map(first_evidence, "reference"), "sha256") == hashing.sha256_file(reference)?
     let first_probe = common.field_map(common.field_map(common.read_json(first_copy)?.require(Map[Any])?, "probes"), "json")
     assert first_probe.get("candidate_ms")?.require(List[Float])? == [20.25, 20.25, 20.25, 20.25, 20.25]
     assert common.read_json(latest)?.require(Map[Any])?.get("sentinel")? == true, "latest control not planted"
@@ -251,5 +260,23 @@ test bench_copies_its_run_record_not_the_compatibility_latest { |ctx|
     assert run_dirs.len() == 2, "both invocation records retained"
     let run_bytes = [(directory / "compare-record.json").read_bytes()? for directory in run_dirs]
     assert first_bytes in run_bytes and second_copy.read_bytes()? in run_bytes, "copies bind to invocation records"
+    let second_inputs = second.parent() / f"{workload}-inputs.json"
+    let second_evidence = common.read_json(second_inputs)?.require(Map[Any])?
+    assert common.field_text(second_evidence, "comparison_record_sha256") == hashing.sha256_file(second_copy)?
+    let run_input_bytes = [(directory / "compare-inputs.json").read_bytes()? for directory in run_dirs]
+    assert first_inputs_bytes in run_input_bytes and second_inputs.read_bytes()? in run_input_bytes
+    assert first_inputs.read_bytes()? == first_inputs_bytes, "first input receipt overwritten"
+    # Corrupt only the third synthetic invocation's input receipt after its
+    # command returns. The driver must not copy either mismatched result.
+    for directory in run_dirs {
+      (directory / "fixture-kept").write("")?
+    }
+    corrupt.write("")?
+    let failed = support.run_build(ctx, command, root)?
+    let failed_summary = summary_path(failed, expected: 1)?
+    assert "comparison input receipt does not match run record" in failed.stderr
+    assert !common.exists(failed_summary.parent() / f"{workload}-record.json")
+    assert !common.exists(failed_summary.parent() / f"{workload}-inputs.json")
+    assert first_copy.read_bytes()? == first_bytes and first_inputs.read_bytes()? == first_inputs_bytes
   }?
 }
