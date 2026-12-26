@@ -76,13 +76,19 @@ to Edit; `bench` defaults to Full. Dry runs do not preflight or write files.
 `make bench-list` prints each exact command. A run writes logs and `summary.json`
 to a dated directory in `.work/benchmark/`. A successful size check means the
 archive is within the existing ceilings. Other completions are not performance
-verdicts. The driver checks selected inputs before running any workload, warns
-when artifact freshness is unknown, and checks the timing gate before and after
-timed workloads. A failed post-check makes timing inconclusive. The comparison
-harness also writes `build/<target>/compare-work/compare-record.json` and the
-driver copies it into the run directory. Build outputs stay in `build/` and
-`dist/`. Preflight does not verify free disk, stale processes, or artifact
-provenance; inspect those before a long run.
+verdicts. The driver checks selected inputs before running any workload:
+size and runtime workloads require a build receipt matching the current clean
+checkout, target, Node version and source lock. Size checks also require the
+package record to match the receipt and archive bytes; runtime checks require
+the candidate binary digest to match the receipt before executing it. A direct
+`compare-reference` invocation remains an exploratory comparison without this
+benchmark-driver provenance gate. The driver checks the timing gate before
+and after timed workloads. A failed post-check makes timing inconclusive.
+The comparison harness also writes `build/<target>/compare-work/compare-record.json`
+and the driver copies it into the run directory. Build outputs stay in
+`build/` and `dist/`. Preflight does not verify free disk or stale processes,
+nor does it isolate inputs from concurrent edits after the check. Inspect
+those before a long run.
 
 The JSON probe uses monotonic `process.hrtime.bigint()` converted to fractional
 milliseconds and validates 30,000 parsed items; startup
