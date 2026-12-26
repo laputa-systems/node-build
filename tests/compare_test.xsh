@@ -223,6 +223,57 @@ test failed_input_receipt_does_not_publish_successful_comparison { |ctx|
   assert latest.read_text()? == "previous record", "failed input receipt replaced latest"
 }
 
+test json_timing_samples_are_nonnegative_finite_numbers { |ctx|
+  let root = support.scratch(ctx, "compare-samples")?
+  let binary = root / "node"
+  support.write_text(binary, "#!/bin/sh\ncat timing.txt\n")?
+  binary.chmod(0o755)?
+  for row in [
+    {text: "10.125", expected: 10.125}, {text: "0", expected: 0.0}, {text: "-0.0", expected: 0.0},
+    {text: "prefix 0.25", expected: 0.25}, {text: "1.7976931348623157e308", expected: 1.7976931348623157e308},
+  ] {
+    (root / "timing.txt").write(row.text + "\n")?
+    assert compare_lib.time_probe(binary, compare_lib.JSON_PROBE, root)? == row.expected, row.text
+  }
+  for value in ["malformed", "NaN", "Infinity", "-Infinity", "1e999", "-12.5"] {
+    (root / "timing.txt").write(value + "\n")?
+    match compare_lib.time_probe(binary, compare_lib.JSON_PROBE, root) {
+      Ok(_) => test.fail(f"invalid timing sample accepted: {value}")
+      Err(_) => {}
+    }
+  }
+}
+
+test comparison_refuses_invalid_timing_without_publishing { |ctx|
+  let triple = "aarch64-apple-darwin"
+  for value in ["-12.5", "NaN", "Infinity", "-Infinity", "1e999", "malformed"] {
+    for label in ["candidate", "reference"] {
+      let root = support.scratch(ctx, f"compare-invalid-{label}-{value}")?
+      let candidate = common.source_dir(root) / "out" / "Release" / "node"
+      let reference = root / "reference-node"
+      let header = "#!/bin/sh\nif [ \"$1\" = --version ]; then printf 'v26.14.0\\n'; exit 0; fi\n"
+      let stable = "printf '10.125\\n'\n"
+      let invalid = "printf '%s\\n' '" + value + "'\n"
+      support.write_text(candidate, header + (if label == "candidate" { invalid } else { stable }))?
+      support.write_text(reference, header + (if label == "reference" { invalid } else { stable }))?
+      candidate.chmod(0o755)?
+      reference.chmod(0o755)?
+      let latest = common.work_dir(root, triple) / "compare-work" / "compare-record.json"
+      support.write_text(latest, "previous record")?
+      let id = "1234567890abcdef"
+      let invocation = compare_lib.run_record(root, triple, id)?
+      match compare_lib.compare(root, triple, reference.display(), id) {
+        Ok(_) => test.fail(f"invalid timing {value} from {label} accepted")
+        Err(failure) => {
+          if value != "malformed" { assert "nonfinite or negative timing sample" in failure.message, failure.message }
+        }
+      }
+      assert !common.exists(invocation) and !common.exists(invocation.parent() / "compare-inputs.json"), "failed comparison published evidence"
+      assert latest.read_text()? == "previous record", "failed comparison replaced latest"
+    }
+  }
+}
+
 test mismatched_versions_stop_before_sampling { |ctx|
   let root = support.scratch(ctx, "compare-mismatch")?
   let triple = "aarch64-apple-darwin"
