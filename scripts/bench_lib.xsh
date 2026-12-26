@@ -1,6 +1,7 @@
 ##! Tiered benchmark entrypoint and workload selection.
 
 use common
+use hashing
 use shlex
 use targets_lib
 use time
@@ -166,6 +167,56 @@ export proc select(
   Ok(Selection(chosen:, excluded:))
 }
 
+type BenchmarkReceipt = {fields: Map[Any], sha256: Str}
+
+# The same receipt identity required by release assembly, without requiring
+# release qualification for an ordinary size or runtime benchmark.
+proc build_receipt(root: Path, triple: Str) -> Result[BenchmarkReceipt, Error] {
+  let path = common.work_dir(root, triple) / "build-receipt.json"
+  if !common.is_file(path) {
+    fail f"missing build receipt: {path}; build the target"
+  }
+  let raw = path.read_bytes()?
+  let fields = common.decode_json_text(raw as Str)?.require(Map[Any])?
+  if common.field_text(fields, "target") != triple or common.field_text(fields, "node_version") != targets_lib.NODE_VERSION {
+    fail f"build receipt target or node version is wrong: {path}; rebuild"
+  }
+  guard let revision = common.clean_build_revision(root)? else {
+    fail "cannot establish artifact freshness without a clean checkout"
+  }
+  if common.field_text(fields, "source_revision") != revision {
+    fail f"build receipt checkout revision missing or stale: {path}; rebuild"
+  }
+  if common.field_text(fields, "sources_lock_sha256") != hashing.sha256_file(root / "sources.lock.json")? {
+    fail f"build receipt source lock missing or stale: {path}; rebuild"
+  }
+  Ok(BenchmarkReceipt(fields:, sha256: hash.sha256(raw).hex()))
+}
+
+proc check_binary(root: Path, triple: Str, binary: Path) {
+  let receipt = build_receipt(root, triple)?
+  if common.field_text(receipt.fields, "built_node_sha256") != hashing.sha256_file(binary)? {
+    fail f"candidate binary bytes do not match build receipt: {binary}; rebuild"
+  }
+  Ok(())
+}
+
+proc check_archive(root: Path, triple: Str, archive_path: Path) {
+  let receipt = build_receipt(root, triple)?
+  let package = common.work_dir(root, triple) / "package-record.json"
+  if !common.is_file(package) {
+    fail f"missing package record: {package}; package the target"
+  }
+  let record = common.read_json(package)?.require(Map[Any])?
+  if common.field_text(record, "build_receipt_sha256") != receipt.sha256 {
+    fail f"package record does not match build receipt: {package}; repackage"
+  }
+  if common.field_text(record, "sha256") != hashing.sha256_file(archive_path)? {
+    fail f"package record does not match archive bytes: {archive_path}; repackage"
+  }
+  Ok(())
+}
+
 ## Check every requirement of the chosen workloads.
 export proc preflight(chosen: List[Workload], root: Path) -> Result[List[Str], Error] {
   var failures: List[Str] = []
@@ -189,7 +240,10 @@ export proc preflight(chosen: List[Workload], root: Path) -> Result[List[Str], E
       if !common.is_file(archive_path) {
         failures += [f"{workload.name}: missing {archive_path}; build and package the target"]
       } else {
-        print f"warning: {workload.name}: archive freshness is not established; verify its provenance"
+        match check_archive(root, workload.target, archive_path) {
+          Ok(_) => {}
+          Err(failure) => { failures += [f"{workload.name}: {failure.message}"] }
+        }
       }
     } else if workload.requirement == "nodes" {
       let candidate = common.source_dir(root) / "out" / "Release" / "node"
@@ -203,6 +257,15 @@ export proc preflight(chosen: List[Workload], root: Path) -> Result[List[Str], E
           failures += [f"{workload.name}: missing executable {item.label} node; provide a built candidate and reference on PATH"]
           continue
         }
+        if item.label == "candidate" {
+          match check_binary(root, workload.target, fp"{item.path}") {
+            Ok(_) => {}
+            Err(failure) => {
+              failures += [f"{workload.name}: {failure.message}"]
+              continue
+            }
+          }
+        }
         let result = match common.run_capture([item.path, "--version"], timeout_ms: 10000) {
           Ok(value) => value
           Err(failure) => {
@@ -215,7 +278,6 @@ export proc preflight(chosen: List[Workload], root: Path) -> Result[List[Str], E
           failures += [f"{workload.name}: {item.label} must be Node {expected}; install the locked version"]
         }
       }
-      print f"warning: {workload.name}: candidate freshness is not established; verify its provenance"
     } else if workload.requirement == "toolchain" {
       let command = ["sh", "bootstrap/buildlib-tasks", "build.xsh", "doctor", "--target", workload.target]
       let result = common.run_capture(command, cwd: root, timeout_ms: 120000)?
