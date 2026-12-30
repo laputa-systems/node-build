@@ -1,0 +1,17 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/node-build",
+    "id": "NODE-2"
+  },
+  "title": "Cover representative runtime and build regressions",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Unproven: five startup and synthetic JSON samples compare against upstream rather than an accepted prior build, and no build-time gate exists. User-visible regressions can be missed.",
+  "recommendation": "Define representative completed-work runtime and native build comparisons against an accepted anchor, with variance and host validity before proposing gates.",
+  "scope": [
+    "scripts/compare_lib.xsh",
+    "docs/PERFORMANCE.md"
+  ]
+}
