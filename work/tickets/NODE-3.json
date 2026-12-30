@@ -1,0 +1,17 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/node-build",
+    "id": "NODE-3"
+  },
+  "title": "Add attribution and provenance for performance runs",
+  "priority": "P3",
+  "state": "open",
+  "problem": "Comparison records omit binary identities, host pressure and process-tree resource attribution. JSON timing has millisecond resolution, and fixed reference-first order can bias results.",
+  "recommendation": "Record artifact identity and host conditions, balance order, and document separate CPU sampling, memory and I/O diagnostics with their overhead.",
+  "scope": [
+    "scripts/compare_lib.xsh",
+    "docs/PERFORMANCE.md"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/node-build",
+    "id": "NODE-4"
+  },
+  "title": "Verify benchmark input freshness and run isolation",
+  "priority": "P3",
+  "state": "open",
+  "problem": "The driver warns but cannot establish archive and candidate freshness. The comparison harness reuses compare-work, and free space and leftover processes are not checked.",
+  "recommendation": "Use existing receipts to verify inputs and add bounded disk and process checks without changing the comparison contract.",
+  "scope": [
+    "scripts/bench_lib.xsh",
+    "scripts/compare_lib.xsh"
+  ]
+}
