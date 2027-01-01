@@ -18,7 +18,7 @@ use icu_pattern::PatternItem;
 use icu_provider::{marker::ErasedMarker, prelude::*};
 use writeable::{Part as DecimalPart, PartsWrite, Writeable};
 
-use crate::{SegmenterData, plurals::PluralRules};
+use crate::{SegmenterData, number::NumberData, plurals::PluralRules};
 
 include!("relative_markers.rs");
 
@@ -57,6 +57,7 @@ enum Separators {
     Arabic,
     SindhiArabic,
     SindhiExtendedArabic,
+    SindhiDecimal,
     SwissFrench,
 }
 
@@ -67,6 +68,7 @@ impl Separators {
             (Self::Arabic, 3) => "٫",
             (Self::SindhiArabic, 2) => "٬",
             (Self::SindhiExtendedArabic, 2) => "،",
+            (Self::SindhiDecimal, 2) => ",",
             (Self::SindhiArabic | Self::SindhiExtendedArabic, 3) => ".",
             (Self::SwissFrench, 2) => "'",
             _ => text,
@@ -203,6 +205,7 @@ impl RelativeTime {
             "arab" if sindhi_arabic => Separators::SindhiArabic,
             "arabext" if sindhi_arabic => Separators::SindhiExtendedArabic,
             "arab" | "arabext" => Separators::Arabic,
+            _ if sindhi_arabic => Separators::SindhiDecimal,
             _ if locale.id.language == language!("fr") && locale.id.region == Some(region!("CH")) => {
                 Separators::SwissFrench
             }
@@ -213,7 +216,7 @@ impl RelativeTime {
                 || locale.extensions.unicode.keywords.get(&key!("va")) == Some(&value!("posix")));
         let options = if posix { GroupingStrategy::Never.into() } else { Default::default() };
         let patterns = load_style(&(&locale).into(), style)?;
-        let decimals = DecimalFormatter::try_new_unstable(&RelativeData, prefs, options)?;
+        let decimals = DecimalFormatter::try_new_unstable(&NumberData, prefs, options)?;
         let plurals = PluralRules::new(locale, false)?;
         Ok(Self { plurals, patterns, decimals, numbering_system, separators })
     }

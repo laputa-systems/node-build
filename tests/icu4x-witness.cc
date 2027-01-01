@@ -6,6 +6,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 static bool Matches(const std::vector<uint16_t>& units,
@@ -36,8 +37,40 @@ static bool CanonicalLocaleMatches(std::string_view input,
          output == expected;
 }
 
+using RelativeParts = std::vector<std::pair<uint32_t, std::string>>;
+
+static bool RelativeNumberMatches(std::string_view locale,
+                                  const RelativeParts& expected) {
+  auto* formatter = node_icu4x_relative_new(locale.data(), locale.size(), 0);
+  if (!formatter) return false;
+  constexpr std::string_view digits = "1234.5";
+  const NodeIcu4xPluralOperands operands = {1234.5, 1234, 1, 1, 5, 5, 0};
+  RelativeParts parts;
+  const bool ok = node_icu4x_relative_format(
+      formatter, 0, 1234.5, false, &operands, digits.data(), digits.size(),
+      [](void* context, uint32_t kind, const char* text, size_t size) {
+        static_cast<RelativeParts*>(context)->emplace_back(
+            kind, std::string(text, size));
+      },
+      &parts);
+  node_icu4x_relative_drop(formatter);
+  return ok && parts == expected;
+}
+
 int main(int argc, char** argv) {
   if (argc != 2) return 2;
+  if (!RelativeNumberMatches("en-u-nu-mathbold",
+          {{0, "in "}, {1, "𝟏"}, {2, ","}, {1, "𝟐𝟑𝟒"}, {3, "."},
+           {4, "𝟓"}, {0, " seconds"}}) ||
+      !RelativeNumberMatches("fr-CH-u-nu-fullwide",
+          {{0, "dans "}, {1, "１"}, {2, "'"}, {1, "２３４"}, {3, ","},
+           {4, "５"}, {0, " secondes"}}) ||
+      !RelativeNumberMatches("sd-u-nu-fullwide",
+          {{1, "１"}, {2, ","}, {1, "２３４"}, {3, "."}, {4, "５"},
+           {0, " سيڪنڊن ۾"}})) {
+    std::cerr << "RelativeTimeFormat numbering system ABI witness failed\n";
+    return 1;
+  }
   if (!CanonicalLocaleMatches("IW-il", "he-IL") ||
       !CanonicalLocaleMatches("en-u-ca-islamicc", "en-u-ca-islamic-civil") ||
       !CanonicalLocaleMatches("en-US-posix", "en-US-u-va-posix") ||

@@ -65,7 +65,7 @@ fn sign_symbols(system: &str) -> (&'static str, &'static str) {
     }
 }
 
-struct NumberData;
+pub(super) struct NumberData;
 
 impl DataProvider<DecimalDigitsV1> for NumberData {
     fn load(&self, req: DataRequest) -> Result<DataResponse<DecimalDigitsV1>, DataError> {
